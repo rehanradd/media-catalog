@@ -58,6 +58,14 @@ open class DynamicServerDiscovery @Inject constructor(
         /** Minimum gap between recovery attempts, so a long outage stays quiet. */
         const val RECOVERY_COOLDOWN_MS: Long = 30L * 60_000L
 
+        /**
+         * The host the shipped default pointed at before the .cc move
+         * (2026-11-29). Existing installs still carry it as their saved
+         * server; the one-time migration in [migrateSavedServerToPrimary]
+         * moves exactly this host, never a viewer-chosen one.
+         */
+        const val LEGACY_DEFAULT_HOST: String = "raddstream.duckdns.org"
+
         private val META_CONTENT_FIRST_REGEX = Regex(
             """<meta\s+content=['"]([^'"]+)['"]\s+name=['"]radd-(primary|backup-[^'"]+)['"]""",
             RegexOption.IGNORE_CASE
@@ -286,8 +294,12 @@ open class DynamicServerDiscovery @Inject constructor(
 
     /**
      * Probes candidate node health by verifying /api/v1/posts or /setup check.
+     *
+     * Open so a test can stand in a discovery with a canned probe — the
+     * same reason [fetchPublishedNodes] is open: the migration below must
+     * be testable without ever touching the real servers.
      */
-    fun probeNodeHealth(serverUrl: String, timeoutMs: Int = 3000): Boolean {
+    open fun probeNodeHealth(serverUrl: String, timeoutMs: Int = 3000): Boolean {
         return try {
             val cleanUrl = serverUrl.trim().trimEnd('/')
             val testEndpoint = URL("$cleanUrl/api/v1/posts?limit=1")
@@ -301,6 +313,54 @@ open class DynamicServerDiscovery @Inject constructor(
             conn.responseCode in 200..399
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * One-time migration of existing installs from the old default to the
+     * shipped default (2026-11-29: duckdns -> .cc, the same catalog behind
+     * Cloudflare, measured faster).
+     *
+     * The deadman switch only runs when the configured server has already
+     * failed, and duckdns works — so without this, an existing install
+     * would stay on the slow default forever. This runs once, at launch,
+     * from [com.raddstream.app.data.RemoteConfigWatcher.start], before the
+     * first poll:
+     *
+     *  - only when the saved host is exactly the old default. A
+     *    viewer-chosen server, the fallback IP, and an install already
+     *    on .cc are all left alone;
+     *  - only when the new default probes healthy right now
+     *    ([probeNodeHealth], the same probe the recovery flow uses), so
+     *    a .cc outage leaves the install on working duckdns;
+     *  - only an HTTPS target may be persisted ([isPersistableCandidate]),
+     *    the same rule recovery obeys.
+     *
+     * Idempotent twice over: after it writes, the saved host is the new
+     * default, so the next call returns null on the host check alone —
+     * and the caller runs it once per process. It never touches the
+     * recovery cooldown and never fights [discoverAndPersistWorkingServer]:
+     * if .cc later fails, recovery still runs, because .cc is one of our
+     * hosts. Never throws: a failed probe or write costs the caller
+     * nothing and the install simply stays where it was.
+     *
+     * Open so a test can stand in a discovery with a canned probe — the
+     * same reason [fetchPublishedNodes] and
+     * [discoverAndPersistWorkingServer] are open: the migration must be
+     * testable without ever touching the real servers.
+     */
+    open suspend fun migrateSavedServerToPrimary(): String? = withContext(Dispatchers.IO) {
+        try {
+            val savedUrl = settingsRepository.serverUrl.first() ?: return@withContext null
+            if (hostOf(savedUrl) != LEGACY_DEFAULT_HOST) return@withContext null
+            val target = Brand.defaultServerUrl.trim()
+            if (target.isBlank() || hostOf(target) == LEGACY_DEFAULT_HOST) return@withContext null
+            if (!isPersistableCandidate(target)) return@withContext null
+            if (!probeNodeHealth(target)) return@withContext null
+            settingsRepository.saveServerUrl(target)
+            target
+        } catch (_: Exception) {
+            null
         }
     }
 

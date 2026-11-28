@@ -252,7 +252,12 @@ open class ApiProvider @Inject constructor(
                 if (cachedBaseUrl == baseUrl) return api
             }
 
-            val defaultHost = runCatching { URI(Brand.defaultServerUrl).host }.getOrNull()
+            // The pins belong to the host they were measured for
+            // (`network.tls_pin_host` — the duckdns origin's Let's Encrypt
+            // chain), not to the default as such. The .cc default is served
+            // through Cloudflare on a different chain, so pinning the Let's
+            // Encrypt set to it would refuse its certificate.
+            val pinHost = Brand.tlsPinHost.takeIf { it.isNotBlank() }
             // H-4 (2026-11-24): the guard applies only on a cleartext fallback
             // session — the deadman switch handed this process a plain-HTTP
             // override, so the client it builds must never carry a credential.
@@ -335,10 +340,10 @@ open class ApiProvider @Inject constructor(
                     }
                     chain.proceed(builder.build())
                 }
-            // Certificate pinning, default host only: `certificatePinnerFor`
+            // Certificate pinning, pin host only: `certificatePinnerFor`
             // returns null for any other server (or no pins), so a user-chosen
             // catalog is never pinned and the platform trust store decides.
-            certificatePinnerFor(baseUrl, defaultHost, Brand.tlsPins)?.let {
+            certificatePinnerFor(baseUrl, pinHost, Brand.tlsPins)?.let {
                 clientBuilder.certificatePinner(it)
             }
             // APP-13: the diagnostics timing interceptor (review B-2 + U-1).
@@ -558,18 +563,21 @@ fun normalizeServerUrl(input: String): String {
 /**
  * The certificate pinner for one server, or null when pinning does not apply.
  *
- * Pins are enforced ONLY for the shipped default host: a user-chosen server is
- * never pinned, and an empty pin list means the platform trust store decides,
- * exactly as before. `defaultHost` is the host of `Brand.defaultServerUrl` —
- * never a literal in this file, so a re-skin moves the pins with the brand.
- * A pin that fails to parse throws here, at client build time: a bad pin must
- * fail loudly, not silently pin nothing.
+ * Pins are enforced ONLY for the host they were measured for
+ * (`network.tls_pin_host`, the duckdns origin's Let's Encrypt chain): a
+ * user-chosen server is never pinned, and the shipped default is pinned
+ * only when it IS that host — the .cc default is not, and an empty pin
+ * list means the platform trust store decides, exactly as before.
+ * `pinHost` comes from `Brand.tlsPinHost` — never a literal in this file,
+ * so a re-skin moves the pins with the brand. A pin that fails to parse
+ * throws here, at client build time: a bad pin must fail loudly, not
+ * silently pin nothing.
  */
-fun certificatePinnerFor(baseUrl: String, defaultHost: String?, pins: List<String>): CertificatePinner? {
+fun certificatePinnerFor(baseUrl: String, pinHost: String?, pins: List<String>): CertificatePinner? {
     if (pins.isEmpty()) return null
     val host = runCatching { URI(normalizeServerUrl(baseUrl)).host }.getOrNull() ?: return null
-    if (defaultHost.isNullOrBlank() || !host.equals(defaultHost, ignoreCase = true)) return null
+    if (pinHost.isNullOrBlank() || !host.equals(pinHost, ignoreCase = true)) return null
     return CertificatePinner.Builder().apply {
-        pins.forEach { add(defaultHost, "sha256/$it") }
+        pins.forEach { add(pinHost, "sha256/$it") }
     }.build()
 }

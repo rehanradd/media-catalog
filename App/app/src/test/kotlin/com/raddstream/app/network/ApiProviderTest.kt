@@ -51,12 +51,25 @@ class ApiProviderTest {
     )
 
     @Test
-    fun `pins apply to the default host only`() {
+    fun `pins apply to the pin host only`() {
         val pinner = certificatePinnerFor(
             "https://raddstream.duckdns.org", "raddstream.duckdns.org", pins,
         )
         assertEquals(3, pinner?.pins?.size)
         assertTrue(pinner?.pins?.all { it.pattern == "raddstream.duckdns.org" } == true)
+    }
+
+    @Test
+    fun `pins do not apply to the new default host`() {
+        // The .cc default is served through Cloudflare on a different chain
+        // than the duckdns Let's Encrypt pins — pinning them to it would
+        // refuse its certificate outright.
+        assertEquals(
+            null,
+            certificatePinnerFor(
+                "https://radd-stream.ccwu.cc", "raddstream.duckdns.org", pins,
+            ),
+        )
     }
 
     @Test
@@ -80,7 +93,7 @@ class ApiProviderTest {
     }
 
     @Test
-    fun `no default host means no pinner`() {
+    fun `no pin host means no pinner`() {
         assertEquals(
             null,
             certificatePinnerFor("https://raddstream.duckdns.org", null, pins),

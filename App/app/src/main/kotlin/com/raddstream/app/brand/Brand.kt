@@ -144,6 +144,19 @@ object Brand {
             .filter { it.isNotEmpty() }
 
     /**
+     * The host the pins in `network.tls_pins` were measured for. The pins are
+     * the duckdns origin's Let's Encrypt chain (2026-11-08), so they stay
+     * bound to that host even though the shipped default is now .cc — whose
+     * Cloudflare edge chain they do not match. Pinning them to the default
+     * would refuse the default's own certificate. Empty means "no host":
+     * nothing is pinned and the platform trust store decides, exactly as
+     * before for a user-chosen server.
+     */
+    val tlsPinHost: String
+        get() = string("network.tls_pin_host")
+            .ifBlank { BuildConfig.BRAND_NETWORK_TLS_PIN_HOST }.trim().lowercase()
+
+    /**
      * Unkillable deadman switch gateway (Google Blogger stealth node discovery).
      */
     val gatewayDiscoveryUrl: String

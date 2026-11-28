@@ -198,6 +198,13 @@ class DynamicServerDiscoveryTest {
         )
     }
 
+    @Test
+    fun defaultServerUrl_isCcwuPrimary() {
+        // 2026-11-29: fresh installs start on the faster Cloudflare-fronted
+        // primary; duckdns stays a gateway backup, never the default.
+        assertEquals("https://radd-stream.ccwu.cc", Brand.defaultServerUrl)
+    }
+
     // ── Recovery flow: the one-shot bug ───────────────────────────────────
 
     /**
@@ -221,6 +228,82 @@ class DynamicServerDiscoveryTest {
         init {
             runBlocking { settings.saveServerUrl(savedUrl) }
         }
+    }
+
+    // ── One-time migration duckdns -> .cc (2026-11-29) ───────────────────
+
+    /**
+     * A discovery whose probe answers with a canned verdict — no network,
+     * no real servers.
+     */
+    private class ProbeDiscovery(
+        settings: ServerSettingsRepository,
+        apiProvider: ApiProvider,
+        var probeHealthy: Boolean,
+    ) : DynamicServerDiscovery(settings, apiProvider) {
+        var probeCalls = 0
+        override fun probeNodeHealth(serverUrl: String, timeoutMs: Int): Boolean {
+            probeCalls++
+            return probeHealthy
+        }
+    }
+
+    private class MigrationFixture(savedUrl: String, probeHealthy: Boolean) {
+        val settings = ServerSettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val discovery = ProbeDiscovery(settings, ApiProvider(settings), probeHealthy)
+
+        init {
+            runBlocking { settings.saveServerUrl(savedUrl) }
+        }
+    }
+
+    @Test
+    fun migration_movesSavedDuckdnsToCcwuWhenHealthy() = runBlocking {
+        val fixture = MigrationFixture("https://raddstream.duckdns.org", probeHealthy = true)
+
+        val migrated = fixture.discovery.migrateSavedServerToPrimary()
+
+        assertEquals("https://radd-stream.ccwu.cc", migrated)
+        assertEquals("https://radd-stream.ccwu.cc", fixture.settings.serverUrl.first())
+        assertEquals(1, fixture.discovery.probeCalls)
+    }
+
+    @Test
+    fun migration_isIdempotent() = runBlocking {
+        val fixture = MigrationFixture("https://raddstream.duckdns.org", probeHealthy = true)
+
+        assertEquals("https://radd-stream.ccwu.cc", fixture.discovery.migrateSavedServerToPrimary())
+        // Second call: the saved host is already .cc, so nothing happens
+        // and the probe is never spent again.
+        assertEquals(null, fixture.discovery.migrateSavedServerToPrimary())
+        assertEquals(1, fixture.discovery.probeCalls)
+        assertEquals("https://radd-stream.ccwu.cc", fixture.settings.serverUrl.first())
+    }
+
+    @Test
+    fun migration_leavesAViewerChosenServerAlone() = runBlocking {
+        val fixture = MigrationFixture("https://someone-else.example", probeHealthy = true)
+
+        assertEquals(null, fixture.discovery.migrateSavedServerToPrimary())
+        assertEquals(0, fixture.discovery.probeCalls)
+        assertEquals("https://someone-else.example", fixture.settings.serverUrl.first())
+    }
+
+    @Test
+    fun migration_doesNothingWhenCcwuIsUnhealthy() = runBlocking {
+        val fixture = MigrationFixture("https://raddstream.duckdns.org", probeHealthy = false)
+
+        assertEquals(null, fixture.discovery.migrateSavedServerToPrimary())
+        assertEquals("https://raddstream.duckdns.org", fixture.settings.serverUrl.first())
+    }
+
+    @Test
+    fun migration_leavesTheFallbackIpAlone() = runBlocking {
+        val fixture = MigrationFixture("http://92.4.95.252", probeHealthy = true)
+
+        assertEquals(null, fixture.discovery.migrateSavedServerToPrimary())
+        assertEquals(0, fixture.discovery.probeCalls)
+        assertEquals("http://92.4.95.252", fixture.settings.serverUrl.first())
     }
 
     @Test

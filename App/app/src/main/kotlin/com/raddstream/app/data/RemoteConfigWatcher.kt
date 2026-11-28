@@ -45,6 +45,19 @@ class RemoteConfigWatcher @Inject constructor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         scope.launch {
+            // One-time default migration (2026-11-29, duckdns -> .cc): an
+            // install that still carries the old default moves to the
+            // faster primary when it probes healthy — before the first
+            // poll, so the first poll already goes to .cc. Once per
+            // process (this method is idempotent) and once per install in
+            // effect (after it writes, the saved host is .cc). It never
+            // throws into this loop, never runs on a timer, and never
+            // touches a viewer-chosen server — see
+            // DynamicServerDiscovery.migrateSavedServerToPrimary. It runs
+            // here, at process start before any screen composes and before
+            // the deferred download-resume / playback start, so it never
+            // fires mid-playback or mid-download.
+            runCatching { discovery.migrateSavedServerToPrimary() }
             while (isActive) {
                 refreshOnce()
                 delay(REFRESH_INTERVAL_MS)

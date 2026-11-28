@@ -19,7 +19,11 @@ import java.util.Properties
  *  2. the pin list loses a pin, gains a non-pin, or stops decoding to a
  *     32-byte SHA-256 digest — a pin that is not a digest pins nothing;
  *  3. the release cleartext switch is turned on for the default host, which
- *     would let a release build talk plain HTTP to the catalog again.
+ *     would let a release build talk plain HTTP to the catalog again;
+ *  4. the pins stop being bound to the host they were measured for — the
+ *     .cc default is served through Cloudflare on a different chain, and
+ *     pinning the duckdns Let's Encrypt set to it would refuse its
+ *     certificate outright.
  */
 class TlsPinsTest {
 
@@ -41,8 +45,24 @@ class TlsPinsTest {
     @Test
     fun `the shipped default server is the HTTPS catalog`() {
         assertEquals(
-            "https://raddstream.duckdns.org",
+            "https://radd-stream.ccwu.cc",
             brandValue("network.default_server_url"),
+        )
+    }
+
+    @Test
+    fun `the pins stay bound to the duckdns host they were measured for`() {
+        // The pins are the duckdns origin's Let's Encrypt chain — they must
+        // never follow the default onto .cc, whose Cloudflare edge chain
+        // they do not match.
+        assertEquals(
+            "raddstream.duckdns.org",
+            brandValue("network.tls_pin_host"),
+        )
+        assertTrue(
+            "the pin host must not be the default host",
+            brandValue("network.tls_pin_host") !=
+                java.net.URI(brandValue("network.default_server_url")).host,
         )
     }
 

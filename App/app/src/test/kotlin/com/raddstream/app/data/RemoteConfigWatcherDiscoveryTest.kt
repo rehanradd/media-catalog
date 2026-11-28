@@ -99,7 +99,7 @@ class RemoteConfigWatcherDiscoveryTest {
      * network, no real gateway.
      */
     private class RecordingDiscovery(
-        settings: ServerSettingsRepository,
+        private val settings: ServerSettingsRepository,
         apiProvider: ApiProvider,
     ) : DynamicServerDiscovery(settings, apiProvider) {
         var calls = 0
@@ -109,6 +109,16 @@ class RemoteConfigWatcherDiscoveryTest {
         ): String? {
             calls++
             return super.discoverAndPersistWorkingServer("http://127.0.0.1:9/", nowMs)
+        }
+
+        /** Calls start() made to the one-time migration, and its canned answer. */
+        var migrationCalls = 0
+        var migrationResult: String? = null
+        override suspend fun migrateSavedServerToPrimary(): String? {
+            migrationCalls++
+            val migrated = migrationResult ?: return null
+            settings.saveServerUrl(migrated)
+            return migrated
         }
     }
 
@@ -179,6 +189,29 @@ class RemoteConfigWatcherDiscoveryTest {
             delay(500)
             assertEquals(0L, fixture.discovery.lastRecoveryAttemptMs)
             assertEquals("https://someone-else.example", fixture.settings.serverUrl.first())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `start runs the duckdns migration once before the first poll`() = runBlocking {
+        val fixture = Fixture("https://raddstream.duckdns.org", ::HealthyProvider)
+        try {
+            fixture.discovery.migrationResult = "https://radd-stream.ccwu.cc"
+            fixture.watcher.start()
+            withTimeout(10_000) {
+                while (fixture.discovery.migrationCalls == 0) delay(25)
+            }
+            assertEquals(1, fixture.discovery.migrationCalls)
+            assertEquals("https://radd-stream.ccwu.cc", fixture.settings.serverUrl.first())
+            // The healthy poll that follows never invokes recovery.
+            assertEquals(0, fixture.discovery.calls)
+            assertEquals(0L, fixture.discovery.lastRecoveryAttemptMs)
+            // A second start() is a no-op: the migration ran once.
+            fixture.watcher.start()
+            delay(500)
+            assertEquals(1, fixture.discovery.migrationCalls)
         } finally {
             fixture.close()
         }

@@ -19,9 +19,11 @@ import java.util.Properties
  * `brandNetworkPolicyXml()` in `App/app/build.gradle.kts` from exactly these
  * keys, so pinning the keys pins the policy: the fallback host is the
  * plain-HTTP server IP and nothing else, the release switch for the default
- * host stays off, and the HTTPS default plus its pins are unchanged. The
- * generator's own output is also printed by CI on the `[brand]` log line
- * (`cleartext=[...]`), which is the second check on the real XML.
+ * host stays off, and the HTTPS default is intact (still HTTPS; the pins
+ * stay bound to the duckdns host they were measured for, not to the new
+ * .cc default). The generator's own output is also printed by CI on the
+ * `[brand]` log line (`cleartext=[...]`), which is the second check on the
+ * real XML.
  *
  * It fails when:
  *  1. the fallback address stops being the plain-HTTP server IP (the
@@ -85,9 +87,9 @@ class CleartextFallbackTest {
     }
 
     @Test
-    fun `the shipped default server is still the HTTPS catalog with its pins`() {
+    fun `the shipped default server is still the HTTPS catalog and the pins are intact`() {
         assertEquals(
-            "https://raddstream.duckdns.org",
+            "https://radd-stream.ccwu.cc",
             brandValue("network.default_server_url"),
         )
         val pins = brandValue("network.tls_pins").split(',')
@@ -100,5 +102,10 @@ class CleartextFallbackTest {
                 32, Base64.getDecoder().decode(pin).size,
             )
         }
+        // The pins are the duckdns chain, not the .cc default's.
+        assertEquals(
+            "raddstream.duckdns.org",
+            brandValue("network.tls_pin_host"),
+        )
     }
 }
