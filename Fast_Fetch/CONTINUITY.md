@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 185 session files (182 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 187 session files (184 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -79,9 +79,10 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 probe schedule + domain map) — verbatim in `checkpoints/20261128-continuity-rotation-dead-host-rebase.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 sweep-load hardening) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 dead-host re-verification) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
+- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261128-continuity-rotation-dropgalaxy-remap.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-28 - Phase 2 item 8 host verdicts (vikingfile / dropgalaxy / mobilejsr)
-- Re-probe ~21:50–22:00 PKT from the Oracle VM (read-only): vikingfile ALIVE (12/12 active URLs 200; plan's "25,622 rows 404" is stale). dropgalaxy ALIVE (200s, 429s, resets from datacenter egress); dgdrive.pro dead everywhere (SERVFAIL) but the same file code returns 200 on dropgalaxy.vip — migration, remap of 16,028 rows owed (separate branch, gate + backup). mobilejsr already fully dead in the table (0 active, 110,092 dead) — no deletion action. NO deletions. Verdicts at checkpoints/20261128-phase2-host-verdicts.md.
+## 2026-11-28 - Dropgalaxy remap build (dgdrive.pro → dropgalaxy.vip)
+- Branch dropgalaxy-remap from main 4d1dbd7 (rebased 02:47). New Fast_Fetch/remap_dropgalaxy.py: host-only rewrite of the 16,028 dgdrive.pro source_url rows to dropgalaxy.vip (final_url too where its own host matches); dry-run default, idempotent, count guard 16028 +/-10%, live-filename refusal; status + cat_links untouched. New test_remap_dropgalaxy.py 11/11 green; CI registration deferred. Full note: checkpoints/20261128-dropgalaxy-remap.md. Push blocked: no workflow scope; UNREGISTERED for now.
