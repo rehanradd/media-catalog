@@ -9188,6 +9188,14 @@ def _save_scraped_data(data: dict, *, ensure_db: bool = True,
 # abandoned rather than queued.
 MAX_CRAWL_ATTEMPTS = 3
 
+#: Share of each crawl cycle reserved for undated backlog rows. Dated rows are
+#: ordered newest-first, which starves the NULL/empty-lastmod backlog forever
+#: (26,845 rows, 37.6% of the backlog, mostly filmyzilla); pure undated-first
+#: would stall fresh intake ~344 days. 80/20 interleaves both so neither
+#: starves: 80% newest-dated-first, 20% undated-oldest-first, per cycle and
+#: per site. Tunable here without code surgery.
+UNDATED_SHARE = 0.2
+
 #: Causes that describe the PAGE rather than our bad luck. A 404 will 404 again,
 #: so it is parked on the first sighting instead of burning three requests on it;
 #: everything else stays eligible for the retry budget. Keeping the two lists
@@ -9411,21 +9419,57 @@ def record_crawl_attempt(url: str, *, indexed: bool, cause: str | None = None) -
 
 
 def select_crawl_candidates(conn, site_filter: str | None = None, limit: int = 5) -> list:
-    """Pages worth crawling now: never-tried first, then failures still inside the budget."""
+    """Pages worth crawling now: never-tried first, then failures still inside the budget.
+
+    Interleaved 80/20 (see UNDATED_SHARE): 80% of the cycle is the newest
+    dated rows, 20% is the undated backlog, oldest queued first. The split
+    applies within each call, so a per-site selection gets its own 80/20.
+    A short bucket is topped up by the other, so a cycle with only undated
+    rows still drains them and a cycle with only dated rows behaves as before.
+    """
+    if limit <= 0:
+        return []
     retryable = MAX_CRAWL_ATTEMPTS
+    undated_count = int(limit * UNDATED_SHARE)
+    dated_count = limit - undated_count
+    eligible = "(scraped = 0 OR (scraped = -1 AND attempts < ?))"
     if site_filter:
-        return conn.execute(
+        dated = conn.execute(
             "SELECT loc, site FROM sitemap_cache"
-            " WHERE site = ? AND (scraped = 0 OR (scraped = -1 AND attempts < ?))"
+            " WHERE site = ? AND " + eligible +
+            " AND lastmod IS NOT NULL AND lastmod != ''"
             " ORDER BY scraped DESC, lastmod DESC LIMIT ?",
             (site_filter, retryable, limit),
         ).fetchall()
-    return conn.execute(
-        "SELECT loc, site FROM sitemap_cache"
-        " WHERE scraped = 0 OR (scraped = -1 AND attempts < ?)"
-        " ORDER BY scraped DESC, lastmod DESC LIMIT ?",
-        (retryable, limit),
-    ).fetchall()
+        undated = conn.execute(
+            "SELECT loc, site FROM sitemap_cache"
+            " WHERE site = ? AND " + eligible +
+            " AND (lastmod IS NULL OR lastmod = '')"
+            " ORDER BY scraped DESC, last_attempt ASC, loc ASC LIMIT ?",
+            (site_filter, retryable, limit),
+        ).fetchall()
+    else:
+        dated = conn.execute(
+            "SELECT loc, site FROM sitemap_cache"
+            " WHERE " + eligible +
+            " AND lastmod IS NOT NULL AND lastmod != ''"
+            " ORDER BY scraped DESC, lastmod DESC LIMIT ?",
+            (retryable, limit),
+        ).fetchall()
+        undated = conn.execute(
+            "SELECT loc, site FROM sitemap_cache"
+            " WHERE " + eligible +
+            " AND (lastmod IS NULL OR lastmod = '')"
+            " ORDER BY scraped DESC, last_attempt ASC, loc ASC LIMIT ?",
+            (retryable, limit),
+        ).fetchall()
+    # Dated quota first, then the undated share; top up from the dated pool
+    # when the undated pool runs short so the cycle never wastes a slot.
+    take_dated = min(len(dated), dated_count)
+    take_undated = min(len(undated), limit - take_dated)
+    if take_dated + take_undated < limit:
+        take_dated = min(len(dated), limit - take_undated)
+    return dated[:take_dated] + undated[:take_undated]
 
 # ── Health Checker, Resumability & Self-Healing ───────────────────────────────
 

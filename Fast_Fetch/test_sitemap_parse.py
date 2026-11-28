@@ -22,6 +22,11 @@ Pins the three fixes:
       (the shape the unwrapper itself returns on failure) and keeps the
       release — the same degradation the generic Vegamovies path already
       had per release.
+  (d) `select_crawl_candidates` interleaves 80/20 instead of ordering
+      purely by lastmod DESC: 80% newest-dated-first, 20% undated
+      (NULL/empty lastmod) oldest-first, per cycle and per site, with a
+      short bucket topped up by the other — so the undated backlog
+      drains instead of starving forever, without stalling fresh intake.
 
 Also pins the shape the degenerate-HTML fixtures take: every adapter
 returns a dict with zero releases (never raises) on an empty page, a
@@ -334,6 +339,107 @@ class AdapterDegenerateHtmlTests(unittest.TestCase):
                         self.assertEqual([], data.get("releases"), (site, fx_name))
         finally:
             fast_fetch.http_get = orig
+
+
+class SelectCrawlCandidatesInterleavedTests(unittest.TestCase):
+    """(d) Crawl ordering is interleaved 80/20, not either/or.
+
+    Pure lastmod DESC starves the undated backlog (NULL/empty lastmod)
+    forever; pure undated-first stalls fresh intake. Each cycle takes
+    80% newest-dated-first and 20% undated-oldest-first, within each
+    site's selection, with a short bucket topped up by the other.
+    """
+
+    def _conn(self, rows):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE sitemap_cache (loc TEXT PRIMARY KEY, lastmod TEXT,"
+            " slug TEXT, scraped INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,"
+            " last_attempt REAL DEFAULT NULL, site TEXT, last_cause TEXT)")
+        conn.executemany(
+            "INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, attempts,"
+            " last_attempt, site) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.commit()
+        return conn
+
+    def _dated(self, n, site="filmyzilla", start=1):
+        return [(f"{site}/d{i:02d}", "2024-06-%02d" % i, f"d{i:02d}",
+                 0, 0, None, site) for i in range(start, start + n)]
+
+    def _undated(self, n, site="filmyzilla", start=1):
+        # Alternate NULL / empty lastmod: both spellings mean "undated".
+        return [(f"{site}/u{i:02d}", None if i % 2 else "", f"u{i:02d}",
+                 0, 0, None, site) for i in range(start, start + n)]
+
+    def _locs(self, conn, site_filter=None, limit=10):
+        return [r["loc"] for r in
+                fast_fetch.select_crawl_candidates(conn, site_filter, limit)]
+
+    def test_mixed_cycle_returns_roughly_80_20(self):
+        conn = self._conn(self._dated(10) + self._undated(10))
+        locs = self._locs(conn, None, 10)
+        dated = [loc for loc in locs if "/d" in loc]
+        undated = [loc for loc in locs if "/u" in loc]
+        self.assertEqual(len(locs), 10)
+        self.assertEqual(len(dated), 8)
+        self.assertEqual(len(undated), 2)
+        # Dated block is newest-first; the undated share follows it.
+        self.assertEqual(
+            dated, ["filmyzilla/d%02d" % i for i in range(10, 2, -1)])
+        self.assertEqual(locs[8:], ["filmyzilla/u01", "filmyzilla/u02"])
+        # A small cycle keeps the same ratio: 4 dated + 1 undated.
+        small = self._locs(conn, None, 5)
+        self.assertEqual(len([loc for loc in small if "/d" in loc]), 4)
+        self.assertEqual(len([loc for loc in small if "/u" in loc]), 1)
+
+    def test_only_undated_rows_still_drain(self):
+        conn = self._conn(self._undated(10))
+        locs = self._locs(conn, None, 10)
+        self.assertEqual(len(locs), 10)
+        self.assertTrue(all("/u" in loc for loc in locs))
+        # Oldest queued first: never-tried rows (NULL last_attempt) before
+        # an old attempt, and a retryable failure after the never-tried set.
+        conn = self._conn([
+            ("u/a", None, "a", 0, 0, None, "filmyzilla"),
+            ("u/b", "", "b", 0, 0, None, "filmyzilla"),
+            ("u/old", None, "old", 0, 0, 1000.0, "filmyzilla"),
+            ("u/retry", "", "retry", -1, 1, 500.0, "filmyzilla"),
+        ])
+        self.assertEqual(self._locs(conn, None, 10),
+                         ["u/a", "u/b", "u/old", "u/retry"])
+
+    def test_only_dated_rows_behaves_as_before(self):
+        conn = self._conn(self._dated(10))
+        locs = self._locs(conn, None, 10)
+        self.assertEqual(
+            locs, ["filmyzilla/d%02d" % i for i in range(10, 0, -1)])
+        # The legacy never-tried-first rule survives inside the dated block.
+        conn = self._conn([
+            ("d-new", "2024-06-10", "new", 0, 0, None, "filmyzilla"),
+            ("d-fail", "2024-06-09", "fail", -1, 1, None, "filmyzilla"),
+            ("d-old", "2024-06-01", "old", 0, 0, None, "filmyzilla"),
+        ])
+        self.assertEqual(self._locs(conn, None, 10),
+                         ["d-new", "d-old", "d-fail"])
+
+    def test_split_applies_within_each_site_selection(self):
+        rows = (self._dated(10, "filmyzilla") + self._undated(10, "filmyzilla")
+                + self._dated(10, "vegamovies") + self._undated(10, "vegamovies"))
+        conn = self._conn(rows)
+        a = self._locs(conn, "filmyzilla", 10)
+        self.assertEqual(len(a), 10)
+        self.assertTrue(all(loc.startswith("filmyzilla/") for loc in a))
+        self.assertEqual(len([loc for loc in a if "/d" in loc]), 8)
+        self.assertEqual(len([loc for loc in a if "/u" in loc]), 2)
+        b = self._locs(conn, "vegamovies", 10)
+        self.assertEqual(len(b), 10)
+        self.assertTrue(all(loc.startswith("vegamovies/") for loc in b))
+        self.assertEqual(len([loc for loc in b if "/d" in loc]), 8)
+        self.assertEqual(len([loc for loc in b if "/u" in loc]), 2)
+
+    def test_undated_share_is_a_named_tunable(self):
+        self.assertEqual(fast_fetch.UNDATED_SHARE, 0.2)
 
 
 if __name__ == "__main__":
