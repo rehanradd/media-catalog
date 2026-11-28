@@ -91,6 +91,7 @@ import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.ui.theme.pressScale
+import com.raddstream.app.ui.components.isWhiteLogoArt
 import com.raddstream.app.viewmodel.DownloadRow
 import com.raddstream.app.viewmodel.displayDownloadTitle
 import com.raddstream.app.viewmodel.DownloadsViewModel
@@ -1515,16 +1516,30 @@ private fun DownloadThumb(posterUrl: String?) {
             modifier = thumbModifier,
         )
     } else {
-        CatalogImage(
-            url = posterUrl,
-            contentDescription = null,
-            // Video audit issue 32: no monogram on the error slot either —
-            // a dead poster URL paints the branded placeholder, never the
-            // title twice (the text column beside the thumb already
-            // carries it).
-            fallbackLabel = null,
-            modifier = thumbModifier,
-        )
+        // Frame-audit H2 (29 Nov 2026): white-background logo art never
+        // renders as a thumb — sampled on arrival, falls back to the dark
+        // branded placeholder.
+        var whiteLogoArt by remember(posterUrl) { mutableStateOf(false) }
+        if (whiteLogoArt) {
+            ImageFallbackCard(
+                label = null,
+                modifier = thumbModifier,
+            )
+        } else {
+            CatalogImage(
+                url = posterUrl,
+                contentDescription = null,
+                // Video audit issue 32: no monogram on the error slot either —
+                // a dead poster URL paints the branded placeholder, never the
+                // title twice (the text column beside the thumb already
+                // carries it).
+                fallbackLabel = null,
+                modifier = thumbModifier,
+                onBitmap = { bitmap ->
+                    whiteLogoArt = bitmap?.let(::isWhiteLogoArt) ?: false
+                },
+            )
+        }
     }
 }
 

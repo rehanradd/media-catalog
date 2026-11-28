@@ -27,6 +27,7 @@ import com.raddstream.app.sync.SyncAccountRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -674,8 +675,12 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch {
             if (trendingRequested) return@launch
             trendingRequested = true
-            runCatching { catalogRepository.getTrending(limit = 10) }
-                .onSuccess { page -> _uiState.update { it.copy(trending = page.results) } }
+            // Frame-audit S2 (29 Nov 2026): the trending load times out
+            // after 8 s — the skeleton used to hang on OkHttp's 15 s read
+            // timeout. A timeout settles like a failure: the section hides
+            // instead of spinning forever.
+            runCatching { withTimeoutOrNull(8_000) { catalogRepository.getTrending(limit = 10) } }
+                .onSuccess { page -> page?.let { _uiState.update { it.copy(trending = it.results) } } }
             markDiscoverySettled(trending = true)
         }
         // Mockup (Nov 2026): the "For you" grid, loaded once.
@@ -686,9 +691,13 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch {
             if (recommendedRequested) return@launch
             recommendedRequested = true
+            // Frame-audit S2: same 8 s bound as trending — a timed-out
+            // "For you" settles and the section hides, never spins.
             runCatching {
-                catalogRepository.getPosts(sort = SearchSort.NEWEST.wireValue, page = 1, limit = 18)
-            }.onSuccess { page -> _uiState.update { it.copy(recommended = page.results) } }
+                withTimeoutOrNull(8_000) {
+                    catalogRepository.getPosts(sort = SearchSort.NEWEST.wireValue, page = 1, limit = 18)
+                }
+            }.onSuccess { page -> page?.let { _uiState.update { it.copy(recommended = it.results) } } }
             markDiscoverySettled(trending = false)
         }
         // P1-12: Continue Watching for the discovery page — the same merge

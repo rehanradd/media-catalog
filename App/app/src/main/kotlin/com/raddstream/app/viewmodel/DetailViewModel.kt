@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -2496,11 +2497,22 @@ class DetailViewModel @Inject constructor(
             // one says why and offers a retry.
             var loadCause: String? = null
             val items = try {
-                val resp = catalogRepository.getRelated(workId = seedPostId, page = 1, limit = 18)
+                // Frame-audit S1 (29 Nov 2026): the rail times out after
+                // 8 s — the skeleton used to hang on OkHttp's 15 s read
+                // timeout, and a hung rail reads as a broken page. A
+                // timeout lands on the error + Retry path, never a
+                // forever-skeleton. (TimeoutCancellationException must be
+                // caught before CancellationException: it IS one.)
+                val resp = withTimeout(8_000) {
+                    catalogRepository.getRelated(workId = seedPostId, page = 1, limit = 18)
+                }
                 // MX #7 — Kids Lock: similar titles pass the same rule —
                 // a related row is still a row on the screen.
                 val filtered = filterSimilarTitles(resp.results, current)
                 if (_uiState.value.kidsMode) filtered.filter { KidsLock.isKidAppropriate(it) } else filtered
+            } catch (ex: TimeoutCancellationException) {
+                loadCause = "Similar titles took too long — try again"
+                emptyList()
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {

@@ -381,6 +381,11 @@ fun PosterCard(
             // Keyed on the post, so a recycled slot never wears the
             // previous title's colour.
             var posterBitmap by remember(post.id) { mutableStateOf<Bitmap?>(null) }
+            // Frame-audit H2 (29 Nov 2026): white-background logo art
+            // never renders as a poster — the decoded bitmap is sampled
+            // on arrival, and a white field falls back to the dark
+            // branded placeholder instead of a blank white tile.
+            var whiteLogoArt by remember(post.id) { mutableStateOf(false) }
             val posterAccent = rememberArtworkAccent(posterBitmap)
             // Audit #7: the big rank numeral owns the poster's bottom-left
             // — a two-line fallback title centred in the box runs into it
@@ -390,7 +395,7 @@ fun PosterCard(
             // The numeral is ~54dp tall (displayMedium + bottom padding);
             // 56dp clears it with room for a three-line title.
             val rankClearance = if (rank != null && rank in 1..10) 56.dp else 0.dp // token-exempt: rank-numeral clearance, a layout constant derived from the ~54dp numeral
-            if (posterUrl == null) {
+            if (posterUrl == null || whiteLogoArt) {
                 ImageFallbackCard(
                     modifier = Modifier.fillMaxSize()
                         .then(sharedPosterModifier(post, sharedTransitionScope, animatedVisibilityScope)),
@@ -414,13 +419,15 @@ fun PosterCard(
                     // branded fallback says what failed, and keeps the title readable.
                     // Video audit issue 32: no monogram on the error slot
                     // either — the branded placeholder, never a monogram.
-                    // Video audit issue 27: a backdrop filed as a poster
-                    // renders fitted, never centre-cropped into a fragment.
+                    // Frame-audit H1 (29 Nov 2026): a backdrop filed as
+                    // a poster centre-crops to fill this 2:3 slot — the
+                    // old fitted strip read as a broken 16:9 strip.
                     fallbackLabel = null,
                     fallbackBottomClearance = rankClearance,
-                    slotAspect = CardGeometry.POSTER_ASPECT,
-                    fitWideArt = true,
-                    onBitmap = { posterBitmap = it },
+                    onBitmap = { bitmap ->
+                        posterBitmap = bitmap
+                        whiteLogoArt = bitmap?.let(::isWhiteLogoArt) ?: false
+                    },
                     accentTint = posterAccent,
                 )
             }

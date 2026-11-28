@@ -181,25 +181,6 @@ fun CatalogImage(
      * the proxy (and its WebP saving).
      */
     bypassResizeProxy: Boolean = false,
-    /**
-     * Video audit issue 27 (Nov 2026): the aspect ratio of the slot
-     * this image paints into (2/3 for a poster card), used with
-     * [fitWideArt] to spot source art that is not a poster at all.
-     * Null keeps the old behaviour — the caller does not want the
-     * aspect check.
-     */
-    slotAspect: Float? = null,
-    /**
-     * Video audit issue 27 (Nov 2026): when the decoded bitmap is
-     * meaningfully wider (or taller) than [slotAspect], render it
-     * [ContentScale.Fit] — letterboxed over the jade gradient — instead
-     * of centre-cropping it. A 16:9 backdrop filed as a poster used to
-     * crop to a fragment ("HALL RULE WORLD", a giant "a"); a fitted
-     * image is never a fragment. Defaults off: only poster cards pass
-     * true. The switch happens on the bitmap already in memory, so no
-     * second fetch runs.
-     */
-    fitWideArt: Boolean = false,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -319,31 +300,19 @@ fun CatalogImage(
         attempt++
     }
 
-    // Video audit issue 27 (Nov 2026): whether the decoded bitmap is the
-    // wrong shape for this slot. Set on success from the bitmap's own
-    // aspect — the image already in memory re-renders fitted, no refetch.
-    // Keyed on the URL, so a new URL re-checks its own art.
-    var wideArt by remember(url) { mutableStateOf(false) }
-
     SubcomposeAsyncImage(
         model = request,
         contentDescription = contentDescription,
         modifier = modifier
-            .then(if (loaded) Modifier else Modifier.clearAndSetSemantics { })
-            .then(
-                // Video audit issue 27: the jade gradient behind a fitted
-                // wide image — the letterbox bars read as brand, not void.
-                if (wideArt) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            listOf(RaddHeroPlaceholderHigh, RaddHeroPlaceholderLow),
-                        ),
-                    )
-                } else Modifier
-            ),
-        // Video audit issue 27: a wrongly-shaped bitmap renders fitted,
-        // never centre-cropped into a fragment.
-        contentScale = if (wideArt) ContentScale.Fit else contentScale,
+            .then(if (loaded) Modifier else Modifier.clearAndSetSemantics { }),
+        // Frame-audit H1 (29 Nov 2026): a wrongly-shaped bitmap
+        // centre-crops to FILL the slot (ContentScale.Crop, the default).
+        // Video audit issue 27 used to fit it instead — letterboxed over
+        // the jade gradient — but the frame audit shows the fitted strip
+        // reads as a broken 16:9 strip inside a 2:3 card, worse than a
+        // crop. Poster slots take portrait art only; a backdrop filed as
+        // a poster fills the slot by centre-crop.
+        contentScale = contentScale,
         // A real request in flight paints the branded fallback tile first and
         // sweeps the band-only shimmer over it — or the caller's branded
         // frame, when it passed one (the hero). Loading, error and null-URL
@@ -401,14 +370,6 @@ fun CatalogImage(
             failed = false
             val bitmap = state.result.image.asDrawable(context.resources).toBitmap()
             onBitmap?.invoke(bitmap)
-            // Video audit issue 27: the bitmap's own aspect decides the
-            // fit. A poster slot is 2:3; art more than 20% wider or taller
-            // than the slot is a backdrop or a banner filed as a poster,
-            // and centre-cropping it would ship a fragment.
-            if (fitWideArt && slotAspect != null && slotAspect > 0f && bitmap.height > 0) {
-                val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-                wideArt = aspect > slotAspect * WIDE_ART_FIT_THRESHOLD || aspect < slotAspect / WIDE_ART_FIT_THRESHOLD
-            }
         },
         // A transient failure re-requests at once, bounded by
         // [shouldAutoRetryImage]: one failed fetch must not leave a live
@@ -523,13 +484,34 @@ internal fun shouldDelayedRetryImage(delayedAttempts: Int): Boolean =
     delayedAttempts < MAX_DELAYED_IMAGE_RETRIES
 
 /**
- * Video audit issue 27 (Nov 2026): how far a decoded bitmap's aspect may
- * stray from its slot before the slot fits it instead of cropping it —
- * 20% either way. A 2:3 slot fits art from 0.56 to 0.80 as a crop; outside
- * that band the art is a different class (a 16:9 backdrop, a tall banner)
- * and cropping it ships a fragment.
+ * Frame-audit H2 (29 Nov 2026): white-background logo art must never
+ * render as a poster — a studio logo on a white field reads as a broken
+ * blank tile, not artwork. Samples the decoded bitmap on an 8×8 grid:
+ * true when at least 70% of the samples are near-white (all channels
+ * ≥ 242). A real poster — even a bright one — keeps texture and shading
+ * below that share; a logo on a pure white field clears it. Pure, so
+ * the bound is testable without Coil.
  */
-internal const val WIDE_ART_FIT_THRESHOLD = 1.2f
+internal fun isWhiteLogoArt(bitmap: Bitmap): Boolean {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return false
+    var white = 0
+    var total = 0
+    for (gy in 0 until 8) {
+        for (gx in 0 until 8) {
+            val x = ((gx + 0.5f) * bitmap.width / 8f).toInt().coerceIn(0, bitmap.width - 1)
+            val y = ((gy + 0.5f) * bitmap.height / 8f).toInt().coerceIn(0, bitmap.height - 1)
+            val pixel = bitmap.getPixel(x, y)
+            total++
+            if (android.graphics.Color.red(pixel) >= 242 &&
+                android.graphics.Color.green(pixel) >= 242 &&
+                android.graphics.Color.blue(pixel) >= 242
+            ) {
+                white++
+            }
+        }
+    }
+    return total > 0 && white * 100 / total >= 70
+}
 
 /**
  * A4-F1: the short monogram a wide, short logo plate paints instead of the

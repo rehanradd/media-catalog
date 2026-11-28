@@ -28,11 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -183,10 +185,30 @@ fun HeroCarousel(
     // first slide gets its full interval. The key is the ids, not the list
     // instance: a recomposition that hands the same titles back does not
     // restart the carousel.
+    // Frame-audit H3 (29 Nov 2026): the last slide art that actually
+    // loaded — it stays behind the pager, so a rotation whose art is
+    // still in flight shows the previous slide's picture, never a blank
+    // gradient. Reset with the list: art from a re-dealt hero must not
+    // linger under the new list's slides.
+    var lastArtUrl by remember { mutableStateOf<String?>(null) }
     val heroIds = posts.map { it.id }
     LaunchedEffect(heroIds) {
         if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
         lastChangeMs = SystemClock.uptimeMillis()
+        lastArtUrl = null
+    }
+
+    // Frame-audit H3: warm the next two slides' art on every page
+    // change, so a rotation lands on painted art — the landing-time
+    // prefetch alone goes stale when the hero list is re-dealt, and a
+    // slide's art takes seconds to arrive.
+    val prefetchContext = LocalContext.current
+    LaunchedEffect(pagerState.currentPage, posts.size) {
+        if (posts.size < 2) return@LaunchedEffect
+        val next = (1..2).mapNotNull { offset ->
+            posts.getOrNull((pagerState.currentPage + offset) % posts.size)
+        }
+        if (next.isNotEmpty()) prefetchHeroArt(prefetchContext, next)
     }
 
     LaunchedEffect(posts.size, reduceMotion, autoplay, intervalMs) {
@@ -237,6 +259,24 @@ fun HeroCarousel(
             modifier = Modifier.fillMaxSize(),
         )
 
+        // Frame-audit H3: the last loaded art rides behind the pager.
+        // A slide whose art is still in flight paints transparent while
+        // loading, so this art shows through instead of the blank
+        // gradient — a crossfade, never a clear-to-blank. First paint
+        // (no art loaded yet) keeps the branded frame.
+        if (lastArtUrl != null) {
+            CatalogImage(
+                url = lastArtUrl,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                fallbackLabel = null,
+                fallbackTone = FallbackTone.Hero,
+            )
+        } else {
+            HeroFallbackFrame()
+        }
+
         // P1-5: edge-to-edge — no inset, square corners. The pager used
         // to be sized to the inset card (16dp margins, 16dp corners);
         // the next slide is cut exactly at the screen edge now, and the
@@ -248,7 +288,10 @@ fun HeroCarousel(
             // the hero read as empty mid-load (the Batch 0/1 empty-hero
             // shots). One page of lookahead keeps the next slide's art
             // warm, so an advance lands on a painted slide.
-            beyondViewportPageCount = 1,
+            // Frame-audit H3: two pages of lookahead — the art takes
+            // seconds to arrive, so the next slide needs a full interval
+            // (8 s) plus one more to warm, not just the current dwell.
+            beyondViewportPageCount = 2,
             modifier = Modifier.fillMaxSize().clipToBounds(),
         ) { page ->
             val post = posts.getOrNull(page) ?: return@HorizontalPager
@@ -258,6 +301,11 @@ fun HeroCarousel(
                 onClick = { onPostClick(post) },
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
+                // Frame-audit H3: the slide reports its loaded art, so
+                // the background behind the pager is always the last
+                // picture the viewer actually saw.
+                onArtLoaded = { url -> lastArtUrl = url },
+                hasPreviousArt = lastArtUrl != null,
             )
         }
 
@@ -470,6 +518,16 @@ private fun HeroSlide(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /**
+     * Frame-audit H3 (29 Nov 2026): the slide reports the art URL the
+     * moment its bitmap lands, so the carousel can keep it behind the
+     * pager for the next rotation. [hasPreviousArt] is true once any
+     * slide's art has loaded — then a still-loading slide paints
+     * transparent (the previous art shows through) instead of the
+     * blank gradient frame.
+     */
+    onArtLoaded: ((String) -> Unit)? = null,
+    hasPreviousArt: Boolean = false,
+    /**
      * Round 6 (motion): the shared-element scopes — see [HeroCarousel].
      * Both null by default; dormant until infra wires them.
      */
@@ -546,10 +604,22 @@ private fun HeroSlide(
                 // hero-tinted gradient, so the slide reads as a designed
                 // brand surface instead of a black void.
                 fallbackTone = FallbackTone.Hero,
-                // Hero (Nov 2026): while the art is in flight the slide shows
-                // the branded frame, not the bare shimmer — the shimmer is
-                // what read as a black void on first paint.
-                loadingContent = { HeroFallbackFrame() },
+                // Frame-audit H3: while the art is in flight the slide
+                // shows the branded frame on FIRST paint only — once any
+                // art has loaded, the slot is transparent and the previous
+                // slide's picture (behind the pager) shows through until
+                // this slide's art crossfades in. Never a blank gradient
+                // on rotation.
+                loadingContent = if (hasPreviousArt) {
+                    { Box(Modifier.fillMaxSize()) }
+                } else {
+                    { HeroFallbackFrame() }
+                },
+                onBitmap = { bitmap ->
+                    if (bitmap != null && !backdropUrl.isNullOrBlank()) {
+                        onArtLoaded?.invoke(backdropUrl)
+                    }
+                },
             )
         }
     }

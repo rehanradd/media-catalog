@@ -153,6 +153,7 @@ import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
+import com.raddstream.app.ui.components.isWhiteLogoArt
 import com.raddstream.app.viewmodel.DetailNavigationEvent
 import com.raddstream.app.viewmodel.DetailViewModel
 import com.raddstream.app.viewmodel.DownloadBannerState
@@ -1932,6 +1933,10 @@ private fun PosterHeader(
         // poster's image contrast, 1.33). A neutral frame is not a fake
         // accent sample: it claims no colour from the artwork.
         var posterBitmap by remember(post.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        // Frame-audit H2 (29 Nov 2026): white-background logo art never
+        // renders as a poster — sampled on arrival, falls back to the
+        // dark branded placeholder instead of a blank white tile.
+        var whiteLogoArt by remember(post.id) { mutableStateOf(false) }
         val posterAccent = rememberArtworkAccent(posterBitmap)
         // Round-6 motion: the no-backdrop poster's shared element —
         // the same key as the backdrop, so whichever hero image is
@@ -1956,7 +1961,7 @@ private fun PosterHeader(
                 .then(posterSharedElement),
             contentAlignment = Alignment.Center,
         ) {
-            if (!post.posterUrl.isNullOrBlank()) {
+            if (!post.posterUrl.isNullOrBlank() && !whiteLogoArt) {
                 CatalogImage(
                     url = post.posterUrl,
                     contentDescription = "${detailDisplayTitle(post)} poster",
@@ -1966,12 +1971,14 @@ private fun PosterHeader(
                     // beside the poster already carries the title, so
                     // the fallback paints the mark only.
                     fallbackLabel = null,
-                    onBitmap = { posterBitmap = it },
-                    // Video audit issue 27 (Nov 2026): a backdrop filed
-                    // as a poster renders fitted in this 2:3 slot, never
-                    // centre-cropped into a fragment.
-                    slotAspect = CardGeometry.POSTER_ASPECT,
-                    fitWideArt = true,
+                    onBitmap = { bitmap ->
+                        posterBitmap = bitmap
+                        whiteLogoArt = bitmap?.let(::isWhiteLogoArt) ?: false
+                    },
+                    // Frame-audit H1 (29 Nov 2026): a backdrop filed
+                    // as a poster centre-crops to fill this 2:3 slot —
+                    // the old fitted strip read as a broken 16:9 strip.
+
                     // S5: the loading slot paints in the poster's own
                     // accent, like the rail tiles — the accent is already
                     // sampled here for the border.
