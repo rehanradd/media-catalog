@@ -12,9 +12,11 @@ import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.KeepIdentity
 import com.raddstream.app.data.cache.NetworkClass
+import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadResult
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
+import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.data.local.WatchHistoryEntity
@@ -152,6 +154,15 @@ data class DetailUiState(
      */
     val kidsBlocked: Boolean = false,
     val actionMessage: String? = null,
+    /**
+     * Frame-audit D1 (29 Nov 2026): the live download banner for a
+     * download this Detail started — real bytes / percent / ETA while it
+     * moves, "Downloaded ✓" when it lands, gone 4 s later. Null when
+     * nothing this screen started is downloading. It renders as a dark
+     * in-flow card under the action buttons — never a snackbar, never
+     * covering list rows.
+     */
+    val downloadBanner: DownloadBannerState? = null,
     /** One row per quality band, as the server collapsed them. Empty until it has any. */
     val ladder: LadderForScope = LadderForScope.EMPTY,
     /**
@@ -362,6 +373,20 @@ data class PendingKeep(
      * a fetched or invented poster.
      */
     val posterUrl: String? = null,
+)
+
+/**
+ * Frame-audit D1 (29 Nov 2026): one live download banner — the text the
+ * Detail screen renders under the action buttons, the progress share
+ * (null while the total is unknown), and whether the file has landed.
+ * [handle] is the download it tracks, so the auto-dismiss only clears
+ * the banner for the download that completed.
+ */
+data class DownloadBannerState(
+    val text: String,
+    val progress: Float?,
+    val isComplete: Boolean,
+    val handle: String,
 )
 
 /** One episode inside a season download: its best keepable copy. */
@@ -828,7 +853,124 @@ class DetailViewModel @Inject constructor(
                 // The Download button flips to "✓ Downloaded" the moment
                 // the file lands — its label is computed, not stored.
                 publishPrimaryActions()
+                // Frame-audit D1: the live banner rides the same
+                // collector — real bytes / percent / ETA while the
+                // download moves, "Downloaded ✓" when it lands.
+                updateDownloadBanner(rows)
             }
+        }
+    }
+
+    /**
+     * Frame-audit D1 (29 Nov 2026): arm the live banner for a download
+     * this Detail just started. The banner shows at once ("Downloading
+     * …") and the collector takes over with live numbers on the next
+     * progress tick — the viewer never waits for the first tick to know
+     * the download started.
+     */
+    private fun armDownloadBanner(handle: String, printLabel: String) {
+        if (handle.isBlank()) return
+        bannerHandles += handle
+        bannerClearJob?.cancel()
+        _uiState.update {
+            it.copy(
+                downloadBanner = DownloadBannerState(
+                    text = "Downloading $printLabel…",
+                    progress = null,
+                    isComplete = false,
+                    handle = handle,
+                ),
+            )
+        }
+    }
+
+    /** Frame-audit D1: the banner from the live device-download rows. */
+    private fun updateDownloadBanner(rows: List<DeviceDownload>) {
+        val active = rows.filter { it.handle in bannerHandles }
+        if (active.isEmpty()) {
+            // A completed banner survives until its 4 s auto-dismiss,
+            // even if the row leaves the list first.
+            if (_uiState.value.downloadBanner?.isComplete != true) {
+                _uiState.update { it.copy(downloadBanner = null) }
+            }
+            return
+        }
+        val row = active.firstOrNull {
+            it.state == DeviceDownloadState.DOWNLOADING || it.state == DeviceDownloadState.QUEUED
+        } ?: active.firstOrNull {
+            it.state == DeviceDownloadState.PAUSED ||
+                it.state == DeviceDownloadState.PARTIAL ||
+                it.state == DeviceDownloadState.FAILED
+        } ?: active.firstOrNull { it.state == DeviceDownloadState.READY }
+            ?: return
+        val banner = downloadBannerText(row)
+        val current = _uiState.value.downloadBanner
+        if (current?.handle == banner.handle && current.text == banner.text &&
+            current.isComplete == banner.isComplete
+        ) return
+        _uiState.update { it.copy(downloadBanner = banner) }
+        if (banner.isComplete) {
+            bannerClearJob?.cancel()
+            bannerClearJob = viewModelScope.launch {
+                delay(4_000)
+                if (_uiState.value.downloadBanner?.handle == banner.handle) {
+                    bannerHandles.remove(banner.handle)
+                    _uiState.update { it.copy(downloadBanner = null) }
+                }
+            }
+        } else {
+            bannerClearJob?.cancel()
+        }
+    }
+
+    /**
+     * Frame-audit D1: the banner's words, from the row's real numbers —
+     * the same bytes / percent / speed / ETA language the Downloads row
+     * speaks, so the banner and the row never disagree. A size the
+     * server never named shows bytes-so-far alone, never a guessed total.
+     */
+    private fun downloadBannerText(row: DeviceDownload): DownloadBannerState {
+        val label = row.printLabel.ifBlank { row.title }
+        val progress = row.progress.takeIf { row.bytesTotal > 0 }
+        return when (row.state) {
+            DeviceDownloadState.QUEUED ->
+                DownloadBannerState("Queued — $label", progress, isComplete = false, handle = row.handle)
+            DeviceDownloadState.DOWNLOADING -> {
+                val percent = row.percent?.let { " · $it%" } ?: ""
+                val bytes = if (row.bytesTotal > 0) {
+                    "${QualityOption.formatBytes(row.bytesDownloaded)} / ${QualityOption.formatBytes(row.bytesTotal)}"
+                } else {
+                    QualityOption.formatBytes(row.bytesDownloaded)
+                }
+                val speed = if (row.stalled) {
+                    "Stalled — check connection"
+                } else if (row.bytesPerSec > 0) {
+                    DownloadSpeed.formatSpeed(row.bytesPerSec) +
+                        (DownloadSpeed.formatEta(row.etaSeconds)?.let { " · ${it.removePrefix("about ")}" } ?: "")
+                } else {
+                    "calculating…"
+                }
+                DownloadBannerState(
+                    "Downloading $label$percent · $bytes · $speed",
+                    progress, isComplete = false, handle = row.handle,
+                )
+            }
+            DeviceDownloadState.PAUSED -> DownloadBannerState(
+                "Paused — ${QualityOption.formatBytes(row.bytesDownloaded)} of " +
+                    "${QualityOption.formatBytes(row.bytesTotal)} saved",
+                progress, isComplete = false, handle = row.handle,
+            )
+            DeviceDownloadState.PARTIAL -> DownloadBannerState(
+                "Partially saved — retry to finish the missing parts",
+                progress, isComplete = false, handle = row.handle,
+            )
+            DeviceDownloadState.READY -> DownloadBannerState(
+                "Downloaded ✓", progress = 1f, isComplete = true, handle = row.handle,
+            )
+            DeviceDownloadState.FAILED -> DownloadBannerState(
+                "Download failed — resume from Downloads",
+                progress, isComplete = false, handle = row.handle,
+            )
         }
     }
 
@@ -1189,8 +1331,9 @@ class DetailViewModel @Inject constructor(
             "✓ Downloaded"
         } else if (resolvedBand != LadderForScope.AUTO) {
             val picked = chips.firstOrNull { it.band == resolvedBand }
-            val size = picked?.option?.sizeBytes?.takeIf { it > 0 }
-                ?.let { " · ${QualityOption.formatBytes(it)}" }.orEmpty()
+            // Frame-audit D1: the size is the plausible one only.
+            val size = picked?.option?.sizeBytes
+                ?.let { QualityOption.plausibleSizeLine(it)?.let { line -> " · $line" } }.orEmpty()
             "Download · $resolvedBand$size"
         } else {
             "Download"
@@ -1782,6 +1925,9 @@ class DetailViewModel @Inject constructor(
             var started = 0
             var refused = 0
             var spaceBlocked: FreeSpaceVerdict.NotEnough? = null
+            // Frame-audit D1: the first download this batch started, so
+            // the live banner can track it.
+            var firstStarted: Pair<String, String>? = null
             for (target in targets) {
                 val ladder = ladderForEpisode(target.season, target.episode)
                 val option = ladder.optionFor(band) ?: ladder.autoOption
@@ -1811,7 +1957,10 @@ class DetailViewModel @Inject constructor(
                 // D10: the detail post's own poster rides along, so the
                 // device-file row paints real art.
                 when (deviceDownloads.enqueue(option.streamId, title, option.title, _uiState.value.post?.posterUrl)) {
-                    is DeviceDownloadResult.Enqueued -> started++
+                    is DeviceDownloadResult.Enqueued -> {
+                        started++
+                        if (firstStarted == null) firstStarted = option.streamId to option.title
+                    }
                     is DeviceDownloadResult.NeedsPermission -> {
                         _navEvents.emit(DetailNavigationEvent.DownloadNeedsPermission)
                         return@launch
@@ -1833,6 +1982,9 @@ class DetailViewModel @Inject constructor(
                             snackbarAction = SnackbarAction.SEE_DOWNLOADS,
                         )
                     }
+                    // Frame-audit D1: the live banner tracks the first
+                    // download of the batch.
+                    firstStarted?.let { (handle, label) -> armDownloadBanner(handle, label) }
                 }
                 blocked != null -> {
                     _uiState.update {
@@ -2610,14 +2762,9 @@ class DetailViewModel @Inject constructor(
             when (val outcome = deviceDownloads.enqueue(pending.handle, pending.title, pending.printLabel, pending.posterUrl)) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
-                    val size = pending.sizeBytes?.takeIf { it > 0 }?.let { " · ${QualityOption.formatBytes(it)}" } ?: ""
-                    _uiState.update {
-                        it.copy(
-                            actionMessage = "Downloading ${pending.printLabel}$size",
-                            snackbarActionLabel = "See downloads",
-                            snackbarAction = SnackbarAction.SEE_DOWNLOADS,
-                        )
-                    }
+                    // Frame-audit D1: the live banner owns the progress
+                    // now — no static snackbar, no stale size.
+                    armDownloadBanner(pending.handle, pending.printLabel)
                 }
                 is DeviceDownloadResult.NeedsPermission ->
                     _navEvents.emit(DetailNavigationEvent.DownloadNeedsPermission)
@@ -2692,6 +2839,9 @@ class DetailViewModel @Inject constructor(
             var started = 0
             var refused = 0
             var spaceBlocked: FreeSpaceVerdict.NotEnough? = null
+            // Frame-audit D1: the first download this season started, so
+            // the live banner can track it.
+            var firstStarted: Pair<String, String>? = null
             for (item in plan.items) {
                 // The same one-ask decision keep() makes per copy:
                 // the metadata answer decides which system owns it.
@@ -2716,7 +2866,10 @@ class DetailViewModel @Inject constructor(
                 // D10: the detail post's own poster rides along, so the
                 // device-file row paints real art.
                 when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl)) {
-                    is DeviceDownloadResult.Enqueued -> started++
+                    is DeviceDownloadResult.Enqueued -> {
+                        started++
+                        if (firstStarted == null) firstStarted = item.handle to item.printLabel
+                    }
                     is DeviceDownloadResult.NeedsPermission -> {
                         _navEvents.emit(DetailNavigationEvent.DownloadNeedsPermission)
                         return@launch
@@ -2738,6 +2891,9 @@ class DetailViewModel @Inject constructor(
                             snackbarAction = SnackbarAction.SEE_DOWNLOADS,
                         )
                     }
+                    // Frame-audit D1: the live banner tracks the first
+                    // download of the season.
+                    firstStarted?.let { (handle, label) -> armDownloadBanner(handle, label) }
                 }
                 blocked != null -> {
                     _uiState.update {
@@ -2805,7 +2961,11 @@ class DetailViewModel @Inject constructor(
             expectedTotalBytes = sizeBytes?.takeIf { it > 0 },
             resumable = resumable,
             printLabel = printLabel,
-            title = title,
+            // Frame-audit D3 (29 Nov 2026): never store the quality label
+            // as the title — a keep titled "Standard quality" is the D3/D5
+            // bug. The display guard still covers older rows; this stops
+            // new ones at the door.
+            title = if (title.trim().equals(printLabel.trim(), ignoreCase = true)) "Untitled download" else title,
             sharesCacheStorage = false,
             // The post id rides into the task row so the Downloads
             // auto-delete sweep can match this keep by identity, never by
@@ -2824,7 +2984,9 @@ class DetailViewModel @Inject constructor(
             is KeepResult.Stored, is KeepResult.OnlyPlayableInApp -> {
                 lastDownload = null
                 if (!quiet) {
-                    val size = sizeBytes?.takeIf { it > 0 }?.let { " · ${QualityOption.formatBytes(it)}" } ?: ""
+                    // Frame-audit D1: the size is the plausible one only — a
+                    // 513-byte resolve answer never renders as a size.
+                    val size = QualityOption.plausibleSizeLine(sizeBytes)?.let { " · $it" } ?: ""
                     _uiState.update {
                         it.copy(
                             actionMessage = "Downloading $printLabel$size",
@@ -2874,6 +3036,12 @@ class DetailViewModel @Inject constructor(
     }
 
     private var lastDownload: Pair<String, String>? = null
+
+    // Frame-audit D1 (29 Nov 2026): handles of device downloads this
+    // Detail started, so the live banner only ever tracks this title's
+    // download — never another screen's.
+    private val bannerHandles = mutableSetOf<String>()
+    private var bannerClearJob: Job? = null
 
     /**
      * Gap A2 — the pre-resolved top link: the `playV2` bundle for the best

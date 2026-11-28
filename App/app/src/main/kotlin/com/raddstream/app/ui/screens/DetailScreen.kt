@@ -21,6 +21,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -94,6 +95,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -153,6 +155,7 @@ import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 import com.raddstream.app.viewmodel.DetailNavigationEvent
 import com.raddstream.app.viewmodel.DetailViewModel
+import com.raddstream.app.viewmodel.DownloadBannerState
 import com.raddstream.app.viewmodel.EpisodeGroup
 import com.raddstream.app.viewmodel.EpisodeProgress
 import com.raddstream.app.viewmodel.QualitySheetMode
@@ -604,6 +607,10 @@ fun DetailScreen(
                 downloadLabel = state.downloadLabel,
                 downloadEnabled = state.downloadEnabled,
                 onDownloadPrimary = { downloadWithStoragePermission { viewModel.onDownloadPrimary() } },
+                // Frame-audit D1: the live download banner rides under
+                // the actions; a tap opens Downloads.
+                downloadBanner = state.downloadBanner,
+                onOpenDownloads = onOpenDownloads,
                 playHint = state.playHint,
                 downloadHint = state.downloadHint,
                 onTryAgain = viewModel::tryAgainPlay,
@@ -1020,6 +1027,13 @@ internal fun DetailContent(
     downloadLabel: String = "Download",
     downloadEnabled: Boolean = false,
     onDownloadPrimary: () -> Unit = {},
+    /**
+     * Frame-audit D1 (29 Nov 2026): the live download banner — null when
+     * nothing this screen started is downloading. [onOpenDownloads]
+     * opens Downloads when the banner is tapped.
+     */
+    downloadBanner: DownloadBannerState? = null,
+    onOpenDownloads: () -> Unit = {},
     playHint: String? = null,
     downloadHint: String? = null,
     onTryAgain: () -> Unit = {},
@@ -1251,6 +1265,22 @@ internal fun DetailContent(
                 downloadHint = downloadHint,
                 onTryAgain = onTryAgain,
                 deadEndReason = deadEndReason,
+                )
+            }
+        }
+
+        // Frame-audit D1 (29 Nov 2026): the live download banner sits
+        // directly under the actions, as an in-flow list item — a dark
+        // card that matches the theme, never a white snackbar, never
+        // covering the episode rows below it. Real bytes / percent / ETA
+        // while the download moves, "Downloaded ✓" when it lands, gone
+        // 4 s later. A tap opens Downloads.
+        downloadBanner?.let { banner ->
+            item {
+                DownloadBannerCard(
+                    banner = banner,
+                    modifier = pageSides,
+                    onOpenDownloads = onOpenDownloads,
                 )
             }
         }
@@ -2089,6 +2119,65 @@ internal const val DetailContentListTag = "detailContentList"
  * and its content padding tightened so the short label fits on one
  * line at PIXEL_5 width and at 1.3x font scale.
  */
+/**
+ * Frame-audit D1 (29 Nov 2026): the live download banner — a dark
+ * in-flow card under the action buttons, never a white snackbar and
+ * never covering list rows. It shows the download's real progress
+ * (bytes / percent / ETA from the ViewModel) while it moves, a jade
+ * bar under the text, and "Downloaded ✓" when it lands; the ViewModel
+ * clears it 4 s later. A tap opens Downloads.
+ */
+@Composable
+private fun DownloadBannerCard(
+    banner: DownloadBannerState,
+    modifier: Modifier = Modifier,
+    onOpenDownloads: () -> Unit = {},
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onOpenDownloads)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(
+                    if (banner.isComplete) R.drawable.ic_action_check else R.drawable.ic_action_download,
+                ),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = banner.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "See downloads",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (!banner.isComplete && banner.progress != null) {
+            LinearProgressIndicator(
+                progress = { banner.progress },
+                modifier = Modifier.fillMaxWidth().height(6.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
 @Composable
 private fun PrimaryActions(
     modifier: Modifier = Modifier,

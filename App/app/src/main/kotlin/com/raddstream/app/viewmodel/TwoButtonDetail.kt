@@ -199,7 +199,18 @@ fun sheetRowsFor(
         rows += QualitySheetRow(
             band = option.band,
             title = bandDisplayName(option.band),
-            sizeLine = if (mode == QualitySheetMode.DOWNLOAD && !hls) option.sizeLine else null,
+            // Frame-audit D2 (29 Nov 2026): a download row whose size the
+            // server never named says so — "Size shows once downloading"
+            // — instead of a blank where the size should be. The size
+            // itself is the ladder's measured one when present (a resolve
+            // per row before the sheet would stall the sheet for seconds
+            // per option); the live bytes + speed arrive the moment the
+            // download starts, on the Detail banner and the Downloads row.
+            sizeLine = if (mode == QualitySheetMode.DOWNLOAD && !hls) {
+                option.sizeLine ?: "Size shows once downloading"
+            } else {
+                null
+            },
             dataPerHour = if (mode == QualitySheetMode.PLAY || mode == QualitySheetMode.BROWSE) qualityCostPerHour(option.band) else null,
             bestFor = bestForLine(option.band),
             copiesNote = if (option.copies > 1) {

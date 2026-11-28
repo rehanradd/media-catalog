@@ -35,7 +35,34 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-enum class KeepState { QUEUED, DOWNLOADING, PAUSED, READY, EXPIRING, NO_SPACE, FAILED, GATED }
+enum class KeepState { QUEUED, DOWNLOADING, PAUSED, READY, EXPIRING, NO_SPACE, FAILED, GATED, EXPIRED }
+
+/**
+ * Frame-audit D3/D5 (29 Nov 2026): the title a download row (and the
+ * completion notice) may show. Some stored rows carry the quality label
+ * ("Standard quality", "720p HD") as their title — a quality is not a
+ * name — so the row read as a title and the notice announced "Download
+ * complete: Standard quality." A title that IS the print label, a bare
+ * quality word, or the blank-title fallback ("Video") is not a title at
+ * all: the row shows "Untitled download" and the notice omits the name
+ * instead of announcing a quality as a title. A real title passes
+ * through untouched.
+ */
+internal fun displayDownloadTitle(title: String, printLabel: String): String {
+    val clean = title.trim()
+    if (clean.isEmpty()) return "Untitled download"
+    if (clean.equals("Video", ignoreCase = true)) return "Untitled download"
+    if (clean.equals(printLabel.trim(), ignoreCase = true)) return "Untitled download"
+    if (QUALITY_ONLY_TITLE.matches(clean)) return "Untitled download"
+    return clean
+}
+
+/** A whole title that is only a quality word ("720p HD", "Standard quality", "4K", "Standard"). */
+internal val QUALITY_ONLY_TITLE: Regex = Regex(
+    "^(?:\\d{3,4}p(?:\\s+(?:HD|HDR|SDR|UHD|FHD))?|(?:HD|SD|FHD|UHD|4K|8K)|" +
+        "(?:Standard|High|Medium|Low|Best|Original)(?:\\s+quality)?|quality)$",
+    RegexOption.IGNORE_CASE,
+)
 
 /**
  * One offline keep as the Downloads screen should render it, projected from the cache engine's
@@ -339,10 +366,23 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch {
             newly.forEach { id ->
                 _completionEvents.emit(id)
-                val title = state.items.firstOrNull { "keep-${it.id}" == id }?.title
-                    ?: state.deviceDownloads.firstOrNull { "device-${it.id}" == id }?.title
-                if (title != null) {
-                    _uiState.update { it.copy(statusMessage = "Download complete: $title.") }
+                // Frame-audit D5: the notice names the title — but only a
+                // real one. A row whose stored title is just its quality
+                // label announces a plain "Download complete." instead of
+                // "Download complete: Standard quality."
+                val item = state.items.firstOrNull { "keep-${it.id}" == id }
+                val download = state.deviceDownloads.firstOrNull { "device-${it.id}" == id }
+                val rawTitle = item?.title ?: download?.title
+                val printLabel = item?.printLabel ?: download?.printLabel ?: ""
+                val title = rawTitle?.let { displayDownloadTitle(it, printLabel) }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (title != null && title != "Untitled download") {
+                            "Download complete: $title."
+                        } else {
+                            "Download complete."
+                        },
+                    )
                 }
             }
         }
@@ -591,7 +631,15 @@ class DownloadsViewModel @Inject constructor(
             CacheTaskState.COMPLETED ->
                 if (expiresAt != null && expiresAt - now <= EXPIRING_SOON_MILLIS) KeepState.EXPIRING else KeepState.READY
             CacheTaskState.FAILED -> KeepState.FAILED
-            CacheTaskState.EXPIRED, CacheTaskState.DELETED -> return null
+            // Frame-audit D4 (29 Nov 2026): an EXPIRED keep is TTL-aged
+            // and pending deletion — but the file is STILL ON THE DEVICE
+            // (CacheStateMachine NEEDS_FILE includes EXPIRED), so dropping
+            // the row made the list disagree with the storage meter (rows
+            // vanished while storage still read 2.9 GB). The row stays
+            // visible as EXPIRED, not playable, with Delete. Only DELETED
+            // — the file actually gone — drops the row.
+            CacheTaskState.EXPIRED -> KeepState.EXPIRED
+            CacheTaskState.DELETED -> return null
         }
         return KeptItem(
             id = task.id.toString(),

@@ -7,6 +7,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -91,6 +92,7 @@ import com.raddstream.app.ui.theme.RaddMotion
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.viewmodel.DownloadRow
+import com.raddstream.app.viewmodel.displayDownloadTitle
 import com.raddstream.app.viewmodel.DownloadsViewModel
 import com.raddstream.app.viewmodel.KeepState
 import com.raddstream.app.viewmodel.KeepRoute
@@ -595,7 +597,10 @@ internal fun DeviceDownloadRow(
     onResume: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val cleanTitle = cleanDownloadTitle(item.title)
+    // Frame-audit D3 (29 Nov 2026): a stored title that is only the
+    // quality label ("Standard quality") is not a title — the row shows
+    // "Untitled download" instead of wearing the quality as a name.
+    val cleanTitle = displayDownloadTitle(cleanDownloadTitle(item.title), item.printLabel)
     // D8 + D16: the bar glides between ticks instead of jumping — the
     // displayed share animates to the live one on the expressive spatial
     // spring (round 6: was the 250ms tween, now the MotionScheme spatial
@@ -672,15 +677,22 @@ internal fun DeviceDownloadRow(
                     if (inInspectionMode) {
                         EnterTransition.None togetherWith ExitTransition.None
                     } else {
+                        // Frame-audit D3 (29 Nov 2026): the old content
+                        // exits FAST (100ms) while the new one fades in on
+                        // the effects spec — the crossfade used to stack
+                        // both states ("Paused" over a dimmer progress
+                        // fragment) for the full transition, and a frame
+                        // grabbed mid-swap read as overlapping text. The
+                        // overlap window is now a blink, not a state.
                         (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
                             scaleIn(
                                 initialScale = 0.92f,
                                 animationSpec = RaddMotion.defaultEffects(),
                             )) togetherWith
-                            (fadeOut(animationSpec = RaddMotion.defaultEffects()) +
+                            (fadeOut(animationSpec = tween(100)) +
                                 scaleOut(
                                     targetScale = 0.92f,
-                                    animationSpec = RaddMotion.defaultEffects(),
+                                    animationSpec = tween(100),
                                 ))
                     }
                 },
@@ -897,7 +909,10 @@ private fun deviceStatusLine(item: DeviceDownload): String {
         // narrow text column ("Downloaded ✓ — / saved on this / device").
         // One short line now — the file's saved state is already carried
         // by the bytes line below ("1.3 GB saved") and the empty state.
-        DeviceDownloadState.READY -> "Downloaded ✓"
+        // Frame-audit D5 (29 Nov 2026): the check lives in the DoneCheck
+        // icon beside this text — "Downloaded ✓" in words is a SECOND
+        // checkmark. One check only: the icon draws it, the words say it.
+        DeviceDownloadState.READY -> "Downloaded"
         DeviceDownloadState.FAILED -> "Download failed — resume, or cancel and try again"
         // P1-13: no percent here — the saved-bytes line below already
         // carries it ("450 MB of 1.0 GB saved · 45%"), and the same
@@ -977,7 +992,10 @@ internal fun KeptItemRow(
     // Phase 4 (Downloads #4): a VIP-gated keep offers the upgrade, not Retry.
     onUpgrade: () -> Unit = {},
 ) {
-    val cleanTitle = cleanDownloadTitle(item.title)
+    // Frame-audit D3 (29 Nov 2026): a stored title that is only the
+    // quality label ("Standard quality") is not a title — the row shows
+    // "Untitled download" instead of wearing the quality as a name.
+    val cleanTitle = displayDownloadTitle(cleanDownloadTitle(item.title), item.printLabel)
     // D8 + D16: same glide as the device row — the bar animates to the live
     // share on the expressive spatial spring (round 6: was the 250ms tween);
     // reduced motion snaps to the live value.
@@ -1033,15 +1051,22 @@ internal fun KeptItemRow(
                     if (inInspectionMode) {
                         EnterTransition.None togetherWith ExitTransition.None
                     } else {
+                        // Frame-audit D3 (29 Nov 2026): the old content
+                        // exits FAST (100ms) while the new one fades in on
+                        // the effects spec — the crossfade used to stack
+                        // both states ("Paused" over a dimmer progress
+                        // fragment) for the full transition, and a frame
+                        // grabbed mid-swap read as overlapping text. The
+                        // overlap window is now a blink, not a state.
                         (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
                             scaleIn(
                                 initialScale = 0.92f,
                                 animationSpec = RaddMotion.defaultEffects(),
                             )) togetherWith
-                            (fadeOut(animationSpec = RaddMotion.defaultEffects()) +
+                            (fadeOut(animationSpec = tween(100)) +
                                 scaleOut(
                                     targetScale = 0.92f,
-                                    animationSpec = RaddMotion.defaultEffects(),
+                                    animationSpec = tween(100),
                                 ))
                     }
                 },
@@ -1154,7 +1179,7 @@ internal fun KeptItemRow(
                 }
                 KeepState.READY, KeepState.EXPIRING -> {
                     // D15: a finished keep says so — the jade check draws in
-                    // with the S7 spring, plus "Downloaded ✓" in words.
+                    // with the S7 spring, plus "Downloaded" in words.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
@@ -1167,6 +1192,21 @@ internal fun KeptItemRow(
                     item.failureReason?.let { reason ->
                         Text(
                             reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                KeepState.EXPIRED -> {
+                    // Frame-audit D4 (29 Nov 2026): the TTL-aged keep stays
+                    // visible — no DoneCheck (it is not a good download any
+                    // more), no progress bar (nothing is moving), just the
+                    // status line and the bytes still on the device, so the
+                    // list and the storage meter agree again.
+                    Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                        Text(
+                            saved,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1312,7 +1352,7 @@ internal fun KeptItemRow(
                         )
                     }
                 }
-                KeepState.READY, KeepState.EXPIRING ->
+                KeepState.READY, KeepState.EXPIRING, KeepState.EXPIRED ->
                     IconButton(
                         onClick = onCancel,
                         interactionSource = cancelSource,
@@ -1344,7 +1384,7 @@ internal fun KeptItemRow(
  * the row; there is no Retry to label any more).
  */
 internal fun keepActionLabel(state: KeepState): String? = when (state) {
-    KeepState.READY, KeepState.EXPIRING -> "Delete"
+    KeepState.READY, KeepState.EXPIRING, KeepState.EXPIRED -> "Delete"
     KeepState.DOWNLOADING, KeepState.QUEUED, KeepState.PAUSED -> "Cancel"
     KeepState.FAILED, KeepState.NO_SPACE -> "Retry"
     KeepState.GATED -> "Dismiss"
@@ -1366,9 +1406,15 @@ private fun statusLine(item: KeptItem): String {
         // P2 (Nov 2026): same three-line wrap as the device row in this
         // narrow column — one short line now; "available offline" is
         // already what the whole Downloads screen means.
-        KeepState.READY -> "Downloaded ✓"
+        // Frame-audit D5 (29 Nov 2026): the check lives in the DoneCheck
+        // icon beside this text — "Downloaded ✓" in words is a SECOND
+        // checkmark. One check only: the icon draws it, the words say it.
+        KeepState.READY -> "Downloaded"
         KeepState.EXPIRING -> "Kept — expires in ${formatRemaining(item.remainingMillis(System.currentTimeMillis()))}"
         KeepState.FAILED -> "Download failed — retry to resume"
+        // Frame-audit D4 (29 Nov 2026): the TTL-aged keep, still on the
+        // device, pending deletion — visible, not playable, Delete only.
+        KeepState.EXPIRED -> "Expired — will be removed"
     }
 }
 

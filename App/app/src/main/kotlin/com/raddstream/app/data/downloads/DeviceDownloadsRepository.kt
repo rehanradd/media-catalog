@@ -322,7 +322,13 @@ class DeviceDownloadsRepository @Inject constructor(
                 "This copy is a web page or a segmented playlist, not one downloadable video file.",
             )
 
-        val cleanTitle = title.trim().ifBlank { "Video" }
+        val cleanTitle = title.trim().ifBlank { "Video" }.let {
+            // Frame-audit D3 (29 Nov 2026): never store the quality label
+            // as the title — a row titled "Standard quality" is the D3/D5
+            // bug. The display guard still covers older rows; this stops
+            // new ones at the door.
+            if (it.equals(printLabel.trim(), ignoreCase = true)) "Video" else it
+        }
         val cleanLabel = printLabel.trim()
         // Client-side decrypt: this copy's bytes are ciphertext, and the
         // download endpoint answers the descriptor for it, not a 302. Start

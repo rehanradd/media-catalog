@@ -62,7 +62,7 @@ data class QualityOption(
      * for a video file (a redirect or landing page, not the file — a 3.05 GB film once
      * arrived as 513 bytes and rendered as "≈ 513 B"). A real video is never under 1 MB.
      */
-    val sizeLine: String? get() = sizeBytes?.takeIf { it >= 1_000_000 }?.let { formatBytes(it) }
+    val sizeLine: String? get() = plausibleSizeLine(sizeBytes)
 
     /** The row's sentence: what the picture is, then what the app can do with it. */
     val detailLine: String
@@ -93,6 +93,17 @@ data class QualityOption(
             val text = if (value >= 100 || unit == 0) "%.0f".format(value) else "%.1f".format(value)
             return "$text ${units[unit]}"
         }
+
+        /**
+         * Frame-audit D1/D2 (29 Nov 2026): the same ≥1 MB plausibility
+         * floor as [QualityOption.sizeLine], for a bare size the resolve
+         * named rather than a rung — the download-start snackbar used to
+         * print "Downloading 720p HD · 513 B" from a 513-byte resolve
+         * answer. An implausible size renders as no size at all, never
+         * as a wrong number.
+         */
+        fun plausibleSizeLine(sizeBytes: Long?): String? =
+            sizeBytes?.takeIf { it >= 1_000_000 }?.let { formatBytes(it) }
     }
 }
 
