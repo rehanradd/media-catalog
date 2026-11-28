@@ -85,7 +85,6 @@ import com.raddstream.app.ui.components.DownloadsSkeleton
 import com.raddstream.app.ui.components.EmptyState
 import com.raddstream.app.ui.components.ImageFallbackCard
 import com.raddstream.app.ui.components.UserWords
-import com.raddstream.app.ui.components.channelMonogram
 import com.raddstream.app.ui.components.rememberReduceMotion
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
@@ -634,7 +633,7 @@ internal fun DeviceDownloadRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
     ) {
-        DownloadThumb(posterUrl = item.posterUrl, title = cleanTitle)
+        DownloadThumb(posterUrl = item.posterUrl)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
@@ -1006,7 +1005,7 @@ internal fun KeptItemRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
     ) {
-        DownloadThumb(posterUrl = item.posterUrl, title = cleanTitle)
+        DownloadThumb(posterUrl = item.posterUrl)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
@@ -1448,29 +1447,36 @@ internal fun cleanDownloadTitle(title: String): String =
  * time); an older row, or one enqueued without a poster, keeps the tile.
  */
 @Composable
-private fun DownloadThumb(posterUrl: String?, title: String) {
+private fun DownloadThumb(posterUrl: String?) {
     // PosterCard pattern: a null URL paints the fallback tile directly.
     // CatalogImage resolves Hilt singletons at composition (imageSizingHolder
     // via EntryPointAccessors.fromApplication), and Paparazzi's layoutlib
     // context has no Hilt application — calling it with a null URL crashes
     // the snapshot (IllegalStateException, DownloadsPaparazziLargeFontTest).
     // The tile is identical either way: CatalogImage's own null-URL path
-    // renders this same ImageFallbackCard. The title already sits in the
-    // text column beside the thumb, so the tile carries the initials only
-    // (Audit #9, same as PosterCard) — never the title twice.
+    // renders this same ImageFallbackCard.
+    // Video audit issue 32 (Nov 2026): no monogram here — the same
+    // branded placeholder PosterCard paints (mark only, never a
+    // two-letter box, and never the title twice — the title already sits
+    // in the text column beside the thumb, and a monogram ("IO", "IC")
+    // reads as content that is not there). Same fix as SearchResultRow.
     val thumbModifier = Modifier
         .size(width = 56.dp, height = 84.dp)
         .clip(RaddTokens.Shape.Thumb)
     if (posterUrl == null) {
         ImageFallbackCard(
-            label = channelMonogram(title),
+            label = null,
             modifier = thumbModifier,
         )
     } else {
         CatalogImage(
             url = posterUrl,
             contentDescription = null,
-            fallbackLabel = title,
+            // Video audit issue 32: no monogram on the error slot either —
+            // a dead poster URL paints the branded placeholder, never the
+            // title twice (the text column beside the thumb already
+            // carries it).
+            fallbackLabel = null,
             modifier = thumbModifier,
         )
     }

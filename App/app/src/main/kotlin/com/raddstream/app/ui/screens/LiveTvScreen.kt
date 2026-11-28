@@ -802,11 +802,10 @@ internal fun LiveTvChannelCard(
                     // Video audit issue 10: the zone shrank to 50% and
                     // anchors to the plate's bottom, so the logo's top
                     // edge clears the LIVE badge (edge-to-edge art like
-                    // ABC News had its worm under the badge, and the
-                    // wordmark's tail under the star). The 48dp star disc
-                    // still overlaps the logo's top-right corner — full
-                    // clearance needs the star moved or a taller plate,
-                    // which belong to the Live TV tile batch, not this one.
+                    // ABC News had its worm under the badge). The star
+                    // used to sit over the logo's top-right corner too —
+                    // video-audit #15 moved it to the name row below, so
+                    // nothing overlaps the logo now.
                     fallbackLarge = true,
                     // A4-F1: the short monogram beside the mark — the full
                     // name under a 48dp mark overflowed the ~64dp-tall

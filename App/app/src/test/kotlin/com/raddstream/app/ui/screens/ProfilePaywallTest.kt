@@ -1,11 +1,13 @@
 package com.raddstream.app.ui.screens
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.AccountOverviewUiState
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,6 +19,12 @@ import org.robolectric.RobolectricTestRunner
  * What stays is the membership line — "Free account" / "VIP member" while
  * the quality gate is ON, "Premium member" while it is OFF — and the
  * dashboard and sign-out doors.
+ *
+ * Rerate 10 (Nov 2026): the profile had no empty/failure renders — loading
+ * was a bare text line, a failed load a bare error line, the signed-out
+ * state a bare line. The three tests below pin the shared renders
+ * (EmptyState / ErrorState / spinner) that replaced them, with the
+ * retry and the Settings way out each wired to a callback.
  */
 @RunWith(RobolectricTestRunner::class)
 class ProfilePaywallTest {
@@ -73,5 +81,79 @@ class ProfilePaywallTest {
         compose.onNodeWithText("Premium member").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Open dashboard").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Sign out").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun signedOutShowsEmptyStateWithOpenSettingsWayOut() {
+        // Rerate 10: the signed-out profile is an EmptyState now, not the
+        // bare "No account yet — sign in from Settings." line — and the
+        // way out is a real button, not a sentence.
+        var settingsOpened = false
+        compose.setContent {
+            RaddStreamTheme {
+                ProfileContent(
+                    state = AccountOverviewUiState(),
+                    onBackClick = {},
+                    onOpenDashboard = {},
+                    onSignOut = {},
+                    onOpenSettings = { settingsOpened = true },
+                )
+            }
+        }
+        compose.onNodeWithText("No account yet").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sign in from Settings to see your membership and dates.")
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Open Settings").performScrollTo().performClick()
+        assertTrue(settingsOpened)
+        compose.onNodeWithText("No account yet — sign in from Settings.").assertDoesNotExist()
+    }
+
+    @Test
+    fun loadErrorShowsErrorStateWithRetryAndSettingsWayOut() {
+        // Rerate 10: a failed load owns the (empty) screen as an
+        // ErrorState — Retry re-reads, "Open Settings" is the way out
+        // when the address itself is wrong. The raw error line must not
+        // also sit at the bottom (the signed-in stale notice only).
+        var retried = false
+        var settingsOpened = false
+        compose.setContent {
+            RaddStreamTheme {
+                ProfileContent(
+                    state = AccountOverviewUiState(
+                        loadError = "Couldn't reach the catalog — showing what was last read.",
+                    ),
+                    onBackClick = {},
+                    onOpenDashboard = {},
+                    onSignOut = {},
+                    onRetryLoad = { retried = true },
+                    onOpenSettings = { settingsOpened = true },
+                )
+            }
+        }
+        compose.onNodeWithText("Couldn't load your profile").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Couldn't reach the catalog — showing what was last read.")
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Retry").performScrollTo().performClick()
+        assertTrue(retried)
+        compose.onNodeWithText("Open Settings").performScrollTo().performClick()
+        assertTrue(settingsOpened)
+    }
+
+    @Test
+    fun loadingShowsSpinnerInsteadOfEmptyState() {
+        // Rerate 10: while the profile loads, the spinner + line render —
+        // the empty state must not flash underneath it.
+        compose.setContent {
+            RaddStreamTheme {
+                ProfileContent(
+                    state = AccountOverviewUiState(isLoading = true),
+                    onBackClick = {},
+                    onOpenDashboard = {},
+                    onSignOut = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Loading your profile…").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No account yet").assertDoesNotExist()
     }
 }

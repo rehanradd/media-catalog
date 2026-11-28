@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +44,8 @@ import java.util.Locale
 import com.raddstream.app.R
 import com.raddstream.app.viewmodel.AccountOverviewUiState
 import com.raddstream.app.viewmodel.AccountViewModel
+import com.raddstream.app.ui.components.EmptyState
+import com.raddstream.app.ui.components.ErrorState
 import com.raddstream.app.ui.theme.RaddTokens
 
 /**
@@ -98,6 +102,7 @@ fun ProfileScreen(
         isTab = isTab,
         kidsMode = kidsMode,
         onSignOut = { viewModel.signOut() },
+        onRetryLoad = { viewModel.refresh() },
     )
 }
 
@@ -121,6 +126,12 @@ fun ProfileContent(
     onOpenKidsLock: () -> Unit = {},
     isTab: Boolean = false,
     kidsMode: Boolean = false,
+    /**
+     * Retry for a failed profile load — the ViewModel's [AccountViewModel.refresh],
+     * which re-reads the entitlement + account info and clears the error on success.
+     * Wired by [ProfileScreen]; tests pass their own flag.
+     */
+    onRetryLoad: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -147,20 +158,69 @@ fun ProfileContent(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (state.isLoading) {
-                Text(
-                    "Loading your profile…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!state.signedIn) {
-                Text(
-                    "No account yet — sign in from Settings.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
+            // Rerate 10 (Nov 2026): the profile had no empty/failure renders —
+            // loading was a bare text line, a failed load a bare error line
+            // at the bottom, and the signed-out state a bare line too. The
+            // three states now use the app's shared renders, in the same
+            // shape as Live TV (Audit #13): the error owns the screen only
+            // when there is nothing to show — a signed-in profile keeps its
+            // card and the failure stays a stale-data notice at the bottom
+            // (the ViewModel's copy already says "showing what was last
+            // read"). All three renders are fillScreen = false: this Column
+            // scrolls, and a fillMaxSize state inside it would size to the
+            // whole scroll height — the hub rows below stay reachable.
+            when {
+                state.isLoading && !state.signedIn -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(40.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "Loading your profile…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                state.loadError != null && !state.signedIn -> {
+                    ErrorState(
+                        title = "Couldn't load your profile",
+                        message = state.loadError ?: "Could not load your profile.",
+                        onRetry = onRetryLoad,
+                        secondaryLabel = "Open Settings",
+                        onSecondary = onOpenSettings,
+                        secondaryHint = "Your account lives in Settings — check the server address there.",
+                        fillScreen = false,
+                    )
+                }
+                !state.signedIn -> {
+                    EmptyState(
+                        title = "No account yet",
+                        message = "Sign in from Settings to see your membership and dates.",
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_action_user),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        },
+                        action = {
+                            Button(
+                                shape = RaddTokens.Shape.Pill,
+                                onClick = onOpenSettings,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Open Settings") }
+                        },
+                        fillScreen = false,
+                    )
+                }
+                else -> {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier.fillMaxWidth(),
@@ -217,6 +277,7 @@ fun ProfileContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
                 }
             }
             // P0-1: the hub rows — every secondary destination lives one
@@ -275,12 +336,18 @@ fun ProfileContent(
                     Text("Sign out")
                 }
             }
-            state.loadError?.let { error ->
-                Text(
-                    error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // Signed in with a failed refresh: the card above already shows
+            // the last good values, so the failure stays a one-line
+            // stale-data notice — never a second full error state (the
+            // !signedIn error branch owns that shape above).
+            if (state.signedIn) {
+                state.loadError?.let { error ->
+                    Text(
+                        error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
