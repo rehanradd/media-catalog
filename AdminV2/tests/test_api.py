@@ -151,6 +151,26 @@ class TestApi(unittest.TestCase):
         self.assertFalse(check_strict_host("other.example", "https", True))
         self.assertTrue(check_strict_host("localhost", "http", False))
 
+    def test_strict_host_gate_at_handle_level(self):
+        # Health-check pin (2026-11-29, item 17): a plain loopback curl of
+        # /admin/login returns 403, not 200 — that is the strict-host gate,
+        # not an outage. Only the panel domain over HTTPS gets the page.
+        svc, _owner, _auditor = make_service()
+        strict = AdminApp(svc, strict_host=True, domain_checker=good_checker)
+        status, _ctype, payload, _c, _l = strict.handle(
+            "GET", "/admin/login", {}, {"Host": "127.0.0.1:18080"}, b"")
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(payload)["error"]["code"], "forbidden")
+        status, _ctype, payload, _c, _l = strict.handle(
+            "GET", "/admin/login", {},
+            {"Host": "raddstream.duckdns.org", "X-Forwarded-Proto": "http"}, b"")
+        self.assertEqual(status, 403)
+        status, _ctype, payload, _c, _l = strict.handle(
+            "GET", "/admin/login", {},
+            {"Host": "raddstream.duckdns.org", "X-Forwarded-Proto": "https"}, b"")
+        self.assertEqual(status, 200)
+        self.assertIn("Log in", payload.decode())
+
 
 if __name__ == "__main__":
     unittest.main()

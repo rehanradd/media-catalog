@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 221 session files (218 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 227 session files (224 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -79,8 +79,5 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-30 - Item 13 gate rebase onto e75f2c55 (T5 landed)
-- Rebased `loop-item13-selfheal-residuals` (ac684af4) onto main e75f2c55 after the T5 gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (T5's 4 + item13's 9; both copies of the two overlapping entries exist verbatim in their target files) and the count claim 206→215 / 203→212 dated (verified against `ls checkpoints/*.md` minus README). No workflow files touched on either side. Fresh Backend + Android CI dispatched on the new tip; gate follows separately. (CONTINUITY.md 14,272 bytes after this rebase merge — over the 12,000-byte budget; Backend CI 46355669272 failed the byte-budget test on it, so the two oldest session entries + twelve oldest rotation bullets were rotated verbatim into `20261130-continuity-rotation-item13-gate-rebase.md`, bringing it to 11656 bytes.)
-
-## 2026-11-29 - Backend-loop item 15: instant-play pool re-run
-- Pool re-run 02:52–03:10 PKT, existing `reresolve_pool.py`, no code changed. Pre-flight: 40 unattempted of 1,475 (attempted 1,576). Load 5.83 at start — waited for < 4.0 (3.42 at 02:56). Merge finished during batch 27; sweep never stopped; no gate backup. Batches 27/28/29: 41 attempted, 39 resolved, 2 failed, 0 gated. Final: attempted 1,617, unattempted 0 — pool clear. Failures: 10118843 hubcloud.ist DB-locked, 7246351 vcloud.my no_playable_source. 9 of 39 resolved stored=false (pixeldrain API URL refused as non-media; 30 truly banked; resolver follow-up owed). Press REL=90212: 302 every time. Full note: checkpoints/20261129-pool-rerun.md.
+## 2026-11-30 - Item 17 gate rebase onto 41498835 (item 15 landed)
+- Rebased `loop-item17-panel-health` (48663d6a) onto main 41498835 after the item-15 gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 4 + item17's 14) and the count claim 221→227 / 218→224 dated (verified against `ls checkpoints/*.md` minus README; +5 item-17 files from the branch commit +1 new rotation note). The fourteen oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261130-continuity-rotation-item17-rebase2.md`, bringing it to 11213 bytes. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately (panel deploy route). Drift note: workspace `backup_guard.py` + `run.py` docstrings still say markers live at /home/ubuntu, live tree says /home/ubuntu/radd-stream-data — sync via the deploy route at the gate.
