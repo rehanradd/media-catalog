@@ -827,6 +827,8 @@ jobs:
 
       - name: 🧪 test_site_scout.py
         run: python3 -S Fast_Fetch/test_site_scout.py
+      - name: 🧪 test_sitemap_parse.py
+        run: python3 -S Fast_Fetch/test_sitemap_parse.py
 
       - name: 🧪 test_backup_manager.py
         run: python3 -S Fast_Fetch/test_backup_manager.py

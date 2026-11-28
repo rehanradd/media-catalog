@@ -80,9 +80,12 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 sweep-load hardening) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 dead-host re-verification) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261128-continuity-rotation-dropgalaxy-remap.md`.
+- **2026-11-29 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261129-continuity-rotation-item9.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
+## 2026-11-29 - Backend-loop item 9: sitemap backlog + parse_error triage
+- Live (read-only, 02:52 PKT): backlog 71,384 (plan 67,595); failures 935 — parse_no_releases 617, parse_error 315 (33.7%, plan ~28%), sqlite_locked 3. 26,845 backlog rows lack lastmod (filmyzilla 24,777, feed carries none) and starve under ORDER BY lastmod DESC; ~78 attempts/day vs +300/day growth. Fixes: classify_crawl_failure HTTPError → code dispatch + validator no-title/no-site/bad-URL → not_a_post; 5 adapter bridge guards bank the bridge row instead of failing the page. New test_sitemap_parse.py 25/25 + CI step (233→234). Note + parked items: checkpoints/20261129-item9-sitemap-parse.md. Branch loop-item9-sitemap-parse from 4d1dbd7.
 ## 2026-11-28 - Dropgalaxy remap build (dgdrive.pro → dropgalaxy.vip)
 - Branch dropgalaxy-remap from main 4d1dbd7 (rebased 02:47). New Fast_Fetch/remap_dropgalaxy.py: host-only rewrite of the 16,028 dgdrive.pro source_url rows to dropgalaxy.vip (final_url too where its own host matches); dry-run default, idempotent, count guard 16028 +/-10%, live-filename refusal; status + cat_links untouched. New test_remap_dropgalaxy.py 11/11 green; CI registration deferred. Full note: checkpoints/20261128-dropgalaxy-remap.md. Push blocked: no workflow scope; UNREGISTERED for now.

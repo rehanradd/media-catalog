@@ -6820,7 +6820,22 @@ def extract_post_data_ssrmovies(post_url: str, html: str, verbose: bool = True) 
         qual = qual_m.group(1).lower() if qual_m else "720p"
 
         rel_title = f"{clean_title} ({year or ''}) {qual.upper()} WEB-DL"
-        sources = unwrap_linkszilla(lz_url)
+        try:
+            sources = unwrap_linkszilla(lz_url)
+        except Exception as e:
+            # One bad bridge must not fail the whole page: bank the bridge
+            # row unverified (the shape unwrap_linkszilla itself returns
+            # when the bridge does not answer) and keep the release.
+            if verbose:
+                print(f"    [SSRmovies] LinksZilla unwrap failed for {lz_url}: {e}")
+            sources = [{
+                "source_name": "LinksZilla Bridge",
+                "service": "linkszilla",
+                "resource_id": lz_url.rstrip("/").split("/")[-1],
+                "source_url": lz_url,
+                "final_url": lz_url,
+                "is_temporary": 0,
+            }]
         releases.append({
             "release_title": rel_title,
             "quality": qual,
@@ -6927,7 +6942,22 @@ def extract_post_data_katmoviehd(post_url: str, html: str, verbose: bool = True)
         if fsize_bytes > 1024*1024*1024:
             size_label = f"{round(fsize_bytes / (1024*1024*1024), 2)}GB"
 
-        sources = fetch_kmhd_bridge(fid, token)
+        try:
+            sources = fetch_kmhd_bridge(fid, token)
+        except Exception as e:
+            # One bad bridge must not fail the whole page: bank the bridge
+            # row unverified (the shape fetch_kmhd_bridge itself returns
+            # when the API is unreachable) and keep the release.
+            if verbose:
+                print(f"    [KatMovieHD] Bridge lookup failed for {fid}: {e}")
+            sources = [{
+                "source_name": "KMHD Bridge",
+                "service": "kmhd",
+                "resource_id": fid,
+                "source_url": full_u,
+                "final_url": full_u,
+                "is_temporary": 0,
+            }]
         releases.append({
             "release_title": fname.replace(".mkv", "").replace(" mkv", ""),
             "quality": qual,
@@ -7006,7 +7036,22 @@ def extract_post_data_7starhd(post_url: str, html: str, verbose: bool = True) ->
         qual = qual_m.group(1).lower() if qual_m else "720p"
 
         rel_title = f"{clean_title} ({year or ''}) {qual.upper()} HDRip"
-        sources = unwrap_mobilejsr(jsr_u)
+        try:
+            sources = unwrap_mobilejsr(jsr_u)
+        except Exception as e:
+            # One bad bridge must not fail the whole page: bank the bridge
+            # row unverified (the shape unwrap_mobilejsr itself returns
+            # for a dead host) and keep the release.
+            if verbose:
+                print(f"    [7StarHD] MobileJSR unwrap failed for {jsr_u}: {e}")
+            sources = [{
+                "source_name": "MobileJSR Bridge",
+                "service": "mobilejsr",
+                "resource_id": jsr_u.rstrip("/").split("/")[-1],
+                "source_url": jsr_u,
+                "final_url": jsr_u,
+                "is_temporary": 0,
+            }]
         releases.append({
             "release_title": rel_title,
             "quality": qual,
@@ -7100,7 +7145,22 @@ def extract_post_data_10xflix(post_url: str, html: str, verbose: bool = True) ->
         if is_wwe:
             rel_title = f"{clean_title} {qual.upper()} Full Show"
 
-        sources = unwrap_mobilejsr(jsr_u)
+        try:
+            sources = unwrap_mobilejsr(jsr_u)
+        except Exception as e:
+            # One bad bridge must not fail the whole page: bank the bridge
+            # row unverified (the shape unwrap_mobilejsr itself returns
+            # for a dead host) and keep the release.
+            if verbose:
+                print(f"    [10xflix] MobileJSR unwrap failed for {jsr_u}: {e}")
+            sources = [{
+                "source_name": "MobileJSR Bridge",
+                "service": "mobilejsr",
+                "resource_id": jsr_u.rstrip("/").split("/")[-1],
+                "source_url": jsr_u,
+                "final_url": jsr_u,
+                "is_temporary": 0,
+            }]
         releases.append({
             "release_title": rel_title,
             "quality": qual,
@@ -7415,7 +7475,17 @@ def extract_post_data_multimovies(
         if any(k in l_lower for k in ["hubcloud", "gdflix", "drive.google", "rozgarlelo"]):
             sources = []
             if "hubcloud." in l_lower:
-                direct_u, r_id, is_temp = unwrap_hubcloud(l)
+                try:
+                    direct_u, r_id, is_temp = unwrap_hubcloud(l)
+                except Exception as e:
+                    # unwrap_hubcloud swallows its own fetch failures, so
+                    # anything reaching here is a malformed bridge URL (or
+                    # a bug) — bank the hub URL unverified, the shape the
+                    # unwrapper itself returns on failure, and keep the
+                    # release instead of failing the whole page.
+                    if verbose:
+                        print(f"    [MultiMovies] HubCloud unwrap failed for {l}: {e}")
+                    direct_u, r_id, is_temp = l, "hubcloud", 0
                 sources.append({
                     "source_name": "⚡ HubCloud [Direct Stream/DL]",
                     "service": "hubcloud",
@@ -9143,6 +9213,28 @@ TRANSIENT_CRAWL_CAUSES = frozenset({
 })
 
 
+#: Exact `_validate_scraped_data` refusals that describe the PAGE, not our
+#: parser: no usable title, no attributable site, a URL that is not an
+#: absolute HTTP(S) URL. A page refused for one of these will be refused
+#: again on retry, so `classify_crawl_failure` books it `not_a_post`
+#: (permanent) instead of `parse_error` (transient). The other validator
+#: refusals are deliberately NOT here: "missing its source URL" and the
+#: two shape refusals ("Scraped releases must be a list", "Release sources
+#: must be a list") are an adapter returning the wrong shape, which is a
+#: parser bug and stays `parse_error`.
+_NOT_A_POST_VALIDATOR_MESSAGES = frozenset({
+    "Scraped media data is missing a usable title",
+    "Scraped media data is missing its source site",
+})
+_NOT_A_POST_VALIDATOR_PREFIX = "Source URL must be an absolute HTTP(S) URL: "
+
+
+def _is_not_a_post_error(exc: ValueError) -> bool:
+    text = str(exc)
+    return (text in _NOT_A_POST_VALIDATOR_MESSAGES
+            or text.startswith(_NOT_A_POST_VALIDATOR_PREFIX))
+
+
 def classify_crawl_failure(exc=None, *, http_code=None, cause=None) -> str:
     """Name the reason a page did not become a post, in one of the two vocabularies.
 
@@ -9154,6 +9246,10 @@ def classify_crawl_failure(exc=None, *, http_code=None, cause=None) -> str:
     code = http_code
     if exc is not None:
         if isinstance(exc, urllib.error.HTTPError):
+            # An HTTP error that escapes as an exception is still an HTTP
+            # error: fall through to the code dispatch below instead of
+            # landing in the parse_error catch-all (a 404/403/429/5xx that
+            # arrived as an exception was booked as "our parser broke").
             code = exc.code
         elif isinstance(exc, TimeoutError):
             # `socket.timeout` is an alias of TimeoutError on Python 3.10+.
@@ -9162,7 +9258,15 @@ def classify_crawl_failure(exc=None, *, http_code=None, cause=None) -> str:
             return "sqlite_locked"
         elif isinstance(exc, (urllib.error.URLError, OSError)):
             return "transport_error"
-        return "parse_error"
+        elif isinstance(exc, ValueError) and _is_not_a_post_error(exc):
+            # The save validator refusing a payload with no usable title,
+            # no site, or a non-HTTP(S) URL: the page is degenerate, not
+            # unparsed — retrying cannot grow it a title, so it parks on
+            # the first sighting instead of burning the retry budget as a
+            # transient parse_error.
+            return "not_a_post"
+        else:
+            return "parse_error"
     if code in (404, 410):
         return f"http_{code}_gone"
     if code == 403:
