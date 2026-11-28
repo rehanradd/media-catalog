@@ -678,6 +678,58 @@ class DetailViewModel @Inject constructor(
     private val _navEvents = MutableSharedFlow<DetailNavigationEvent>()
     val navEvents: SharedFlow<DetailNavigationEvent> = _navEvents.asSharedFlow()
 
+    // Detail-crash NPE (2026-11-28, Revyl trace): Kotlin runs property
+    // initializers and init blocks in TEXTUAL order, and init launches
+    // collectors on Dispatchers.Main.immediate whose first StateFlow emit
+    // lands SYNCHRONOUSLY, during init itself — the trace proves it (the
+    // <init> frame sits under the emit). These fields are read on that
+    // first emit (publishPrimaryActions, via observeDownloads), so they
+    // MUST be declared above init: before this move, freeQualityCap sat
+    // below init and was still JVM-default null when qualityChipsFor read
+    // it, which killed the process on the first Detail open of a cold
+    // process. NEVER declare a field read on the init path below init.
+    private var serverVip: Boolean = false
+
+    /**
+     * The operator's switch, not this screen's opinion. On is the shipped default — the
+     * fail-closed mirror of the server gate (seeded and live ON): until remote config
+     * says otherwise, a free viewer is never offered a rung the server will 402.
+     * [premiumAccess] is what every gate call below actually passes.
+     */
+    private var qualityGateEnabled: Boolean = true
+    private var freeQualityCap: String = "720p"
+    /** Data Saver and Wi-Fi-only downloads — both on by default, both the viewer's own choice. */
+    private var dataSaver: Boolean = true
+    private var wifiOnlyDownloads: Boolean = true
+
+    /** True while the network is Wi-Fi; anything else is mobile data for these two switches. */
+    private val onWifi: Boolean get() = connectivityProbe.current() == NetworkClass.WIFI
+
+    /**
+     * The viewer's regional-dub preference; [UserRegion.DEFAULT] until DataStore answers,
+     * which already is the shipped default. It only reorders the release selector.
+     */
+    private var userRegion: String = UserRegion.DEFAULT
+
+    /**
+     * The operator's `feature_flags.downloads`, on until the board says otherwise. Obeyed at
+     * [keep], the one choke point every keep affordance on this screen funnels through, so
+     * switching the feature off stops bytes reaching the device rather than merely hiding a row.
+     */
+    private var downloadsEnabled: Boolean = true
+
+    /** Who may see the top rungs: a confirmed member holding a live VIP pass, or everyone while the switch is off. */
+    private val premiumAccess: Boolean get() =
+        VipQualityGate.premiumAccess(
+            qualityGateEnabled,
+            // Session 153: the entitlement flag alone does not open them —
+            // the stream serves a gated band only to a caller carrying the
+            // pass, so a `vip=true` without one is a free viewer for quality
+            // purposes. Every gate call below reads this one property, so the
+            // ladder, the card, the player Auto and the preresolve all agree.
+            qualityVipAccess(serverVip, syncAccountRepository.hasLiveVipPass()),
+        )
+
     init {
         // B5: opening any title is the first browse — the first-run Pick 3
         // card waits for it, so a viewer who came from Search or Similar
@@ -801,48 +853,6 @@ class DetailViewModel @Inject constructor(
             }
         }
     }
-
-    private var serverVip: Boolean = false
-
-    /**
-     * The operator's switch, not this screen's opinion. On is the shipped default — the
-     * fail-closed mirror of the server gate (seeded and live ON): until remote config
-     * says otherwise, a free viewer is never offered a rung the server will 402.
-     * [premiumAccess] is what every gate call below actually passes.
-     */
-    private var qualityGateEnabled: Boolean = true
-    private var freeQualityCap: String = "720p"
-    /** Data Saver and Wi-Fi-only downloads — both on by default, both the viewer's own choice. */
-    private var dataSaver: Boolean = true
-    private var wifiOnlyDownloads: Boolean = true
-
-    /** True while the network is Wi-Fi; anything else is mobile data for these two switches. */
-    private val onWifi: Boolean get() = connectivityProbe.current() == NetworkClass.WIFI
-
-    /**
-     * The viewer's regional-dub preference; [UserRegion.DEFAULT] until DataStore answers,
-     * which already is the shipped default. It only reorders the release selector.
-     */
-    private var userRegion: String = UserRegion.DEFAULT
-
-    /**
-     * The operator's `feature_flags.downloads`, on until the board says otherwise. Obeyed at
-     * [keep], the one choke point every keep affordance on this screen funnels through, so
-     * switching the feature off stops bytes reaching the device rather than merely hiding a row.
-     */
-    private var downloadsEnabled: Boolean = true
-
-    /** Who may see the top rungs: a confirmed member holding a live VIP pass, or everyone while the switch is off. */
-    private val premiumAccess: Boolean get() =
-        VipQualityGate.premiumAccess(
-            qualityGateEnabled,
-            // Session 153: the entitlement flag alone does not open them —
-            // the stream serves a gated band only to a caller carrying the
-            // pass, so a `vip=true` without one is a free viewer for quality
-            // purposes. Every gate call below reads this one property, so the
-            // ladder, the card, the player Auto and the preresolve all agree.
-            qualityVipAccess(serverVip, syncAccountRepository.hasLiveVipPass()),
-        )
 
     /** The ungated catalog answer; every gated view is derived from it on entitlement change. */
     private var rawDetail: PostDetail? = null
