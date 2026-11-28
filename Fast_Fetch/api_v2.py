@@ -142,7 +142,11 @@ PREFER_VALUES = ("quality", "speed", "data_saver")
 #: §7.1 — the link axis published as data. These are the exact weights
 #: `catalog_v2.project()` writes into `cat_links.rank_score`; the test suite
 #: recomputes a projected row from this table, so editing one side without the
-#: other fails a test instead of drifting silently.
+#: other fails a test instead of drifting silently. Dead or expired short-
+#: circuits the whole sum to 0 (backend-loop item 14): a -450 state penalty
+#: could not do that job, because the bonuses above it stack to +800 and a
+#: dead tier-1 stream still outranked a live unchecked link. The "otherwise"
+#: -450 survives only as the safety net for an out-of-vocabulary state.
 LINK_RANK_WEIGHTS = {
     "playability": {"stream": 500, "both": 500, "download": 250,
                     "resolve_required": 120, "webview": 80, "none": 0},
@@ -150,6 +154,7 @@ LINK_RANK_WEIGHTS = {
     "non_ephemeral_bonus": 100,
     "accepts_ranges_bonus": 50,
     "state": {"active": 100, "unknown": 0, "unchecked": 0, "otherwise": -450},
+    "zero_total_states": ("dead", "expired"),
     "range": [0, 900],
 }
 #: The measured half of axis 2, published as the arithmetic it actually is: the

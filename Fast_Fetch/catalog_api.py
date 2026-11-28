@@ -92,7 +92,7 @@ ERROR_CODES = (
 
 # Link candidate groups — lower group ranks earlier. Playability decides the group.
 # `cat_links.rank_score` already encodes playability, tier, freshness, range support
-# and a -450 penalty for non-active state, so it is the within-group tiebreaker.
+# and a zero total for a dead/expired link, so it is the within-group tiebreaker.
 _GROUP_STREAMABLE = 0
 _GROUP_RESOLVE = 1
 _GROUP_WEBVIEW = 2
@@ -1070,7 +1070,7 @@ def _ordered_links(conn, release_ids: list[int]) -> dict[int, list[dict]]:
     """All links for the given prints, grouped by release and ordered by `rank_score`.
 
     The Layer-1 `rank_score` already folds playability, tier, ephemerality, range support
-    and link state (dead = -450) into one number, so "best print link first" is exactly
+    and link state (dead/expired score 0 outright) into one number, so "best print link first" is exactly
     "highest rank_score first"; `play_bundle` re-orders these same views for failover
     with `_sort_links`, which additionally forces live-before-dead by group.
 

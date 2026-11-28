@@ -559,6 +559,61 @@ class LinkTruthTests(ProjectionTestCase):
         self.assertEqual(links[0]["state"], "dead")
         self.assertLess(links[0]["rank_score"], 500)
 
+    def test_a_dead_link_scores_zero_on_the_prior_and_trails_a_live_link(self):
+        # Backend-loop item 14: the prior's -450 dead penalty did not do its
+        # job — the bonuses stack to +800, so a dead tier-1 stream scored 350
+        # and outranked a live unchecked link that must be resolved (220),
+        # and _ordered_links sorts by rank_score alone, so the dead copy
+        # became the print's best link. Dead (and expired) now score 0.
+        links = self.one_work_with([
+            self.src("google_cdn",
+                     "https://video-downloads.googleusercontent.com/DEAD",
+                     status="dead"),
+            self.src("gdtot", "https://new26.gdtot.dad/file/330578949"),
+        ])
+        by_url = {row["final_url"]: row for row in links}
+        dead = by_url["https://video-downloads.googleusercontent.com/DEAD"]
+        live = by_url["https://new26.gdtot.dad/file/330578949"]
+        self.assertEqual(dead["state"], "dead")
+        self.assertEqual(dead["rank_score"], 0)
+        self.assertEqual(live["state"], "unchecked")
+        self.assertLess(dead["rank_score"], live["rank_score"])
+
+    def test_dead_and_expired_links_are_not_counted_streamable_or_downloadable(self):
+        # Backend-loop item 14: _finalize counted streamable/downloadable
+        # from playability alone, so an expired link was counted playable
+        # while its state said dead — one link, two verdicts. A print whose
+        # stream links are dead/expired reports only its live copies, and
+        # the link rows themselves are still counted (zero data loss).
+        links = self.one_work_with([
+            self.src("google_cdn",
+                     "https://video-downloads.googleusercontent.com/DEAD",
+                     status="dead"),
+            self.src("google_cdn",
+                     "https://video-downloads.googleusercontent.com/ROT",
+                     status="expired"),
+            self.src("google_cdn",
+                     "https://video-downloads.googleusercontent.com/LIVE"),
+        ])
+        rel = self.conn.execute(
+            "SELECT * FROM cat_releases WHERE work_id = (SELECT id FROM cat_works"
+            " WHERE title = 'Link Film')").fetchone()
+        # The counts are the live-only partition of the playability each link
+        # row carries: only the LIVE copy may count as streamable (a 'both'
+        # link would count as downloadable too, so that side is computed,
+        # not guessed).
+        live_stream = sum(1 for row in links
+                          if row["state"] not in ("dead", "expired")
+                          and row["playability"] in ("stream", "both"))
+        live_down = sum(1 for row in links
+                        if row["state"] not in ("dead", "expired")
+                        and row["playability"]
+                        in ("download", "both", "resolve_required"))
+        self.assertEqual(rel["link_count"], 3)
+        self.assertEqual(live_stream, 1)
+        self.assertEqual(rel["streamable_count"], live_stream)
+        self.assertEqual(rel["downloadable_count"], live_down)
+
     def test_ephemeral_links_rank_below_stable_ones(self):
         links = self.one_work_with([
             self.src("google_cdn", "https://video-downloads.googleusercontent.com/EPH",

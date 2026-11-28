@@ -520,7 +520,19 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
     resolve through ``resolve_live_source``), and M3U export excludes expired.
     ``merge()`` preserves this: its tiers are the per-print tiers built here,
     so an expired link appears only in a download_only tier, never in a play
-    tier. Pinned by ``test_tiers.DeadLinkGateTests``."""
+    tier. Pinned by ``test_tiers.DeadLinkGateTests``.
+
+    A dead copy never wins a band at all — not the tier's link and not a
+    silent backup (backend-loop item 14). ``score()`` already zeroes it, but
+    a print whose every copy is dead still named the dead copy as its
+    download_only tier's link, and a dead copy trailed as a download_only
+    backup. Dead copies stay in ``copies`` (the fold counted them) but never
+    in the winner pool, so a dead-only print's tier carries ``link: None``:
+    the band is still listed (the twin-prints contract — the wire keeps the
+    band, ``playable`` False, ``auto`` elsewhere) and the app skips a rung
+    with no winner, so nothing dead is ever offered to press. Expired is
+    different: it can be re-resolved, so it keeps the download_only slot
+    above."""
     row = release if isinstance(release, dict) else dict(release)
     # Only the structured columns decide a band. A release headline is a scraper's
     # sentence and can contain any word ("Camera", "Sand") that a band needle in
@@ -548,8 +560,18 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
     scored = sorted(
         ((score(link, band, pkey), index, link) for index, link in enumerate(candidates)),
         key=lambda item: (-item[0], item[1]))
-    winner = scored[0]
-    play_winner = next((item for item in scored if playable(item[2], band, mega_decrypt=mega_decrypt)), None)
+    # A dead copy never wins a band (see the docstring): it is not a
+    # candidate for the tier's link or for a backup slot, whatever its other
+    # evidence says. `copies` below still counts every candidate, dead ones
+    # included — the fold counted them, the winner pool is what excludes them.
+    # When no live copy remains the band is still listed — the print exists,
+    # and the detail/play wire keeps the band (the twin-prints contract) —
+    # but its link is None: the app skips a rung with no winner, so nothing
+    # dead is ever offered to press.
+    live = [item for item in scored
+            if _state_of(item[2]) not in DEAD_STATES]
+    winner = live[0] if live else None
+    play_winner = next((item for item in live if playable(item[2], band, mega_decrypt=mega_decrypt)), None)
     # The print's stored audio languages — the rung's own words for what you
     # will hear, never a title-guessed language. Empty when the column is
     # empty: the row then shows no audio line rather than an invented one.
@@ -582,14 +604,16 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
         "backups": [],
     }
     chosen = play_winner or winner
-    tier["link"] = chosen[2]
+    tier["link"] = chosen[2] if chosen is not None else None
     # Silent failover needs a runner-up in the same band, not a different quality:
     # when the winner's CDN answers 403 mid-play, the player hops to the next copy
     # of the *same* rung at the exact position. Ranking is already done, so these
     # are free; they are the copies the collapse folded away, kept as candidates
     # rather than discarded (zero data loss). A play tier only fails over to
     # something that plays; a download-only tier fails over to other copies.
-    pool = [item[2] for item in scored
+    # Dead copies are never in this pool either (see above): a failover hop is
+    # a served copy, whatever the tier's mode.
+    pool = [item[2] for item in live
             if item is not chosen and (playable(item[2], band, mega_decrypt=mega_decrypt) if play_winner else True)]
     tier["backups"] = pool[:BACKUP_LIMIT]
     auto = {"band": band, "playable": bool(play_winner)} if play_winner else None
@@ -681,9 +705,15 @@ def merge(ladders, mega_decrypt: bool = False) -> dict:
             current = by_band.get(key)
             # The fold counts every copy the band actually held, whoever won it: a
             # tie keeps the earlier print (stable) but still adds the newcomer, so
-            # "6 copies collapsed into this row" stays the honest number.
+            # "6 copies collapsed into this row" stays the honest number. A tier
+            # with no link (a dead-only print's band, item 14) scores below
+            # every real copy, so a live print in the same band always wins it.
+            def _link_score(tier):
+                link = tier.get("link")
+                return score(link, key) if link is not None else -1
+
             promoted = current if (current is not None
-                                   and score(current["link"], key) >= score(tier["link"], key)) \
+                                   and _link_score(current) >= _link_score(tier)) \
                 else dict(tier)
             promoted["copies"] = (current["copies"] if current else 0) + tier["copies"]
             by_band[key] = promoted

@@ -49,6 +49,20 @@ class BandTests(unittest.TestCase):
     def test_a_headline_word_never_overrides_the_print(self):
         self.assertEqual(tiers.band_of("480p", "x264", "1GB"), "480p")
 
+    def test_hdr_is_a_flag_never_a_4k_band(self):
+        # Backend-loop item 14 (01 Nov audit): band_of mapped any text
+        # containing 'hdr' to 2160p, so a 720p HDRip file was banded 4K.
+        # HDR is a dynamic-range label, never a resolution: it bands as the
+        # resolution the label actually names, and a bare HDR word carries
+        # no resolution at all.
+        for text, band in (
+                ("HDR", tiers.UNSPECIFIED), ("HDR10", tiers.UNSPECIFIED),
+                ("HDR10+", tiers.UNSPECIFIED), ("Dolby Vision", tiers.UNSPECIFIED),
+                ("720p HDRip", "720p"), ("1080p HDR", "1080p"),
+                ("2160p HDR", "2160p"), ("4K HDR", "2160p"),
+                ("4K HDR10+", "2160p")):
+            self.assertEqual(tiers.band_of(text), band, text)
+
 
 class WinnerTests(unittest.TestCase):
     def test_the_live_resumable_copy_in_the_right_size_window_wins(self):
@@ -617,6 +631,49 @@ class DeadLinkGateTests(unittest.TestCase):
         ladder = tiers.for_release({"quality": "1080p"}, [expired, live])
         self.assertEqual(ladder["tiers"][0]["link"]["id"], 2)
         self.assertTrue(ladder["tiers"][0]["playable"])
+
+    def test_a_dead_only_print_has_no_link_for_a_dead_copy_to_win(self):
+        # Backend-loop item 14: score() already zeroes a dead copy, but a
+        # print whose every copy is dead still named the dead copy as its
+        # download_only tier's link -- the band advertised a file nothing can
+        # play or download. Dead copies are not candidates at all: the tier
+        # keeps its band (the twin-prints wire contract) with link None --
+        # the app skips a rung with no winner -- and auto stays elsewhere.
+        # The dead rows stay in the ledger and in the play bundle's
+        # candidate list, ranked last.
+        dead_only = tiers.for_release(
+            {"quality": "1080p"},
+            [link(id=1, status="dead", is_resumable=1, http_status=200),
+             link(id=2, status="broken")])
+        self.assertEqual(len(dead_only["tiers"]), 1)
+        tier = dead_only["tiers"][0]
+        self.assertEqual(tier["band"], "1080p")
+        self.assertIsNone(tier["link"])
+        self.assertFalse(tier["playable"])
+        self.assertEqual(tier["mode"], "download_only")
+        self.assertEqual(tier["backups"], [])
+        self.assertEqual(tier["copies"], 2)
+        self.assertIsNone(dead_only["auto"])
+        # ... and a dead-only print merged with a live one never promotes dead.
+        live = tiers.for_release({"quality": "1080p"}, [link(id=3)])
+        merged = tiers.merge([dead_only, live])
+        self.assertEqual([t["band"] for t in merged["tiers"]], ["1080p"])
+        self.assertEqual(merged["tiers"][0]["link"]["id"], 3)
+        # ... and the reverse order (live first, dead second) is the same.
+        merged = tiers.merge([live, dead_only])
+        self.assertEqual(merged["tiers"][0]["link"]["id"], 3)
+
+    def test_a_dead_copy_is_never_a_backup_of_a_download_only_tier(self):
+        # A failover hop is a served copy, whatever the tier's mode: the
+        # download surface must not offer a dead copy as the runner-up.
+        ladder = tiers.for_release(
+            {"quality": "480p"},
+            [link(id=1, playback_type="download"),
+             link(id=2, status="dead", is_resumable=1, http_status=200)])
+        tier = ladder["tiers"][0]
+        self.assertEqual(tier["mode"], "download_only")
+        self.assertEqual(tier["link"]["id"], 1)
+        self.assertEqual(tier["backups"], [])
 
 
 class AudioTests(unittest.TestCase):

@@ -575,10 +575,21 @@ CREATE INDEX IF NOT EXISTS idx_cat_review_queue_release
 
 #: The playability ladder, as one expression, so the projector, `link_state`'s
 #: incremental sync and the API cannot drift into three different scores.
-#: A link we have never verified scores 0 on liveness; a link a probe marked dead
-#: loses 450 — which is what keeps a dead server off the top of the shelf.
+#: A link we have never verified scores 0 on liveness. A dead or expired link
+#: scores 0 outright — the old -450 penalty did not do that job: the bonuses
+#: above it stack to +800, so a dead tier-1 stream (500+150+100+50-450 = 350)
+#: outranked a live unchecked link that must be resolved (120+100 = 220), and
+#: `_ordered_links` sorts by rank_score alone, so the dead copy became the
+#: print's best link (backend-loop item 14). A penalty smaller than the bonus
+#: stack can never keep a dead link below a live one; only a zero can. An
+#: expired link zeroes here too: it 403s like a dead one and is not playable,
+#: so it must not outrank a live link either — and the measured scale already
+#: scores it 0, so the prior now agrees with the measurement. The inner
+#: ELSE -450 survives as a safety net for any out-of-vocabulary state the
+#: closed vocabulary (unchecked|active|dead|expired|unknown) does not know.
 RANK_SCORE_EXPR = """
-    CASE
+    CASE WHEN state IN ('dead', 'expired') THEN 0 ELSE
+    (CASE
         WHEN playability IN ('stream', 'both') THEN 500
         WHEN playability = 'download' THEN 250
         WHEN playability = 'resolve_required' THEN 120
@@ -589,7 +600,8 @@ RANK_SCORE_EXPR = """
         + CASE WHEN accepts_ranges = 1 THEN 50 ELSE 0 END
         + CASE WHEN state = 'active' THEN 100
                WHEN state IN ('unknown', 'unchecked') THEN 0
-               ELSE -450 END
+               ELSE -450 END)
+    END
 """
 
 
@@ -2064,8 +2076,16 @@ def _finalize(conn, works, work_ids, now, counters) -> None:
         FROM (
             SELECT release_id,
                    COUNT(*) AS total,
-                   SUM(playability IN ('stream', 'both')) AS streamable,
-                   SUM(playability IN ('download', 'both', 'resolve_required')) AS downloadable
+                   -- Backend-loop item 14: playability alone used to count a
+                   -- link streamable/downloadable, so an expired link was
+                   -- counted playable while its state said dead — one link,
+                   -- two verdicts. Only a link whose state does not already
+                   -- say unplayable may count; the rows themselves are still
+                   -- counted in link_count (zero data loss).
+                   SUM(playability IN ('stream', 'both')
+                       AND state NOT IN ('dead', 'expired')) AS streamable,
+                   SUM(playability IN ('download', 'both', 'resolve_required')
+                       AND state NOT IN ('dead', 'expired')) AS downloadable
             FROM cat_links
             GROUP BY release_id
         ) agg
