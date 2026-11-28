@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(HERE, "importers"))
 import current_hosts  # noqa: E402
 import fast_fetch  # noqa: E402
 import host_resolvers as hr  # noqa: E402
+import resolved_cache  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Canned pages (shaped on test_host_resolvers' HC_* fixtures)
@@ -222,10 +223,19 @@ class HubcloudOneroundTests(unittest.TestCase):
         self.stage1_backend_patch = patch.object(
             current_hosts, "classify_backend", return_value="unknown")
         self.stage1_backend_patch.start()
+        # Item 13: the sibling cache bank probes the sibling URL
+        # (resolved_cache._media_probe); pin it to media so the
+        # one-round tests stay offline — no live Range GET to the
+        # canned R2/pixeldrain URLs. Per-test patches override this.
+        self.media_probe_patch = patch.object(
+            resolved_cache, "_media_probe",
+            return_value=(True, 1705388883))
+        self.media_probe_patch.start()
         fast_fetch.init_db()
         self._seed_release()
 
     def tearDown(self):
+        self.media_probe_patch.stop()
         self.stage1_backend_patch.stop()
         self.stage2_probe_patch.stop()
         self.cinemeta_patch.stop()
@@ -362,6 +372,55 @@ class HubcloudOneroundTests(unittest.TestCase):
         self.assertEqual(count, 4)
         # (iv) the probe_url_ttl HEAD step never ran on this path.
         self.assertEqual(ttl_calls, [])
+
+    def _cache_rows(self):
+        """resolved_cache rows (empty when the table was never created)."""
+        with fast_fetch.get_db() as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "resolved_cache" not in tables:
+                return []
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM resolved_cache")]
+
+    def test_sibling_bank_records_resolved_cache(self):
+        """Item 13 (a): a banked sibling is recorded in resolved_cache
+        exactly like a direct resolve — same URL as the ledger bank,
+        source 'jit', fail_count 0 — so its next press serves warm
+        instead of cold-resolving the same drive. The pressed row gets
+        no cache row here: resolve_live_source never banks the pressed
+        row (the viewer does that on the press path)."""
+        fetch = hubcloud_fetch()
+        res, _, _ = self._resolve_with(fetch, self.rows["fsl_r2"]["id"])
+        self.assertTrue(res["success"], res)
+        pixel_id = self.rows["pixeldrain"]["id"]
+        rows = {r["link_id"]: r for r in self._cache_rows()}
+        self.assertIn(pixel_id, rows)
+        pixel_cache = rows[pixel_id]
+        self.assertEqual(pixel_cache["url"], PIXEL_URL)
+        self.assertEqual(pixel_cache["url"],
+                         self._row("pixeldrain")["final_url"])
+        self.assertEqual(pixel_cache["source"], "jit")
+        self.assertEqual(pixel_cache["fail_count"], 0)
+        self.assertIsNone(pixel_cache["expires_at"])
+        self.assertNotIn(self.rows["fsl_r2"]["id"], rows)
+
+    def test_sibling_bank_refused_when_non_media(self):
+        """Item 13 (a), refusal half: a sibling URL that fails the
+        bank-time media probe writes NO cache row — the next press
+        cold-resolves instead of serving a possibly-HTML banked URL
+        warm. The ledger bank stands (its contract is pinned by
+        test_press_bank_busy): the refusal is cache-only."""
+        fetch = hubcloud_fetch()
+        with patch.object(resolved_cache, "_media_probe",
+                          return_value=(False, None)):
+            res, _, _ = self._resolve_with(
+                fetch, self.rows["fsl_r2"]["id"])
+        self.assertTrue(res["success"], res)
+        pixel = self._row("pixeldrain")
+        self.assertEqual(pixel["final_url"], PIXEL_URL)
+        self.assertEqual(pixel["status"], "active")
+        self.assertEqual(self._cache_rows(), [])
 
     def test_pressing_10gbps_row_banks_fsl_sibling_with_winner(self):
         """Pressing the 10Gbps row still resolves to the probed winner

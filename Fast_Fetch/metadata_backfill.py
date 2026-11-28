@@ -202,6 +202,21 @@ IMDB_DATASETS_ROOT = "https://datasets.imdbws.com"
 
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_WORKERS = 4
+
+#: Live-fill budget (POST /api/v2/enrich, item 13 add-on 2026-11-29).
+#: The app's read timeout for this path is 15 s (ApiProvider
+#: DEFAULT_READ_TIMEOUT_SECONDS — only /api/v2/works/* gets longer),
+#: so the whole upstream phase must fit in 8 s, leaving headroom for
+#: the write + the response. Without a per-request budget the
+#: per-source 10 s timeouts stack: one stalled source costs 10 s +
+#: 2 s + 10 s = 22 s (one transport retry), and a 429'd source up to
+#: ~3 min (60 s pace backoffs x 3 retries) — both past the app's
+#: timeout, so the app saw a SocketTimeoutException at 15.0 s and the
+#: detail kept its blanks (Revyl build 2329), even though the server
+#: eventually answered. The deadline is a monotonic instant, threaded
+#: through fill_one -> _resolve_representative -> _resolve_one ->
+#: HttpClient; the batch CLI passes none and is unchanged.
+LIVE_FILL_DEADLINE_SECONDS = 8.0
 DEFAULT_CACHE_TTL = 30 * 24 * 3600  # 30 days; TMDb allows caching up to 6 months.
 DEFAULT_BATCH_SIZE = 100  # streaming: posts written per staging-SQL batch.
 
@@ -727,11 +742,22 @@ class Pace:
         self._lock = threading.Lock()
         self._next = 0.0
 
-    def wait(self) -> None:
+    def wait(self, max_wait: float | None = None) -> None:
+        """Wait out the min-interval before the next request.
+
+        ``max_wait`` caps the sleep (the live-fill deadline): a 429
+        backoff can push the next start 60 s out, and an uncapped wait
+        would sleep past the deadline instead of failing fast. Capping
+        the wait only ever fires a request early when the caller is
+        already out of time — the deadline check after the wait raises
+        before any request is made.
+        """
         with self._lock:
             now = time.monotonic()
             delay = self._next - now
             if delay > 0:
+                if max_wait is not None:
+                    delay = min(delay, max(0.0, max_wait))
                 time.sleep(delay)
                 now = time.monotonic()
             self._next = max(now, self._next) + self.min_interval
@@ -856,16 +882,44 @@ class HttpClient:
 
     USER_AGENT = "radd-stream-metadata-backfill/1.0 (catalog enrichment)"
 
-    def __init__(self, pace: Pace, *, timeout: float = DEFAULT_TIMEOUT):
+    def __init__(self, pace: Pace, *, timeout: float = DEFAULT_TIMEOUT,
+                 deadline: float | None = None):
         self.pace = pace
         self.timeout = timeout
+        #: Monotonic instant the live fill must stop by (None: no
+        #: budget — the batch CLI). Every wait, sleep and urlopen in
+        #: _request is capped by the time left, so a stalled upstream
+        #: can never push one request past it.
+        self.deadline = deadline
+
+    def _remaining(self) -> float | None:
+        if self.deadline is None:
+            return None
+        return self.deadline - time.monotonic()
+
+    def _sleep_bounded(self, seconds: float) -> None:
+        """The 2 s retry pause, capped by the deadline (never negative)."""
+        remaining = self._remaining()
+        if remaining is not None:
+            seconds = min(seconds, max(0.0, remaining))
+        if seconds > 0:
+            time.sleep(seconds)
 
     def _request(self, request: urllib.request.Request):
         last_error: Exception | None = None
         for attempt in range(4):
-            self.pace.wait()
+            remaining = self._remaining()
+            if remaining is not None and remaining <= 0:
+                raise UpstreamError("live-fill deadline exceeded")
+            self.pace.wait(max_wait=remaining)
+            remaining = self._remaining()
+            if remaining is not None and remaining <= 0:
+                raise UpstreamError("live-fill deadline exceeded")
+            call_timeout = (self.timeout if remaining is None
+                            else min(self.timeout, remaining))
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                with urllib.request.urlopen(
+                        request, timeout=call_timeout) as response:
                     return response.status, response.read()
             except urllib.error.HTTPError as error:
                 retry_after = error.headers.get("Retry-After") if error.headers else None
@@ -883,13 +937,13 @@ class HttpClient:
                     raise last_error
                 if error.code >= 500 and attempt == 0:
                     last_error = UpstreamError(f"HTTP {error.code}")
-                    time.sleep(2.0)
+                    self._sleep_bounded(2.0)
                     continue
                 raise UpstreamError(f"HTTP {error.code}") from error
             except (urllib.error.URLError, TimeoutError, OSError) as error:
                 last_error = UpstreamError(str(error))
                 if attempt == 0:
-                    time.sleep(2.0)
+                    self._sleep_bounded(2.0)
                     continue
                 raise last_error
         raise last_error or UpstreamError("request failed")
@@ -1065,9 +1119,11 @@ class Source:
     DAILY_BUDGET: int | None = None
     ANIME_ONLY = False
 
-    def __init__(self, cache: ResponseCache, *, timeout: float = DEFAULT_TIMEOUT):
+    def __init__(self, cache: ResponseCache, *, timeout: float = DEFAULT_TIMEOUT,
+                 deadline: float | None = None):
         self.cache = cache
-        self.http = HttpClient(Pace(self.MIN_INTERVAL), timeout=timeout)
+        self.http = HttpClient(Pace(self.MIN_INTERVAL), timeout=timeout,
+                               deadline=deadline)
         self.calls = 0
         self.cache_hits = 0
         self.exhausted = False
@@ -2033,12 +2089,16 @@ def _representatives(conn: sqlite3.Connection, columns: set[str],
     return reps
 
 
-def _resolve_one(query: dict, missing: list[str], sources: dict) -> tuple[Metadata, dict]:
+def _resolve_one(query: dict, missing: list[str], sources: dict,
+                 *, deadline: float | None = None) -> tuple[Metadata, dict]:
     """Run one candidate through the per-field source chains. Each source is
     called at most once per candidate and its whole answer is merged (so a
     TMDb call for the synopsis also fills cast/director/year for free); the
     field order is the priority order, so the rating chain runs before any
-    source that could answer it second-best."""
+    source that could answer it second-best. ``deadline`` (live fill only)
+    stops the walk between sources: whatever was gathered so far is
+    returned, and the caller answers with that instead of holding the
+    request past the app's timeout."""
     answers: dict[str, Metadata | None] = {}
     meta = Metadata()
     tried: list[str] = []
@@ -2047,6 +2107,8 @@ def _resolve_one(query: dict, missing: list[str], sources: dict) -> tuple[Metada
     for field in missing:
         if field in meta.fields:
             continue
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         for source_name in FIELD_SOURCES[field]:
             source = sources.get(source_name)
             if source is None or not source.enabled:
@@ -2054,6 +2116,8 @@ def _resolve_one(query: dict, missing: list[str], sources: dict) -> tuple[Metada
             if source.ANIME_ONLY and not query.get("animated"):
                 continue
             if source_name not in answers:
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 try:
                     answers[source_name] = source.lookup(query)
                     tried.append(source_name)
@@ -2078,10 +2142,13 @@ def _resolve_one(query: dict, missing: list[str], sources: dict) -> tuple[Metada
 
 
 def _resolve_representative(rep: dict, sources: dict, plan: Plan,
-                            columns: set[str], *, force: bool = False) -> tuple:
+                            columns: set[str], *, force: bool = False,
+                            deadline: float | None = None) -> tuple:
     """Try a work's candidates in order until one returns a non-empty answer.
     Returns (post_id, metadata, call_stats) — post_id is None when no
-    candidate matched anything."""
+    candidate matched anything. ``deadline`` (live fill only) stops the
+    walk between candidates: an expired budget answers with what was
+    gathered so far, never by starting another candidate's upstream calls."""
     tried: list[str] = []
     hit: list[str] = []
     failed: list[str] = []
@@ -2103,7 +2170,10 @@ def _resolve_representative(rep: dict, sources: dict, plan: Plan,
                    if force or not plan.has(candidate["id"], f)]
         if not missing:
             continue
-        meta, call_stats = _resolve_one(query, missing, sources)
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        meta, call_stats = _resolve_one(query, missing, sources,
+                                        deadline=deadline)
         tried.extend(call_stats["tried"])
         hit.extend(call_stats["hit"])
         failed.extend(call_stats["failed"])
@@ -2449,7 +2519,8 @@ def _target_path(args) -> Path:
 
 
 def _build_sources(cache: ResponseCache, wanted_sources: list[str],
-                   timeout: float, min_interval: float) -> dict:
+                   timeout: float, min_interval: float,
+                   deadline: float | None = None) -> dict:
     """One instance per requested source class, keyed by NAME. A source with
     a missing key is still built (so the report can name it disabled) but is
     never called."""
@@ -2457,7 +2528,7 @@ def _build_sources(cache: ResponseCache, wanted_sources: list[str],
     for cls in SOURCE_CLASSES:
         if wanted_sources and cls.NAME not in wanted_sources:
             continue
-        source = cls(cache, timeout=timeout)
+        source = cls(cache, timeout=timeout, deadline=deadline)
         if min_interval > 0:
             source.http.pace.min_interval = max(
                 source.http.pace.min_interval, min_interval)
@@ -2466,14 +2537,19 @@ def _build_sources(cache: ResponseCache, wanted_sources: list[str],
 
 
 def build_sources(cache: ResponseCache, wanted_sources: list[str] | None = None,
-                  *, timeout: float = 10.0, min_interval: float = 0.0) -> dict:
+                  *, timeout: float = 10.0, min_interval: float = 0.0,
+                  deadline: float | None = None) -> dict:
     """Public entry for the live-fill route (``POST /api/v2/enrich``): one
     instance per source class, keyed by NAME. A source with a missing key
     is still built (so the report can name it disabled) but is never
     called. The batch calls ``_build_sources`` directly with its own
     pacing; the live route wants the 10 s upstream timeout and no
-    inter-request pacing (the app fires it in the background)."""
-    return _build_sources(cache, wanted_sources or [], timeout, min_interval)
+    inter-request pacing (the app fires it in the background) — plus the
+    per-request ``deadline`` (``LIVE_FILL_DEADLINE_SECONDS``), which caps
+    every wait, retry and urlopen so the whole fill fits the app's 15 s
+    read timeout."""
+    return _build_sources(cache, wanted_sources or [], timeout, min_interval,
+                          deadline)
 
 
 def run(conn: sqlite3.Connection, *, wanted: list[str], sources: dict,
@@ -2696,7 +2772,8 @@ def _fill_result(status: str) -> dict:
 
 
 def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
-             sources, datasets=None, budget=None, cache=None) -> dict:
+             sources, datasets=None, budget=None, cache=None,
+             deadline: float | None = None) -> dict:
     """Fill the missing metadata of ONE work (or one keyless post), live.
 
     The detail-open path: the same four passes as run(), at group scope —
@@ -2710,6 +2787,10 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
     given posts — how the route answers a work_id, since one work can span
     several keys). Writes go through _apply_plan into the caller's
     connection; this function never commits and never opens a connection.
+    ``deadline`` (live fill only) is a monotonic instant the upstream
+    phase must stop by — the walk returns whatever it gathered, and a
+    request that finds nothing by then answers ``no_match`` instead of
+    holding the client past its timeout. None (the batch) is unchanged.
     The response carries the work-level value for every fillable field
     that has one after the attempt — newly filled OR already stored in a
     sibling post — so the caller can show them at once instead of waiting
@@ -2788,7 +2869,7 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
             rep = {"id": candidates[0]["id"], "key": key,
                    "candidates": candidates[:3]}
             winner, meta, _calls = _resolve_representative(
-                rep, sources, plan, columns)
+                rep, sources, plan, columns, deadline=deadline)
             if winner is not None and not meta.is_empty():
                 plan.add_metadata(winner, meta, columns)
         if budget is not None:

@@ -505,6 +505,11 @@ def stage2_403(url):
             "resumable": False, "renditions": [], "failure": "http_403"}
 
 
+def stage2_html_shell(url):
+    return {"ok": False, "kind": None, "mime": None, "size": None,
+            "resumable": False, "renditions": [], "failure": "html_shell"}
+
+
 class ProbeRecorder:
     """The Stage-2 gate, answering per URL and recording the order."""
 
@@ -606,6 +611,74 @@ class MirrorPickTests(unittest.TestCase):
             {"r2_url": None, "google_url": None}, want="watch",
             _probe=ProbeRecorder({}))
         self.assertEqual(got, (None, None, None, 1, None))
+
+
+class AllMirrorsFailQueueTests(unittest.TestCase):
+    """Item 13 (design §3 row 3): a quality with zero live mirrors is
+    a host signal, not just a link signal — when ALL mirrors fail the
+    bytes check, each distinct html_shell host is queued for the §1b
+    parked/moved check via the _record_html seam. Blocked/transport
+    failures never queue, and a press that still plays records nothing.
+    """
+
+    def test_all_mirrors_html_shell_queues_each_host_once(self):
+        recorded = []
+        probe = ProbeRecorder({FRESH_R2: stage2_html_shell(FRESH_R2),
+                               GOOGLE_ASSET: stage2_html_shell(GOOGLE_ASSET)})
+        got = fast_fetch._hubcdn_pick_mirror(
+            {"r2_url": FRESH_R2, "google_url": GOOGLE_ASSET},
+            want="watch", _probe=probe,
+            _record_html=lambda h, u: recorded.append((h, u)))
+        self.assertEqual(got, (None, None, None, 1, None))
+        self.assertEqual(recorded, [
+            ("pub-423049f6aaaa1111.r2.dev", FRESH_R2),
+            ("video-downloads.googleusercontent.com", GOOGLE_ASSET)])
+
+    def test_blocked_mirrors_queue_nothing(self):
+        recorded = []
+        probe = ProbeRecorder({})  # default verdict is a 403, not HTML
+        got = fast_fetch._hubcdn_pick_mirror(
+            {"r2_url": FRESH_R2, "google_url": GOOGLE_ASSET},
+            want="watch", _probe=probe,
+            _record_html=lambda h, u: recorded.append((h, u)))
+        self.assertEqual(got, (None, None, None, 1, None))
+        self.assertEqual(recorded, [])
+
+    def test_one_mirror_wins_records_nothing(self):
+        recorded = []
+        probe = ProbeRecorder({FRESH_R2: stage2_html_shell(FRESH_R2),
+                               GOOGLE_ASSET: stage2_file(GOOGLE_ASSET)})
+        url, _v, _e, _t, _b = fast_fetch._hubcdn_pick_mirror(
+            {"r2_url": FRESH_R2, "google_url": GOOGLE_ASSET},
+            want="watch", _probe=probe,
+            _record_html=lambda h, u: recorded.append((h, u)))
+        self.assertEqual(url, GOOGLE_ASSET)
+        self.assertEqual(recorded, [])
+
+    def test_gofile_win_after_html_shell_records_nothing(self):
+        recorded = []
+        probe = ProbeRecorder({FRESH_R2: stage2_html_shell(FRESH_R2),
+                               GOOGLE_ASSET: stage2_html_shell(GOOGLE_ASSET)})
+        url, _v, _e, _t, _b = fast_fetch._hubcdn_pick_mirror(
+            {"r2_url": FRESH_R2, "google_url": GOOGLE_ASSET,
+             "gofile_url": GOFILE_PAGE},
+            want="watch", _probe=probe, _gofile_unwrap=gofile_active,
+            _record_html=lambda h, u: recorded.append((h, u)))
+        self.assertEqual(url, GOFILE_DIRECT)
+        self.assertEqual(recorded, [])
+
+    def test_same_host_twice_is_queued_once(self):
+        recorded = []
+        other_r2 = "https://pub-423049f6aaaa1111.r2.dev/other.mkv"
+        probe = ProbeRecorder({FRESH_R2: stage2_html_shell(FRESH_R2),
+                               other_r2: stage2_html_shell(other_r2)})
+        got = fast_fetch._hubcdn_pick_mirror(
+            {"r2_url": FRESH_R2, "google_url": other_r2},
+            want="watch", _probe=probe,
+            _record_html=lambda h, u: recorded.append((h, u)))
+        self.assertEqual(got, (None, None, None, 1, None))
+        self.assertEqual(recorded, [
+            ("pub-423049f6aaaa1111.r2.dev", FRESH_R2)])
 
 
 if __name__ == "__main__":

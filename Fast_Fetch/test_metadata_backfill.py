@@ -25,6 +25,8 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -122,6 +124,32 @@ class FailingSource(mb.Source):
 
     def lookup(self, query: dict):
         raise mb.UpstreamError("HTTP 500")
+
+
+class SlowSource(mb.Source):
+    """A source that answers after a sleep — the deadline's stopwatch."""
+
+    def __init__(self, cache, *, delay=2.0, fields=None):
+        super().__init__(cache)
+        self.delay = delay
+        self.fields = fields or {"rating": "8.6"}
+        self.calls = 0
+
+    def lookup(self, query: dict):
+        self.calls += 1
+        time.sleep(self.delay)
+        out = mb.Metadata()
+        for field, value in self.fields.items():
+            out.set(field, value, self.NAME)
+        return out
+
+
+class SlowOmdb(SlowSource):
+    NAME = "omdb"
+
+
+class SlowTmdb(SlowSource):
+    NAME = "tmdb"
 
 
 class NormalizeRatingTests(unittest.TestCase):
@@ -420,6 +448,107 @@ class ApiPassTests(unittest.TestCase):
             self.assertNotIn(10, plan.updates)
             self.assertEqual(stats["filled"], 3)  # rating + synopsis + cast
             conn.close()
+
+
+class LiveFillDeadlineTests(unittest.TestCase):
+    """Item 13 add-on (Revyl build 2329): POST /api/v2/enrich must
+    answer inside the app's 15 s read timeout. The per-request deadline
+    (LIVE_FILL_DEADLINE_SECONDS = 8 s) caps every wait, retry and
+    urlopen, so a stalled source degrades to "no fill" instead of
+    holding the request 22 s (one transport retry) or ~3 min (429
+    backoffs). The batch CLI passes no deadline and is unchanged."""
+
+    def _fallback_rows(self):
+        return [
+            (10, "Unmatchable Title XYZ", 2024, "movie", None, None, None,
+             None, None, None, None, None, "fallback-2024", 0, 0),
+            (11, "Dune Part Two Hindi Dubbed", 2024, "movie", None, None,
+             None, None, None, None, None, None, "fallback-2024", 0, 0),
+        ]
+
+    def test_expired_deadline_never_calls_a_source(self):
+        """A deadline already past: fill_one returns at once with
+        no_match and the slow source is never invoked — the walk stops
+        before the first candidate, not after its 5 s lookup."""
+        slow = SlowTmdb(mb.ResponseCache(None), delay=5.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", self._fallback_rows())
+            started = time.monotonic()
+            result = mb.fill_one(
+                conn, post_ids=[10, 11], sources={"tmdb": slow},
+                cache=mb.ResponseCache(None),
+                deadline=time.monotonic() - 1)
+            elapsed = time.monotonic() - started
+            conn.close()
+        self.assertEqual(slow.calls, 0)
+        self.assertEqual(result["status"], "no_match")
+        self.assertLess(elapsed, 2)
+
+    def test_deadline_stops_the_walk_between_fields(self):
+        """The deadline expires during the first (slow) lookup: the
+        rating it returned still lands, but the walk stops there — the
+        fast tmdb source is never consulted for the synopsis, so the
+        request answers in ~2 s with a partial fill instead of running
+        the whole chain."""
+        cache = mb.ResponseCache(None)
+        slow = SlowOmdb(cache, delay=2.0)
+        tmdb = FakeTmdb(cache)
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", self._fallback_rows())
+            started = time.monotonic()
+            result = mb.fill_one(
+                conn, post_ids=[10, 11],
+                sources={"omdb": slow, "tmdb": tmdb},
+                cache=mb.ResponseCache(None),
+                deadline=time.monotonic() + 0.5)
+            elapsed = time.monotonic() - started
+            conn.close()
+        self.assertEqual(slow.calls, 1)
+        self.assertEqual(result["status"], "filled")
+        self.assertEqual(result["filled"]["rating"], "8.6")
+        self.assertNotIn("synopsis", result["filled"])
+        self.assertLess(elapsed, 6)
+
+    def test_http_client_deadline_in_past_never_touches_network(self):
+        client = mb.HttpClient(mb.Pace(0.0), timeout=10,
+                               deadline=time.monotonic() - 1)
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("urlopen called past the deadline")
+
+        with patch("urllib.request.urlopen", _boom):
+            with self.assertRaises(mb.UpstreamError):
+                client.get_json("https://example.invalid/x")
+
+    def test_http_client_429_backoff_is_capped_by_deadline(self):
+        """A 429'd source used to sleep out 60 s pace backoffs x 3
+        retries (~3 min). With a 1 s deadline the second attempt never
+        starts: one urlopen call, one UpstreamError, ~1 s total."""
+        calls = []
+
+        def _429(request, timeout=None):
+            calls.append(timeout)
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "Too Many Requests", None, None)
+
+        client = mb.HttpClient(mb.Pace(0.0), timeout=10,
+                               deadline=time.monotonic() + 1.0)
+        started = time.monotonic()
+        with patch("urllib.request.urlopen", _429):
+            with self.assertRaises(mb.UpstreamError):
+                client.get_json("https://example.invalid/x")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(len(calls), 1)
+
+    def test_pace_wait_capped_by_max_wait(self):
+        """A 60 s backoff must not sleep past the deadline: wait()
+        with max_wait returns after the cap, and the caller's deadline
+        check then raises before any request is made."""
+        pace = mb.Pace(0.25)
+        pace._next = time.monotonic() + 60.0
+        started = time.monotonic()
+        pace.wait(max_wait=0.05)
+        self.assertLess(time.monotonic() - started, 2)
 
 
 class TmdbClientTests(unittest.TestCase):

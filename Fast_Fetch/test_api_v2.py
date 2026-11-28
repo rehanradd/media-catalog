@@ -57,6 +57,7 @@ import catalog_api
 import catalog_v2
 import current_hosts
 import fast_fetch
+import metadata_backfill as mb
 import redact
 import resolved_cache
 import viewer
@@ -3021,6 +3022,46 @@ class V2LiveFillTests(V2WireFixture):
     def test_enrich_pays_into_the_reports_bucket(self):
         self.assertEqual(api_v2.bucket_for("/api/v2/enrich", "POST"),
                          "reports")
+
+    def test_enrich_passes_a_deadline_to_fill_one(self):
+        """Item 13 add-on: the live route bounds the whole upstream
+        phase by LIVE_FILL_DEADLINE_SECONDS (8 s) — the app's read
+        timeout for this path is 15 s, so an unbounded fill times out
+        on the client even when the server eventually answers."""
+        work_id, _empty = self._enrich_target()
+        seen = {}
+        real_fill = mb.fill_one
+
+        def _spy(conn, *args, **kwargs):
+            seen.update(kwargs)
+            return real_fill(conn, *args, **kwargs)
+
+        with unittest.mock.patch.object(mb, "fill_one", _spy), \
+                self._enrich_env():
+            reply = self.post("/api/v2/enrich", {"work_id": work_id})
+        self.assertEqual(reply.status, 200)
+        self.assertIn("deadline", seen)
+        self.assertGreater(seen["deadline"], time.monotonic())
+        self.assertLessEqual(seen["deadline"],
+                             time.monotonic()
+                             + mb.LIVE_FILL_DEADLINE_SECONDS + 1)
+
+    def test_locked_write_answers_unavailable_not_500(self):
+        """Item 13 add-on: a fill whose write cannot land inside the
+        3 s lock window (sweep/merge holding the lock) degrades to
+        503 unavailable — the app treats it as "no fill" — instead of
+        a 500 or a hang past its 15 s timeout."""
+        work_id, _empty = self._enrich_target()
+
+        def _locked(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        with unittest.mock.patch.object(mb, "fill_one", _locked), \
+                self._enrich_env():
+            reply = self.post("/api/v2/enrich", {"work_id": work_id})
+        self.assert_problem(reply, code="unavailable", status=503,
+                            instance="/api/v2/enrich")
+        self.assertEqual(reply.header("retry-after"), "60")
 
 
 # ── 7. rate buckets ──────────────────────────────────────────────────────────

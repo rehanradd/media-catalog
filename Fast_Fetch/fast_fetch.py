@@ -4765,11 +4765,16 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
                         extra_headers=hdrs)
 
     status, body, _ctype = playback_call(_filemoon_cached_token())
-    if status == 428 or (status in (401, 403)
-                         and "captcha" in body.decode("utf-8", "replace").lower()):
-        # A cached token that the server just rejected is stale: drop it
+    if status in (401, 403, 428):
+        # A cached token the server just rejected is stale: drop it
         # from BOTH caches so the next call does not retry the same dead
         # token first (a stale banked token would otherwise loop forever).
+        # Design §3 row 2 (item 13): ANY 401/403 at use invalidates the
+        # stored token at once — the clearance-store rule applied to
+        # tokens. The old guard also required the word "captcha" in the
+        # body, but the token is the only credential on this call, so a
+        # 401/403 rejects the token as presented whether or not the body
+        # names the captcha; 428 is the explicit captcha-required shape.
         with _FILEMOON_CAPTCHA_LOCK:
             _FILEMOON_CAPTCHA["token"] = None
             _FILEMOON_CAPTCHA["expires_at"] = 0.0
@@ -10334,8 +10339,29 @@ def _verdict_from_unwrap(verdict: dict) -> dict:
             "renditions": [], "failure": None}
 
 
+def _note_html_mirror_host(host: str, sample_url: str) -> None:
+    """Queue one host for the §1b parked/moved check (design §3 row 3).
+
+    Thin wrapper over ``host_registry.record_html_observation``: the
+    observation counts toward the parked threshold (20) exactly like
+    the sweep's ranged-GET observations, and the threshold action runs
+    discovery + ``validate_host_move``. Called only for a mirror whose
+    probe PROVED html-instead-of-media (``failure == "html_shell"``) —
+    blocked (403/429/Cloudflare) and transport answers never reach
+    here, so a WAF refusal can never count toward the parked
+    threshold. Never raises — a registry failure must never break a
+    press.
+    """
+    if host_registry is None:
+        return
+    try:
+        host_registry.record_html_observation(host, sample_url)
+    except Exception:  # noqa: BLE001 — registry failure loses the signal
+        pass
+
+
 def _hubcdn_pick_mirror(res: dict, *, want: str, _probe=None,
-                        _gofile_unwrap=None):
+                        _gofile_unwrap=None, _record_html=None):
     """Try one ``/l.php`` fan-out's mirrors in order; return the first playable.
 
     Order is R2 -> Google -> Gofile: the bucket copy streams, the Google
@@ -10346,6 +10372,16 @@ def _hubcdn_pick_mirror(res: dict, *, want: str, _probe=None,
     a 403 on a fresh R2 bucket falls through to Google instead of
     failing the press. Telegram is never a candidate: a bot deep-link
     is not a file.
+
+    ``_record_html`` (item 13, design §3 row 3) is an optional
+    ``(host, sample_url)`` callable, invoked once per DISTINCT host
+    whose mirror failed with a PROVEN html-instead-of-media verdict
+    (``failure == "html_shell"``) — and only when ALL mirrors fail:
+    a quality with zero live mirrors is a host signal, not just a link
+    signal, so the host is queued for the §1b parked/moved check.
+    Blocked/transport failures never invoke it. The resolve path passes
+    ``_note_html_mirror_host``; tests pass a recorder. ``None`` (the
+    default) records nothing.
 
     Returns ``(url, verdict, embed_verdict, is_temporary, r2_bucket)``:
     ``verdict`` is the Stage-2 verdict for an R2/Google win (None for a
@@ -10370,6 +10406,7 @@ def _hubcdn_pick_mirror(res: dict, *, want: str, _probe=None,
             (r2_url, 0 if hubcdn_r2_is_permanent(r2_url) else 1, r2_bucket))
     if google_url:
         candidates.append((google_url, 1, None))
+    html_failures = []
     for url, temp, bucket in candidates:
         try:
             verdict = probe(url)
@@ -10381,6 +10418,10 @@ def _hubcdn_pick_mirror(res: dict, *, want: str, _probe=None,
             accepted = False
         if accepted:
             return (url, verdict, None, temp, bucket)
+        # Proven HTML-instead-of-media only: blocked / transport /
+        # dead-file verdicts are link evidence, never host evidence.
+        if isinstance(verdict, dict) and verdict.get("failure") == "html_shell":
+            html_failures.append(url)
     gofile_url = (res or {}).get("gofile_url")
     if gofile_url and _gofile_unwrap is not None:
         try:
@@ -10390,6 +10431,24 @@ def _hubcdn_pick_mirror(res: dict, *, want: str, _probe=None,
         if (isinstance(verdict, dict) and verdict.get("status") == "active"
                 and verdict.get("final_url")):
             return (verdict["final_url"], None, verdict, 1, None)
+    # All mirrors failed: queue each distinct html_shell host for the
+    # §1b parked/moved check (design §3 row 3). The link-level failure
+    # is recorded separately by the caller (``_record_resolve_failure``
+    # + the viewer's ``note_failure_from_probe`` on the
+    # no_playable_source answer) — this is the host-level half.
+    if _record_html is not None:
+        seen_hosts = set()
+        for url in html_failures:
+            try:
+                host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            except ValueError:
+                host = ""
+            if host and host not in seen_hosts:
+                seen_hosts.add(host)
+                try:
+                    _record_html(host, url)
+                except Exception:  # noqa: BLE001 — a lost signal, not a crash
+                    pass
     return (None, None, None, 1, None)
 
 
@@ -10577,9 +10636,67 @@ def _normalize_hubcloud_candidates(entries, *, prefer_url=None):
             exp = None
         candidate = {"service": service, "final_url": url,
                      "is_temporary": 1 if temp else 0, "expires_at": exp}
+        # Pass the unwrapper's own measurements through when it has
+        # them, so the sibling's resolved-cache row (item 13) carries
+        # the same shape a direct resolve banks — mime/size are
+        # optional, the cache derives kind/category without them.
+        _mime = entry.get("mime_type") or entry.get("mime") or ""
+        if _mime:
+            candidate["mime_type"] = _mime
+        _size = entry.get("file_size_bytes")
+        if _size is None:
+            _size = entry.get("size_bytes")
+        if _size is not None:
+            candidate["file_size_bytes"] = _size
         if service not in by_service or url == prefer_url:
             by_service[service] = candidate
     return list(by_service.values())
+
+
+def _record_sibling_cache(link_id: int, cand: dict):
+    """Record one banked sibling in ``resolved_cache``, exactly like a
+    direct resolve (backend-loop item 13, design §3 residual (a)).
+
+    ``_bank_hubcloud_siblings`` used to write the ledger row only, so a
+    banked sibling had no cache row: its next press cold-resolved the
+    same drive instead of serving the fresh URL, and the cache's
+    media-bytes backstop never saw the sibling URL at all. Routing the
+    sibling through ``record_resolved_cache`` gives it the same row a
+    direct resolve banks — same URL, same expiry (the candidate's signed
+    expiry, else derived off the URL by the cache itself), same
+    ``reverify_after``, same ``fail_count = 0`` reset — including the
+    bank-time media probe, which refuses a non-media sibling URL (the
+    unwrapper Range-probes candidates only until the first win, so a
+    non-winner sibling may never have been probed). A refused bank
+    writes no cache row, exactly as for a direct resolve; the ledger
+    bank above is untouched (its contract is pinned by
+    ``test_press_bank_busy``). Best-effort and never raising: a cache
+    write must not fail the press that already resolved. Returns the
+    stored row summary, False on a refused bank, or None when the cache
+    is unavailable.
+    """
+    try:
+        import resolved_cache
+    except Exception:  # noqa: BLE001 — package-style import fallback
+        try:
+            from Fast_Fetch import resolved_cache
+        except Exception:  # noqa: BLE001 — no cache module: skip silently
+            return None
+    data = {"url": cand.get("final_url"),
+            "expires_at": cand.get("expires_at"),
+            "is_temporary": bool(cand.get("is_temporary")),
+            "service": cand.get("service")}
+    if cand.get("mime_type"):
+        data["mime_type"] = cand["mime_type"]
+    if cand.get("file_size_bytes") is not None:
+        data["file_size_bytes"] = cand["file_size_bytes"]
+
+    def _do_record():
+        with get_db() as conn:
+            return resolved_cache.record_resolved_cache(
+                conn, int(link_id), data, source="jit")
+
+    return _bank_with_locked_retry(_do_record)
 
 
 def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
@@ -10589,8 +10706,11 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
     this release (same ``release_id``, service in
     ``_HUBCLOUD_SIBLING_SERVICES``, not the pressed row) gets its fresh
     URL, its temporary flag, ``status='active'`` and its true signed
-    expiry — no per-button re-resolve. Returns how many rows were
-    updated. Never raises: a sibling write must not fail the press
+    expiry — no per-button re-resolve. Each banked sibling is ALSO
+    recorded in ``resolved_cache`` via :func:`_record_sibling_cache`,
+    exactly like a direct resolve (item 13) — the ledger bank alone
+    left siblings cache-less, so their next press cold-resolved.
+    Returns how many rows were updated. Never raises: a sibling write must not fail the press
     that already resolved. Only UPDATEs rows the ingest created; a
     service with no row is skipped, never inserted.
     """
@@ -10655,6 +10775,15 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
                 else:
                     record_link_expiry(sid, clear=True,
                                        observed_via="signed_params")
+        except Exception:
+            pass
+        # Item 13 (a): the sibling is recorded in resolved_cache
+        # exactly like a direct resolve — same URL, same expiry, same
+        # reverify horizon — so its next press serves warm instead of
+        # cold-resolving the same drive. A refused bank (non-media
+        # URL) writes no cache row; the ledger bank above stands.
+        try:
+            _record_sibling_cache(sid, cand)
         except Exception:
             pass
     return len(banked)
@@ -11419,6 +11548,11 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     (_hubcdn_url, _hubcdn_verdict, _hubcdn_embed,
                      _hubcdn_temp, _hubcdn_r2_bucket) = _hubcdn_pick_mirror(
                         res, want=want,
+                        # Item 13 (design §3 row 3): all mirrors of
+                        # this quality failing the bytes check with a
+                        # proven HTML verdict queues the host for the
+                        # §1b parked/moved check.
+                        _record_html=_note_html_mirror_host,
                         _gofile_unwrap=(
                             (lambda u: hr.unwrap_gofile(u, verify=True))
                             if hr else None))

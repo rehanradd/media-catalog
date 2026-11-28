@@ -2979,9 +2979,35 @@ def route_enrich(handler, conn, body: dict, *, rid: str, path: str,
     cache_dir = _metadata_cache_dir()
     cache = mb.ResponseCache(os.path.join(cache_dir, "responses.json"))
     budget = mb.DailyBudget(os.path.join(cache_dir, "live-fill-budget.json"))
-    sources = mb.build_sources(cache, timeout=10.0, min_interval=0.0)
-    result = mb.fill_one(conn, sources=sources, datasets=None,
-                         budget=budget, cache=cache, **fill_kwargs)
+    # Item 13 add-on (Revyl build 2329: enrich timed out at the app's
+    # 15 s read timeout): the upstream phase gets 8 s total
+    # (LIVE_FILL_DEADLINE_SECONDS), not 10 s per source stacked — a
+    # stalled source used to cost 22 s, a 429'd one ~3 min. The write
+    # gets a 3 s lock wait on this request's connection (the serve
+    # default is 30 s, which alone can push the answer past the app's
+    # timeout under sweep load); a write that cannot land in that
+    # window answers 503 unavailable (Retry-After 60 — the app treats
+    # it as "no fill", same as the kill-switch) instead of hanging or
+    # 500ing. Worst case ≈ 8 s + 3 s + response < 15 s.
+    deadline = time.monotonic() + mb.LIVE_FILL_DEADLINE_SECONDS
+    sources = mb.build_sources(cache, timeout=10.0, min_interval=0.0,
+                               deadline=deadline)
+    try:
+        conn.execute("PRAGMA busy_timeout = 3000")
+    except sqlite3.Error:
+        pass
+    try:
+        result = mb.fill_one(conn, sources=sources, datasets=None,
+                             budget=budget, cache=cache, deadline=deadline,
+                             **fill_kwargs)
+    except sqlite3.OperationalError:
+        # A contended write (sweep/merge holding the lock past the
+        # 3 s window): degrade to "no fill" instead of a 500 or a
+        # hang — nothing was written, the session rolls back cleanly.
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="Live enrichment is busy; try again shortly.",
+                headers=[("Retry-After", "60")])
+        return
     if result["status"] in ("not_found", "skipped_adult"):
         # A flagged post answers exactly like a missing one.
         problem(handler, code="not_found", rid=rid, instance=path,

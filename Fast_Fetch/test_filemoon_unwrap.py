@@ -109,11 +109,15 @@ class _FakeFilemoon:
     POST answer 428 until a verified captcha token is presented."""
 
     def __init__(self, *, captcha=False, difficulty=4, dead=False,
-                 tamper=False):
+                 tamper=False, reject_status=None):
         self.captcha = captcha
         self.difficulty = difficulty
         self.dead = dead
         self.tamper = tamper
+        # Item 13: answer every playback POST with this status and a
+        # body that never mentions the captcha — the stale-token shape
+        # where the server rejects the token without naming it.
+        self.reject_status = reject_status
         self.calls = []
         self.captcha_started = 0
         self.key = os.urandom(32)
@@ -143,6 +147,9 @@ class _FakeFilemoon:
                 "download_allowed": True, "captcha_required": self.captcha,
             }).encode(), "application/json")
         if url.endswith("/embed/playback"):
+            if self.reject_status is not None:
+                return (self.reject_status, b'{"error":"unauthorized"}',
+                        "application/json")
             if self.captcha and headers.get("X-Captcha-Token") != self.captcha_token:
                 return (428, b'{"error":"captcha_required"}',
                         "application/json")
@@ -473,6 +480,37 @@ class PowOffPathTests(unittest.TestCase):
         self.assertEqual(token2, fake.captcha_token)
         self.assertEqual(reason2, "banked")
         self.assertEqual(fake.captcha_started, 1)
+
+    def test_401_or_403_without_captcha_word_invalidates_token(self):
+        """Item 13 (design §3 row 2): a 401/403 at use invalidates the
+        stored token at once — the clearance-store rule applied to
+        tokens. The old code also required the word "captcha" in the
+        body, so a bare 401/403 (body: {"error":"unauthorized"}) left
+        the dead token banked in both caches and every later press
+        retried it first. The request path still never re-mints: the
+        answer is pow_required, with no captcha start."""
+        for status in (401, 403):
+            _clear_token_state(ff)
+            minter = _FakeFilemoon(captcha=True, difficulty=4)
+            ff._filemoon_api_request = minter
+            verdict = ff.unwrap_filemoon(
+                "https://filemoon.sx/e/testcode12", allow_pow_solve=True)
+            self.assertEqual(verdict["status"], "active")
+            self.assertTrue(Path(self._bank_path).exists())
+            self.assertIsNotNone(ff._filemoon_cached_token())
+            ff._filemoon_api_request = _FakeFilemoon(
+                reject_status=status)
+            verdict = ff.unwrap_filemoon(
+                "https://filemoon.sx/e/testcode12")
+            self.assertTrue(verdict["pow_required"])
+            self.assertEqual(verdict["status"], "unverified")
+            self.assertEqual(minter.captcha_started, 1,
+                             "no re-mint on the request path")
+            self.assertFalse(Path(self._bank_path).exists(),
+                             "HTTP %d must drop the disk bank" % status)
+            self.assertIsNone(ff._filemoon_cached_token(),
+                              "HTTP %d must drop the in-process token"
+                              % status)
 
     def test_ensure_token_refuses_absurd_difficulty(self):
         fake = _FakeFilemoon(captcha=True, difficulty=24)
