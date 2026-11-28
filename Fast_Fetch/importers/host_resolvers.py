@@ -520,6 +520,8 @@ SERVICE_FILMU = "filmu"
 SERVICE_CINEVERSE = "cineverse"
 SERVICE_VIDOUT = "vidout"
 SERVICE_DOODSTREAM = "doodstream"
+SERVICE_ARYZAP_VOD = "aryzap-vod"
+SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 
 VIDBOLT_HOST_RE = re.compile(r"(?:^|\.)vidbolt\.(?:xyz|pro)$", re.I)
 VIDBOLT_CONTENT_RE = re.compile(
@@ -594,7 +596,7 @@ CINEVERSE_VIDRIFT_IFRAME_RE = re.compile(
 # the service has published under; the pass_md5 step always runs against the
 # host the embed fetch actually landed on, so a future rename needs no edit.
 DOODSTREAM_HOST_RE = re.compile(
-    r"(?:^|\.)(?:doodstream\.com|dood\.(?:watch|pm|to|la|so|li|sh)|playmogo\.com)$",
+    r"(?:^|\.)(?:doodstream\.com|dood\.(?:watch|pm|to|la|so|li|sh|yt)|playmogo\.com|dooood\.com)$",
     re.I)
 DOODSTREAM_CONTENT_RE = re.compile(r"^/(?:e|d)/([A-Za-z0-9]+)/?$", re.I)
 # The host's own words for a deleted file, served with HTTP 200 (measured
@@ -2871,6 +2873,65 @@ def unwrap_doodstream(url: str, fetch=None, verify: bool = True,
     result["signed_params"] = sorted(signature_params(direct))
     return _finish_media(result, fetch, verify,
                          req_headers={"Referer": landed})
+
+
+# ---------------------------------------------------------------------------
+# direct media (Phase 5, 2026-11-29)
+# ---------------------------------------------------------------------------
+
+#: Path suffixes that make a stored URL the media itself (no page to
+#: unwrap): an HLS master or a single video file. The list is deliberately
+#: narrow — a bare `.mp4` on an unknown host is still a claim the Range
+#: probe must prove, and anything without a suffix here is "unknown",
+#: never a file.
+DIRECT_MEDIA_SUFFIX_RE = re.compile(r"\.(?:m3u8|mp4|mkv|webm|mov)$", re.I)
+
+_DIRECT_MEDIA_MIME = {
+    ".m3u8": "application/vnd.apple.mpegurl",
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
+
+
+def unwrap_direct_media(url: str, fetch=None, verify: bool = True,
+                        referer: str | None = None) -> dict:
+    """
+    Direct-media URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    The stored URL IS the media: an HLS master (aryzap-vod, `.m3u8`) or a
+    signed MP4 (bcdnxw, `?sign=…&t=…`). There is no page to unwrap and no
+    token to mint — the resolver is the identity function plus the Range
+    probe every other unwrapper ends with (`probe_range` already counts
+    an HLS master as active streaming media). A URL whose path names no
+    media suffix is "unknown" (never served as a file); a 404/410 on the
+    probe is "dead" (signature expired or file gone); a 403/429 is
+    "blocked" (signature or rate limit, never death). Expiry is read off
+    the signed query best-effort (`duration_expiry_from_url`); a URL that
+    carries no parsable expiry keeps `expires_in` None and says so in
+    `notes`, exactly like the other unwrappers. `verify=False` stops
+    after the identity step (status `unverified`).
+    """
+    fetch = fetch or http_request
+    clean_url = (url or "").strip()
+    result = _new_result("direct-media", clean_url)
+    _withheld_referrer(result, referer)
+    path = (urllib.parse.urlsplit(
+        clean_url if "://" in clean_url else f"https:{clean_url}").path or "")
+    m = DIRECT_MEDIA_SUFFIX_RE.search(path)
+    if not m:
+        result["status"] = "unknown"
+        result["notes"].append("not a direct media URL (no media suffix)")
+        return result
+    suffix = m.group(0).lower()
+    result["final_url"] = clean_url
+    result["sources"] = [{"url": clean_url,
+                          "mime": _DIRECT_MEDIA_MIME.get(suffix, ""),
+                          "label": ""}]
+    _expires_at, result["expires_in"] = duration_expiry_from_url(clean_url)
+    result["signed_params"] = sorted(signature_params(clean_url))
+    return _finish_media(result, fetch, verify)
 
 
 def unwrap_vidout(url: str, fetch=None, verify: bool = True,
@@ -5652,6 +5713,13 @@ RESOLVER_BY_SERVICE = {
     SERVICE_CINEVERSE: unwrap_cineverse,
     SERVICE_DOODSTREAM: unwrap_doodstream,
     SERVICE_VIDOUT: unwrap_vidout,
+    # Phase 5 (2026-11-29): direct-media identity rows — the stored URL
+    # is the media, so both labels share the identity unwrapper. NOT in
+    # SERVICE_RESOLVERS (shape routing): a bare direct URL must stay
+    # label-gated, or the manual dispatcher would claim every .mp4 on
+    # any host.
+    SERVICE_ARYZAP_VOD: unwrap_direct_media,
+    SERVICE_BCDNXW: unwrap_direct_media,
 }
 
 

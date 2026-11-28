@@ -2091,6 +2091,16 @@ class TestDoodstreamRecognition(unittest.TestCase):
         self.assertTrue(hr.is_doodstream_url("https://dood.pm/d/abc123"))
         self.assertTrue(hr.is_doodstream_url("https://playmogo.com/e/abc123"))
 
+    def test_phase5_hosts_are_doodstream(self):
+        # Phase 5 census (2026-11-29): the `dood` label also rides
+        # dood.yt, and `dooood` (dooood.com) carries the same /d/ shape.
+        self.assertTrue(hr.is_doodstream_url("https://dood.yt/d/abc123"))
+        self.assertTrue(hr.is_doodstream_url("https://dooood.com/d/abc123"))
+        self.assertEqual(hr.doodstream_parse_url("https://dood.yt/d/abc123"),
+                         {"id": "abc123"})
+        self.assertEqual(hr.doodstream_parse_url("https://dooood.com/e/abc123"),
+                         {"id": "abc123"})
+
     def test_other_hosts_and_paths_are_not_doodstream(self):
         for url in ("https://doodstream.com/x/abc123",
                     "https://doodstream.com/e/",
@@ -2207,6 +2217,93 @@ class TestUnwrapDoodstream(unittest.TestCase):
         self.assertEqual(verdict["status"], "unknown")
         self.assertIn("not a doodstream URL", verdict["notes"])
         self.assertEqual(fetch.calls, [])
+
+
+# ---------------------------------------------------------------------------
+# Direct media (Phase 5, 2026-11-29): the stored URL IS the media
+#
+# Fixtures follow the census shapes — an aryzap-vod HLS master and a
+# signed bcdnxw MP4 — with invented ids (no real token, no real file).
+# ---------------------------------------------------------------------------
+
+ARYZAP_M3U8 = ("https://vod.aryzap.com/EXAMPLE0vodtranssgp1313565080/"
+               "EXAMPLEe782505001834820049003228/adp.10.m3u8")
+BCDNXW_MP4 = ("https://bcdnxw.hakunaymatata.com/resource/"
+              "EXAMPLE52712882cb659a74998057c88ea2a.mp4"
+              "?sign=deadbeefdeadbeefdeadbeefdeadbeef&t=1800000000")
+HLS_MASTER_BODY = (b"#EXTM3U\n#EXT-X-VERSION:3\n"
+                   b"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n"
+                   b"chunklist.m3u8\n")
+
+
+class TestUnwrapDirectMedia(unittest.TestCase):
+    def test_hls_master_is_active_after_the_range_probe(self):
+        fetch = scripted_fetch({
+            ".m3u8": (206, HLS_MASTER_BODY,
+                      {"content-type": "application/vnd.apple.mpegurl",
+                       "content-range": "bytes 0-511/1234"}),
+        })
+        verdict = hr.unwrap_direct_media(ARYZAP_M3U8, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], ARYZAP_M3U8)
+        self.assertEqual(verdict["service"], "direct-media")
+        self.assertEqual(verdict["content_type"],
+                         "application/vnd.apple.mpegurl")
+        self.assertEqual(verdict["size_bytes"], 1234)
+        self.assertEqual(verdict["sources"][0]["mime"],
+                         "application/vnd.apple.mpegurl")
+
+    def test_signed_mp4_is_active_after_the_range_probe(self):
+        fetch = scripted_fetch({
+            ".mp4": (206, b"\x00\x00\x00 ftypisom",
+                     {"content-type": "video/mp4",
+                      "content-range": "bytes 0-511/999"}),
+        })
+        verdict = hr.unwrap_direct_media(BCDNXW_MP4, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], BCDNXW_MP4)
+        self.assertEqual(verdict["size_bytes"], 999)
+        self.assertEqual(verdict["sources"][0]["mime"], "video/mp4")
+
+    def test_a_url_without_a_media_suffix_is_unknown_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_direct_media(
+            "https://example.com/file/abc123", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no media suffix", json.dumps(verdict["notes"]))
+        self.assertEqual(fetch.calls, [])
+
+    def test_probe_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "error")):
+            fetch = scripted_fetch({".m3u8": (status, b"", {})})
+            verdict = hr.unwrap_direct_media(ARYZAP_M3U8, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+
+    def test_verify_off_stops_after_the_identity_step(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_direct_media(ARYZAP_M3U8, fetch=fetch,
+                                         verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], ARYZAP_M3U8)
+        self.assertEqual(fetch.calls, [])
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_both_labels_route_through_resolve_service(self):
+        self.assertIs(hr.resolver_for_service("aryzap-vod"),
+                      hr.unwrap_direct_media)
+        self.assertIs(hr.resolver_for_service("bcdnxw.hakunaymatata.com"),
+                      hr.unwrap_direct_media)
+        fetch = scripted_fetch({})
+        verdict = hr.resolve_service("aryzap-vod", ARYZAP_M3U8,
+                                     verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], ARYZAP_M3U8)
+        verdict = hr.resolve_service("bcdnxw.hakunaymatata.com",
+                                     BCDNXW_MP4, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], BCDNXW_MP4)
 
 
 # ---------------------------------------------------------------------------

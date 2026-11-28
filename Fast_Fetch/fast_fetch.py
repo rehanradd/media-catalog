@@ -10163,7 +10163,13 @@ RESOLVE_FAILURE_CLASSES = ("probe_failed", "no_unwrapper", "unwrap_failed")
 #: expires_in, so the 37,088 voe/stream rows bank a true expiry
 #: instead of NULL and presses inside the window serve banked
 #: instead of cold re-resolving (3.1 s / 1.7 s).
-RESOLVER_VERSION = 17
+#: 18 — Phase 5 (2026-11-29): doodstream JIT wiring + direct-media
+#: identity resolver. Doodstream rows answered no_unwrapper under v17
+#: (the unwrapper existed but no play-time branch called it) and
+#: aryzap-vod / bcdnxw rows had no resolver at all, so their failure
+#: records are stale and the rows deserve one fresh press now that a
+#: route exists for them.
+RESOLVER_VERSION = 18
 
 
 def _is_transport_verdict(verdict) -> bool:
@@ -12050,6 +12056,54 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 _unwrap_branch_taken = True
                 verdict = hr.unwrap_vidrift(hoster_input("vidrift"),
                                             verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_DOODSTREAM
+                         or hr.is_doodstream_url(source_u)
+                         or hr.is_doodstream_url(cached_u)):
+                # Phase 5 (2026-11-29): doodstream was the only
+                # unwrapper the JIT chain never called. unwrap_doodstream
+                # exists in host_resolvers (recognition + full chain
+                # tested) and sits in SERVICE_RESOLVERS +
+                # RESOLVER_BY_SERVICE, but resolve_service is called
+                # nowhere in the serve path, so the doodstream rows
+                # (39,948) and the playmogo / dood / dooood family
+                # (~70,605 rows across six labels) answered
+                # no_unwrapper. The chain is the documented
+                # CloudStream/JDownloader pass_md5 chain; no live file
+                # was found in the 2026-11-13 sample, and the host is
+                # Cloudflare-challenged from Oracle egress (playmogo
+                # 403 Just-a-moment, doodstream.com conn reset,
+                # 2026-11-29), so a press from here answers blocked,
+                # not active — the wiring is still correct: the verdict
+                # is honest instead of unrouted, and the resolver serves
+                # the moment egress clears. The unwrapper's own Range
+                # probe IS the gate evidence, as for gofile/vidrift.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_doodstream(hoster_input("doodstream"),
+                                               verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+            elif hr and service in (hr.SERVICE_ARYZAP_VOD,
+                                    hr.SERVICE_BCDNXW):
+                # Phase 5 (2026-11-29): direct-media identity rows.
+                # aryzap-vod (10,860, all unverified) and bcdnxw
+                # (4,862, all unverified) store URLs that ARE the media
+                # — an HLS master / a signed MP4 — yet hit no_unwrapper
+                # because no branch named them. unwrap_direct_media
+                # returns the stored URL and lets the Range probe prove
+                # it, so the probe IS the gate evidence here too.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_direct_media(_rewrite_host(source_u),
+                                                 verify=True)
                 direct_u = embed_from_verdict(verdict)
                 if direct_u:
                     fresh_url = direct_u
