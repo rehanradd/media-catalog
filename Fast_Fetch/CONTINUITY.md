@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 198 session files (195 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 202 session files (199 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,9 +71,6 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 dead-host re-verification) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
-- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261128-continuity-rotation-dropgalaxy-remap.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (item 9 P2: interleaved crawl order) — verbatim in `checkpoints/20261129-continuity-rotation-item14-rebase2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (item 9 triage) — verbatim in `checkpoints/20261129-continuity-rotation-item9-p2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (dropgalaxy remap build) — verbatim in `checkpoints/20261129-continuity-rotation-item9-rebase.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261129-continuity-rotation-item14.md`.
@@ -83,11 +80,12 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-29 — rotated out:** the Phase 5 fix entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix2.md`.
 - **2026-11-29 — rotated out:** the Phase 5 fix round 2 entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-phase5-rebase2.md`.
+- **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-item10-rebase.md`.
+- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 Phase 5 fix round 4) — verbatim in `checkpoints/20261129-continuity-rotation-item10-rebase2.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-29 - Phase 5 fix round 4 (backend-loop)
-- CI 46258775365: 1 failure, test_hubcloud_drop_10g pin (RV 17 vs 18).
-- Fix: test-only — pin 17 → 18, docstring updated; production untouched.
-- Tests: hubcloud_drop_10g 8/8, database 245/245, fix1_dispatch 7/7, host_resolvers 325/325, docs 22/22, ci_manifest 10/10.
+## 2026-11-29 - Backend-loop item 10: catalog drought + /related 503
+- Drought OPERATIONAL, no code bug: timers fire, fleet exits 0, autocrawl 4/day OK; sitemaps stale upstream (vegamovies newest lastmod Nov 26; queued newest Nov 24 / Nov 20); crawl 155/cycle + merge (world4ufree 10,384 merged, 0 created) mostly upsert; queue 71,384 at 25/site/cycle. 10xflix 25x HTTP 0 transient. No-versions: 1,240 works + 1,335 posts release-less (0.29%).
+- /related fix (viewer.py): two-phase score-then-join (COUNT 0.30 s, score-only 0.37 s, joined page 3.2 s CLI / >10 s live = 503); 2 new tests, test_home_rails 66/66, docs_invariants 22/22; scale check identical on 2,000 posts. Full note: checkpoints/20261129-item10-drought.md.

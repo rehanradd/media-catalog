@@ -6015,6 +6015,13 @@ def api_v1_get_work_detail(work_id, full: bool = False,
         return p_dict
 
 
+#: GET /api/v1/related join chunk (2026-11-29, item 10): the page
+#: query joins only the page's candidate rows, in IN-list chunks of
+#: this size — far below SQLite's variable limit, and each chunk is
+#: one indexed round-trip instead of a whole-catalog grouping.
+_RELATED_JOIN_CHUNK = 900
+
+
 def api_v1_get_related(work_id, page: int = 1, limit: int = 20,
                        base_url: str = "") -> dict:
     """GET /api/v1/related?work_id= — \"Because you watch\".
@@ -6102,30 +6109,62 @@ def api_v1_get_related(work_id, page: int = 1, limit: int = 20,
                 "p.id NOT IN (%s)" % ",".join("?" for _ in ids))
             where_params.extend(ids)
         where_sql = " AND ".join(where_clauses)
-        total = conn.execute(
-            "SELECT COUNT(*) FROM (SELECT p.id, (" + score_sql + ") AS _rel_score"
-            " FROM posts p WHERE " + where_sql + ") WHERE _rel_score > 0",
-            score_params + where_params).fetchone()[0]
-        if total == 0:
-            return empty
-        page_sql = (
-            "SELECT p.id, p.clean_title, p.title, p.year, p.content_type,"
-            " p.seasons, p.poster_url, p.backdrop_urls, p.imdb_rating,"
-            " p.imdb_id, p.tmdb_id, p.genres, p.is_animated, p.industry,"
-            " p.country, p.language, (" + score_sql + ") AS _rel_score,"
-            " COUNT(DISTINCT r.id) as release_count,"
-            " COUNT(DISTINCT s.id) as source_count"
-            " FROM posts p"
-            " LEFT JOIN releases r ON r.post_id = p.id"
-            " LEFT JOIN download_sources s ON s.release_id = r.id"
-            " WHERE " + where_sql + " GROUP BY p.id"
-            " HAVING _rel_score > 0"
-            " ORDER BY _rel_score DESC,"
-            " (release_count + source_count) DESC, p.id DESC"
-            " LIMIT ? OFFSET ?")
-        rows = conn.execute(
-            page_sql,
-            score_params + where_params + [limit, offset]).fetchall()
+        # Two-phase (2026-11-29, backend-loop item 10): the old shape
+        # ran the score twice — once to COUNT, once in a page query
+        # that LEFT JOINed every scored row to releases +
+        # download_sources and GROUPed before the LIMIT. Measured on
+        # the live 461k catalog (sqlite3 CLI, warm cache): COUNT
+        # 0.30 s, score-only top-18 0.37 s, the joined page 3.2 s —
+        # and on the 1-vCPU box under sweep+merge load the joined
+        # shape stretches past the 10 s deadline and the route 503s
+        # (3/3 at 10.05-10.19 s for seed 461644, a common-token seed:
+        # Action/Adventure, Hollywood, movie, 2026; 194,564 rows
+        # score above zero). The score pass now runs once, with no
+        # join; the join runs only over the rows that can reach this
+        # page: every row scoring above the page-boundary score, plus
+        # the whole tie group at the boundary (a row past the slice
+        # on id order can still win the page on the
+        # (release+source) tiebreak). The score formula, the order,
+        # and the total are unchanged, so a seed's rail is identical
+        # — only the work to build it shrinks. SEARCH_DEADLINE is
+        # untouched.
+        scored = conn.execute(
+            "SELECT id, _rel_score FROM (SELECT p.id, ("
+            + score_sql + ") AS _rel_score FROM posts p WHERE "
+            + where_sql + ") WHERE _rel_score > 0"
+            " ORDER BY _rel_score DESC, id DESC",
+            score_params + where_params).fetchall()
+        total = len(scored)
+        if total == 0 or offset >= total:
+            return {"page": page, "limit": limit, "total": total,
+                    "total_pages": max(1, (total + limit - 1) // limit),
+                    "results": []}
+        end = min(offset + limit, total)
+        boundary_score = scored[end - 1]["_rel_score"]
+        candidates = [r for r in scored if r["_rel_score"] >= boundary_score]
+        score_by_id = {r["id"]: r["_rel_score"] for r in candidates}
+        rows = []
+        for chunk_start in range(0, len(candidates), _RELATED_JOIN_CHUNK):
+            chunk = candidates[chunk_start:chunk_start + _RELATED_JOIN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(conn.execute(
+                "SELECT p.id, p.clean_title, p.title, p.year, p.content_type,"
+                " p.seasons, p.poster_url, p.backdrop_urls, p.imdb_rating,"
+                " p.imdb_id, p.tmdb_id, p.genres, p.is_animated, p.industry,"
+                " p.country, p.language,"
+                " COUNT(DISTINCT r.id) as release_count,"
+                " COUNT(DISTINCT s.id) as source_count"
+                " FROM posts p"
+                " LEFT JOIN releases r ON r.post_id = p.id"
+                " LEFT JOIN download_sources s ON s.release_id = r.id"
+                " WHERE p.id IN (" + placeholders + ")"
+                " GROUP BY p.id",
+                [r["id"] for r in chunk]).fetchall())
+        rows.sort(key=lambda r: (
+            -score_by_id[r["id"]],
+            -(int(r["release_count"] or 0) + int(r["source_count"] or 0)),
+            -r["id"]))
+        rows = rows[offset:offset + limit]
         # Audit #17: one row per work in the rail; `total` still counts
         # rows (see _dedupe_page_rows).
         rows = _dedupe_page_rows(rows)

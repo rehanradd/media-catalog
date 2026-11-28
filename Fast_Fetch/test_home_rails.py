@@ -525,6 +525,62 @@ class RelatedTests(Fixture):
         self.assertIn("work_ref", item)
         self.assertNotIn("source_site", item)
 
+    def test_boundary_tie_group_can_win_the_page(self):
+        # A row past the page slice on (score, id) order must still win
+        # the page when its (release+source) tiebreak beats the rows
+        # inside the slice: the join covers the whole tie group at the
+        # boundary score, not just the slice. Newrow scores 8 like
+        # Wonka/Interstellar (two shared genres + industry + type)
+        # but carries 12 prints+mirrors to their 4 and 2, so page 1
+        # (limit 2) is Part Two + Newrow, and page 2 is Wonka +
+        # Interstellar. A shape that joined only the slice's ids
+        # would answer page 1 as Part Two + Wonka instead.
+        new_id = self.ingest(
+            title="Newrow", year=2014, content_type="movie",
+            genres=["Sci-Fi", "Adventure"], cast=["Nobody Shared"],
+            industry="Hollywood", language="English",
+            n_releases=3, n_sources=3)
+        first = viewer.api_v1_get_related(self.seed_id, page=1, limit=2)
+        second = viewer.api_v1_get_related(self.seed_id, page=2, limit=2)
+        self.assertEqual(self.ids(first), [self.part_two_id, new_id])
+        self.assertEqual(self.ids(second),
+                         [self.wonka_id, self.interstellar_id])
+        self.assertEqual(first["total"], 5)
+
+    def test_join_covers_page_candidates_only(self):
+        # The 2026-11-29 /related 503 (seed 461644, 3/3 at the 10 s
+        # deadline): the page query joined every scored row to
+        # releases + download_sources and GROUPed before the LIMIT.
+        # The join must now carry an IN-list of candidate ids, and no
+        # statement may carry the old HAVING on the score.
+        seen = []
+        orig_get_db = viewer.get_db
+
+        class _TracingConn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, params=()):
+                seen.append(sql)
+                return self._conn.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        @contextlib.contextmanager
+        def tracing():
+            with orig_get_db() as conn:
+                yield _TracingConn(conn)
+
+        with mock.patch.object(viewer, "get_db", tracing):
+            resp = viewer.api_v1_get_related(self.seed_id, limit=20)
+        self.assertEqual(resp["total"], 4)
+        joined = [s for s in seen if "download_sources" in s]
+        self.assertTrue(joined, "expected a counts join, got none")
+        for sql in joined:
+            self.assertIn("IN (", sql)
+        self.assertFalse([s for s in seen if "HAVING _rel_score" in s])
+
 
 class FacetsTests(Fixture):
     def _facet(self, facets, group, key):
