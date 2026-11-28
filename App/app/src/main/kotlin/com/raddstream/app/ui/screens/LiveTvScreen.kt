@@ -850,24 +850,44 @@ internal fun LiveTvChannelCard(
                 // click, same 48dp target, no logo behind it, so it can
                 // cover nothing.
             }
-            // Video-audit #15/#24/#36 (Nov 2026): the name rides with the
-            // star in one row, off the logo plate. The name is smaller
-            // text (12sp, the user's direction) and wraps to two lines, so
-            // "Al Jazeera English" and "Al Jazeera Arabic" read as two
-            // channels instead of one duplicated "Al Jazeer…" card.
+            // Frame-audit L1 (29 Nov 2026): the name used to share its
+            // row with the 48dp star, leaving it ~33dp — so even short
+            // names broke mid-word ("Eurospo… rt India", "Madani
+            // Chann…"). The name now owns the full card width and wraps
+            // to two lines at word boundaries; the star rides the short
+            // meta line below, where it costs the name nothing.
+            Text(
+                text = channel.name,
+                style = MaterialTheme.typography.bodySmall,
+                // Mockup: the channel name is bold, not medium.
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                    .padding(top = 6.dp, bottom = 2.dp).clearAndSetSemantics { },
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = channel.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    // Mockup: the channel name is bold, not medium.
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    text = channelShortMetaLine(channel),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // Video-audit #36: ONE short meta line, not two — the tile
+                    // carries name + one line only, smaller text, uniform size.
+                    // The full triple survives in the card's spoken sentence.
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(vertical = 6.dp).clearAndSetSemantics { },
+                    // The tag MUST sit before clearAndSetSemantics: the clear
+                    // wipes every semantics set after it in the chain, so a tag
+                    // after it is never on the node at all — the wrap test
+                    // failed twice on "could not find any node" (CI 44236763707,
+                    // 44238820887) before this order was fixed. Before the
+                    // clear, the tag survives and the text stays paint-only.
+                    modifier = Modifier.weight(1f)
+                        .testTag("liveTv_channelMeta").clearAndSetSemantics { },
                 )
                 // E2 slice 1: the star is a nested click inside the card:
                 // tapping it stars the channel and never plays it. The
@@ -875,7 +895,9 @@ internal fun LiveTvChannelCard(
                 // so a starred card reads starred at a glance without a
                 // second colour language. No disc background here — the
                 // disc existed only to keep the mark legible over logo art,
-                // and the card surface behind it needs none.
+                // and the card surface behind it needs none. It moved off
+                // the name row for L1 (above): it was eating the name's
+                // width and breaking words mid-word.
                 IconButton(
                     onClick = onFavoriteClick,
                     modifier = Modifier.size(48.dp)
@@ -899,24 +921,6 @@ internal fun LiveTvChannelCard(
                     )
                 }
             }
-            Text(
-                text = channelShortMetaLine(channel),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                // Video-audit #36: ONE short meta line, not two — the tile
-                // carries name + one line only, smaller text, uniform size.
-                // The full triple survives in the card's spoken sentence.
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                // The tag MUST sit before clearAndSetSemantics: the clear
-                // wipes every semantics set after it in the chain, so a tag
-                // after it is never on the node at all — the wrap test
-                // failed twice on "could not find any node" (CI 44236763707,
-                // 44238820887) before this order was fixed. Before the
-                // clear, the tag survives and the text stays paint-only.
-                modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 10.dp)
-                    .testTag("liveTv_channelMeta").clearAndSetSemantics { },
-            )
         }
     }
 }

@@ -129,6 +129,43 @@ class DownloadRowLabelTest {
     }
 
     @Test
+    fun qualityOnlyTitleBecomesUntitledDownload() {
+        // Frame-audit D3: legacy rows stored the print label
+        // ("Standard quality") as the title, so the card had no title.
+        assertEquals(
+            "Untitled download",
+            com.raddstream.app.viewmodel.displayDownloadTitle("Standard quality", "Standard quality"),
+        )
+        assertEquals(
+            "Untitled download",
+            com.raddstream.app.viewmodel.displayDownloadTitle("720p HD", "720p HD"),
+        )
+        assertEquals(
+            "Untitled download",
+            com.raddstream.app.viewmodel.displayDownloadTitle("Video", "720p HD"),
+        )
+    }
+
+    @Test
+    fun realTitleSurvivesDisplayDownloadTitle() {
+        assertEquals(
+            "The Penguin",
+            com.raddstream.app.viewmodel.displayDownloadTitle("The Penguin", "720p HD"),
+        )
+    }
+
+    @Test
+    fun expiredKeepOffersDelete() {
+        // Frame-audit D4: an EXPIRED keep still has its file (pending
+        // deletion), so the row stays visible with a Delete action —
+        // it no longer vanishes from the list.
+        assertEquals(
+            "Delete",
+            keepActionLabel(KeepState.EXPIRED),
+        )
+    }
+
+    @Test
     fun realQualityLabelStillPaintedAndSpoken() {
         compose.setContent {
             RaddStreamTheme {

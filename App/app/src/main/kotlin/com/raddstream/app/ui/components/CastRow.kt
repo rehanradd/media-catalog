@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.raddstream.app.ui.theme.RaddStreamMark
 import com.raddstream.app.ui.theme.brandSp
 
 /**
@@ -100,6 +101,14 @@ private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
                 modifier = Modifier.size(56.dp).clip(CircleShape),
             )
         } else {
+            // Frame-audit Cast check (29 Nov 2026): the 6am branch nulled
+            // monogram fallbacks on Detail and in poster slots, but the
+            // Cast row was NOT covered — it still painted initials
+            // ("CF", "CM", "RF", "DO", "CE") in the photo circle, and
+            // the audit caught them with the names cut off below. A
+            // no-photo cast member now gets the mark alone, the same
+            // placeholder the rest of the app uses; the name below the
+            // circle already says who it is.
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -108,13 +117,9 @@ private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
                     .clearAndSetSemantics { },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    // "?" is defensive only — parseCastNames already
-                    // drops names with no letter in them.
-                    text = channelMonogram(actor) ?: "?",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                RaddStreamMark(
+                    diameter = 28.dp,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }

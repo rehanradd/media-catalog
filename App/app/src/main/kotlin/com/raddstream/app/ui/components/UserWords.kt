@@ -52,6 +52,70 @@ object UserWords {
      * followed by letters only. Ordinary text — including a "/" inside a
      * sentence — is untouched.
      */
+    /**
+     * Frame-audit T4 (29 Nov 2026): strip a download-site SEO prefix
+     * from a synopsis and return the clean text — or null when no clean
+     * synopsis survives, so the screen hides the description instead of
+     * showing the spam. The catalog's descriptions are scraped site
+     * blurbs: "The Penguin Watch Online Full Season Desi Cinemas Tv
+     * playdesi download in HD Print Free Desicinema Movies. With the
+     * city in peril …" keeps only the sentence from "With the city…";
+     * "Watch & download My Penguin Friend (2024) Hindi Dubbed on in
+     * 100MB, 300MB, 480p, 720p & 1080p HEVC. Dual audio, ESubs" is
+     * spam in every sentence, so it returns null. A sentence is spam
+     * when it reads like a download blurb — watch/download words,
+     * file sizes, resolutions, codec tags, dub/sub shorthand, or a
+     * site name — never from the words of a real synopsis sentence.
+     * Pure, so the unit test pins the two audit cases.
+     */
+    fun cleanSynopsis(text: String): String? {
+        val sentences = text.split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (sentences.isEmpty()) return null
+        val firstReal = sentences.indexOfFirst { !isDownloadSpamSentence(it) }
+        if (firstReal < 0) return null
+        val kept = sentences.drop(firstReal).joinToString(" ").trim()
+        // A stub is not a synopsis — a lone fragment survives only as
+        // a sentence, never as a description.
+        return kept.takeIf { it.length >= 20 }
+    }
+
+    private fun isDownloadSpamSentence(sentence: String): Boolean {
+        val lower = sentence.lowercase()
+        return SPAM_SENTENCE_MARKERS.any { marker -> lower.contains(marker) }
+    }
+
+    private val SPAM_SENTENCE_MARKERS = listOf(
+        "watch online", "watch & download", "watch and download",
+        "download", "desi cinema", "desicinema", "playdesi",
+        "100mb", "300mb", "480p", "720p", "1080p", "2160p",
+        "hevc", "esubs", "e-subs", "dual audio", "hindi dubbed",
+        "hd print", "free download", "in hd",
+    )
+
+    /**
+     * Frame-audit T5 (29 Nov 2026): the app-side guard for poster
+     * re-attach — the MASTERPLAN poster sat on unrelated titles ("My
+     * Penguin Friend", "Toy Story 5"). Given the posts on screen, this
+     * returns every poster URL used by two or more DISTINCT works,
+     * mapped to those works' display titles. Same work filed twice is
+     * not a hit (the rails already dedupe that by work identity); the
+     * same poster on two different works is. Pure, so the unit test
+     * pins the audit case; the caller records one diagnostics WARNING
+     * per URL, so the re-attach lands in Settings > Diagnostics >
+     * Problems for the operator instead of passing silently.
+     */
+    fun sharedPosterUrls(posts: List<Post>): Map<String, List<String>> =
+        posts.filter { !it.posterUrl.isNullOrBlank() }
+            .groupBy { it.posterUrl!!.trim() }
+            .mapValues { (_, rows) ->
+                rows.map { it.displayTitle.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            }
+            .filterValues { titles -> titles.size >= 2 }
+
     fun stripSectionMarkers(text: String): String {
         val marker = Regex("""^/[A-Za-z][A-Za-z ]*$""")
         return text.lineSequence()

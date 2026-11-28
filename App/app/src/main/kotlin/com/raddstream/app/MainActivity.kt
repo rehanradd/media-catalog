@@ -247,11 +247,22 @@ class MainActivity : ComponentActivity() {
             // answer stays null, so the sheet asks again on the next launch.
             // Without this flag a skip would re-show the sheet on the next
             // recomposition, since null is still the "never asked" state.
+            // Frame-audit O1 (29 Nov 2026): the skip is ALSO persisted
+            // with a timestamp — the in-memory flag alone died with the
+            // process, so a warm start re-asked the question. A skip now
+            // re-arms the dialog only after three days, never on the next
+            // launch.
             var consentSkippedThisLaunch by rememberSaveable { mutableStateOf(false) }
+            var analyticsConsentSkippedAt by remember { mutableStateOf<Long?>(null) }
             LaunchedEffect(Unit) {
                 serverSettingsRepository.analyticsConsent.collect { answer ->
                     analyticsConsent = answer
                     analyticsConsentKnown = true
+                }
+            }
+            LaunchedEffect(Unit) {
+                serverSettingsRepository.analyticsConsentSkippedAt.collect { at ->
+                    analyticsConsentSkippedAt = at
                 }
             }
 
@@ -440,8 +451,17 @@ class MainActivity : ComponentActivity() {
                     // disclaimer is settled when the stored version equals
                     // the effective one; a null stored version (not yet
                     // read) is not settled.
+                    // Frame-audit O1: ask once ever. An answered dialog
+                    // (Allow / Don't allow) never returns; a skipped one
+                    // returns at most once more, and only after three days
+                    // — never on the next launch or warm start.
+                    val skipCooldownActive = analyticsConsentSkippedAt?.let { skippedAt ->
+                        System.currentTimeMillis() - skippedAt <
+                            ServerSettingsRepository.ANALYTICS_SKIP_REASK_DELAY_MS
+                    } ?: false
                     if (analyticsConsentKnown && analyticsConsent == null && destination == Screen.Home.route &&
-                        disclaimerSeenVersion == effectiveDisclaimer.version && !consentSkippedThisLaunch) {
+                        disclaimerSeenVersion == effectiveDisclaimer.version && !consentSkippedThisLaunch &&
+                        !skipCooldownActive) {
                         AnalyticsConsentDialog(
                             onAccept = {
                                 activityScope.launch {
@@ -455,7 +475,12 @@ class MainActivity : ComponentActivity() {
                                     Telemetry.refresh(serverSettingsRepository)
                                 }
                             },
-                            onSkip = { consentSkippedThisLaunch = true },
+                            onSkip = {
+                                consentSkippedThisLaunch = true
+                                activityScope.launch {
+                                    serverSettingsRepository.saveAnalyticsConsentSkipped()
+                                }
+                            },
                         )
                     }
                 }

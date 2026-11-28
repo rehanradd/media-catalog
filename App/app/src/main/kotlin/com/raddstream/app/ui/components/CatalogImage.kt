@@ -25,8 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import coil3.asDrawable
@@ -181,6 +184,28 @@ fun CatalogImage(
      * the proxy (and its WebP saving).
      */
     bypassResizeProxy: Boolean = false,
+    /**
+     * Video audit issue 27 (Nov 2026): the aspect ratio of the slot
+     * this image paints into (2/3 for a poster card), used with
+     * [fitWideArt] to spot source art that is not a poster at all.
+     * Null keeps the old behaviour — the caller does not want the
+     * aspect check.
+     */
+    slotAspect: Float? = null,
+    /**
+     * Video audit issue 27 (Nov 2026), reconciled with frame-audit H1
+     * (29 Nov 2026): when the decoded bitmap is meaningfully wider (or
+     * taller) than [slotAspect], render it [ContentScale.Fit] over a
+     * blurred fill of itself — never centre-cropped. A 16:9 backdrop
+     * filed as a poster used to crop to a fragment ("HALL RULE WORLD",
+     * a giant "a"); H1's plain crop-fill fixed the fitted strip's
+     * broken-band read but reintroduced the fragment. The blurred fill
+     * keeps both: the slot is fully filled (no band) and the fitted
+     * image shows the whole title text (no fragment). The switch
+     * happens on the bitmap already in memory, so no second fetch runs.
+     * Defaults off: only poster slots pass true.
+     */
+    fitWideArt: Boolean = false,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -300,19 +325,55 @@ fun CatalogImage(
         attempt++
     }
 
+    // Video audit issue 27, reconciled with frame-audit H1: whether
+    // the decoded bitmap is the wrong shape for this slot, and the
+    // bitmap itself for the blurred fill. Set on success from the
+    // bitmap's own aspect — the image already in memory re-renders
+    // fitted over its own blurred fill, no refetch. Keyed on the URL,
+    // so a new URL re-checks its own art.
+    var wideArt by remember(url) { mutableStateOf(false) }
+    var wideBitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    // The blurred fill: the wide bitmap downscaled to a 32px-wide
+    // strip and stretched back to the slot — the bilinear upscale IS
+    // the blur, on every API level (no RenderEffect, so the API-30
+    // Tecno gets it too), and the downscale costs almost nothing.
+    // Remembered, so the wrapper is built once per bitmap, not per draw.
+    val blurredFillImage = remember(wideBitmap, slotAspect) {
+        val bitmap = wideBitmap ?: return@remember null
+        val aspect = slotAspect?.takeIf { it > 0f } ?: (2f / 3f)
+        blurredFillBitmap(bitmap, aspect).asImageBitmap()
+    }
+
     SubcomposeAsyncImage(
         model = request,
         contentDescription = contentDescription,
         modifier = modifier
-            .then(if (loaded) Modifier else Modifier.clearAndSetSemantics { }),
-        // Frame-audit H1 (29 Nov 2026): a wrongly-shaped bitmap
-        // centre-crops to FILL the slot (ContentScale.Crop, the default).
-        // Video audit issue 27 used to fit it instead — letterboxed over
-        // the jade gradient — but the frame audit shows the fitted strip
-        // reads as a broken 16:9 strip inside a 2:3 card, worse than a
-        // crop. Poster slots take portrait art only; a backdrop filed as
-        // a poster fills the slot by centre-crop.
-        contentScale = contentScale,
+            .then(if (loaded) Modifier else Modifier.clearAndSetSemantics { })
+            .then(
+                // The blurred fill rides behind the fitted image: the
+                // small bitmap stretches to the slot (blurred by the
+                // upscale) under a dark scrim, so the letterbox bars
+                // read as soft artwork, never as a void or a band.
+                // Only when wide art actually loaded — otherwise the
+                // loading/error slots paint exactly as before.
+                if (wideArt && blurredFillImage != null) {
+                    Modifier.drawBehind {
+                        drawImage(
+                            blurredFillImage,
+                            dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                        )
+                        drawRect(Color.Black.copy(alpha = 0.45f))
+                    }
+                } else Modifier
+            ),
+        // Frame-audit H1 (29 Nov 2026) reconciled with video audit
+        // issue 27: a normally-shaped bitmap centre-crops to FILL the
+        // slot (ContentScale.Crop, the default) — the fitted strip read
+        // as a broken band. A wrongly-shaped bitmap (a 16:9 backdrop
+        // filed as a poster) renders FITTED over its blurred fill
+        // instead — centre-cropping it would ship an unreadable
+        // fragment ("ons sters").
+        contentScale = if (wideArt) ContentScale.Fit else contentScale,
         // A real request in flight paints the branded fallback tile first and
         // sweeps the band-only shimmer over it — or the caller's branded
         // frame, when it passed one (the hero). Loading, error and null-URL
@@ -370,6 +431,15 @@ fun CatalogImage(
             failed = false
             val bitmap = state.result.image.asDrawable(context.resources).toBitmap()
             onBitmap?.invoke(bitmap)
+            // Video audit issue 27: the bitmap's own aspect decides the
+            // fit. A poster slot is 2:3; art more than 20% wider or taller
+            // than the slot is a backdrop or a banner filed as a poster,
+            // and centre-cropping it would ship a fragment.
+            if (fitWideArt && slotAspect != null && bitmap.height > 0) {
+                val wide = isWideArtForSlot(bitmap.width, bitmap.height, slotAspect)
+                wideArt = wide
+                wideBitmap = if (wide) bitmap else null
+            }
         },
         // A transient failure re-requests at once, bounded by
         // [shouldAutoRetryImage]: one failed fetch must not leave a live
@@ -482,6 +552,36 @@ internal const val MAX_DELAYED_IMAGE_RETRIES = 1
 
 internal fun shouldDelayedRetryImage(delayedAttempts: Int): Boolean =
     delayedAttempts < MAX_DELAYED_IMAGE_RETRIES
+
+/**
+ * Video audit issue 27 (Nov 2026): how far a decoded bitmap's aspect may
+ * stray from its slot before the slot fits it instead of cropping it —
+ * 20% either way. A 2:3 slot crops art from 0.56 to 0.80; outside that
+ * band the art is a different class (a 16:9 backdrop, a tall banner)
+ * and cropping it ships a fragment. Pure, so the #27 regression test
+ * pins the boundary without Coil.
+ */
+internal const val WIDE_ART_FIT_THRESHOLD = 1.2f
+
+/** Whether a bitmap of this size is the wrong shape for a slot of this aspect — fit it, never crop it. */
+internal fun isWideArtForSlot(bitmapWidth: Int, bitmapHeight: Int, slotAspect: Float): Boolean {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0 || slotAspect <= 0f) return false
+    val aspect = bitmapWidth.toFloat() / bitmapHeight.toFloat()
+    return aspect > slotAspect * WIDE_ART_FIT_THRESHOLD ||
+        aspect < slotAspect / WIDE_ART_FIT_THRESHOLD
+}
+
+/**
+ * The blurred fill for [isWideArtForSlot] art: the bitmap downscaled to
+ * a 32px-wide strip at the slot's aspect. Stretched back to the slot it
+ * reads as a soft blur — no RenderEffect, so it works on every API level.
+ * Pure, so the test pins the size without Coil.
+ */
+internal fun blurredFillBitmap(bitmap: Bitmap, slotAspect: Float): Bitmap {
+    val width = 32
+    val height = (width / slotAspect.coerceAtLeast(0.1f)).toInt().coerceAtLeast(16)
+    return Bitmap.createScaledBitmap(bitmap, width, height, true)
+}
 
 /**
  * Frame-audit H2 (29 Nov 2026): white-background logo art must never

@@ -5,6 +5,11 @@ import androidx.compose.ui.test.onNodeWithText
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import org.junit.Rule
 import org.junit.Test
+import android.graphics.Bitmap
+import android.graphics.Color
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
@@ -21,6 +26,78 @@ class CatalogImageFallbackTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    // Frame-audit H2 (29 Nov 2026): white-background logo art must never
+    // render as a poster — the sampler flags a near-white field so the
+    // slot falls back to the dark branded placeholder.
+    // Video audit issue 27 (Nov 2026), reconciled with frame-audit H1
+    // (29 Nov 2026): a backdrop filed as a poster is NEVER centre-cropped
+    // into unreadable text. The decision is pure — a 16:9 backdrop in a
+    // 2:3 slot routes to Fit over a blurred fill; a portrait poster still
+    // crops to fill. These tests pin the boundary: the "Minions &
+    // Monsters" → "ons sters" fragment must be impossible by construction.
+    @Test
+    fun wideBackdropInPosterSlotIsFitNotCrop() {
+        // 16:9 backdrop in a 2:3 slot — the audit's case.
+        assertTrue(isWideArtForSlot(1920, 1080, 2f / 3f))
+    }
+
+    @Test
+    fun portraitPosterInPosterSlotIsCrop() {
+        // A true 2:3 poster fills by centre-crop — the H1 rule stands.
+        assertFalse(isWideArtForSlot(600, 900, 2f / 3f))
+    }
+
+    @Test
+    fun squareArtInPosterSlotIsFit() {
+        // Square art cropped to 2:3 would lose a third of its width.
+        assertTrue(isWideArtForSlot(800, 800, 2f / 3f))
+    }
+
+    @Test
+    fun slightlyWideArtInPosterSlotIsCrop() {
+        // Within the 20% band the crop is safe — no fragment.
+        assertFalse(isWideArtForSlot(700, 900, 2f / 3f))
+    }
+
+    @Test
+    fun tallBannerInPosterSlotIsFit() {
+        assertTrue(isWideArtForSlot(600, 1600, 2f / 3f))
+    }
+
+    @Test
+    fun blurredFillBitmapDownscalesToThirtyTwoWide() {
+        val bitmap = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
+        val fill = blurredFillBitmap(bitmap, 2f / 3f)
+        assertEquals(32, fill.width)
+        assertEquals(48, fill.height)
+    }
+
+    @Test
+    fun allWhiteBitmapIsWhiteLogoArt() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        assertTrue(isWhiteLogoArt(bitmap))
+    }
+
+    @Test
+    fun darkBitmapIsNotWhiteLogoArt() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLACK)
+        assertFalse(isWhiteLogoArt(bitmap))
+    }
+
+    @Test
+    fun halfWhiteBitmapIsNotWhiteLogoArt() {
+        // 50% white is below the 70% field threshold — a real poster
+        // with a bright half must still render.
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        for (x in 0 until 50) {
+            for (y in 0 until 100) bitmap.setPixel(x, y, Color.BLACK)
+        }
+        assertFalse(isWhiteLogoArt(bitmap))
+    }
 
     @Test
     fun nullUrlShowsFallbackNotShimmer() {

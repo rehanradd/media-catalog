@@ -163,6 +163,7 @@ import com.raddstream.app.viewmodel.QualitySheetMode
 import com.raddstream.app.viewmodel.QualitySheetRow
 import com.raddstream.app.viewmodel.QualitySheetState
 import com.raddstream.app.viewmodel.RankedPrint
+import com.raddstream.app.network.models.Resolution
 import com.raddstream.app.viewmodel.ResumePoint
 import com.raddstream.app.viewmodel.SHEET_BAND_ORDER
 import com.raddstream.app.viewmodel.SeasonGroup
@@ -1325,9 +1326,14 @@ internal fun DetailContent(
         // as cards — quality is chosen in the Video row's browse sheet
         // above, never in a rung list — and the hero's included pill
         // already states the tier.
+        // Frame-audit T4 (29 Nov 2026): the scraped description is
+        // often a download-site blurb, not a synopsis — the SEO prefix
+        // is stripped, and when no clean synopsis survives the
+        // description is hidden instead of showing the spam.
         val synopsis = post.synopsis?.takeIf { it.isNotBlank() }
+            ?.let { UserWords.cleanSynopsis(UserWords.stripSectionMarkers(it)) }
         if (synopsis != null) {
-            item { Box(pageSides) { ExpandableSynopsis(text = UserWords.stripSectionMarkers(synopsis)) } }
+            item { Box(pageSides) { ExpandableSynopsis(text = synopsis) } }
         }
 
         // P1-7 (Nov 2026): four visible actions, rest in overflow —
@@ -1970,6 +1976,11 @@ private fun PosterHeader(
                     // SearchResultRow): no monogram — the title block
                     // beside the poster already carries the title, so
                     // the fallback paints the mark only.
+                    // Video audit issue 27 reconciled with frame-audit
+                    // H1: a backdrop filed as this poster fits over its
+                    // blurred fill, never centre-cropped to a fragment.
+                    slotAspect = CardGeometry.POSTER_ASPECT,
+                    fitWideArt = true,
                     fallbackLabel = null,
                     onBitmap = { bitmap ->
                         posterBitmap = bitmap
@@ -3273,6 +3284,33 @@ internal fun SeasonDropdown(
  * pages. The still is the Continue Watching thumb width (96dp):
  * big enough to read, small enough that the list stays a list.
  */
+/**
+ * Frame-audit T6 (29 Nov 2026): one stable plain-words sub-line per
+ * episode — "720p · Hindi audio · English subtitles". The row used to
+ * print the episode's raw release title ("1080p WEB-DL · H264 · Hindi
+ * + …", or a bare filename fragment like "Episode 1 [Hindi Sub]"), and
+ * the winning title changed between visits because the prints arrive in
+ * no stable order. The sub-line now derives only from the prints'
+ * structured fields — the best resolution, the known audio languages,
+ * the known subtitle languages — so the same episode reads the same on
+ * every visit, and a filename or codec string never renders. Null when
+ * the prints carry none of the three (the row then shows the title
+ * alone, never the raw title).
+ */
+internal fun episodeSubLine(episode: EpisodeGroup): String? {
+    val parts = mutableListOf<String>()
+    episode.prints.firstOrNull { it.resolution != Resolution.UNKNOWN }
+        ?.resolution?.wire?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+    val audio = episode.prints.flatMap { it.languages }.map { it.trim() }
+        .filter { isKnownLanguage(it) }.distinct()
+    if (audio.isNotEmpty()) parts.add(audio.joinToString(", ") + " audio")
+    val subtitles = episode.prints.filter { it.subtitlesAvailable }
+        .flatMap { it.subtitleLangs }.map { it.trim() }
+        .filter { isKnownLanguage(it) }.distinct()
+    if (subtitles.isNotEmpty()) parts.add(subtitles.joinToString(", ") + " subtitles")
+    return parts.joinToString(" · ").ifBlank { null }
+}
+
 @Composable
 internal fun EpisodeListRow(
     episode: EpisodeGroup,
@@ -3370,9 +3408,14 @@ internal fun EpisodeListRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!episode.title.isNullOrBlank()) {
+            // Frame-audit T6: the second line is the stable
+            // plain-words sub-line ([episodeSubLine]), never the raw
+            // release title — the title field carries filenames and
+            // codec jargon ("1080p WEB-DL · H264"), and it changed
+            // between visits.
+            episodeSubLine(episode)?.let { subLine ->
                 Text(
-                    text = episode.title,
+                    text = subLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

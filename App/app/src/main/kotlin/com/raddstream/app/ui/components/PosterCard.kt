@@ -419,9 +419,14 @@ fun PosterCard(
                     // branded fallback says what failed, and keeps the title readable.
                     // Video audit issue 32: no monogram on the error slot
                     // either — the branded placeholder, never a monogram.
-                    // Frame-audit H1 (29 Nov 2026): a backdrop filed as
-                    // a poster centre-crops to fill this 2:3 slot — the
-                    // old fitted strip read as a broken 16:9 strip.
+                    // Video audit issue 27 reconciled with frame-audit
+                    // H1 (29 Nov 2026): a backdrop filed as a poster
+                    // renders FITTED over its own blurred fill — never
+                    // centre-cropped into an unreadable fragment, and
+                    // never a bare fitted strip over a band. A
+                    // normally-shaped poster still centre-crops to fill.
+                    slotAspect = CardGeometry.POSTER_ASPECT,
+                    fitWideArt = true,
                     fallbackLabel = null,
                     fallbackBottomClearance = rankClearance,
                     onBitmap = { bitmap ->

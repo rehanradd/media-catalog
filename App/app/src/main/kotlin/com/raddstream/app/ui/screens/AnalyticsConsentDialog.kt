@@ -29,10 +29,10 @@ import com.raddstream.app.ui.components.CenteredMockupDialog
  * nothing is counted, nothing is sent, and nothing about the app changes.
  * The choice can be changed later in Settings. B5: there is also a visible
  * "Skip for now" — first open must reach the catalog in one tap, not wait
- * on a question. Skipping answers nothing and counts nothing; the sheet
- * simply asks again on the next launch, the same way it already did for a
- * first-run viewer who had not seen Home yet. Dismissing the dialog is
- * the same skip.
+ * on a question. Skipping answers nothing and counts nothing. Frame-audit
+ * O1 (29 Nov 2026): a skip is recorded with its time, so the sheet does
+ * NOT ask again on the next launch or warm start — at most once more,
+ * three days later. Dismissing the dialog is the same skip.
  *
  * The operator has not written analytics wording yet, the way he has not
  * written the disclaimer text either — this is this app's own plain-English
@@ -61,9 +61,11 @@ internal fun AnalyticsConsentDialog(
         secondaryLabel = "Don't allow",
         onSecondary = onDecline,
         belowActions = {
-            // B5: the visible Skip — one tap reaches the catalog, the
-            // question waits for the next launch. A skip is not an answer:
-            // nothing is recorded, nothing is counted.
+            // B5: the visible Skip — one tap reaches the catalog.
+            // Frame-audit O1: the skip is recorded with its time, so the
+            // question waits at least three days before asking once more
+            // — never on the next launch. A skip is not an answer:
+            // nothing is counted.
             TextButton(
                 onClick = onSkip,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

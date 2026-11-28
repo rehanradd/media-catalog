@@ -749,6 +749,27 @@ class ServerSettingsRepository @Inject constructor(
     }
 
     /**
+     * Frame-audit O1 (29 Nov 2026): when the viewer tapped "Skip for
+     * now" on the totals dialog, in epoch millis — null when never
+     * skipped. A skip is an answer too: the dialog must not return on
+     * the next launch (the old in-memory flag died with the process,
+     * so a warm start re-asked). The dialog re-appears at most once
+     * more, and only after [ANALYTICS_SKIP_REASK_DELAY_MS] have passed
+     * — never on the next launch.
+     */
+    val analyticsConsentSkippedAt: Flow<Long?> = dataStore.data.map { preferences ->
+        preferences[ANALYTICS_CONSENT_SKIPPED_AT_KEY]
+    }
+
+    /** Record a "Skip for now" on the totals dialog, with the time. */
+    suspend fun saveAnalyticsConsentSkipped(nowMs: Long = System.currentTimeMillis()) {
+        dataStore.edit { preferences ->
+            preferences[ANALYTICS_CONSENT_SKIPPED_AT_KEY] = nowMs
+        }
+    }
+
+
+    /**
      * The random id this install reports as `X-Install-Id`, or null when none
      * was minted yet. Minting happens only for a viewer who said yes (see
      * [ensureInstallUuid]): an id that exists before consent would be an
@@ -1250,6 +1271,14 @@ class ServerSettingsRepository @Inject constructor(
         private val DISCLAIMER_EMAIL_KEY = stringPreferencesKey("disclaimer_email")
         private val DISCLAIMER_SEEN_VERSION_KEY = intPreferencesKey("disclaimer_seen_version")
         private val ANALYTICS_CONSENT_KEY = stringPreferencesKey("analytics_consent")
+
+        /**
+         * Frame-audit O1: the gap before a skipped totals dialog may ask
+         * again — three days, so a "Skip for now" never returns on the
+         * next launch, warm start, or same-day revisit.
+         */
+        const val ANALYTICS_SKIP_REASK_DELAY_MS = 3L * 24 * 60 * 60 * 1000
+        private val ANALYTICS_CONSENT_SKIPPED_AT_KEY = longPreferencesKey("analytics_consent_skipped_at")
         private val INSTALL_UUID_KEY = stringPreferencesKey("install_uuid")
         private val FREE_QUALITY_CAP_KEY = stringPreferencesKey("free_quality_cap")
         private val THEME_ACCENT_KEY = stringPreferencesKey("theme_accent")

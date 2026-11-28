@@ -1107,7 +1107,14 @@ internal fun SettingsContent(
                         )
 
                         Spacer(Modifier.height(12.dp))
-                        PreferenceRowTitle("How long downloads are kept")
+                        // Frame-audit O2 (29 Nov 2026): the old title
+                        // read as if every download self-deletes in hours.
+                        // The TTL only ever ages auto-fetched previews — a
+                        // file the viewer explicitly kept is never
+                        // auto-deleted (TtlPolicy) — so the title says
+                        // previews, and the helper says what happens to
+                        // each kind, plainly.
+                        PreferenceRowTitle("How long previews are kept")
                         ChipRow(KeepTtl.entries.map { it.label }, KeepTtl.entries.indexOf(state.prefs.keepTtl)) { idx ->
                             actions.onSetKeepTtl(KeepTtl.entries.toList()[idx])
                         }
@@ -1116,7 +1123,7 @@ internal fun SettingsContent(
                         // and a file the viewer explicitly kept is never
                         // auto-deleted) — so the label says what it is, plainly.
                         Text(
-                            "Only files the app fetched on its own. Downloads you kept are never removed.",
+                            "Previews the app fetched are removed after the time above. Downloads you saved are kept until you delete them.",
                             style = settingsHelperStyle(),
                         )
 

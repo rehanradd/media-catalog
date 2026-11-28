@@ -2,6 +2,7 @@ package com.raddstream.app.ui.screens
 
 import com.raddstream.app.network.models.CoverageType
 import com.raddstream.app.network.models.ReleaseLabelParsing
+import com.raddstream.app.viewmodel.EpisodeGroup
 import com.raddstream.app.viewmodel.RankedPrint
 import com.raddstream.app.viewmodel.channelLayoutLabel
 import org.junit.Assert.assertEquals
@@ -47,6 +48,53 @@ class DetailAudioLineTest {
                 listOf(print(1, listOf("Hindi", "English"), subtitlesAvailable = true, subtitleLangs = listOf("English"))),
             ),
         )
+    }
+
+    @Test
+    fun episodeSubLineIsOneStablePlainWordsLine() {
+        // Frame-audit T6: "720p · Hindi audio · English subtitles" —
+        // resolution + audio + subtitles from the prints' structured
+        // fields, never the raw release title.
+        val episode = EpisodeGroup(
+            season = 1,
+            numberWithinSeason = 1,
+            absoluteNumber = 1,
+            title = "Show S01E01 1080p WEB-DL H264 Hindi ESubs",
+            prints = listOf(
+                print(
+                    1, listOf("Hindi"),
+                    subtitlesAvailable = true, subtitleLangs = listOf("English"),
+                ),
+            ),
+        )
+        assertEquals("720p · Hindi audio · English subtitles", episodeSubLine(episode))
+    }
+
+    @Test
+    fun episodeSubLineDropsTheCodecAndFilenameWords() {
+        // The same episode read "1080p WEB-DL · H264 · Hindi + …" on one
+        // visit and "Episode 1 [Hindi Sub]" on the next — both are the raw
+        // title winning by print order. The sub-line never carries them.
+        val episode = EpisodeGroup(
+            season = 1,
+            numberWithinSeason = 2,
+            absoluteNumber = 2,
+            title = "Episode 2 [Hindi Sub]",
+            prints = listOf(print(1, listOf("Hindi"))),
+        )
+        assertEquals("720p · Hindi audio", episodeSubLine(episode))
+    }
+
+    @Test
+    fun episodeSubLineIsNullWhenPrintsSayNothing() {
+        val episode = EpisodeGroup(
+            season = 1,
+            numberWithinSeason = 3,
+            absoluteNumber = 3,
+            title = "Show S01E03",
+            prints = emptyList(),
+        )
+        assertNull(episodeSubLine(episode))
     }
 
     @Test

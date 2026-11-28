@@ -33,7 +33,7 @@ class BrowseFacetChipsTest {
                 ),
             ),
         )
-        assertEquals(listOf("Hindi · 1200"), chips.map { it.label })
+        assertEquals(listOf("Hindi · 1.2k"), chips.map { it.label })
         assertEquals(listOf("hindi"), chips.map { it.language })
     }
 
@@ -60,6 +60,18 @@ class BrowseFacetChipsTest {
             facets(languages = listOf(FacetEntry(key = "hindi", label = "Hindi", count = 0))),
         )
         assertTrue(chips.isEmpty())
+    }
+
+    @Test
+    fun countsRoundToOneDecimalInThousands() {
+        // Frame-audit genre counts: 37879 reads "37.9k", not "37879".
+        assertEquals("37.9k", compactCount(37879))
+        assertEquals("12.5k", compactCount(12515))
+        assertEquals("11.5k", compactCount(11459))
+        assertEquals("1.2k", compactCount(1200))
+        assertEquals("999", compactCount(999))
+        assertEquals("1k", compactCount(1000))
+        assertEquals("60k", compactCount(60000))
     }
 
     @Test

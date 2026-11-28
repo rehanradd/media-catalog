@@ -310,27 +310,32 @@ data class SeasonGroup(
     /** True when this season has anything the viewer can play or keep. */
     val hasAnyPrint: Boolean get() = episodes.isNotEmpty() || packedPrints.isNotEmpty()
     /**
-     * What the header and dropdown print for this season: the guide
-     * total when the server named one, "Full season" for a pack-only
-     * season (its total is not a number), else the rows on screen.
+     * Frame-audit T1/T2 (29 Nov 2026): what the header and dropdown
+     * print for this season is the ROWS ON SCREEN — never the
+     * backend guide total. The guide said The Penguin's Season 1 has
+     * 108 episodes while the list below it renders 8; the screen
+     * printed 108 twice. A count that disagrees with the list below
+     * it is worse than an undercount, so the list wins: "Full
+     * season" for a pack-only season (its total is not a number),
+     * else the rendered episode rows. [guideTotal] stays for
+     * diagnostics only — the server's number is still wrong, and
+     * that is a backend/data flag, not a number to print.
      * The chips print [episodeCountNumber] instead — they showed a
      * bare number before B2, and the word form would change the
      * golden (Paparazzi detailSeries, 2026-11-19).
      */
     val episodeCountLabel: String
         get() = when {
-            guideTotal != null -> "$guideTotal episode${if (guideTotal == 1) "" else "s"}"
             isPackOnly -> "Full season"
             else -> "$episodeCount episode${if (episodeCount == 1) "" else "s"}"
         }
     /**
-     * What the season chips print: the bare number, guide-corrected
-     * when the server named a total, else the rows on screen — the
-     * exact shape the chips had before B2 ("Season 1 · 2"). A
+     * What the season chips print: the bare number of rendered
+     * episode rows — same T1/T2 rule as [episodeCountLabel]. A
      * pack-only season has no numeric total, so it keeps the rows
      * on screen (0) exactly as before; the header says "Full season".
      */
-    val episodeCountNumber: Int get() = guideTotal ?: episodeCount
+    val episodeCountNumber: Int get() = episodeCount
 }
 
 /** Everything the detail screen can show honestly about one title's releases. */

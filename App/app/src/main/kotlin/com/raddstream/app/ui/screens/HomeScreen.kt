@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,6 +127,10 @@ import com.raddstream.app.ui.components.SeeAllButton
 import com.raddstream.app.ui.components.UserWords
 import com.raddstream.app.ui.components.homeRailPrefetchUrls
 import com.raddstream.app.ui.components.prefetchHeroArt
+import com.raddstream.app.diagnostics.DiagnosticsBus
+import com.raddstream.app.diagnostics.DiagnosticsEvent
+import com.raddstream.app.diagnostics.DiagnosticsSeverity
+import com.raddstream.app.diagnostics.DiagnosticsType
 import com.raddstream.app.ui.components.prefetchPosterArt
 import com.raddstream.app.ui.components.rememberReduceMotion
 import com.raddstream.app.ui.layout.CardGeometry
@@ -134,6 +139,9 @@ import com.raddstream.app.ui.theme.RaddStreamMark
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.update.InAppUpdate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import java.util.Locale
+import kotlin.math.roundToInt
 import com.raddstream.app.viewmodel.HomeFilter
 import com.raddstream.app.viewmodel.HomeMood
 import com.raddstream.app.viewmodel.HomeSection
@@ -571,6 +579,81 @@ internal fun HomeContent(
     LaunchedEffect(state.visibleSections) {
         val urls = homeRailPrefetchUrls(state.visibleSections)
         if (urls.isNotEmpty()) prefetchPosterArt(prefetchContext, urls)
+    }
+
+    // Frame-audit T5 (29 Nov 2026): poster re-attach guard — the same
+    // poster URL on two different works (MASTERPLAN on "My Penguin
+    // Friend" and "Toy Story 5") is backend data to re-attach, but the
+    // app flags it the moment it renders: one diagnostics WARNING per
+    // poster URL, once per process, so it lands in Settings >
+    // Diagnostics > Problems for the operator instead of passing
+    // silently. The event names the titles, never the URL (a signed
+    // URL must never reach an event). The re-attach itself is backend
+    // work, not an app fix.
+    var reportedPosterReuse by remember { mutableStateOf(setOf<String>()) }
+    LaunchedEffect(state.visibleSections) {
+        val posts = state.visibleSections.flatMap { it.items }
+        val shared = UserWords.sharedPosterUrls(posts)
+        val fresh = shared.keys - reportedPosterReuse
+        if (fresh.isNotEmpty()) {
+            reportedPosterReuse = reportedPosterReuse + fresh
+            fresh.forEach { url ->
+                val titles = shared.getValue(url)
+                DiagnosticsBus.record(
+                    DiagnosticsEvent(
+                        id = 0L, // Stamped by the recorder.
+                        timestampMs = System.currentTimeMillis(),
+                        type = DiagnosticsType.APP,
+                        severity = DiagnosticsSeverity.WARNING,
+                        summary = "Same poster on ${titles.size} different titles",
+                        detail = titles.joinToString(" · "),
+                        screen = "home",
+                    ),
+                )
+            }
+        }
+    }
+
+    // Frame-audit H4 (29 Nov 2026): the Pick 3 card's headline sits at
+    // its top, and the audit caught it scrolled half off the top — the
+    // viewer met three posters and a "Not now" with no idea what the
+    // card was asking. When the card first appears while its top is cut
+    // off, bring it into view below the sticky chips, once per visit.
+    // The visit latch retires it on leave, so this never re-fires or
+    // fights the viewer's own scroll; a card already fully in view (or
+    // still below the fold) is left alone.
+    LaunchedEffect(state.showPickThree) {
+        if (!state.showPickThree) return@LaunchedEffect
+        delay(400) // let the card compose into the feed
+        val info = listState.layoutInfo
+        val card = info.visibleItemsInfo.firstOrNull { it.key == "pickThree" }
+            ?: return@LaunchedEffect
+        if (card.offset >= 0) return@LaunchedEffect
+        val chipsHeight = info.visibleItemsInfo
+            .firstOrNull { it.key == "filter" }?.size ?: 0
+        listState.animateScrollToItem(card.index, scrollOffset = chipsHeight)
+    }
+
+    // Frame-audit H5 (29 Nov 2026): scroll-ahead prefetch — the
+    // landing prefetch warms the first rails, but a rail below the fold
+    // still painted empty for ~17 s after scrolling into view. As the
+    // viewer scrolls, warm the next two rails' art, so the rail after
+    // next is painted by the time it arrives. The helper dedupes, so
+    // re-warming a rail already warmed at landing costs nothing.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }.collect {
+            val visibleKeys = listState.layoutInfo.visibleItemsInfo
+                .mapNotNull { item -> item.key as? String }
+            val currentRailKey = visibleKeys
+                .firstOrNull { key -> key.startsWith("rail:") }
+                ?.removePrefix("rail:") ?: return@collect
+            val currentRailIndex = renderedRows
+                .indexOfFirst { section -> section.key == currentRailKey }
+            if (currentRailIndex < 0) return@collect
+            val ahead = renderedRows.drop(currentRailIndex + 1).take(2)
+            val urls = homeRailPrefetchUrls(ahead)
+            if (urls.isNotEmpty()) prefetchPosterArt(prefetchContext, urls)
+        }
     }
 
     // Freshness (home fix, Nov 2026): "Updated X ago" — shown only when the
@@ -2135,16 +2218,40 @@ internal data class FacetChip(val label: String, val genre: String?, val industr
  * that promises "Unknown · 60226" is a broken promise to browse for a
  * language nobody recorded.
  */
+/**
+ * Frame-audit genre counts (29 Nov 2026): a facet count rounds to one
+ * decimal in thousands — 37879 reads "37.9k", not "37879". A raw
+ * five-digit count made the chip wide enough to run off the screen
+ * edge mid-number; the row already fades at the edge ([ScrollingChipRow]),
+ * and the rounding keeps the chips short enough to read. Pure, so the
+ * unit test pins the rounding.
+ */
+internal fun compactCount(count: Int): String = when {
+    count < 1_000 -> count.toString()
+    count < 1_000_000 -> {
+        val value = count / 1_000.0
+        val rounded = (value * 10).roundToInt() / 10.0
+        if (rounded == rounded.toLong().toDouble()) "${rounded.toLong()}k"
+        else "${String.format(Locale.US, "%.1f", rounded)}k"
+    }
+    else -> {
+        val value = count / 1_000_000.0
+        val rounded = (value * 10).roundToInt() / 10.0
+        if (rounded == rounded.toLong().toDouble()) "${rounded.toLong()}M"
+        else "${String.format(Locale.US, "%.1f", rounded)}M"
+    }
+}
+
 internal fun browseFacetChips(facets: FacetsResponse?): List<FacetChip> {
     val genreChips = facets?.genres.orEmpty()
         .filter { it.count > 0 && WireText.isKnownValue(it.key) && WireText.isKnownValue(it.label) }
-        .map { FacetChip(label = "${it.label} · ${it.count}", genre = it.key, industry = null, language = null) }
+        .map { FacetChip(label = "${it.label} · ${compactCount(it.count)}", genre = it.key, industry = null, language = null) }
     val industryChips = facets?.industries.orEmpty()
         .filter { it.count > 0 && WireText.isKnownValue(it.key) && WireText.isKnownValue(it.label) }
-        .map { FacetChip(label = "${it.label} · ${it.count}", genre = null, industry = it.key, language = null) }
+        .map { FacetChip(label = "${it.label} · ${compactCount(it.count)}", genre = null, industry = it.key, language = null) }
     val languageChips = facets?.languages.orEmpty()
         .filter { it.count > 0 && WireText.isKnownValue(it.key) && WireText.isKnownValue(it.label) }
-        .map { FacetChip(label = "${it.label} · ${it.count}", genre = null, industry = null, language = it.key) }
+        .map { FacetChip(label = "${it.label} · ${compactCount(it.count)}", genre = null, industry = null, language = it.key) }
     return genreChips + industryChips + languageChips
 }
 

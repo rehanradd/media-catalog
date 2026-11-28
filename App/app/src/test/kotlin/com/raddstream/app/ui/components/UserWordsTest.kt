@@ -3,6 +3,7 @@ package com.raddstream.app.ui.components
 import com.raddstream.app.network.models.Post
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -52,6 +53,61 @@ class UserWordsTest {
             "A thief steals a dream.\nHe wakes up changed.",
             UserWords.stripSectionMarkers(text),
         )
+    }
+
+    @Test
+    fun cleanSynopsisStripsTheDownloadSitePrefix() {
+        // Frame-audit T4: The Penguin's scraped description opens with
+        // site SEO, then the real synopsis — only the real part survives.
+        val text = "The Penguin Watch Online Full Season Desi Cinemas Tv playdesi " +
+            "download in HD Print Free Desicinema Movies. With the city in peril " +
+            "following the seawall's collapse, Oswald Cobb seeks to fill the power vacuum left behind."
+        assertEquals(
+            "With the city in peril following the seawall's collapse, Oswald Cobb " +
+                "seeks to fill the power vacuum left behind.",
+            UserWords.cleanSynopsis(text),
+        )
+    }
+
+    @Test
+    fun cleanSynopsisHidesAnAllSpamDescription() {
+        // Frame-audit T4: My Penguin Friend's description is spam in
+        // every sentence — no clean synopsis survives, so the screen
+        // hides the description instead of showing the spam.
+        val text = "Watch & download My Penguin Friend (2024) Hindi Dubbed on in " +
+            "100MB, 300MB, 480p, 720p & 1080p HEVC. Dual audio, ESubs"
+        assertNull(UserWords.cleanSynopsis(text))
+    }
+
+    @Test
+    fun cleanSynopsisKeepsARealSynopsisWhole() {
+        val text = "With the city in peril following the seawall's collapse, " +
+            "Oswald Cobb seeks to fill the power vacuum left behind."
+        assertEquals(text, UserWords.cleanSynopsis(text))
+    }
+
+    @Test
+    fun sharedPosterUrlsFlagsOnePosterOnTwoWorks() {
+        // Frame-audit T5: the MASTERPLAN poster sat on unrelated titles.
+        val posts = listOf(
+            Post(id = 1, title = "My Penguin Friend", posterUrl = "https://img/p.jpg"),
+            Post(id = 2, title = "Toy Story 5", posterUrl = "https://img/p.jpg"),
+            Post(id = 3, title = "Doraemon", posterUrl = "https://img/d.jpg"),
+        )
+        assertEquals(
+            mapOf("https://img/p.jpg" to listOf("My Penguin Friend", "Toy Story 5")),
+            UserWords.sharedPosterUrls(posts),
+        )
+    }
+
+    @Test
+    fun sharedPosterUrlsIgnoresTheSameWorkTwice() {
+        // One work filed twice is the rails' dedupe job, not a re-attach.
+        val posts = listOf(
+            Post(id = 1, title = "My Penguin Friend", posterUrl = "https://img/p.jpg"),
+            Post(id = 4, title = "My Penguin Friend", posterUrl = "https://img/p.jpg"),
+        )
+        assertTrue(UserWords.sharedPosterUrls(posts).isEmpty())
     }
 
     @Test

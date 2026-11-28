@@ -636,11 +636,13 @@ class ReleaseLayoutBuilderTest {
         assertEquals(listOf(3, 2, 1), layout.seasons.map { it.number })
         val s1 = layout.seasons.first { it.number == 1 }
         assertEquals(7, s1.totalEpisodes)
-        assertEquals("7 episodes", s1.episodeCountLabel)
-        // The chips print the bare number, guide-corrected too.
-        assertEquals(7, s1.episodeCountNumber)
-        // Only 2 episode rows exist (the capped prints), but the header
-        // still reads the true total of 7.
+        // Frame-audit T1 (29 Nov 2026): the guide said 7, but only 2
+        // episode rows render — the screen prints the rows ("2
+        // episodes"), never a count that disagrees with the list below
+        // it. The guide total stays stored for diagnostics; it is no
+        // longer a number the screen prints.
+        assertEquals("2 episodes", s1.episodeCountLabel)
+        assertEquals(2, s1.episodeCountNumber)
         assertEquals(2, s1.episodeCount)
         val s2 = layout.seasons.first { it.number == 2 }
         assertEquals(0, s2.totalEpisodes)
@@ -652,8 +654,10 @@ class ReleaseLayoutBuilderTest {
         assertEquals(0, s2.episodeCountNumber)
         val s3 = layout.seasons.first { it.number == 3 }
         assertEquals(1, s3.totalEpisodes)
-        assertEquals("1 episode", s3.episodeCountLabel)
-        assertEquals(1, s3.episodeCountNumber)
+        // T1: no episode rows render for this season, so the screen
+        // prints the rows (0), not the guide's 1.
+        assertEquals("0 episodes", s3.episodeCountLabel)
+        assertEquals(0, s3.episodeCountNumber)
         assertEquals(0, s3.episodeCount)
     }
 
