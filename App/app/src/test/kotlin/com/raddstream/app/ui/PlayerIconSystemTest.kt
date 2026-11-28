@@ -1,5 +1,8 @@
 package com.raddstream.app.ui
 
+import com.raddstream.app.R
+import com.raddstream.app.ui.screens.playPauseIconRes
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +56,17 @@ class PlayerIconSystemTest {
                 text.contains("androidx.compose.material.icons"),
             )
         }
+    }
+
+    // Frame-audit P4 (29 Nov 2026): the play/pause icon rule, pinned —
+    // ▶ while paused, ⏸ while playing — so the centre button and the
+    // bottom-row primary can never disagree again. The audit's "corner
+    // pause button showing the wrong state" was the subtitles button's
+    // jade disc misread in a still frame; the disc is gone from that
+    // button, and this rule is what the two real controls share.
+    @Test
+    fun `paused shows play, playing shows pause`() {
+        assertEquals(R.drawable.ic_player_play_filled, playPauseIconRes(isPlaying = false))
+        assertEquals(R.drawable.ic_player_pause, playPauseIconRes(isPlaying = true))
     }
 }

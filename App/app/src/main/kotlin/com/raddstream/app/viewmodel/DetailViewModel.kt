@@ -1168,7 +1168,20 @@ class DetailViewModel @Inject constructor(
         // recommended band.
         val downloadedUri = downloadedUriForTitle()
         val videoLadder = videoScopeLadder(state)
-        val videoQualityText = videoQualityTextFor(videoLadder, state.selectedBand)
+        // Frame-audit P2 (29 Nov 2026): the Video row shows what actually
+        // plays — when Auto's pick is capped to 480p by Data Saver on
+        // mobile data, the row says "Auto · starts at 480p" instead of
+        // promising the ceiling while the first frame plays at 480p.
+        val videoQualityText = videoQualityTextFor(
+            videoLadder,
+            state.selectedBand,
+            dataSaverCapped = resolvedBand == LadderForScope.AUTO && run {
+                val best = videoLadder.effectiveAutoBand
+                    ?: videoLadder.options.firstOrNull { it.playsHere && it.streamId.isNotBlank() && !it.isProviderPage }?.band
+                best != null &&
+                    DataSaver.capBand(best, videoLadder.options.map { it.band }, dataSaver, onWifi) != best
+            },
+        )
         // APP-02: the Download button names the picked band — and its
         // size when the server named one, never invented (audit Detail
         // #2: the blind download). Auto keeps the bare "Download".
@@ -3178,6 +3191,10 @@ class DetailViewModel @Inject constructor(
             rungs = rungs,
             startBand = option.band,
             auto = auto,
+            // Frame-audit P2 (29 Nov 2026): a hand-picked band is an explicit
+            // decision — the player must honour it, not silently cap it to
+            // 480p under Data Saver. Only Auto's own pick may be capped.
+            explicitStart = !auto,
         )
     }
 

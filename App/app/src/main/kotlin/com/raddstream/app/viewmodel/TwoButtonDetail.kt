@@ -258,15 +258,26 @@ fun recommendedBandFor(
  * choose from, so the row hides instead of offering a choice that
  * cannot play. A picked band that no longer plays here falls back to
  * Auto rather than stranding the row on a dead rung.
+ *
+ * Frame-audit P2 (29 Nov 2026): the row shows what actually plays. A
+ * picked band is an explicit tap, and the player now honours it — so
+ * the picked band IS what plays. Auto's pick, though, is capped to
+ * 480p on mobile data while Data Saver is on ([dataSaverCapped] true),
+ * so the row says "Auto · starts at 480p" instead of promising the
+ * ceiling ("up to 1080p") while the first frame plays at 480p.
  */
-fun videoQualityTextFor(ladder: LadderForScope, selectedBand: String?): String? {
+fun videoQualityTextFor(
+    ladder: LadderForScope,
+    selectedBand: String?,
+    dataSaverCapped: Boolean = false,
+): String? {
     val playable = ladder.options.filter { it.playsHere && it.streamId.isNotBlank() && !it.isProviderPage }
     if (playable.isEmpty()) return null
     val picked = selectedBand?.takeIf { it != LadderForScope.AUTO }
         ?.let { band -> playable.firstOrNull { it.band == band } }
     if (picked != null) return picked.band
     val best = ladder.effectiveAutoBand ?: playable.first().band
-    return "Auto · up to $best"
+    return if (dataSaverCapped) "Auto · starts at 480p" else "Auto · up to $best"
 }
 
 /**

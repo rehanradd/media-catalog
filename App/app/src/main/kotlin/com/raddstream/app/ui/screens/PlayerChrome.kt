@@ -398,6 +398,18 @@ private fun PlayerCastButton() {
  * the platform double-tap window is the double-tap's second half, not a
  * new press, so it is dropped.
  */
+
+/**
+ * Frame-audit P4 (29 Nov 2026): the one play/pause icon rule, shared by
+ * both real controls ([CenterPlayPause] and the bottom-row primary) so
+ * they can never disagree: ▶ while paused, ⏸ while playing. The audit's
+ * "corner pause button showing the wrong state" was the subtitles
+ * button's jade disc misread in a still frame — the two real controls
+ * already toggled correctly — but the choice lived in two separate
+ * ternaries, so this helper pins it in one place, with a test.
+ */
+internal fun playPauseIconRes(isPlaying: Boolean): Int =
+    if (isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play_filled
 @Composable
 internal fun CenterPlayPause(
     state: PlayerUiState,
@@ -458,7 +470,7 @@ internal fun CenterPlayPause(
                 PressHaptics(playSource)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
-                        painter = if (state.isPlaying) painterResource(R.drawable.ic_player_pause) else painterResource(R.drawable.ic_player_play_filled),
+                        painter = painterResource(playPauseIconRes(state.isPlaying)),
                         contentDescription = null,
                         tint = PlayerOnVideo.text,
                         modifier = Modifier.size(32.dp),
@@ -995,10 +1007,20 @@ internal fun BottomControls(
                     // rides this row now — the KeepChip row above the
                     // scrubber is gone. Same gate, same words, same live
                     // ring as the chip had; the tap still keeps the title.
+                    // A Blocked keep never rides here (see
+                    // [keepStatusVisible]) — its full-width line sits
+                    // below this row.
                     if (keepStatusVisible(state)) {
                         Spacer(Modifier.width(8.dp))
                         KeepTimeRowStatus(state, onKeepCurrent)
                     }
+                }
+                // Frame-audit P3 (29 Nov 2026): a blocked keep ("Keep
+                // interrupted — will resume") gets its own full-width line
+                // below the time row — the whole sentence, never truncated,
+                // on the same rail padding as the row above it.
+                if (keepBlockedVisible(state)) {
+                    KeepBlockedLine(state, onKeepCurrent, rail)
                 }
             } else if (state.isLive) {
                 // Review fix (16 Nov): the single live mark in the whole
@@ -1021,6 +1043,11 @@ internal fun BottomControls(
                         Spacer(Modifier.width(8.dp))
                         KeepTimeRowStatus(state, onKeepCurrent)
                     }
+                }
+                // Frame-audit P3: same full-width blocked line as the VOD
+                // time row above — a live title's keep can block too.
+                if (keepBlockedVisible(state)) {
+                    KeepBlockedLine(state, onKeepCurrent, rail)
                 }
             }
             // P1-15 (audit B-17): fixed positions — the row is the same seven
@@ -1050,7 +1077,7 @@ internal fun BottomControls(
                         iconSize = 36.dp,
                     ) {
                         Icon(
-                            painter = if (state.isPlaying) painterResource(R.drawable.ic_player_pause) else painterResource(R.drawable.ic_player_play_filled),
+                            painter = painterResource(playPauseIconRes(state.isPlaying)),
                             contentDescription = null,
                             tint = PlayerOnVideo.text,
                         )
@@ -1125,6 +1152,12 @@ internal fun BottomControls(
                         { onShowSubtitleSheet() },
                         stringResource(R.string.player_audio_subtitles_title),
                         selected = subtitleActive(state),
+                        // Frame-audit P4 (29 Nov 2026): no jade disc here —
+                        // the disc + the subtitles glyph (a rectangle with
+                        // two lines) read as a ⏸ button in a still frame.
+                        // The jade icon tint below stays as the active
+                        // signal, the same as the rest of the row.
+                        selectedDisc = false,
                     ) {
                         Icon(painterResource(R.drawable.ic_player_subtitles), null, tint = if (subtitleActive(state)) RaddCurrent500 else PlayerOnVideo.text)
                     }
@@ -1289,8 +1322,57 @@ internal fun xrayContextLine(
 internal fun keepStatusVisible(state: PlayerUiState): Boolean {
     val keep = state.keep
     if (keep is KeepUiState.Unavailable) return false
+    // Frame-audit P3 (29 Nov 2026): a Blocked keep ("Keep interrupted —
+    // will resume") never rides the time row — its 30 characters cannot
+    // fit the row's 110dp slot and truncated to "Keep interrupted …".
+    // It gets its own full-width line below the row ([KeepBlockedLine]).
+    if (keep is KeepUiState.Blocked) return false
     if (keep is KeepUiState.Keeping && !state.keepRequested) return false
     return true
+}
+
+/** True when the keep is blocked — it owns the full-width line below the time row, never the row itself. */
+internal fun keepBlockedVisible(state: PlayerUiState): Boolean =
+    state.keep is KeepUiState.Blocked
+
+/**
+ * Frame-audit P3 (29 Nov 2026): the blocked keep's own full-width line
+ * below the time row. "Keep interrupted — will resume" is 30 characters
+ * and cannot fit the time row's 110dp slot — it truncated to "Keep
+ * interrupted …". Here it gets the whole row width, two lines max, no
+ * width cap and no ellipsis: the full sentence, in the same danger tint
+ * and with the same download icon the row status used, and the same tap
+ * ([onKeepCurrent]).
+ */
+@Composable
+internal fun KeepBlockedLine(
+    state: PlayerUiState,
+    onKeepCurrent: () -> Unit,
+    rail: Dp,
+) {
+    val keep = state.keep
+    if (keep !is KeepUiState.Blocked) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = rail, end = rail, bottom = 4.dp)
+            .clickableNoRipple(onClick = onKeepCurrent),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_action_download),
+            contentDescription = null,
+            tint = RaddDanger,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            CacheAffordance.chipText(keep),
+            color = PlayerOnVideo.mutedText,
+            fontSize = brandSp(11),
+            maxLines = 2,
+        )
+    }
 }
 
 /**

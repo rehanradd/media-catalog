@@ -570,12 +570,19 @@ class PlayerSessionStore(
      */
     private val stagedAutoLadders = LinkedHashMap<String, AutoLadderPlan>()
 
-    fun stageAutoLadder(streamId: String, rungs: List<LadderRung>, startBand: String?, auto: Boolean) {
+    fun stageAutoLadder(
+        streamId: String,
+        rungs: List<LadderRung>,
+        startBand: String?,
+        auto: Boolean,
+        explicitStart: Boolean = false,
+    ) {
         if (streamId.isBlank()) return
         val usable = rungs.filter { it.usable }.distinctBy { it.band }
         stagedAutoLadders.remove(streamId)
         if (usable.isNotEmpty()) {
-            stagedAutoLadders[streamId] = AutoLadderPlan(usable, startBand?.takeIf { it.isNotBlank() }, auto)
+            stagedAutoLadders[streamId] =
+                AutoLadderPlan(usable, startBand?.takeIf { it.isNotBlank() }, auto, explicitStart = explicitStart)
         }
         while (stagedAutoLadders.size > MAX_STAGED_FAILOVERS) {
             stagedAutoLadders.remove(stagedAutoLadders.keys.first())
@@ -592,6 +599,13 @@ class PlayerSessionStore(
         val auto: Boolean,
         /** The rung the server called best-and-playable — what choosing "Auto" means here. */
         val autoBand: String? = null,
+        /**
+         * Frame-audit P2 (29 Nov 2026): true when the start band came from an
+         * explicit tap — a Detail quality chip or an in-player rung tap — so
+         * Data Saver must NOT silently cap it down to 480p. An explicit
+         * choice outranks the saver; only Auto's own pick may be capped.
+         */
+        val explicitStart: Boolean = false,
     )
 
     /**

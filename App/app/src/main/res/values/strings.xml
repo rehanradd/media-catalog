@@ -118,6 +118,7 @@
     <string name="player_share_moment">Share a moment</string>
     <string name="player_data_saver">Data Saver</string>
     <string name="player_data_saver_detail">Cap Auto at 480p on mobile data</string>
+    <string name="player_data_saver_capped_start">Data saver started this video at 480p — tap a higher quality above to play it sharper.</string>
     <string name="player_step_finding">Finding the best version</string>
     <string name="player_step_warming">Finding your video…</string>
     <string name="player_step_buffering">Buffering</string>

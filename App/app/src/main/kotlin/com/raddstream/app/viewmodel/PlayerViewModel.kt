@@ -1398,8 +1398,15 @@ class PlayerViewModel @Inject constructor(
         // Data Saver caps the start on mobile data — 480p when the ladder has it —
         // and the auto pointer with it, so Auto cannot quietly start above the cap.
         // The rungs themselves are untouched: the viewer can still switch up.
+        // Frame-audit P2 (29 Nov 2026): the cap NEVER applies to an explicit
+        // start — a band the viewer tapped is a decision, and a decision
+        // outranks the saver. The cap is Auto's own pick only.
         val onWifi = connectivityProbe.current() == NetworkClass.WIFI
-        val cappedStartBand = DataSaver.capBand(startBand, rungs.map { it.band }, dataSaver, onWifi)
+        val cappedStartBand = if (staged.explicitStart) {
+            startBand
+        } else {
+            DataSaver.capBand(startBand, rungs.map { it.band }, dataSaver, onWifi)
+        }
         val cappedAutoBand = staged.autoBand
             ?.takeIf { band -> rungs.any { it.band == band } }
             ?.let { DataSaver.capBand(it, rungs.map { it.band }, dataSaver, onWifi) }
@@ -1421,6 +1428,11 @@ class PlayerViewModel @Inject constructor(
                 qualityRungs = plan.rungs,
                 qualityBand = plan.startBand ?: it.qualityBand,
                 qualityAuto = plan.auto,
+                // Frame-audit P2: the player says so when Data Saver capped
+                // the start — the Quality sheet names the capped start, so
+                // the viewer knows why Auto began at 480p instead of
+                // guessing. An explicit start is never capped, so never set.
+                dataSaverCappedStart = !staged.explicitStart && cappedStartBand != startBand,
             )
         }
     }
@@ -1463,14 +1475,19 @@ class PlayerViewModel @Inject constructor(
         val auto = wantedAuto
         store.autoQuality.configure(plan.rungs, rung.band, auto)
         store.setAutoBand(if (auto) store.autoQuality.currentBand else null)
-        _ui.update { it.copy(qualitySheetVisible = false, qualityBand = rung.band, qualityAuto = auto) }
+        // Frame-audit P2: a manual rung tap is an explicit choice — it
+        // clears any "Data Saver capped the start" note, since the viewer
+        // has now chosen the rung themselves.
+        _ui.update { it.copy(qualitySheetVisible = false, qualityBand = rung.band, qualityAuto = auto, dataSaverCappedStart = false) }
         if (rung.streamId == active?.playback?.streamId) return
 
         val title = _ui.value.pendingTitle ?: active?.displayLabel() ?: Brand.name
         val positionMs = controller?.takeIf { it.isConnected }?.currentPosition ?: 0L
         ladderPlan = PlayerSessionStore.AutoLadderPlan(plan.rungs, rung.band, auto)
         store.stageFailover(rung.streamId, rung.backupHandles)
-        store.stageAutoLadder(rung.streamId, plan.rungs, rung.band, auto)
+        // Frame-audit P2: an in-player rung tap is explicit too — a later
+        // re-arm must not cap the rung the viewer just chose.
+        store.stageAutoLadder(rung.streamId, plan.rungs, rung.band, auto, explicitStart = !auto)
         // The work did not change, only its address: carry the staged handle over, so a
         // quality switch (or a silent hop onto this rung's runner-up) keeps reporting resume
         // points against the same scope the detail screen named.

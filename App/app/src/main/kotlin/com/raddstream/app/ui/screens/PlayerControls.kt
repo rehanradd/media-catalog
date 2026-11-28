@@ -85,7 +85,14 @@ internal fun ControlTarget(
     // D-43: a selected control shows a filled state — a jade disc behind the
     // icon — so the viewer can see at a glance which control is active. A
     // disabled control dims and does not fire.
+    // Frame-audit P4 (29 Nov 2026): the disc is opt-out per control
+    // ([selectedDisc]) — the subtitles button's jade disc + rectangle-with-
+    // lines glyph read as a ⏸ button in a still frame, and a viewer
+    // misread it as a corner pause button showing the wrong state. The
+    // subtitles button keeps the jade icon tint as its active signal and
+    // drops the disc; every other selected control keeps it.
     selected: Boolean = false,
+    selectedDisc: Boolean = true,
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
@@ -103,7 +110,7 @@ internal fun ControlTarget(
         .size(MinControlTarget)
         .clip(CircleShape)
         .background(
-            if (selected) RaddCurrent500.copy(alpha = 0.25f) else Color.Transparent,
+            if (selected && selectedDisc) RaddCurrent500.copy(alpha = 0.25f) else Color.Transparent,
             CircleShape,
         )
         .alpha(if (enabled) 1f else 0.4f)
@@ -136,13 +143,16 @@ internal fun PlayerControlButton(
     // what each glyph does. The icon box grows for the play/pause primary
     // (36dp) while the 48dp press target stays.
     selected: Boolean = false,
+    // Frame-audit P4: false drops the jade selected disc (the subtitles
+    // button) while keeping the jade icon tint as the active signal.
+    selectedDisc: Boolean = true,
     enabled: Boolean = true,
     // Cinema (Nov 2026): the glyph is 22dp; the 48dp press target in
     // ControlTarget stays.
     iconSize: Dp = 22.dp,
     content: @Composable () -> Unit,
 ) {
-    ControlTarget(label = label, onClick = onClick, onLongClick = onLongClick, selected = selected, enabled = enabled) {
+    ControlTarget(label = label, onClick = onClick, onLongClick = onLongClick, selected = selected, selectedDisc = selectedDisc, enabled = enabled) {
         Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) { content() }
     }
 }

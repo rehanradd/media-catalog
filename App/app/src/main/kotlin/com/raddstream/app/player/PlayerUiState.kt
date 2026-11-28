@@ -418,6 +418,14 @@ data class PlayerUiState(
     /** Data saver in force (Settings; default on) — the Quality sheet shows it next to Auto. */
     val dataSaver: Boolean = true,
     /**
+     * Frame-audit P2 (29 Nov 2026): true when Data Saver capped Auto's
+     * start band on mobile data (480p) — the Quality sheet says so, so
+     * the viewer knows why playback began low instead of guessing. An
+     * explicit start is never capped, so this is only ever Auto's pick.
+     * Cleared the moment the viewer picks a rung by hand.
+     */
+    val dataSaverCappedStart: Boolean = false,
+    /**
      * PL-10: the video's own aspect ratio (width / height) from onVideoSizeChanged —
      * PiP builds its params from this. Null until the first frame reports a size.
      */

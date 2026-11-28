@@ -321,13 +321,22 @@ private fun PlayerScreenContent(
     }
 
     // Immersive fullscreen + keep-screen-on while the player exists (MX behaviour).
+    //
+    // Frame-audit P1 (29 Nov 2026): the bars used to hide the instant the
+    // player opened — while the first frame was still ~20 s away — so the
+    // Android immersive hint ("Viewing full screen / swipe down to exit")
+    // sat on top of the start notice and then the video for ~23 s. The
+    // hint is a one-time system overlay; it must never cover the start
+    // notice or a dialog. The hide now waits for the first frame
+    // (startPhase == NONE) in the fullscreen effect below — the bars stay
+    // visible through the whole start window, and immersive entry (and its
+    // one-time hint) only happens over playing video, dismissible by tap.
     DisposableEffect(activity) {
         val window = activity?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val insets = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
         insets?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insets?.hide(WindowInsetsCompat.Type.systemBars())
         val originalBrightness = window?.attributes?.screenBrightness
         // Video-audit #18 (user order 20:11 PKT 27 Nov 2026): the player
         // MUST open in landscape on Play, VOD and Live TV alike — a video
@@ -368,14 +377,22 @@ private fun PlayerScreenContent(
         }
     }
 
-    // Fullscreen toggle: immersive (bars hidden) ↔ normal (bars shown). Entry hides
-    // them in the DisposableEffect above; this effect applies every later flip, and
-    // the dispose step still restores the bars when the player leaves.
-    LaunchedEffect(state.fullscreen) {
+    // Fullscreen toggle: immersive (bars hidden) ↔ normal (bars shown).
+    // Frame-audit P1 (29 Nov 2026): the hide waits for the first frame —
+    // while startPhase != NONE the picture has not arrived yet, so the
+    // bars stay visible and the one-time system hint cannot cover the
+    // start notice or a give-up dialog. The key includes startPhase so
+    // the hide fires the moment the first frame lands. A later flip of
+    // the toggle still applies immediately; the gate only delays the
+    // first entry into immersive.
+    LaunchedEffect(state.fullscreen, state.startPhase) {
         val window = activity?.window ?: return@LaunchedEffect
         val insets = WindowInsetsControllerCompat(window, window.decorView)
-        if (state.fullscreen) insets.hide(WindowInsetsCompat.Type.systemBars())
-        else insets.show(WindowInsetsCompat.Type.systemBars())
+        if (state.fullscreen && state.startPhase == StartPhase.NONE) {
+            insets.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insets.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     // Brightness override from the left-half vertical gesture.

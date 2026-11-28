@@ -160,6 +160,19 @@ internal fun QualitySheet(state: PlayerUiState, vm: PlayerViewModel) {
                     } else null,
                 )
             }
+            // Frame-audit P2 (29 Nov 2026): when Data Saver capped Auto's
+            // start, the sheet says so in plain words — the viewer knows
+            // why playback began at 480p, and that tapping a rung above
+            // plays higher. Never shown for an explicit start: that was
+            // never capped.
+            if (state.dataSaverCappedStart) {
+                Text(
+                    stringResource(R.string.player_data_saver_capped_start),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = brandSp(12),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             state.qualityRungs.forEach { rung ->
                 val selected = !state.qualityAuto && rung.band == state.qualityBand
                 QualityRow(
