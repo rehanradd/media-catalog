@@ -520,7 +520,7 @@ fun SearchScreen(
                     // no web page and hands nothing to a browser. Say so
                     // plainly instead of offering an Open button.
                     Text(
-                        text = "Web links don't play. Search the catalog for the title instead.",
+                        text = "Web links don't play here. Search the catalog for the title instead.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1121,7 +1121,7 @@ internal fun SavedFilterRow(
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(top = 4.dp, bottom = 4.dp)
-                    .heightIn(min = 40.dp),
+                    .heightIn(min = 36.dp),
             ) {
                 // The label is the apply control: its spoken name and its
                 // click live on the same node, so a TalkBack double-tap on
@@ -2814,12 +2814,28 @@ internal fun FilterSheetBody(
         // SE-2 (round 2): "Save this filter" — keeps the current combination
         // as a one-tap row above the results. Disabled while nothing is
         // active (there is nothing to keep) and at the cap of 8 saved.
+        // Video audit issue 37 (Nov 2026): a greyed button with no reason
+        // reads as broken — the line under it always says why it is off,
+        // in plain words, so the viewer knows what to do next.
         OutlinedButton(
             onClick = onSaveFilter,
             enabled = state.hasActiveFilters && savedFilters.size < MaxSavedFilters,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 8.dp),
         ) {
             Text("Save this filter")
+        }
+        val saveDisabledReason = when {
+            !state.hasActiveFilters -> stringResource(R.string.search_save_filter_hint_none)
+            savedFilters.size >= MaxSavedFilters -> stringResource(R.string.search_save_filter_hint_cap)
+            else -> null
+        }
+        saveDisabledReason?.let { reason ->
+            Text(
+                text = reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            )
         }
         Row(
             modifier = Modifier

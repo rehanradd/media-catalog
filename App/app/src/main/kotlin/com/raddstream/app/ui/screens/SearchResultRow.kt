@@ -26,7 +26,6 @@ import com.raddstream.app.network.models.WireText
 import com.raddstream.app.ui.components.CatalogImage
 import com.raddstream.app.ui.components.ImageFallbackCard
 import com.raddstream.app.ui.components.UserWords
-import com.raddstream.app.ui.components.channelMonogram
 import com.raddstream.app.ui.components.posterMetaLine
 import com.raddstream.app.ui.layout.CardGeometry
 import com.raddstream.app.ui.theme.RaddTokens
@@ -120,9 +119,14 @@ internal fun SearchResultRow(
                 ),
         ) {
             if (posterUrl == null) {
+                // Video audit issue 32 (Nov 2026): no monogram here — the
+                // same branded placeholder PosterCard paints (mark only,
+                // never a two-letter box). The caption beside the thumb
+                // already carries the title, and a monogram ("IO", "IC")
+                // reads as content that is not there.
                 ImageFallbackCard(
                     modifier = Modifier.fillMaxSize(),
-                    label = channelMonogram(title),
+                    label = null,
                 )
             } else {
                 CatalogImage(
@@ -130,11 +134,13 @@ internal fun SearchResultRow(
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     // A dead poster URL must not look like "no artwork
-                    // exists" — the branded fallback says what failed, and
-                    // keeps the title readable. The caption beside the
-                    // thumb already carries the title, so the fallback
-                    // paints initials only, never the title twice.
-                    fallbackLabel = channelMonogram(title),
+                    // exists" — the branded fallback says what failed.
+                    // Video audit issue 32: no monogram on the error slot
+                    // either — the branded placeholder, never a monogram.
+                    // The caption beside the thumb already carries the
+                    // title, so the fallback paints the mark only, never
+                    // the title twice.
+                    fallbackLabel = null,
                 )
             }
         }

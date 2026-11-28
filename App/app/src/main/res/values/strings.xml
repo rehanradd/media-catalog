@@ -317,7 +317,12 @@
          November UI reviews flagged (F1). One short sentence each, no
          implementation words. Named languages_*/search_* so they stay
          outside the player_* copy rules in PlayerChromeCopyTest. -->
-    <string name="search_filters_help">Filters narrow the whole catalog — only the year range applies to the titles already loaded.</string>
+    <string name="search_filters_help">Year range only narrows the titles already loaded — the other filters search the whole catalog.</string>
+    <!-- Video audit issue 37 (Nov 2026): "Save this filter" used to sit
+         greyed out with no reason given. The line under it now always
+         says why it is off, in plain words. -->
+    <string name="search_save_filter_hint_none">Pick a filter first — there is nothing to save yet.</string>
+    <string name="search_save_filter_hint_cap">You already have 8 saved filters — remove one to save another.</string>
     <string name="embed_load_failed_unknown">This page couldn\'t be opened. Try another version.</string>
     <!-- ═══ MY LIST (review, 2026-11-16) ═══
          The starter rail's old title ("Most copies" / "Well-stocked catalog

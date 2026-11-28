@@ -95,4 +95,39 @@ class SearchFilterSaveTest {
         )
         compose.onNodeWithText("Save this filter").assertIsNotEnabled()
     }
+
+    @Test
+    fun disabledSaveExplainsNothingToSaveYet() {
+        // Video audit issue 37 (Nov 2026): a greyed "Save this filter"
+        // with no reason reads as broken — the line under it says why.
+        setSheet(state = SearchUiState())
+        compose.onNodeWithText("Save this filter").assertIsNotEnabled()
+        compose.onNodeWithText("Pick a filter first — there is nothing to save yet.").assertIsDisplayed()
+    }
+
+    @Test
+    fun disabledSaveAtCapExplainsTheCap() {
+        // Video audit issue 37: the cap is the other reason the button
+        // is off — the hint names it and the way out (remove one).
+        val atCap = List(MaxSavedFilters) { i ->
+            SavedSearchFilter(filters = SearchFilters(yearFrom = 2000 + i, yearTo = 2000 + i))
+        }
+        setSheet(
+            state = SearchUiState(filters = SearchFilters(genre = GenreFilter.ACTION)),
+            savedFilters = atCap,
+        )
+        compose.onNodeWithText("Save this filter").assertIsNotEnabled()
+        compose.onNodeWithText("You already have 8 saved filters — remove one to save another.").assertIsDisplayed()
+    }
+
+    @Test
+    fun noHintWhileSaveIsEnabled() {
+        setSheet(
+            state = SearchUiState(filters = SearchFilters(genre = GenreFilter.ACTION)),
+            onSaveFilter = {},
+        )
+        compose.onNodeWithText("Save this filter").assertIsEnabled()
+        compose.onNodeWithText("Pick a filter first — there is nothing to save yet.").assertDoesNotExist()
+        compose.onNodeWithText("You already have 8 saved filters — remove one to save another.").assertDoesNotExist()
+    }
 }

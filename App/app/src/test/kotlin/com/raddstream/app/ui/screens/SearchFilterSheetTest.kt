@@ -63,6 +63,39 @@ class SearchFilterSheetTest {
     }
 
     @Test
+    fun yearRangeNoteIsPlainWords() {
+        // Video audit issue 37 (Nov 2026): the old note — "only the year
+        // range applies to the titles already loaded" — confused. The
+        // rewrite says the same thing plainly: the year range narrows
+        // what is already loaded, the other filters search everything.
+        compose.setContent {
+            RaddStreamTheme {
+                Box(Modifier.size(width = 360.dp, height = 800.dp)) {
+                    FilterSheetBody(
+                        state = SearchUiState(),
+                        onSelectType = {},
+                        onSelectIndustry = {},
+                        onSelectGenre = {},
+                        onSelectLanguage = {},
+                        onSelectQuality = {},
+                        onSetIncludedOnly = {},
+                        onSelectSort = {},
+                        onSetYearRange = { _, _ -> },
+                        onResetFilters = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText(
+            "Year range only narrows the titles already loaded — the other filters search the whole catalog.",
+        ).assertIsDisplayed()
+        compose.onNodeWithText(
+            "Filters narrow the whole catalog — only the year range applies to the titles already loaded.",
+        ).assertDoesNotExist()
+    }
+
+    @Test
     fun survivesUnboundedParentHeight() {
         // Robo #6 (APK 571): opening the filter sheet crashed the app with
         // "Vertically scrollable component was measured with an infinity

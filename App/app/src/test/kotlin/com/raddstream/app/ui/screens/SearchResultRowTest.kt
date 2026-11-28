@@ -160,23 +160,25 @@ class SearchResultRowTest {
             }
         }
         // The first group renders at rest as rich rows, not poster cards:
-        // each row carries its thumb (the fallback monogram paints in the
-        // thumb box), title, full meta line with the rating, and the
-        // genres · language detail line. The old scroll-to-last-row leg
-        // is gone: the row exists after a scroll but never reads as
-        // displayed — the stagger entrance does not settle under the test
-        // clock there — so this test pins the rendering on the group that
-        // is on screen without any scroll or stagger interaction. The
-        // Series group below the fold is not asserted here.
+        // each row carries its thumb (the branded placeholder paints in
+        // the thumb box — mark only, never a two-letter monogram, per
+        // video audit issue 32, the same fix PosterCard carries), title,
+        // full meta line with the rating, and the genres · language
+        // detail line. The old scroll-to-last-row leg is gone: the row
+        // exists after a scroll but never reads as displayed — the
+        // stagger entrance does not settle under the test clock there —
+        // so this test pins the rendering on the group that is on screen
+        // without any scroll or stagger interaction. The Series group
+        // below the fold is not asserted here.
         compose.onAllNodesWithTag(SearchResultRowTag)[0].assertIsDisplayed()
         compose.onAllNodesWithTag(SearchResultRowTag)[1].assertIsDisplayed()
         compose.onNodeWithText("Jawan").assertIsDisplayed()
         compose.onNodeWithText("2023 · ★ 7.0 · Movie").assertIsDisplayed()
         compose.onNodeWithText("Action, Thriller · Hindi").assertIsDisplayed()
-        compose.onNodeWithText("JA").assertIsDisplayed()
+        compose.onNodeWithText("JA").assertDoesNotExist()
         compose.onNodeWithText("Salaar: Part 1 – Ceasefire").assertIsDisplayed()
         compose.onNodeWithText("2023 · ★ 6.5 · Movie").assertIsDisplayed()
         compose.onNodeWithText("Action · Telugu").assertIsDisplayed()
-        compose.onNodeWithText("SP").assertIsDisplayed()
+        compose.onNodeWithText("SP").assertDoesNotExist()
     }
 }
