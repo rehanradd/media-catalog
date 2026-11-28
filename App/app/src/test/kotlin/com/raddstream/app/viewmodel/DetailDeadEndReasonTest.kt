@@ -98,6 +98,67 @@ class DetailDeadEndReasonTest {
         )
     }
 
+    // Diagnostics overhaul (2026-11-29, Revyl retest build 2329): a
+    // zero-release answer that arrived over a degraded load says WHY
+    // instead of silently claiming the title has no versions — and the
+    // screen's Try again is the recovery. A clean load keeps the plain
+    // sentence, and a NO_DATA load failure IS the genuine-empty answer.
+
+    private fun noReleasesWith(loadFailure: com.raddstream.app.network.ApiOutcome?) =
+        deadEndReasonFor(
+            hasReleases = false,
+            gatedHasPrints = false,
+            gatedPlayable = false,
+            gatedKeepable = false,
+            premiumLocked = false,
+            loadFailure = loadFailure,
+        )
+
+    @Test
+    fun timedOutLoadSaysSo() {
+        assertEquals(
+            "No versions loaded — the catalog timed out. Try again.",
+            noReleasesWith(com.raddstream.app.network.ApiOutcome.TIMEOUT),
+        )
+    }
+
+    @Test
+    fun unreachableLoadSaysSo() {
+        assertEquals(
+            "No versions loaded — the catalog couldn't be reached. Try again.",
+            noReleasesWith(com.raddstream.app.network.ApiOutcome.NETWORK_ERROR),
+        )
+    }
+
+    @Test
+    fun serverTroubleLoadSaysSo() {
+        assertEquals(
+            "No versions loaded — the catalog is having trouble. Try again.",
+            noReleasesWith(com.raddstream.app.network.ApiOutcome.SERVER_ERROR),
+        )
+    }
+
+    @Test
+    fun slowLoadSaysSo() {
+        assertEquals(
+            "No versions loaded — the catalog was too slow. Try again.",
+            noReleasesWith(com.raddstream.app.network.ApiOutcome.SLOW),
+        )
+    }
+
+    @Test
+    fun noDataLoadFailureKeepsThePlainSentence() {
+        assertEquals(
+            "No versions for this title yet.",
+            noReleasesWith(com.raddstream.app.network.ApiOutcome.NO_DATA),
+        )
+    }
+
+    @Test
+    fun cleanLoadKeepsThePlainSentence() {
+        assertEquals("No versions for this title yet.", noReleasesWith(null))
+    }
+
     // Detail review (Nov 2026, P1): the dead end's Download target —
     // [deadEndKeepPrint] — the best-ranked print this viewer may
     // actually keep, never the best-ranked print outright.

@@ -2,6 +2,7 @@ package com.raddstream.app.diagnostics
 
 import android.content.Context
 import androidx.navigation.NavGraphBuilder
+import com.raddstream.app.network.ApiOutcome
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -48,6 +49,17 @@ interface Diagnostics {
     /** Aggregate counters fed by [recordCounter] (review N-6). */
     val counters: StateFlow<Map<String, Long>>
 
+    /**
+     * Diagnostics overhaul (2026-11-29): per-endpoint API totals, keyed
+     * by endpoint name ("GET /api/v1/posts/{id}" — ids already folded
+     * away, never a query or a token). One row per endpoint the client
+     * actually called this session, with slow counts beside the totals,
+     * so the Session tab can say which endpoint was slow and how slow.
+     * Session-scoped and in-memory only, like the event buffer: [clear]
+     * resets it, and it is not persisted.
+     */
+    val apiStats: StateFlow<Map<String, ApiEndpointStats>>
+
     /** How many oldest events were evicted once the buffer filled (R-1). */
     val droppedCount: StateFlow<Long>
 
@@ -58,6 +70,13 @@ interface Diagnostics {
      * Record one API call. The URL is redacted inside (media-pattern and
      * token-bearing URLs drop in full); `dateHeader` is the response `Date`
      * header when one arrived, for the R-4 clock offset.
+     *
+     * Diagnostics overhaul (2026-11-29): [outcome] is the call's
+     * [ApiOutcome] and [cause] its short human cause (e.g. "timed out"),
+     * both computed by the caller from the live failure — the recorder
+     * classifies from status + failure name when they are null, so old
+     * call sites keep working. [emptyBody] marks a 2xx that carried no
+     * data, which classifies as NO_DATA, not an error.
      */
     fun recordApi(
         method: String,
@@ -66,6 +85,9 @@ interface Diagnostics {
         durationMs: Long,
         failure: String? = null,
         dateHeader: String? = null,
+        outcome: ApiOutcome? = null,
+        cause: String? = null,
+        emptyBody: Boolean = false,
     )
 
     /** Record a navigation: the destination route, query stripped. */
@@ -121,4 +143,37 @@ interface Diagnostics {
 
     /** Rehydrate a persisted buffer, if one exists. No-op in release. */
     fun loadPersisted(context: Context)
+}
+
+/**
+ * Diagnostics overhaul (2026-11-29): one row of per-endpoint API totals
+ * for the Session tab. `slow` counts every call slower than
+ * [SLOW_API_MS], whatever its outcome — a slow no-data answer is slow
+ * AND no-data, so the slow count is never lost inside another bucket.
+ * `lastDurationMs` / `maxDurationMs` are the attribution: which
+ * endpoint was slow, and how slow it got.
+ */
+data class ApiEndpointStats(
+    val endpoint: String,
+    val total: Long = 0L,
+    val ok: Long = 0L,
+    val slow: Long = 0L,
+    val timeout: Long = 0L,
+    val networkError: Long = 0L,
+    val serverError: Long = 0L,
+    val noData: Long = 0L,
+    val lastDurationMs: Long = 0L,
+    val maxDurationMs: Long = 0L,
+) {
+    /** One line for the Session tab, e.g. "12 calls · 3 slow · slowest 15003ms". */
+    fun summaryLine(): String = buildString {
+        append("$total call${if (total == 1L) "" else "s"}")
+        if (ok > 0) append(" · $ok ok")
+        if (slow > 0) append(" · $slow slow")
+        if (timeout > 0) append(" · $timeout timeout")
+        if (networkError > 0) append(" · $networkError network")
+        if (serverError > 0) append(" · $serverError server")
+        if (noData > 0) append(" · $noData no-data")
+        if (maxDurationMs > 0) append(" · slowest ${maxDurationMs}ms")
+    }
 }

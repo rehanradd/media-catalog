@@ -82,4 +82,80 @@ class ClientErrorsTest {
         val debug = friendlyNetworkError(IllegalStateException("weird"), fallback, debugBuild = true)
         assertEquals(fallback, debug)
     }
+
+    // Diagnostics overhaul (2026-11-29, Revyl retest build 2329): the
+    // outcome taxonomy — every API call classifies to exactly one
+    // outcome with a human cause, so Problems can say why instead of
+    // "no response".
+
+    @Test
+    fun `a socket timeout is TIMEOUT not a generic error`() {
+        val outcome = classifyApiCall(null, SocketTimeoutException("Read timed out"), 8_604L)
+        assertEquals(ApiOutcome.TIMEOUT, outcome)
+        val cause = apiFailureCause(SocketTimeoutException("Read timed out"), null, 8_604L)
+        assertTrue(cause!!, cause.contains("timed out"))
+    }
+
+    @Test
+    fun `a broken socket is NETWORK_ERROR with its own cause`() {
+        val failure = java.net.SocketException("Connection reset")
+        assertEquals(ApiOutcome.NETWORK_ERROR, classifyApiCall(null, failure, 8_579L))
+        val cause = apiFailureCause(failure, null, 8_579L)
+        assertTrue(cause!!, cause.contains("connection broke"))
+    }
+
+    @Test
+    fun `an unresolvable host is NETWORK_ERROR not a timeout`() {
+        val failure = UnknownHostException("example.invalid")
+        assertEquals(ApiOutcome.NETWORK_ERROR, classifyApiCall(null, failure, 120L))
+        assertTrue(apiFailureCause(failure, null, 120L)!!.contains("didn't resolve"))
+    }
+
+    @Test
+    fun `a 503 is SERVER_ERROR and a 404 is NO_DATA not an error`() {
+        assertEquals(ApiOutcome.SERVER_ERROR, classifyApiCall(503, null, 90L))
+        assertEquals(ApiOutcome.NO_DATA, classifyApiCall(404, null, 90L))
+        assertTrue(apiFailureCause(null, 503, 90L)!!.contains("server error"))
+        assertTrue(apiFailureCause(null, 404, 90L)!!.contains("nothing for this"))
+    }
+
+    @Test
+    fun `an empty 200 body is NO_DATA not an error`() {
+        assertEquals(ApiOutcome.NO_DATA, classifyApiCall(200, null, 90L, emptyBody = true))
+        assertTrue(apiFailureCause(null, 200, 90L, emptyBody = true)!!.contains("no data"))
+        // The same body with content is an ordinary OK.
+        assertEquals(ApiOutcome.OK, classifyApiCall(200, null, 90L, emptyBody = false))
+    }
+
+    @Test
+    fun `a slow success is SLOW and a fast success is OK with no cause`() {
+        assertEquals(ApiOutcome.SLOW, classifyApiCall(200, null, 8_604L))
+        assertTrue(apiFailureCause(null, 200, 8_604L)!!.contains("8604ms"))
+        assertEquals(ApiOutcome.OK, classifyApiCall(200, null, 120L))
+        assertEquals(null, apiFailureCause(null, 200, 120L))
+    }
+
+    @Test
+    fun `the endpoint name folds ids and drops the query`() {
+        assertEquals(
+            "GET /api/v1/posts/{id}",
+            apiEndpointName("GET", "/api/v1/posts/123?work_ref=secret-work-ref-1"),
+        )
+        assertEquals(
+            "POST /api/v2/enrich",
+            apiEndpointName("POST", "/api/v2/enrich"),
+        )
+        assertEquals(
+            "GET /api/v1/stream",
+            apiEndpointName("GET", "/api/v1/stream?id=opaque-handle-value-123"),
+        )
+    }
+
+    @Test
+    fun `a cause never carries the raw exception message`() {
+        // The message names a host; the cause must not repeat it.
+        val failure = UnknownHostException("Unable to resolve host secret-host.example.com")
+        val cause = apiFailureCause(failure, null, 0L)
+        assertTrue(cause!!, !cause.contains("secret-host.example.com"))
+    }
 }

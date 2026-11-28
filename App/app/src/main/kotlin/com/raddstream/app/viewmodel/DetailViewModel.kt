@@ -19,7 +19,10 @@ import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.data.local.WatchHistoryEntity
 import com.raddstream.app.images.ImageSizingPolicy
+import com.raddstream.app.network.ApiOutcome
 import com.raddstream.app.network.ApiProvider
+import com.raddstream.app.network.apiFailureCause
+import com.raddstream.app.network.classifyApiCall
 import com.raddstream.app.network.friendlyNetworkError
 import com.raddstream.app.network.models.LinkState
 import com.raddstream.app.network.models.Post
@@ -321,6 +324,15 @@ data class DetailUiState(
     /** F18: related titles from GET /api/v1/related, excluding the active work. */
     val similarTitles: List<Post> = emptyList(),
     val similarLoading: Boolean = false,
+    /**
+     * Diagnostics overhaul (2026-11-29): why the similar rail is empty
+     * AFTER its load finished — the short human cause ("timed out",
+     * "connection broke"), or null when the rail loaded (titles or
+     * genuinely none). A failed rail must never read as "no similar
+     * titles": the cause is the difference, and the screen offers a
+     * retry for it. Set only from [loadSimilarTitles]'s failure path.
+     */
+    val similarLoadCause: String? = null,
 )
 
 /**
@@ -382,6 +394,17 @@ data class PendingSeasonKeep(
  * this viewer may take; or it holds versions that cannot play, with a
  * download still on the table when at least one of them is keepable.
  * Pure so a test can pin every branch without a ViewModel.
+ *
+ * Diagnostics overhaul (2026-11-29, Revyl retest build 2329): [loadFailure]
+ * is the transient failure this load already survived (a timed-out or
+ * broken detail attempt that a retry then answered with zero releases).
+ * A detail that loaded cleanly with zero releases is genuinely empty —
+ * "No versions for this title yet.", unchanged. A detail whose load
+ * fought the network to get here says so instead, and the screen's
+ * existing Try again is the recovery: the zero-release answer arrived
+ * over a degraded load and is worth re-asking for. A NO_DATA load
+ * failure is not transient — it IS the genuine-empty answer — so it
+ * keeps the plain sentence.
  */
 internal fun deadEndReasonFor(
     hasReleases: Boolean,
@@ -389,7 +412,15 @@ internal fun deadEndReasonFor(
     gatedPlayable: Boolean,
     gatedKeepable: Boolean,
     premiumLocked: Boolean,
+    loadFailure: ApiOutcome? = null,
 ): String? = when {
+    !hasReleases && loadFailure != null && loadFailure != ApiOutcome.NO_DATA -> when (loadFailure) {
+        ApiOutcome.TIMEOUT -> "No versions loaded — the catalog timed out. Try again."
+        ApiOutcome.NETWORK_ERROR -> "No versions loaded — the catalog couldn't be reached. Try again."
+        ApiOutcome.SERVER_ERROR -> "No versions loaded — the catalog is having trouble. Try again."
+        ApiOutcome.SLOW -> "No versions loaded — the catalog was too slow. Try again."
+        else -> "No versions for this title yet."
+    }
     !hasReleases -> "No versions for this title yet."
     !gatedHasPrints && premiumLocked -> "Only VIP versions exist for this title."
     !gatedHasPrints -> "No versions available for this title right now."
@@ -706,6 +737,19 @@ class DetailViewModel @Inject constructor(
     private val onWifi: Boolean get() = connectivityProbe.current() == NetworkClass.WIFI
 
     /**
+     * Diagnostics overhaul (2026-11-29): the transient failure this
+     * detail load already survived — a timed-out or broken detail
+     * attempt that a retry then answered. Read by
+     * [publishViewerContent] when the answer turns out to hold zero
+     * releases, so the dead end can say the load fought the network
+     * instead of silently claiming the title has no versions. Null on
+     * a clean load, and reset at the top of every [loadDetail]. A
+     * field read on the init path lives ABOVE init — see the
+     * Detail-crash note on [serverVip].
+     */
+    private var lastLoadFailure: ApiOutcome? = null
+
+    /**
      * The viewer's regional-dub preference; [UserRegion.DEFAULT] until DataStore answers,
      * which already is the shipped default. It only reorders the release selector.
      */
@@ -928,6 +972,10 @@ class DetailViewModel @Inject constructor(
             gatedPlayable = gatedPrints.any { it.playableHere || it.opensProviderPage },
             gatedKeepable = gatedPrints.any { print -> print.links.any { it.keepable } },
             premiumLocked = premiumLocked,
+            // Diagnostics overhaul (2026-11-29): a zero-release answer
+            // that arrived over a degraded load says so — see
+            // [deadEndReasonFor].
+            loadFailure = lastLoadFailure,
         )
         _uiState.update {
             it.copy(
@@ -2047,6 +2095,13 @@ class DetailViewModel @Inject constructor(
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
+                // Diagnostics overhaul (2026-11-29): remember what this
+                // attempt died of, so a retry that then answers with zero
+                // releases can say the load fought the network instead of
+                // silently claiming the title has no versions. A
+                // non-transient error still throws below, with the
+                // failure remembered for the same reason.
+                lastLoadFailure = classifyApiCall(null, ex, 0L)
                 if (attempt >= DETAIL_LOAD_MAX_ATTEMPTS || !isTransientDetailError(ex)) throw ex
                 delay(detailLoadBackoffMs(attempt))
             }
@@ -2105,6 +2160,10 @@ class DetailViewModel @Inject constructor(
             val kidsOn = runCatching { settingsRepository.kidsModeActive.first() }
                 .getOrDefault(false)
             _uiState.update { it.copy(kidsMode = kidsOn) }
+            // Diagnostics overhaul (2026-11-29): a new load starts with
+            // no remembered failure — a stale one would blame the
+            // network for a title this load never struggled with.
+            lastLoadFailure = null
             // Feel-instant S4: paint the header at once, from the list row
             // this process already holds — the tap answers within a frame,
             // and the warm + fetch below only ever fill the body. A row the
@@ -2176,6 +2235,7 @@ class DetailViewModel @Inject constructor(
                             // shows the previous title's rail.
                             similarTitles = emptyList(),
                             similarLoading = true,
+                            similarLoadCause = null,
                         )
                     }
                     // P2 cast (Nov 2026): the cast row's photos, resolved
@@ -2262,7 +2322,14 @@ class DetailViewModel @Inject constructor(
         if (seedPostId <= 0) return
         similarJob?.cancel()
         similarJob = viewModelScope.launch {
-            _uiState.update { it.copy(similarLoading = true) }
+            _uiState.update { it.copy(similarLoading = true, similarLoadCause = null) }
+            // Diagnostics overhaul (2026-11-29): a failed rail used to
+            // swallow its exception into an empty list, so the page
+            // silently showed no rail — the exact silent-empty the
+            // retest caught on /api/v1/related. The cause is kept now:
+            // a genuinely empty page still shows no rail, but a failed
+            // one says why and offers a retry.
+            var loadCause: String? = null
             val items = try {
                 val resp = catalogRepository.getRelated(workId = seedPostId, page = 1, limit = 18)
                 // MX #7 — Kids Lock: similar titles pass the same rule —
@@ -2271,10 +2338,18 @@ class DetailViewModel @Inject constructor(
                 if (_uiState.value.kidsMode) filtered.filter { KidsLock.isKidAppropriate(it) } else filtered
             } catch (ex: CancellationException) {
                 throw ex
-            } catch (_: Exception) {
+            } catch (ex: Exception) {
+                loadCause = apiFailureCause(ex, null, 0L)
+                    ?: "couldn't load similar titles"
                 emptyList()
             }
-            _uiState.update { it.copy(similarTitles = items, similarLoading = false) }
+            _uiState.update {
+                it.copy(
+                    similarTitles = items,
+                    similarLoading = false,
+                    similarLoadCause = loadCause,
+                )
+            }
             // App-speed (Nov 2026): warm the first similar titles'
             // details into the repository's memory cache, so tapping one
             // opens instantly. Gated on the same metered rule as poster
@@ -2295,6 +2370,18 @@ class DetailViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Diagnostics overhaul (2026-11-29): re-ask the similar rail after
+     * its load failed — the rail's own retry, not a whole-page reload.
+     * A no-op when no detail is on screen: there is nothing to ask
+     * about, and a reload would have no seed id.
+     */
+    fun retrySimilarTitles() {
+        val current = _uiState.value.post ?: return
+        val seed = current.id.takeIf { it > 0 } ?: postId.takeIf { it > 0 } ?: return
+        loadSimilarTitles(seed, current)
     }
 
     fun toggleFavorite() {

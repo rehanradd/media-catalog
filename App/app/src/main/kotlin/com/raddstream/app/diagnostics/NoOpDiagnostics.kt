@@ -2,6 +2,7 @@ package com.raddstream.app.diagnostics
 
 import android.content.Context
 import androidx.navigation.NavGraphBuilder
+import com.raddstream.app.network.ApiOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,9 @@ object NoOpDiagnostics : Diagnostics {
     override val counters: StateFlow<Map<String, Long>> =
         MutableStateFlow(emptyMap<String, Long>()).asStateFlow()
 
+    override val apiStats: StateFlow<Map<String, ApiEndpointStats>> =
+        MutableStateFlow(emptyMap<String, ApiEndpointStats>()).asStateFlow()
+
     override val droppedCount: StateFlow<Long> =
         MutableStateFlow(0L).asStateFlow()
 
@@ -42,6 +46,9 @@ object NoOpDiagnostics : Diagnostics {
         durationMs: Long,
         failure: String?,
         dateHeader: String?,
+        outcome: ApiOutcome?,
+        cause: String?,
+        emptyBody: Boolean,
     ) = Unit
 
     override fun recordNavigation(route: String?) = Unit

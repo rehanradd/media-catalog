@@ -109,6 +109,25 @@ class DiagnosticsExportTest {
     }
 
     @Test
+    fun `eventJsonLine round-trips the diagnostics-overhaul outcome and cause`() {
+        // Diagnostics overhaul (2026-11-29): a timeout event keeps its
+        // outcome and its human cause through the persist/export
+        // round-trip, so a shared diagnostics file still says why.
+        val event = DiagnosticsEvent(
+            id = 8L, timestampMs = 1_700_000_004_000L,
+            type = DiagnosticsType.API, severity = DiagnosticsSeverity.ERROR,
+            summary = "GET /api/v1/related → no response in 8579ms · timeout — timed out",
+            detail = "SocketTimeoutException",
+            host = "catalog.example.com",
+            error = "timed out — the server took too long to answer",
+            durationMs = 8_579L, outcome = "TIMEOUT",
+            timestampNs = 987654322L, sessionId = "fake-session-id-1",
+        )
+        val parsed = DiagnosticsExport.parseEventJsonLine(DiagnosticsExport.eventJsonLine(event))
+        assertEquals(event, parsed)
+    }
+
+    @Test
     fun `parseEventJsonLine returns null for malformed lines`() {
         assertNull(DiagnosticsExport.parseEventJsonLine("not json at all"))
         assertNull(DiagnosticsExport.parseEventJsonLine("{\"id\": 1}"))

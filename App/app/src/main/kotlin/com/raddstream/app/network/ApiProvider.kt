@@ -21,6 +21,7 @@ import okhttp3.CertificatePinner
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
@@ -49,6 +50,35 @@ internal fun readTimeoutSecondsForPath(path: String): Int = when {
     path == "/api/v1/live-tv/channels" -> 45
     DETAIL_PATH_REGEX.matches(path) -> 30
     else -> DEFAULT_READ_TIMEOUT_SECONDS
+}
+
+/**
+ * Diagnostics overhaul (2026-11-29): how much of a response body the
+ * timing interceptor may peek to decide "no data" — 2 KB of the head,
+ * never the whole body, never a consume. A 441 KB detail body costs
+ * this exactly the first 2 KB; a genuinely empty body reads as "".
+ */
+internal const val EMPTY_API_BODY_PEEK_BYTES: Long = 2_048L
+
+/**
+ * True when this API response carried no data: no body at all, a
+ * zero-length body, or a body that is only an empty JSON value
+ * (`[]`, `{}`, `null`, blank). The peek copies at most
+ * [EMPTY_API_BODY_PEEK_BYTES] and never consumes the body, so the
+ * converter still reads the full answer afterwards. A 200 with
+ * `{"ok":true,"items":[]}` is NOT empty here — that is a valid
+ * answered page the repository reads as "nothing on this page", and
+ * only the repository knows the items list is empty; the transport
+ * layer must not claim it. Never throws: an unreadable body reads as
+ * "not empty" rather than failing the call it was measuring.
+ */
+internal fun isEmptyApiBody(response: Response): Boolean {
+    val body = response.body ?: return true
+    if (body.contentLength() == 0L) return true
+    return runCatching {
+        val peeked = body.peekBody(EMPTY_API_BODY_PEEK_BYTES).string().trim()
+        peeked.isEmpty() || peeked == "[]" || peeked == "{}" || peeked == "null"
+    }.getOrDefault(false)
 }
 
 /**
@@ -359,28 +389,55 @@ open class ApiProvider @Inject constructor(
             // error, and the Problems tab must not fill with them. The
             // recording itself lives in the debug implementation via
             // `DiagnosticsBus` — a no-op in release.
+            //
+            // Diagnostics overhaul (2026-11-29, Revyl retest build 2329):
+            // every call now also records its outcome ([ApiOutcome]) and
+            // its short human cause ([apiFailureCause]), computed here
+            // from the live failure — a timeout reads as a timeout, not
+            // as a bare "no response". A 2xx with an empty body is
+            // NO_DATA, never an error. The empty-body peek reads at most
+            // 2 KB of the response head ([isEmptyApiBody]) and never
+            // consumes the body; the per-endpoint counters update in the
+            // recorder under its own lock, with no disk I/O on this
+            // thread. Still debug-only by design: in release
+            // `DiagnosticsBus` is the no-op, so there is nothing to
+            // record into — the Problems screen itself is debug-only.
             if (BuildConfig.DEBUG) {
                 clientBuilder.addInterceptor { chain ->
                     val request = chain.request()
                     val startedNs = System.nanoTime()
                     try {
                         val response = chain.proceed(request)
+                        val durationMs = (System.nanoTime() - startedNs) / 1_000_000
+                        val emptyBody = isEmptyApiBody(response)
+                        val outcome = classifyApiCall(
+                            response.code, null, durationMs, emptyBody,
+                        )
                         DiagnosticsBus.recordApi(
                             method = request.method,
                             url = request.url.toString(),
                             status = response.code,
-                            durationMs = (System.nanoTime() - startedNs) / 1_000_000,
+                            durationMs = durationMs,
                             dateHeader = response.header("Date"),
+                            outcome = outcome,
+                            cause = apiFailureCause(
+                                null, response.code, durationMs, emptyBody,
+                            ),
+                            emptyBody = emptyBody,
                         )
                         response
                     } catch (failure: Exception) {
                         if (failure is CancellationException) throw failure
+                        val durationMs = (System.nanoTime() - startedNs) / 1_000_000
+                        val outcome = classifyApiCall(null, failure, durationMs)
                         DiagnosticsBus.recordApi(
                             method = request.method,
                             url = request.url.toString(),
                             status = null,
-                            durationMs = (System.nanoTime() - startedNs) / 1_000_000,
+                            durationMs = durationMs,
                             failure = failure::class.java.simpleName,
+                            outcome = outcome,
+                            cause = apiFailureCause(failure, null, durationMs),
                         )
                         throw failure
                     }

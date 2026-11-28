@@ -192,4 +192,101 @@ class DebugDiagnosticsTest {
         DebugDiagnostics.recordNavigation(null)
         assertEquals(1, DebugDiagnostics.snapshot().size)
     }
+
+    // Diagnostics overhaul (2026-11-29, Revyl retest build 2329): every
+    // API call records its endpoint + duration + outcome + human cause,
+    // and the per-endpoint counters carry the totals beside the slows.
+
+    @Test
+    fun `a slow call is recorded with endpoint duration and cause`() {
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/related", 200, 8_579)
+        val event = DebugDiagnostics.snapshot().single()
+        assertEquals("SLOW", event.outcome)
+        assertEquals(DiagnosticsSeverity.WARNING, event.severity)
+        assertTrue(event.summary.contains("/api/v1/related"))
+        assertTrue(event.summary.contains("8579ms"))
+        assertTrue(event.summary.contains("(slow)"))
+        assertTrue(event.error!!, event.error.contains("slow"))
+        assertTrue(event.error.contains("8579ms"))
+        val stats = DebugDiagnostics.apiStats.value["GET /api/v1/related"]
+        assertEquals(1L, stats?.total)
+        assertEquals(1L, stats?.slow)
+        assertEquals(8_579L, stats?.maxDurationMs)
+    }
+
+    @Test
+    fun `a timeout is classified TIMEOUT not a generic error`() {
+        DebugDiagnostics.recordApi(
+            "POST", "https://catalog.example.com/api/v2/enrich", null, 8_604,
+            failure = "SocketTimeoutException",
+        )
+        val event = DebugDiagnostics.snapshot().single()
+        assertEquals("TIMEOUT", event.outcome)
+        assertEquals(DiagnosticsSeverity.ERROR, event.severity)
+        assertEquals("SocketTimeoutException", event.detail)
+        assertTrue(event.error!!, event.error.contains("timed out"))
+        assertTrue(event.summary.contains("no response"))
+        assertTrue(event.summary.contains("timeout"))
+        val stats = DebugDiagnostics.apiStats.value["POST /api/v2/enrich"]
+        assertEquals(1L, stats?.timeout)
+        assertEquals(0L, stats?.networkError)
+    }
+
+    @Test
+    fun `a no-data response is NO_DATA not an error`() {
+        DebugDiagnostics.recordApi(
+            "GET", "https://catalog.example.com/api/v1/posts", 200, 90, emptyBody = true,
+        )
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 404, 90)
+        val events = DebugDiagnostics.snapshot()
+        assertEquals(listOf("NO_DATA", "NO_DATA"), events.map { it.outcome })
+        assertTrue(events.all { it.severity == DiagnosticsSeverity.WARNING })
+        assertTrue(events.all { it.severity != DiagnosticsSeverity.ERROR })
+        val stats = DebugDiagnostics.apiStats.value["GET /api/v1/posts"]
+        assertEquals(2L, stats?.total)
+        assertEquals(2L, stats?.noData)
+        assertEquals(0L, stats?.serverError)
+    }
+
+    @Test
+    fun `no query string or token ever lands in a logged record`() {
+        val url = "https://catalog.example.com/api/v1/posts" +
+            "?work_ref=secret-work-ref-123&token=fake-token-value-999"
+        DebugDiagnostics.recordApi("GET", url, 200, 90)
+        val event = DebugDiagnostics.snapshot().single()
+        val fields = listOfNotNull(
+            event.summary, event.detail, event.screen, event.title,
+            event.quality, event.host, event.error, event.outcome,
+        )
+        for (field in fields) {
+            assertFalse("query leaked: $field", field.contains("work_ref"))
+            assertFalse("token leaked: $field", field.contains("fake-token-value-999"))
+            assertFalse("secret leaked: $field", field.contains("secret-work-ref-123"))
+            assertFalse("query leaked: $field", field.contains("?"))
+        }
+        // The per-endpoint key is the endpoint name, never the raw URL —
+        // and a token-bearing URL drops in full, so its bucket is the
+        // redaction marker itself, never the path it was hiding.
+        val keys = DebugDiagnostics.apiStats.value.keys
+        assertEquals(listOf("GET ***REDACTED***"), keys.toList())
+    }
+
+    @Test
+    fun `per-endpoint stats count totals and slows and fold numeric ids`() {
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts/123", 200, 120)
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts/456", 200, 4_100)
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/related", 200, 8_579)
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/related", 200, 95)
+        val stats = DebugDiagnostics.apiStats.value
+        assertEquals(2, stats.size)
+        val posts = stats["GET /api/v1/posts/{id}"]!!
+        assertEquals(2L, posts.total)
+        assertEquals(1L, posts.slow)
+        assertEquals(4_100L, posts.maxDurationMs)
+        val related = stats["GET /api/v1/related"]!!
+        assertEquals(2L, related.total)
+        assertEquals(1L, related.slow)
+        assertEquals(8_579L, related.maxDurationMs)
+        assertEquals(95L, related.lastDurationMs)
+    }
 }

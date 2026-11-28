@@ -44,6 +44,12 @@ data class DiagnosticsSessionInfo(
     val counters: Map<String, Long> = emptyMap(),
     /** The active remote-config switches (review N-7). */
     val remoteConfig: Map<String, Boolean> = emptyMap(),
+    /**
+     * Diagnostics overhaul (2026-11-29): per-endpoint API totals for
+     * this session ("GET /api/v1/related" → totals + slow counts).
+     * Empty when nothing has been recorded yet.
+     */
+    val apiStats: Map<String, com.raddstream.app.diagnostics.ApiEndpointStats> = emptyMap(),
 )
 
 /**
@@ -59,6 +65,7 @@ fun buildSessionInfo(
     clockOffsetMs: Long = 0L,
     counters: Map<String, Long> = emptyMap(),
     remoteConfig: Map<String, Boolean> = emptyMap(),
+    apiStats: Map<String, com.raddstream.app.diagnostics.ApiEndpointStats> = emptyMap(),
 ): DiagnosticsSessionInfo {
     return DiagnosticsSessionInfo(
         appVersion = Brand.versionName,
@@ -73,6 +80,7 @@ fun buildSessionInfo(
         clockOffsetMs = clockOffsetMs,
         counters = counters,
         remoteConfig = remoteConfig,
+        apiStats = apiStats,
     )
 }
 

@@ -47,6 +47,14 @@ data class DiagnosticsEvent(
     val error: String? = null,
     /** How long the operation took, when measured. */
     val durationMs: Long? = null,
+    /**
+     * Diagnostics overhaul (2026-11-29): the API outcome for this event
+     * ([ApiOutcome] name, e.g. "TIMEOUT"), or null when the event is not
+     * an API call. Stored alongside the human [error] cause so a Problems
+     * row can be filtered and counted by outcome, not just by severity —
+     * a timeout is not a generic error, and no-data is not an error at all.
+     */
+    val outcome: String? = null,
     /** Monotonic capture time, `System.nanoTime()` at the record site. */
     val timestampNs: Long = 0L,
     /** The per-process session UUID, stamped by the recorder. */

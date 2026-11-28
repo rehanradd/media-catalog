@@ -112,6 +112,7 @@ class DiagnosticsViewModel @Inject constructor(
                         clockOffsetMs = diagnostics.clockOffsetMs,
                         counters = diagnostics.counters.value,
                         remoteConfig = remoteConfig,
+                        apiStats = diagnostics.apiStats.value,
                     ),
                 )
             }
@@ -143,6 +144,13 @@ class DiagnosticsViewModel @Inject constructor(
         viewModelScope.launch {
             diagnostics.droppedCount.collect { dropped ->
                 _uiState.update { it.copy(droppedCount = dropped) }
+            }
+        }
+        viewModelScope.launch {
+            diagnostics.apiStats.collect { stats ->
+                _uiState.update { state ->
+                    state.copy(sessionInfo = state.sessionInfo.copy(apiStats = stats))
+                }
             }
         }
     }

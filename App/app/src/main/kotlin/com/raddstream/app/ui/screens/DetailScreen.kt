@@ -644,6 +644,8 @@ fun DetailScreen(
                 onActorClick = onActorClick,
                 similarTitles = state.similarTitles,
                 similarLoading = state.similarLoading,
+                similarLoadCause = state.similarLoadCause,
+                onRetrySimilar = viewModel::retrySimilarTitles,
                 onPostClick = onPostClick,
                 reloadError = state.error,
                 onRetryReload = viewModel::loadDetail,
@@ -1085,6 +1087,16 @@ internal fun DetailContent(
      * shows no rail at all, never a standing skeleton.
      */
     similarLoading: Boolean = false,
+    /**
+     * Diagnostics overhaul (2026-11-29): why the similar rail finished
+     * empty — the short human cause from the failed /api/v1/related
+     * call, or null when the rail loaded (titles or genuinely none).
+     * A failed rail shows its reason and a retry below; a genuinely
+     * empty rail still shows nothing at all.
+     */
+    similarLoadCause: String? = null,
+    /** Re-ask the similar rail after its load failed. */
+    onRetrySimilar: () -> Unit = {},
     onPostClick: (Post) -> Unit = {},
     /**
      * A reload of a title that is already on screen. Null in the normal case. It arrives here
@@ -1514,6 +1526,33 @@ internal fun DetailContent(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeader(title = "More Like This", modifier = pageSides)
                     PosterRailSkeleton()
+                }
+            }
+        }
+
+        // Diagnostics overhaul (2026-11-29): a finished rail load that
+        // failed says why instead of silently showing no rail — the
+        // /api/v1/related failure the retest caught (no response in
+        // 8579ms) used to vanish here. A genuinely empty page still
+        // shows nothing: only a failure gets the line and the retry.
+        if (!similarLoading && similarTitles.isEmpty() && similarLoadCause != null) {
+            item(contentType = "similar-failed") {
+                Column(
+                    modifier = pageSides,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SectionHeader(title = "More Like This")
+                    Text(
+                        text = "Similar titles couldn't load — $similarLoadCause.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = onRetrySimilar,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.detail_try_again))
+                    }
                 }
             }
         }

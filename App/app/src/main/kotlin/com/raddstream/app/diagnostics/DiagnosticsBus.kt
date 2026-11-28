@@ -2,6 +2,7 @@ package com.raddstream.app.diagnostics
 
 import android.content.Context
 import androidx.navigation.NavGraphBuilder
+import com.raddstream.app.network.ApiOutcome
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -45,6 +46,8 @@ object DiagnosticsBus {
 
     val counters: StateFlow<Map<String, Long>> get() = instance.counters
 
+    val apiStats: StateFlow<Map<String, ApiEndpointStats>> get() = instance.apiStats
+
     val droppedCount: StateFlow<Long> get() = instance.droppedCount
 
     fun record(event: DiagnosticsEvent) = instance.record(event)
@@ -56,7 +59,10 @@ object DiagnosticsBus {
         durationMs: Long,
         failure: String? = null,
         dateHeader: String? = null,
-    ) = instance.recordApi(method, url, status, durationMs, failure, dateHeader)
+        outcome: ApiOutcome? = null,
+        cause: String? = null,
+        emptyBody: Boolean = false,
+    ) = instance.recordApi(method, url, status, durationMs, failure, dateHeader, outcome, cause, emptyBody)
 
     fun recordNavigation(route: String?) = instance.recordNavigation(route)
 

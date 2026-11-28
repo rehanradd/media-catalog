@@ -374,6 +374,15 @@ private fun DiagnosticsSessionTab(
                 DiagnosticsSessionRow("Counter $name", "$total")
             }
         }
+        // Diagnostics overhaul (2026-11-29): slow-load attribution —
+        // which endpoint was slow, how slow, and how often. Slowest
+        // first, so the worst endpoint is the first row, not the last.
+        if (sessionInfo.apiStats.isNotEmpty()) {
+            for ((endpoint, stats) in sessionInfo.apiStats.entries
+                .sortedByDescending { it.value.maxDurationMs }) {
+                DiagnosticsSessionRow(endpoint, stats.summaryLine())
+            }
+        }
         if (sessionInfo.remoteConfig.isNotEmpty()) {
             TextButton(onClick = { remoteExpanded = !remoteExpanded }) {
                 Text(

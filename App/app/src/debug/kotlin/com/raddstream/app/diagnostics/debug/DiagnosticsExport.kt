@@ -110,6 +110,7 @@ object DiagnosticsExport {
             append(" \"quality\": ${event.quality?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
             append(" \"host\": ${event.host?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
             append(" \"error\": ${event.error?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
+            append(" \"outcome\": ${event.outcome?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
             append(" \"duration_ms\": ${event.durationMs ?: "null"}")
             append("}")
         }
@@ -217,6 +218,7 @@ object DiagnosticsExport {
                 host = nullableStringField("host"),
                 error = nullableStringField("error"),
                 durationMs = longField("duration_ms"),
+                outcome = nullableStringField("outcome"),
                 timestampNs = longField("timestamp_ns") ?: 0L,
                 sessionId = stringField("session_id").orEmpty(),
             )

@@ -8,6 +8,10 @@ import com.raddstream.app.diagnostics.DiagnosticsEvent
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.diagnostics.DiagnosticsType
 import com.raddstream.app.diagnostics.SLOW_API_MS
+import com.raddstream.app.network.ApiOutcome
+import com.raddstream.app.network.apiEndpointName
+import com.raddstream.app.network.apiFailureCauseByName
+import com.raddstream.app.network.classifyApiCallByName
 import com.raddstream.app.ui.navigation.Screen
 import java.io.File
 import java.net.URI
@@ -97,6 +101,16 @@ object DebugDiagnostics : Diagnostics {
     private val _counters = MutableStateFlow<Map<String, Long>>(emptyMap())
     override val counters: StateFlow<Map<String, Long>> = _counters.asStateFlow()
 
+    /**
+     * Diagnostics overhaul (2026-11-29): per-endpoint API totals, fed by
+     * [recordApi] under the same lock as the buffer — one cheap map
+     * update per call, no disk I/O on the network thread, no second
+     * pass over the buffer. Session-scoped: [clear] resets it.
+     */
+    private val apiStatsMap = mutableMapOf<String, ApiEndpointStats>()
+    private val _apiStats = MutableStateFlow<Map<String, ApiEndpointStats>>(emptyMap())
+    override val apiStats: StateFlow<Map<String, ApiEndpointStats>> = _apiStats.asStateFlow()
+
     private val _droppedCount = MutableStateFlow(0L)
     override val droppedCount: StateFlow<Long> = _droppedCount.asStateFlow()
 
@@ -141,6 +155,7 @@ object DebugDiagnostics : Diagnostics {
         host: String? = null,
         error: String? = null,
         durationMs: Long? = null,
+        outcome: ApiOutcome? = null,
         timestampMs: Long = System.currentTimeMillis(),
     ) {
         record(
@@ -157,6 +172,7 @@ object DebugDiagnostics : Diagnostics {
                 host = host,
                 error = error,
                 durationMs = durationMs,
+                outcome = outcome?.name,
             ),
         )
     }
@@ -170,6 +186,17 @@ object DebugDiagnostics : Diagnostics {
      * RESOLVER — they are the client-visible half of every resolver
      * decision — everything else is type API. `dateHeader` is the response
      * `Date` header, for the R-4 clock offset.
+     *
+     * Diagnostics overhaul (2026-11-29): every call now carries its
+     * [ApiOutcome] and its human cause. The interceptor passes both
+     * from the live failure; when they are null (an old call site),
+     * they are classified here from status + failure name, so no call
+     * can ever land in Problems without a why again. The summary names
+     * the endpoint (ids folded to `{id}`, query never shown), the
+     * outcome and the cause; the per-endpoint counters get one cheap
+     * update under the same lock. NO_DATA is a WARNING, never an ERROR
+     * — an empty answer is an answer, not a failure — and a slow
+     * success stays a WARNING with its duration in the cause.
      */
     override fun recordApi(
         method: String,
@@ -178,20 +205,29 @@ object DebugDiagnostics : Diagnostics {
         durationMs: Long,
         failure: String?,
         dateHeader: String?,
+        outcome: ApiOutcome?,
+        cause: String?,
+        emptyBody: Boolean,
     ) {
         if (dateHeader != null) noteDateHeader(dateHeader)
         val redacted = DiagnosticsRedactor.redactUrl(url)
         val host = if (redacted == DiagnosticsRedactor.REDACTED) null
         else runCatching { URI(redacted).host }.getOrNull()
         val path = displayPathOf(redacted)
+        val endpoint = apiEndpointName(method, path)
+        val resolvedOutcome = outcome
+            ?: classifyApiCallByName(status, failure, durationMs, emptyBody)
+        val resolvedCause = cause
+            ?: apiFailureCauseByName(failure, status, durationMs, emptyBody)
         val isResolveCall = path.startsWith("/api/v2/play") ||
             path.startsWith("/api/v2/resolve") ||
             path.startsWith("/api/v1/stream")
         val type = if (isResolveCall) DiagnosticsType.RESOLVER else DiagnosticsType.API
-        val severity = when {
-            failure != null || (status != null && status >= 500) -> DiagnosticsSeverity.ERROR
-            durationMs > SLOW_API_MS -> DiagnosticsSeverity.WARNING
-            else -> DiagnosticsSeverity.INFO
+        val severity = when (resolvedOutcome) {
+            ApiOutcome.TIMEOUT, ApiOutcome.NETWORK_ERROR, ApiOutcome.SERVER_ERROR ->
+                DiagnosticsSeverity.ERROR
+            ApiOutcome.SLOW, ApiOutcome.NO_DATA -> DiagnosticsSeverity.WARNING
+            ApiOutcome.OK -> DiagnosticsSeverity.INFO
         }
         val summary = buildString {
             append(method)
@@ -203,6 +239,8 @@ object DebugDiagnostics : Diagnostics {
             append(durationMs)
             append("ms")
             if (durationMs > SLOW_API_MS) append(" (slow)")
+            if (resolvedOutcome != ApiOutcome.OK) append(" · ${resolvedOutcome.name.lowercase()}")
+            if (resolvedCause != null) append(" — $resolvedCause")
         }
         record(
             type = type,
@@ -210,8 +248,31 @@ object DebugDiagnostics : Diagnostics {
             summary = summary,
             detail = failure,
             host = host,
+            error = resolvedCause,
             durationMs = durationMs,
+            outcome = resolvedOutcome,
         )
+        recordApiStats(endpoint, resolvedOutcome, durationMs)
+    }
+
+    /** One cheap per-endpoint counter update, under the buffer lock. */
+    private fun recordApiStats(endpoint: String, outcome: ApiOutcome, durationMs: Long) {
+        synchronized(lock) {
+            val prev = apiStatsMap[endpoint] ?: ApiEndpointStats(endpoint)
+            val isSlow = durationMs > SLOW_API_MS
+            apiStatsMap[endpoint] = prev.copy(
+                total = prev.total + 1,
+                ok = prev.ok + if (outcome == ApiOutcome.OK) 1 else 0,
+                slow = prev.slow + if (isSlow) 1 else 0,
+                timeout = prev.timeout + if (outcome == ApiOutcome.TIMEOUT) 1 else 0,
+                networkError = prev.networkError + if (outcome == ApiOutcome.NETWORK_ERROR) 1 else 0,
+                serverError = prev.serverError + if (outcome == ApiOutcome.SERVER_ERROR) 1 else 0,
+                noData = prev.noData + if (outcome == ApiOutcome.NO_DATA) 1 else 0,
+                lastDurationMs = durationMs,
+                maxDurationMs = maxOf(prev.maxDurationMs, durationMs),
+            )
+            _apiStats.value = apiStatsMap.toMap()
+        }
     }
 
     /** Record a navigation: the destination route, query stripped. */
@@ -297,7 +358,9 @@ object DebugDiagnostics : Diagnostics {
     override fun clear() {
         synchronized(lock) {
             buffer.clear()
+            apiStatsMap.clear()
             _events.value = emptyList()
+            _apiStats.value = emptyMap()
         }
     }
 
@@ -357,9 +420,11 @@ object DebugDiagnostics : Diagnostics {
         synchronized(lock) {
             buffer.clear()
             countersMap.clear()
+            apiStatsMap.clear()
             dropped = 0L
             _events.value = emptyList()
             _counters.value = emptyMap()
+            _apiStats.value = emptyMap()
             _droppedCount.value = 0L
         }
     }
@@ -379,15 +444,20 @@ object DebugDiagnostics : Diagnostics {
         else DiagnosticsRedactor.REDACTED_UNSAFE
     }
 
+    /**
+     * Diagnostics overhaul (2026-11-29): the path only, the query NEVER
+     * rides along — a query can carry an id, a work_ref or a token, and
+     * the endpoint name is the path. (Previously the query was
+     * re-appended for clean URLs; a `?work_ref=…` then landed in the
+     * Problems row.)
+     */
     private fun displayPathOf(redactedUrl: String): String {
         if (redactedUrl == DiagnosticsRedactor.REDACTED) return redactedUrl
         return try {
             val uri = URI(redactedUrl)
-            val path = uri.rawPath?.takeIf { it.isNotBlank() } ?: "/"
-            val query = uri.rawQuery?.takeIf { it.isNotBlank() }
-            if (query != null) "$path?$query" else path
+            uri.rawPath?.takeIf { it.isNotBlank() } ?: "/"
         } catch (_: Exception) {
-            redactedUrl
+            redactedUrl.substringBefore('?')
         }
     }
 }
