@@ -633,6 +633,24 @@ class TwoButtonDetailTest {
     }
 
     @Test
+    fun qualityChipsTreatNullCapAs480p() {
+        // Detail-crash NPE (2026-11-28, Revyl trace): the first downloads
+        // emit during DetailViewModel init reached qualityChipsFor with a
+        // null cap — the field's initializer had not run yet — and the
+        // non-null parameter killed the process. A null cap reads as the
+        // shipped "480p" default: same chips, same locks as an explicit
+        // "480p" (at 480p, 720p is premium too). Against the pre-fix
+        // signature this call does not compile (null into a non-null
+        // parameter), which is the same failure in type form.
+        val chips = qualityChipsFor(ladder(), premiumAccess = false, freeQualityCap = null)
+        val capped = qualityChipsFor(ladder(), premiumAccess = false, freeQualityCap = "480p")
+        assertEquals(capped.map { it.band to it.isLocked }, chips.map { it.band to it.isLocked })
+        assertTrue(chips.first { it.band == "1080p" }.isLocked)
+        assertTrue(chips.first { it.band == "720p" }.isLocked)
+        assertFalse(chips.first { it.band == "480p" }.isLocked)
+    }
+
+    @Test
     fun resolveSelectedBandKeepsAPlayablePickAndFallsBackToAuto() {
         val chips = qualityChipsFor(ladder(), premiumAccess = false, freeQualityCap = "720p")
         assertEquals("720p", resolveSelectedBand(chips, "720p"))

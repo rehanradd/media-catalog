@@ -14,7 +14,7 @@ import org.junit.Test
  * path guarded except ONE spot, and found no named throw in code: the
  * failures cluster on first opens in a cold process, not on a title or an
  * entry point. The decisive evidence is the crash trace itself, so this
- * test pins two things in source (the ViewModel needs Hilt repositories
+ * test pins three things in source (the ViewModel needs Hilt repositories
  * to construct, like SearchCrashGuardTest):
  *
  * 1. The one unguarded suspend call — `settingsRepository.kidsModeActive
@@ -27,6 +27,17 @@ import org.junit.Test
  *    so the next crash on a device the owner holds is readable from
  *    Settings > Diagnostics without adb. Its absence after a silent
  *    vanish is itself the answer (native crash, OOM, or a system kill).
+ *
+ * UPDATE (2026-11-28, Revyl trace): the trace DID name the throw — a
+ * NullPointerException in qualityChipsFor, parameter freeQualityCap null,
+ * reached from DetailViewModel init via observeDownloads' first emit.
+ * The field was declared BELOW init, so Kotlin's textual-order
+ * initialization had not run it yet when the StateFlow emit landed
+ * synchronously during init. The kids-mode spot above was NOT the
+ * cause (its hardening stays — it is still the right guard), and the
+ * trace also falsified the "native crash, empty tab" hypothesis. This
+ * test now pins a third thing: the gate fields are declared BEFORE
+ * init, so the first emit can never read an uninitialized cap.
  */
 class DetailCrashGuardTest {
 
@@ -61,6 +72,27 @@ class DetailCrashGuardTest {
             1,
             Regex("kidsModeActive\\.first\\(\\)").findAll(detail).count(),
         )
+    }
+
+    @Test
+    fun `the gate fields are declared before init so the first emit cannot read a null cap`() {
+        // Detail-crash NPE (2026-11-28, Revyl trace): freeQualityCap was
+        // declared BELOW init, so Kotlin's textual-order initialization
+        // had not run it when observeDownloads' first StateFlow emit
+        // landed synchronously during init — the field was still
+        // JVM-default null, and qualityChipsFor threw on its non-null
+        // parameter. The ViewModel needs Hilt repositories to construct,
+        // so the order is pinned here in source, like the guard above.
+        val detail = source(
+            "App/app/src/main/kotlin/com/raddstream/app/viewmodel/DetailViewModel.kt",
+        )
+        val initAt = detail.indexOf("\n    init {")
+        assertTrue("DetailViewModel must have an init block", initAt >= 0)
+        for (field in listOf("freeQualityCap", "qualityGateEnabled", "serverVip")) {
+            val at = detail.indexOf("private var $field")
+            assertTrue("$field must be declared in DetailViewModel", at >= 0)
+            assertTrue("$field must be declared before init {", at < initAt)
+        }
     }
 
     @Test

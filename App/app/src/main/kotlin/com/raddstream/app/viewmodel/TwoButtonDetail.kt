@@ -374,19 +374,27 @@ data class QualityChip(
  * hidden, same rule as the sheet); dead bands (nothing playable) and
  * provider pages are omitted — a chip must never offer a copy that
  * cannot play.
+ *
+ * Detail-crash NPE (2026-11-28, Revyl trace): the cap is nullable
+ * because a caller can still hold it before its async load lands — the
+ * first downloads emit during DetailViewModel init once reached here
+ * with a null cap and killed the process. A null cap reads as the
+ * shipped "480p" default (the same default ServerSettingsRepository
+ * applies), never as a crash.
  */
 fun qualityChipsFor(
     ladder: LadderForScope,
     premiumAccess: Boolean,
-    freeQualityCap: String,
+    freeQualityCap: String?,
 ): List<QualityChip> = ladder.options
     .filter { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
     .map { option ->
+        val cap = freeQualityCap ?: "480p"
         QualityChip(
             band = option.band,
             option = option,
-            isLocked = !VipQualityGate.allowsBand(option.band, premiumAccess, freeQualityCap) ||
-                (!premiumAccess && VipQualityGate.isPremiumLabel(option.title, freeQualityCap)),
+            isLocked = !VipQualityGate.allowsBand(option.band, premiumAccess, cap) ||
+                (!premiumAccess && VipQualityGate.isPremiumLabel(option.title, cap)),
         )
     }
 
