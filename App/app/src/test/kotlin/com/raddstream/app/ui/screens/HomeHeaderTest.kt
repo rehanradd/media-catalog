@@ -53,6 +53,24 @@ class HomeHeaderTest {
         compose.onNodeWithText("coins").assertDoesNotExist()
     }
 
+    // B-9 (audit, Nov 2026): sentence case everywhere. The header wordmark
+    // paints the brand name exactly as brand.properties defines it
+    // ("RADD Stream") — the old .uppercase() forced "RADD STREAM", the
+    // all-caps wordmark the audit names as the fastest "old app" tell.
+    // The caps form must not exist anywhere in the header, and the
+    // sentence-case form must be the one on screen.
+    @Test
+    fun headerWordmarkIsSentenceCaseNotAllCaps() {
+        compose.setContent {
+            RaddStreamTheme {
+                HomeContent(state = HomeUiState(), heroAutoplay = false)
+            }
+        }
+        compose.onNodeWithTag(HomeLogoTag).assertIsDisplayed()
+        compose.onNodeWithText("RADD Stream").assertIsDisplayed()
+        compose.onNodeWithText("RADD STREAM").assertDoesNotExist()
+    }
+
     // ── the filter chips ───────────────────────────────────────────────
 
     private fun fakePost(id: Int, title: String, contentType: String) = Post(

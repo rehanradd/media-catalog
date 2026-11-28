@@ -854,8 +854,9 @@ internal fun HomeContent(
             // rail renders (empty feed), the card rides right after the
             // hero instead — it still onboards. The first rail is emitted
             // here, not in the loop below, so the card sits between rail 1
-            // and rail 2. P0-6: rail 1 is hero-adjacent, so it keeps the
-            // 150dp spotlight card.
+            // and rail 2. The density rule (video audit, Nov 2026) is one
+            // fixed 100dp rail card everywhere — the old 150dp spotlight
+            // tier for a hero-adjacent rail 1 is gone with it.
             renderedRows.firstOrNull()?.let { section ->
                 item(key = "rail:${section.key}") {
                     HomeRailSection(
@@ -941,8 +942,9 @@ internal fun HomeContent(
             // The remaining rails (rail 2 onward) — the first rail was
             // emitted above, so the Live TV rail and Pick 3 sit between
             // rail 1 and rail 2. The category filter already narrowed them
-            // above. P0-6: a trending (Top 10) rail keeps the 150dp
-            // spotlight card; every other rail is the 120dp baseline.
+            // above. The density rule is one fixed 100dp rail card
+            // everywhere — the old 150dp spotlight tier (trending rail)
+            // and the 120dp baseline are both gone.
             // The stagger index continues from 1, so the entrance
             // animation does not restart at the first rail.
             renderedRows.drop(1).forEachIndexed { dropIndex, section ->
@@ -1141,7 +1143,12 @@ internal fun HomeHeader(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = Brand.name.uppercase(),
+                // B-9 (audit, Nov 2026): sentence case everywhere — the
+                // brand name paints exactly as brand.properties defines
+                // it ("RADD Stream"), never forced through .uppercase().
+                // The old .uppercase() rendered "RADD STREAM", the caps
+                // wordmark the audit names as the fastest "old app" tell.
+                text = Brand.name,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -1535,10 +1542,11 @@ internal fun MyListStrip(
                     onPlayClick = { onPlayClick(post) },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
-                    // Audit #8: the meta line is year · rating only (the
-                    // type never paints now), so it fits the 100dp rail
-                    // card; the type stays in the tile's spoken sentence
-                    // and on Detail. Two title lines, like the rails, so
+                    // Refined direction (21:51 PKT 27 Nov 2026): the meta
+                    // line is the LANGUAGE only (year and rating live on
+                    // Detail), so it fits the 100dp rail card; the type
+                    // stays in the tile's spoken sentence and on Detail.
+                    // Two title lines, like the rails, so
                     // long titles do not truncate mid-word.
                     titleMaxLines = 2,
                     progressFraction = match?.progressFraction,
@@ -2337,11 +2345,13 @@ private fun HomeRailSection(
                         sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = animatedVisibilityScope,
                         rank = if (isRanked && itemIndex < 10) itemIndex + 1 else null,
-                        // Audit #8: the full "2023 · ★ 7.0 · Movie" line
-                        // truncates the type word mid-word ("Mo…") on a
-                        // 100dp rail card — the meta line is year · rating
-                        // only now, so it fits. The type stays in the tile's
-                        // spoken sentence and on Detail. Two title lines
+                        // Audit #8, refined direction (21:51 PKT 27 Nov
+                        // 2026): the old full "2023 · ★ 7.0 · Movie" line
+                        // truncated the type word mid-word ("Mo…") on a
+                        // 100dp rail card — the meta line is the LANGUAGE
+                        // only now (year and rating live on Detail), so it
+                        // fits. The type stays in the tile's spoken
+                        // sentence and on Detail. Two title lines
                         // for the same reason: one line truncates long
                         // titles mid-word, and the slot stays uniform
                         // because every tile in the rail gets two.
