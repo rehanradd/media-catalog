@@ -127,7 +127,6 @@ import com.raddstream.app.network.models.parseCastNames
 import com.raddstream.app.ui.components.CapabilityChip
 import com.raddstream.app.ui.components.CastRow
 import com.raddstream.app.ui.components.CatalogImage
-import com.raddstream.app.ui.components.channelMonogram
 import com.raddstream.app.ui.components.DetailBodySkeleton
 import com.raddstream.app.ui.components.DetailSkeleton
 import com.raddstream.app.ui.components.ErrorState
@@ -939,7 +938,7 @@ private fun DetailErrorHeader(post: Post, modifier: Modifier = Modifier) {
                 .width(72.dp)
                 .aspectRatio(CardGeometry.POSTER_ASPECT)
                 .clip(RoundedCornerShape(8.dp)),
-            fallbackLabel = title,
+            fallbackLabel = null, // mark-only: the title beside it already says which title this is
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -1679,10 +1678,12 @@ private fun DetailHeroSection(
                 // into this frame. A no-op until the infra lands.
                 modifier = Modifier.fillMaxSize().then(heroSharedElement),
                 contentScale = ContentScale.Crop,
-                // Audit #9 (Nov 2026): initials only on a failed
-                // backdrop load — the title block over the scrim
-                // already carries the title.
-                fallbackLabel = channelMonogram(detailDisplayTitle(post)),
+                // Video-audit #32 class (Nov 2026, same fix as
+                // SearchResultRow): no monogram on a failed backdrop
+                // load — the title block over the scrim already
+                // carries the title, so the fallback paints the mark
+                // only, never the title twice.
+                fallbackLabel = null,
             )
             Box(
                 modifier = Modifier
@@ -1891,9 +1892,11 @@ private fun PosterHeader(
                     url = post.posterUrl,
                     contentDescription = "${detailDisplayTitle(post)} poster",
                     modifier = Modifier.fillMaxSize(),
-                    // Audit #9 (Nov 2026): initials only — the title
-                    // block beside the poster already carries the title.
-                    fallbackLabel = channelMonogram(detailDisplayTitle(post)),
+                    // Video-audit #32 class (Nov 2026, same fix as
+                    // SearchResultRow): no monogram — the title block
+                    // beside the poster already carries the title, so
+                    // the fallback paints the mark only.
+                    fallbackLabel = null,
                     onBitmap = { posterBitmap = it },
                     // Video audit issue 27 (Nov 2026): a backdrop filed
                     // as a poster renders fitted in this 2:3 slot, never
@@ -1908,9 +1911,11 @@ private fun PosterHeader(
             } else {
                 ImageFallbackCard(
                     modifier = Modifier.fillMaxSize(),
-                    // Audit #9 (Nov 2026): initials only — the title
-                    // block beside the poster already carries the title.
-                    label = channelMonogram(detailDisplayTitle(post)),
+                    // Video-audit #32 class (Nov 2026, same fix as
+                    // SearchResultRow): no monogram — the title block
+                    // beside the poster already carries the title, so
+                    // the fallback paints the mark only.
+                    label = null,
                 )
             }
         }
