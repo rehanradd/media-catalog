@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 193 session files (190 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 194 session files (191 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -85,14 +85,15 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-29 — rotated out:** the oldest session entry (dropgalaxy remap build) — verbatim in `checkpoints/20261129-continuity-rotation-item14-rebase.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (item 9 P2) — verbatim in `checkpoints/20261129-continuity-rotation-phase5-rebase.md`.
 - **2026-11-29 — rotated out:** the Phase 5 resolver-coverage entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix.md`.
+- **2026-11-29 — rotated out:** the Phase 5 fix entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix2.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-29 - Phase 5 CI regression fix (backend-loop)
-- CI 46254634286: 6 routing tests failed: the doodstream elif reads hr.SERVICE_DOODSTREAM / hr.is_doodstream_url, which _FakeResolvers lacked — the swallowed AttributeError aborted every later branch (4/4 pass on main, 4/4 fail on branch).
-- Fix: _FakeResolvers mirrors the new API + 2 routing tests; production guard `!= source_u` dropped — unwrap_direct_media is the identity function, so it skipped the success return.
-- Tests: test_database 245/245, host_resolvers 325/325. No live writes/gate; embedpk prep-only.
+## 2026-11-29 - Phase 5 fix round 2 (backend-loop)
+- CI 46256606209: 1 failure, gdrive test (test_fix1_dispatch): round-2 guard lift also succeeded the Drive byte URL (= stored URL); test pins it.
+- Fix: identity success scoped to direct-media via _direct_media_identity; guard adds `or _direct_media_identity`.
+- Tests: database 245/245, host_resolvers 325/325, fix1_dispatch 7/7, docs 22/22, ci_manifest 10/10. No live writes/gate; embedpk prep-only.
 
 ## 2026-11-29 - backend-loop item 14: link-scoring flaws
 - Branch `loop-item14-link-scoring` from `4d1dbd78`. Dead could still win: the prior's -450 lost to +800 stacked bonuses (dead stream 350 > live resolve_required 220), and `for_release` named dead copies as tier link/backup. Fix: `RANK_SCORE_EXPR` zeroes dead/expired; `for_release` excludes dead from winner/backup pool (dead-only tier: band kept, `link: None`); `merge()` ranks link-less tiers last. Expired counted playable+dead: `_finalize` counts now exclude dead/expired states. HDR-as-4K was already fixed by `8096172d`; new matrix test pins it. Tests: tiers 68, catalog_v2 118, catalog_api 183, api_v2 125, docs_invariants 22. No gate. Push/CI pending GitHub auth.

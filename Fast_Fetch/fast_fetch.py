@@ -11090,6 +11090,13 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
     cached_u = src.get("final_url") or ""
     service = src.get("service") or ""
     fresh_url = None
+    # Phase 5 (2026-11-29): whether the fresh URL came from the
+    # direct-media identity resolver (aryzap-vod / bcdnxw), which
+    # returns the stored URL itself. Only that branch may pass the
+    # success block below with fresh_url == source_u — every other
+    # unwrapper must mint a new address (test_fix1_dispatch pins the
+    # Google Drive byte URL falling through on identity).
+    _direct_media_identity = False
     fresh_temp = src["is_temporary"]
     embed_verdict = None
     # The last unwrap branch's verdict (None when no branch ran). Read once
@@ -12110,6 +12117,10 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
+                    # The identity resolver returns the stored URL
+                    # itself, so fresh_url == source_u here by design —
+                    # the success block below admits exactly this case.
+                    _direct_media_identity = True
             elif hr and (service == hr.SERVICE_IQSMART
                          or "iqsmart" in source_u.lower()
                          or "iqsmart" in cached_u.lower()):
@@ -12431,16 +12442,19 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
 
     # Phase 5 (2026-11-29): the direct-media identity resolver returns
     # the stored URL itself (aryzap-vod / bcdnxw), so fresh_url ==
-    # source_u for those rows — the old `fresh_url != source_u` guard
+    # source_u for those rows — the plain `fresh_url != source_u` guard
     # skipped the whole block, including the success return, and the
     # press fell through to stale_probe_failed even though the
-    # unwrapper had just proved the URL playable. The UPDATE below
-    # writes the same address back, but that write is not redundant:
-    # it marks the row active and clears the failure record the cached
-    # probe just wrote, or the next press would skip the dispatch on
-    # it. Every other unwrapper mints a new address, so this changes
-    # nothing for them.
-    if fresh_url:
+    # unwrapper had just proved the URL playable. The identity success
+    # is scoped to that branch via _direct_media_identity: every other
+    # unwrapper must still mint a new address — test_fix1_dispatch
+    # pins the Google Drive byte URL falling through on identity, and
+    # its docstring says lifting the guard globally is a gate decision,
+    # not a one-branch fix. The UPDATE below writes the same address
+    # back, but that write is not redundant: it marks the row active
+    # and clears the failure record the cached probe just wrote, or
+    # the next press would skip the dispatch on it.
+    if fresh_url and (fresh_url != source_u or _direct_media_identity):
         # A packer's verdict carries more than a URL. `verify=True` means the
         # resolver already read the first 512 bytes of the file, so its container,
         # its length and the status it came back with are measurements we paid
