@@ -38,7 +38,7 @@ object BundledHomeSeed {
      * fails to decode are all the same answer — no seed, skeletons as
      * before. Nothing here throws.
      */
-    fun load(readJson: () -> String?): CachedHomePayload? {
+    internal fun load(readJson: () -> String?): CachedHomePayload? {
         val json = runCatching { readJson() }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: return null
         return decodeHomeCache(json)
