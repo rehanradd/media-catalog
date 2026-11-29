@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -96,6 +97,45 @@ class CatalogImageFallbackTest {
         for (x in 0 until 50) {
             for (y in 0 until 100) bitmap.setPixel(x, y, Color.BLACK)
         }
+        assertFalse(isWhiteLogoArt(bitmap))
+    }
+
+    // Chunk-0 launch crash (29 Nov 2026): Coil 3 decodes hardware bitmaps
+    // by default, and getPixel on one throws IllegalStateException on the
+    // main thread — the process died the moment the first rail poster
+    // decoded in a PosterCard. A hardware bitmap is never sampled: it
+    // reads as "not white-logo art", so the poster renders. The copy()
+    // below is how a hardware bitmap is made in a unit test — createBitmap
+    // with HARDWARE refuses a mutable bitmap, but an immutable copy is
+    // allowed, exactly like Coil's decoded result. On the old code this
+    // test ERRORED (the throw), it did not just fail an assertion.
+    @Test
+    fun hardwareBitmapIsNotWhiteLogoArt() {
+        val source = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        source.eraseColor(Color.WHITE)
+        val hardware = requireNotNull(source.copy(Bitmap.Config.HARDWARE, false))
+        assertFalse(isWhiteLogoArt(hardware))
+    }
+
+    // Same crash, second site: createScaledBitmap is also a
+    // software-rendering op and throws on a hardware bitmap. The guard
+    // returns the input bitmap — the fill is unblurred but still paints,
+    // and no second fetch runs.
+    @Test
+    fun hardwareBitmapBlurredFillReturnsInput() {
+        val source = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
+        val hardware = requireNotNull(source.copy(Bitmap.Config.HARDWARE, false))
+        assertSame(hardware, blurredFillBitmap(hardware, 2f / 3f))
+    }
+
+    // The try/catch is the second lock, independent of the config check:
+    // a recycled bitmap throws from getPixel the same way a hardware one
+    // does, so sampling must answer false instead of crashing.
+    @Test
+    fun recycledBitmapIsNotWhiteLogoArt() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        bitmap.recycle()
         assertFalse(isWhiteLogoArt(bitmap))
     }
 

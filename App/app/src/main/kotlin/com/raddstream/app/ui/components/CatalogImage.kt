@@ -578,9 +578,22 @@ internal fun isWideArtForSlot(bitmapWidth: Int, bitmapHeight: Int, slotAspect: F
  * Pure, so the test pins the size without Coil.
  */
 internal fun blurredFillBitmap(bitmap: Bitmap, slotAspect: Float): Bitmap {
-    val width = 32
-    val height = (width / slotAspect.coerceAtLeast(0.1f)).toInt().coerceAtLeast(16)
-    return Bitmap.createScaledBitmap(bitmap, width, height, true)
+    // Chunk-0 launch crash (29 Nov 2026): Coil 3 decodes hardware bitmaps
+    // by default, and createScaledBitmap is a software-rendering op — it
+    // throws IllegalStateException on a hardware bitmap, on the main
+    // thread, the moment the first rail poster decodes. The input bitmap
+    // is the safe fallback: the fill is unblurred but still paints, and no
+    // second fetch runs. The try/catch is the second lock (a recycled
+    // bitmap throws the same way). Same guard as ArtworkAccent.kt's
+    // rememberArtworkAccent.
+    if (bitmap.config == Bitmap.Config.HARDWARE) return bitmap
+    return try {
+        val width = 32
+        val height = (width / slotAspect.coerceAtLeast(0.1f)).toInt().coerceAtLeast(16)
+        Bitmap.createScaledBitmap(bitmap, width, height, true)
+    } catch (_: Exception) {
+        bitmap
+    }
 }
 
 /**
@@ -594,23 +607,38 @@ internal fun blurredFillBitmap(bitmap: Bitmap, slotAspect: Float): Bitmap {
  */
 internal fun isWhiteLogoArt(bitmap: Bitmap): Boolean {
     if (bitmap.width <= 0 || bitmap.height <= 0) return false
-    var white = 0
-    var total = 0
-    for (gy in 0 until 8) {
-        for (gx in 0 until 8) {
-            val x = ((gx + 0.5f) * bitmap.width / 8f).toInt().coerceIn(0, bitmap.width - 1)
-            val y = ((gy + 0.5f) * bitmap.height / 8f).toInt().coerceIn(0, bitmap.height - 1)
-            val pixel = bitmap.getPixel(x, y)
-            total++
-            if (android.graphics.Color.red(pixel) >= 242 &&
-                android.graphics.Color.green(pixel) >= 242 &&
-                android.graphics.Color.blue(pixel) >= 242
-            ) {
-                white++
+    // Chunk-0 launch crash (29 Nov 2026): Coil 3 decodes hardware bitmaps
+    // by default, and getPixel on one throws IllegalStateException
+    // ("Software rendering doesn't support hardware bitmaps") on the main
+    // thread — the process died the moment the first rail poster decoded
+    // in a PosterCard. A hardware bitmap is never sampled: it cannot be
+    // classified as white-logo art from here, and the try/catch below is
+    // the second lock (a recycled bitmap throws the same way). Same guard
+    // as ArtworkAccent.kt's rememberArtworkAccent.
+    if (bitmap.config == Bitmap.Config.HARDWARE) return false
+    return try {
+        var white = 0
+        var total = 0
+        for (gy in 0 until 8) {
+            for (gx in 0 until 8) {
+                val x = ((gx + 0.5f) * bitmap.width / 8f).toInt().coerceIn(0, bitmap.width - 1)
+                val y = ((gy + 0.5f) * bitmap.height / 8f).toInt().coerceIn(0, bitmap.height - 1)
+                val pixel = bitmap.getPixel(x, y)
+                total++
+                if (android.graphics.Color.red(pixel) >= 242 &&
+                    android.graphics.Color.green(pixel) >= 242 &&
+                    android.graphics.Color.blue(pixel) >= 242
+                ) {
+                    white++
+                }
             }
         }
+        total > 0 && white * 100 / total >= 70
+    } catch (_: Exception) {
+        // Hardware-bitmap or recycled-buffer guard: never let sampling
+        // crash composition — false means "render the poster", always safe.
+        false
     }
-    return total > 0 && white * 100 / total >= 70
 }
 
 /**
