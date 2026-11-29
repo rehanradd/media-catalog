@@ -606,6 +606,11 @@ class BrowseTests(CatalogApiTestCase):
              "site_count", "seasons", "episodes", "prints", "quality_max",
              "best_quality_score", "available", "flags", "identity_suspect",
              "entitlement", "first_seen_at", "updated_at", "sort_value", "adult",
+             # FLAG 5 (2026-11-29): the derived season numbers — the
+             # regular seasons present and the gaps in 1..span — so a
+             # client can render a lone "Season 2" honestly. The shape
+             # changed deliberately; the set stays exact.
+             "season_numbers", "seasons_missing",
              # Phase 7 (M1): the account handle — the app resolves a v2 work to
              # its v1 post through it. The shape changed deliberately; the set
              # stays exact.
@@ -1049,6 +1054,90 @@ class WorkDetailTests(CatalogApiTestCase):
         self.assertEqual(bare["prints"], [])
         self.assertFalse(bare["seasons"][1]["pack_only"])
         self.assertTrue(bare["episode_guide"][1]["pack_only"])
+
+    def test_detail_counts_derive_from_enumerated_rows_not_stored_counts(self):
+        # FLAG 5 (2026-11-29): the detail used to serve the stored
+        # `cat_works.episode_count` / `cat_seasons.episode_count` caches.
+        # Poison them both; the served counts must still be the
+        # enumerated `cat_episodes` rows. Campus Beats has 7 enumerated
+        # episodes in S1 and a pack-only S2 with 0.
+        wid = self.work["Campus Beats"]["id"]
+        self.conn.execute("UPDATE cat_works SET episode_count = 999 WHERE id = ?", (wid,))
+        self.conn.execute(
+            "UPDATE cat_seasons SET episode_count = 999 WHERE work_id = ?", (wid,))
+        self.conn.commit()
+        detail = self.detail("Campus Beats")
+        self.assertEqual(detail["work"]["episode_count"], 7)
+        self.assertEqual(detail["work"]["season_count"], 2)
+        self.assertEqual(detail["work"]["season_numbers"], [1, 2])
+        self.assertEqual(detail["work"]["seasons_missing"], [])
+        self.assertEqual([s["episode_count"] for s in detail["seasons"]], [7, 0])
+        self.assertEqual([g["episode_count"] for g in detail["episode_guide"]], [7, 0])
+        # The list row derives the same way, from the same poisoned rows.
+        page = catalog_api.browse(self.conn, limit=100)
+        item = next(i for i in page["items"] if i["title"] == "Campus Beats")
+        self.assertEqual(item["episodes"], 7)
+        self.assertEqual(item["seasons"], 2)
+        self.assertEqual(item["season_numbers"], [1, 2])
+        self.assertEqual(item["seasons_missing"], [])
+
+    def test_split_work_holding_only_season_two_reports_two_seasons(self):
+        # FLAG 5, live shape (The Elusive Samurai, work 12): the show is
+        # split across year-suffixed works and this one holds only season
+        # 2. The header must say 2 seasons with season 1 missing — never
+        # "1 season" above a "Season 2" section.
+        self.add_post("site-s2", "https://s2.test/lone-season-two/",
+                      clean_title="Lone Season Two", year=2026, content_type="series",
+                      releases=[
+                          {"release_title": "Lone Season Two S02E01 720p", "season": "2",
+                           "episode": "1", "quality": "720p", "sources": [cdn("LST-E1")]},
+                          {"release_title": "Lone Season Two S02E02 720p", "season": "2",
+                           "episode": "2", "quality": "720p", "sources": [cdn("LST-E2")]},
+                      ])
+        self.project()
+        detail = self.detail("Lone Season Two")
+        self.assertEqual(detail["work"]["season_count"], 2)
+        self.assertEqual(detail["work"]["season_numbers"], [2])
+        self.assertEqual(detail["work"]["seasons_missing"], [1])
+        self.assertEqual(detail["work"]["episode_count"], 2)
+        self.assertEqual([g["season"] for g in detail["episode_guide"]], [2])
+        self.assertEqual([s["number"] for s in detail["seasons"]], [2])
+        page = catalog_api.browse(self.conn, limit=100)
+        item = next(i for i in page["items"] if i["title"] == "Lone Season Two")
+        self.assertEqual(item["seasons"], 2)
+        self.assertEqual(item["season_numbers"], [2])
+        self.assertEqual(item["seasons_missing"], [1])
+        self.assertEqual(item["episodes"], 2)
+
+    def test_season_zero_specials_do_not_raise_the_season_count(self):
+        # FLAG 5, live shape (The Penguin, work 4179): season rows 0 + 1,
+        # but the show has one season. Season 0 is specials: its episodes
+        # still count toward the episode total, but it is never a season.
+        # The guide still mirrors `seasons` exactly, S0 row included.
+        wid = self.work["Ghost Town Tapes"]["id"]
+        season_id = self.conn.execute(
+            "INSERT INTO cat_seasons (work_id, number, season_type, episode_count)"
+            " VALUES (?, 0, 'regular', 2)", (wid,)).lastrowid
+        for number in (1, 5):
+            self.conn.execute(
+                "INSERT INTO cat_episodes (work_id, season_id, number, absolute_number)"
+                " VALUES (?, ?, ?, ?)", (wid, season_id, number, number))
+        self.conn.execute("UPDATE cat_works SET episode_count = 999 WHERE id = ?", (wid,))
+        self.conn.execute(
+            "UPDATE cat_seasons SET episode_count = 999 WHERE work_id = ?", (wid,))
+        self.conn.commit()
+        detail = self.detail("Ghost Town Tapes")
+        self.assertEqual(detail["work"]["season_count"], 2)
+        self.assertEqual(detail["work"]["season_numbers"], [1, 2])
+        self.assertEqual(detail["work"]["seasons_missing"], [])
+        # 2 (S1) + 3 (S2) + 2 (S0 specials) enumerated episodes.
+        self.assertEqual(detail["work"]["episode_count"], 7)
+        self.assertEqual([g["season"] for g in detail["episode_guide"]], [0, 1, 2])
+        self.assertEqual([g["episode_count"] for g in detail["episode_guide"]], [2, 2, 3])
+        page = catalog_api.browse(self.conn, limit=100)
+        item = next(i for i in page["items"] if i["title"] == "Ghost Town Tapes")
+        self.assertEqual(item["seasons"], 2)
+        self.assertEqual(item["episodes"], 7)
 
     def test_episode_quality_options_come_from_the_prints_that_really_cover_it(self):
         detail = self.detail("Campus Beats")

@@ -857,9 +857,58 @@ def _work_ref_for(work: dict) -> str | None:
     return redact.mint_text(str(key), secret)
 
 
+def _season_derivation(numbers) -> tuple[int, list[int], list[int]]:
+    """Season counts derived from the season NUMBERS a work holds.
+
+    Returns (season_count, season_numbers, seasons_missing).
+
+    Seasons are numbered from 1, so the count a header may print is the
+    SPAN of regular seasons, not the number of `cat_seasons` rows: a
+    work that holds only season 2 is a two-season show whose first
+    season is unlisted, not a one-season show — the split-work case
+    (The Elusive Samurai: 2024 S1 and 2026 S2 as separate works) served
+    "1 season" above a "Season 2" section. `season_numbers` is the
+    sorted regular seasons present; `seasons_missing` is every number
+    in 1..span that has no row, so a client can render the gap instead
+    of guessing. Season 0 is specials: real rows, but never a season —
+    it neither raises the count nor appears in either list. A work
+    with no regular season at all (a film files its whole-work prints
+    under a season-0 row) keeps its row count, so the pinned film
+    shape does not change.
+    """
+    nums = sorted({int(n) for n in numbers if n is not None})
+    regular = [n for n in nums if n >= 1]
+    if not regular:
+        return len(nums), [], []
+    span = regular[-1]
+    present = set(regular)
+    missing = [n for n in range(1, span + 1) if n not in present]
+    return span, regular, missing
+
+
 def _browse_item(row) -> dict:
     work = _as_dict(row)
-    seasons = work.get("season_count")
+    # Derived, never stored: `season_span` is the highest regular
+    # season number, `season_numbers_csv` the regular seasons present,
+    # `episode_total` the enumerated `cat_episodes` rows. The stored
+    # `cat_works.episode_count` / row-count `season_count` are only the
+    # fallback for a row built without those columns (no live path).
+    span = work.get("season_span")
+    csv = work.get("season_numbers_csv")
+    if span is not None or csv is not None:
+        numbers = []
+        if csv:
+            numbers = [int(n) for n in str(csv).split(",") if n.strip()]
+        seasons, present, missing = _season_derivation(numbers)
+        if span is not None and int(span) > 0 and not present:
+            # No regular rows but a span: unreachable in practice, keep
+            # the span rather than dropping to the row count.
+            seasons, present, missing = int(span), [], list(range(1, int(span) + 1))
+        episodes = work.get("episode_total")
+    else:
+        seasons = work.get("season_count")
+        present, missing = [], []
+        episodes = work.get("episode_count")
     return {
         "id": work["id"],
         "title": work["title"],
@@ -884,7 +933,9 @@ def _browse_item(row) -> dict:
         "industry": clean_text_value(work.get("industry")),
         "site_count": work.get("site_count"),
         "seasons": seasons if seasons is not None else None,
-        "episodes": work.get("episode_count"),
+        "season_numbers": present,
+        "seasons_missing": missing,
+        "episodes": episodes if episodes is not None else work.get("episode_count"),
         "prints": work.get("release_count"),
         "quality_max": work.get("max_resolution") or "unknown",
         "best_quality_score": work.get("best_quality_score"),
@@ -1698,9 +1749,25 @@ def _run_listing_guarded(conn, *, sort, order, limit, include_adult, cursor,
     if not page_ids:
         rows = []
     else:
+        # The derived season/episode aggregates read `cat_seasons` /
+        # `cat_episodes`; a hand-built DB without one (the identity
+        # unit fixtures) gets NULLs, and `_browse_item` falls back to
+        # the stored counts for those columns instead of failing.
+        season_cols = (
+            "(SELECT MAX(s.number) FROM cat_seasons s WHERE s.work_id = w.id"
+            " AND s.number >= 1) AS season_span,"
+            " (SELECT GROUP_CONCAT(s.number) FROM cat_seasons s WHERE s.work_id = w.id"
+            " AND s.number >= 1) AS season_numbers_csv,"
+            if _has_table(conn, "cat_seasons") else
+            "NULL AS season_span, NULL AS season_numbers_csv,")
+        episode_col = (
+            "(SELECT COUNT(*) FROM cat_episodes e WHERE e.work_id = w.id) AS episode_total,"
+            if _has_table(conn, "cat_episodes") else
+            "NULL AS episode_total,")
         select_cols = """
             w.*,
             (SELECT COUNT(*) FROM cat_seasons s WHERE s.work_id = w.id) AS season_count,
+        """ + season_cols + episode_col + """
             (SELECT COUNT(*) FROM cat_review_queue q WHERE q.work_id = w.id
               AND q.resolved_at IS NULL) AS open_reviews
         """ + "," + _AVAIL_COLS
@@ -2597,13 +2664,19 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
     for row in season_rows:
         season = _as_dict(row)
         number = int(season["number"])
+        # Derived, never stored: the served per-season total is the
+        # enumerated `cat_episodes` rows. The stored `cat_seasons`
+        # value is a projector cache that can go stale; the guide's own
+        # comment and the work_detail docstring already promise the
+        # `cat_episodes` total, and this is what makes that true.
+        enumerated = len(episodes_by_season.get(number, []))
         seasons.append({
             "id": season["id"],
             "number": number,
             "season_type": season.get("season_type"),
             "title": season.get("title"),
-            "episode_count": season.get("episode_count"),
-            "enumerated_episode_count": len(episodes_by_season.get(number, [])),
+            "episode_count": enumerated,
+            "enumerated_episode_count": enumerated,
             "episodes": episodes_by_season.get(number, []),
             "print_ids": sorted({p["release_id"] for p in prints
                                  if p["coverage"]["season_number"] == number}),
@@ -2640,6 +2713,11 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
         "enumerated_episode_count": season.get("enumerated_episode_count") or 0,
         "pack_only": (not season["episodes"]) and season["number"] in pack_seasons,
     } for season in seasons]
+
+    # Derived season counts for the work header (see `_season_derivation`):
+    # the regular-season span, the seasons present, and the gaps in 1..span.
+    derived_season_count, season_numbers, seasons_missing = _season_derivation(
+        [s["number"] for s in seasons])
 
     parts = _parts_for_work(conn, work, prints)
     alias_rows = conn.execute(
@@ -2685,8 +2763,19 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
             # True total before the cap: a capped work still reports how
             # many prints it really has.
             "print_count": print_total,
-            "episode_count": work.get("episode_count"),
-            "season_count": len(seasons),
+            # Derived, never stored: the episode total is the enumerated
+            # `cat_episodes` rows across every season row (specials
+            # included — the projector's stored total counts them the
+            # same way), and the season count is the regular-season span
+            # from `_season_derivation`, so a work holding only season 2
+            # reports 2 seasons with season 1 missing instead of "1
+            # season" above a "Season 2" section. The stored
+            # `cat_works.episode_count` is a projector cache that can go
+            # stale; it is never served any more.
+            "episode_count": sum(s["enumerated_episode_count"] for s in seasons),
+            "season_count": derived_season_count,
+            "season_numbers": season_numbers,
+            "seasons_missing": seasons_missing,
             "quality_max": work.get("max_resolution") or "unknown",
             "best_quality": tiers.band_of(work.get("max_resolution")),
             "best_quality_score": work.get("best_quality_score"),

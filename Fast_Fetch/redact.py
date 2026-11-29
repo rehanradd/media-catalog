@@ -309,6 +309,10 @@ VIEWS: dict[str, frozenset[str]] = {
         "rating", "genres", "languages", "country", "industry", "seasons",
         "episodes", "prints", "quality_max", "best_quality_score", "available",
         "flags", "identity_suspect", "entitlement", "first_seen_at", "updated_at",
+        # Derived season numbers (catalog_api._season_derivation): the regular
+        # seasons present and the numbers in 1..span with no row — counts
+        # only, no provenance.
+        "season_numbers", "seasons_missing",
     }),
     "print": frozenset({
         "release_id", "print_id", "work_id", "print_label", "label", "coverage",

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 235 session files (232 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 238 session files (235 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -77,7 +77,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
+## 2026-11-30 - Seasons rebase onto 6e3f5162 (filesize landed)
+- Rebased `dataflag-phantom-seasons` (1f3ca1da) onto main 6e3f5162 after the filesize gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 2 + seasons' 13) and the count claim 235→238 / 232→235 dated (verified against `ls checkpoints/*.md` minus README; +2 seasons files from the branch commit +1 new rotation note). The thirteen oldest rotation bullets plus the oldest session entry rotated verbatim into `20261130-continuity-rotation-seasons-rebase2.md`, bringing it to 11548 bytes. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
 ## 2026-11-30 - Filesize rebase onto 3374d0f1 (second-egress landed)
 - Rebased `dataflag-filesize-floor` (c45a3a9b) onto main 3374d0f1 after the second-egress gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 3 + filesize's 13) and the count claim 232→235 / 229→232 dated (verified against `ls checkpoints/*.md` minus README; +2 filesize files from the branch commit +1 new rotation note). The fourteen oldest rotation bullets plus the oldest session entry rotated verbatim into `20261130-continuity-rotation-filesize-rebase2.md`, bringing it to 11599 bytes. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately (filesize gate: pixeldrain-only apply, dry-run re-run on the fresh gate backup).
-## 2026-11-30 - Second-egress rebase onto a3f0c81c (item 17 landed)
-- Rebased `loop-second-egress-recheck` (b4bc87f3) onto main a3f0c81c after the item-17 gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 4 + second-egress's 10) and the count claim 227→232 / 224→229 dated (verified against `ls checkpoints/*.md` minus README; +4 second-egress files from the branch commit +1 new rotation note). The ten oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261130-continuity-rotation-egress-rebase2.md`, bringing it to 11873 bytes. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately (docs-only, plain ff + HEAD assert).
