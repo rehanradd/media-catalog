@@ -76,7 +76,7 @@ internal fun isEmptyApiBody(response: Response): Boolean {
     val body = response.body ?: return true
     if (body.contentLength() == 0L) return true
     return runCatching {
-        val peeked = response.peekBody(EMPTY_API_BODY_PEEK_BYTES).body?.string().orEmpty().trim()
+        val peeked = response.peekBody(EMPTY_API_BODY_PEEK_BYTES).string().orEmpty().trim()
         peeked.isEmpty() || peeked == "[]" || peeked == "{}" || peeked == "null"
     }.getOrDefault(false)
 }

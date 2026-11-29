@@ -3998,3 +3998,5 @@ Earlier runs for the record: 46035136807 failed 5 (the above grid test + `HeroCa
 **Tests:** none added/changed — all four fixes restore the intended (never-compiled) behaviour; no behaviour changes to pin. `DiagnosticsReleaseGuardTest`'s "no src-main file references debug-only diagnostics code" test now passes by the same scan.
 
 **Still to do:** Android + Diagnostics CI on the new tip (auto-triggered by the push), Paparazzi record run (parent dispatches), then the parent lands (app-only ff + HEAD assert), publishes a fresh debug APK, retests on Revyl. GitHub auth alive (revived 04:29 PKT) — push goes out now.
+
+**Follow-up 05:14 PKT (on b314b03b):** `ApiProvider.kt:79` — dropped the stray `.body?.` after `response.peekBody(...)`: `peekBody` already returns a `ResponseBody`, so `.body` was an unresolved reference that failed all three Android-side CI runs on b314b03b (Backend passed). One line, no behaviour change — same 2 KB peek, body never consumed. Pushed; Android + Diagnostics CI auto-triggered.
