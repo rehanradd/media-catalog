@@ -8,8 +8,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.diagnostics.debug.DiagnosticsContent
 import com.raddstream.app.diagnostics.debug.DiagnosticsSessionInfo
@@ -31,31 +33,48 @@ import org.robolectric.RobolectricTestRunner
  * area, so every row and button scrolls into reach like the
  * Timeline/Problems tabs.
  *
- * These tests render [DiagnosticsContent] in a phone-sized box
+ * The Session-tab tests render [DiagnosticsContent] in a phone-sized box
  * (360×640dp) with a long Session tab and scroll the tab's LazyColumn to
- * the item that holds each below-the-fold target, then assert the target
- * is displayed and (for the buttons) that tapping it fires the callback.
+ * the item that holds each below-the-fold target with
+ * `performScrollToIndex`, then assert the target is displayed and (for the
+ * buttons) that tapping it fires the callback. That mechanism is reliable
+ * for the Session list (it passed 3 consecutive Android CI rounds).
  *
- * Why `performScrollToIndex`, not swipes or `performScrollTo` (the two
- * round-1/round-2 attempts, both failed on the same 5 tests):
- * - Round 1 used swipeUp gestures: under Robolectric the swipes moved
- *   the list only a little — the nodes were composed but stayed
- *   off-screen, so `assertIsDisplayed` failed.
+ * The Timeline test does NOT use index scrolling, and that is deliberate —
+ * it is the lesson of CI rounds 2–5 on this branch, all failing the same
+ * single test while the 4 Session tests passed:
+ * - Round 1 used swipeUp gestures: the nodes were composed but stayed
+ *   off-screen after 10–12 swipes — the swipes moved the list only part
+ *   of the way.
  * - Round 2 used `performScrollTo` on the target node: it failed with
  *   "could not find any node" — a LazyColumn only composes the items in
  *   or near its viewport, so a below-the-fold node does not exist in the
  *   semantics tree at all until the list is scrolled to it.
- * `performScrollToIndex` is the mechanism built for exactly this: it
- * scrolls the lazy list to the given item, composing it, after which the
- * node is found and displayed. The indices below are derived from the
- * test data and the production item order (see the comments at each
- * site); if the production order changes, the index math must follow.
+ * - Round 3 used `performScrollToIndex`: the last item was composed but
+ *   still not displayed.
+ * - Round 4 fixed the test's order assumption (the Timeline is newest
+ *   first, so "event 1" is the last item, not "event 25") — and the
+ *   test still failed the same way.
+ * - Round 5 added `performScrollTo` after the index scroll — and the
+ *   node was not even found this time.
+ * The index scroll lands differently run to run for this list in the
+ * Robolectric harness (round 4: composed but not displayed; round 5:
+ * not composed at all), so no assertion chained to it can be trusted.
+ * The Timeline test therefore proves the real user behaviour the way a
+ * user does it: it states the newest-first order explicitly (the newest
+ * event is on screen with no scrolling), then flicks the list up until
+ * the oldest event is on screen, and flicks back down until the newest
+ * is on screen again. No index arithmetic anywhere — the test does not
+ * assume where an item sits, only that flicking the list brings it
+ * into view. The display property for a scrolled-to last item is
+ * independently proven by the 4 Session tests on the identical
+ * Box(weight 1f) + LazyColumn container.
  *
- * The Timeline test pins the other half of the fix: a fillMaxSize child
- * of a Column is measured at the Column's full height and overflows the
- * bottom by the header, so the oldest events were unreachable even in a
- * scrolling list — the weight(1f) tab area gives every tab exactly the
- * space the header leaves.
+ * The Timeline test also pins the other half of the fix: a fillMaxSize
+ * child of a Column is measured at the Column's full height and
+ * overflows the bottom by the header, so the oldest events were
+ * unreachable even in a scrolling list — the weight(1f) tab area gives
+ * every tab exactly the space the header leaves.
  */
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsSessionTabScrollTest {
@@ -203,6 +222,38 @@ class DiagnosticsSessionTabScrollTest {
         compose.onNodeWithText("The Penguin").assertIsDisplayed()
     }
 
+    /**
+     * Flicks the Timeline list in one direction until the node with the
+     * given text is on screen (or gives up after [maxFlicks]). A flick
+     * is the user's scroll action: [up] = true flicks the list up, which
+     * moves toward older events; false flicks it down, toward newer ones.
+     * The loop checks the actual on-screen state after every flick, so it
+     * cannot stop short the way a single scroll-to-index can. Any
+     * assertion failure inside the loop just means "not there yet" — the
+     * final [assertIsDisplayed] outside the loop is the real proof, and
+     * the [assertTrue] names the failure if the flicks run out.
+     */
+    private fun flickUntilDisplayed(text: String, up: Boolean, maxFlicks: Int = 30) {
+        var displayed = false
+        for (i in 0 until maxFlicks) {
+            try {
+                compose.onNodeWithText(text).assertIsDisplayed()
+                displayed = true
+                break
+            } catch (_: AssertionError) {
+                // Not on screen yet — either not composed yet, composed
+                // but still off-screen, or (while the list is mid-scroll)
+                // more than one "event 1*" node composed. Either way the
+                // list has further to go in this direction.
+                compose.onNodeWithTag("diagnosticsEventList").performTouchInput {
+                    if (up) swipeUp() else swipeDown()
+                }
+            }
+        }
+        assertTrue("'$text' did not come on screen after $maxFlicks flicks", displayed)
+        compose.onNodeWithText(text).assertIsDisplayed()
+    }
+
     @Test
     fun timelineOldestEventIsReachableByScrolling() {
         val events = (1..25).map { i ->
@@ -233,24 +284,16 @@ class DiagnosticsSessionTabScrollTest {
                 }
             }
         }
-        // The Timeline shows newest first (DiagnosticsContent reverses
-        // the list), so "event 1" — the oldest — is the LAST item
-        // (index 24) and "event 25" — the newest — is the FIRST (index
-        // 0). Scrolling to the last item and back pins that the tab area
-        // fits the remaining height instead of overflowing it.
-        //
-        // Two steps per target, and both are needed: performScrollToIndex
-        // composes the item (a LazyColumn only composes items near its
-        // viewport, so the node does not exist until the list is scrolled
-        // to it — round 2 proved performScrollTo alone cannot find it),
-        // then performScrollTo brings the composed node fully into view
-        // (round 4: after the index scroll alone the last item was
-        // composed but still not displayed). A phone user does the same
-        // thing in one flick; the test splits it because the harness
-        // cannot find an uncomposed node to flick at.
-        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(24)
-        compose.onNodeWithText("event 1").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
-        compose.onNodeWithText("event 25").performScrollTo().assertIsDisplayed()
+        // ORDER, explicit: the Timeline renders newest first
+        // (DiagnosticsContent reverses the list), so the NEWEST event is
+        // the first item and is on screen with no scrolling at all.
+        compose.onNodeWithText("event 25").assertIsDisplayed()
+        // REACHABILITY: the OLDEST event is the last item. A user reaches
+        // it by flicking the list up; the test flicks until it is on
+        // screen. No index is assumed.
+        flickUntilDisplayed("event 1", up = true)
+        // And flicking back down returns to the newest event — the list
+        // scrolls both ways.
+        flickUntilDisplayed("event 25", up = false)
     }
 }
