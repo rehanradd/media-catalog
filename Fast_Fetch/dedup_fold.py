@@ -62,6 +62,32 @@ Never run this against the live database. The gate applies it to a
 staging copy (``sqlite3 <live.db> ".backup <copy.db>"`` or VACUUM
 INTO), runs ``verify_fold``, and only then swaps.
 
+The year-misfile rule (T3, 2026-11-29)
+---------------------------------------
+The classic rule groups by title+year and refuses any suspect member,
+so it can never fold the "My Penguin Friend" trio: one canonical
+``imdb:tt8609660`` work (2024), a same-year ``movie:`` twin, and a twin
+filed under 2026 because its post's year came from its scrape date —
+the 2026 row's own origin URL says 2024. ``plan_misfile_folds``
+derives those pairs (``MISFILE_RULE``); ``apply_fold`` validates them
+with ``_validate_misfile_pairs`` instead of the classic validator. A
+suspect flag is no block here ONLY when every unresolved review on the
+work is a ``year_conflict`` against a sibling in the same fold — the
+split's own symptom, not an open identity question — and a
+year-differing member must have releases naming the survivor's year
+and never its own (the discriminator against a genuine remake).
+Applying a misfile fold also resolves those mooted year_conflict
+reviews, so the survivor does not inherit the flag.
+
+Rollback CSV (``--rollback-csv``)
+----------------------------------
+On apply, a pre-fold snapshot of every member-scoped row is diffed
+against the post-fold state and written as CSV: one row per affected
+row (``delete_work`` with the full member pre-image, ``repoint``,
+``drop`` with the full pre-image, ``journal``). The gate backup
+remains the authoritative rollback; the CSV is the row-level audit
+trail that names exactly what moved.
+
 Stdlib only, plus ``works`` (same directory) for language tokens.
 """
 from __future__ import annotations
@@ -79,6 +105,14 @@ except ImportError:  # pragma: no cover - works.py ships beside this module
     _works = None
 
 FOLD_RULE = "dedup-fold-20261120"
+
+#: Rule tag for year-misfile folds (T3): an id-keyed survivor absorbs
+#: same-title twins, including one filed under the wrong year.
+MISFILE_RULE = "imdb-year-misfile-20261129"
+#: A misfiled-year member may sit at most this far from its survivor.
+MISFILE_YEAR_GAP = 2
+#: 4-digit years named on a release label or origin URL.
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
 FOLD_JOURNAL_DDL = """
 CREATE TABLE IF NOT EXISTS dedup_fold_journal (
@@ -339,6 +373,211 @@ def plan_components(members):
     return components, held, type_pairs
 
 
+def _norm_ext_id(value):
+    """Blank-normalized external id (tmdb_id is INTEGER in cat_works)."""
+    if value in (None, "", 0):
+        return ""
+    return str(value)
+
+
+def _evidence_from_work_row(row):
+    """An Evidence from a cat_works row (cast/director live at post
+    level, so they are empty here — the release-year signal below is
+    the stronger evidence for a misfile)."""
+    return Evidence(
+        work_type=row["work_type"] or "",
+        languages=language_tokens_for(row["languages"]),
+        industry=industry_tokens(row["industry"]),
+        imdb_id=_norm_ext_id(row["imdb_id"]),
+        tmdb_id=_norm_ext_id(row["tmdb_id"]),
+        is_18_plus=row["is_18_plus"] or 0,
+        identity_suspect=row["identity_suspect"] or 0)
+
+
+def _misfile_positive(survivor_ev, member_ev):
+    """Positive evidence for a misfile pair, WITHOUT the suspect
+    short-circuit: ``pair_evidence`` returns no positive at all once a
+    member is suspect, and the misfile rule judges suspect separately
+    (``_suspect_explained``)."""
+    positive = set()
+    if survivor_ev.languages & member_ev.languages:
+        positive.add("lang")
+    if survivor_ev.industry & member_ev.industry:
+        positive.add("industry")
+    if survivor_ev.imdb_id and survivor_ev.imdb_id == member_ev.imdb_id:
+        positive.add("imdb")
+    if survivor_ev.tmdb_id and survivor_ev.tmdb_id == member_ev.tmdb_id:
+        positive.add("tmdb")
+    return frozenset(positive)
+
+
+def _release_years(conn, work_id):
+    """4-digit years named on a work's release labels / origin URLs."""
+    if "cat_releases" not in _tables(conn):
+        return set()
+    years = set()
+    for label, origin_url in conn.execute(
+            "SELECT label, origin_url FROM cat_releases WHERE work_id = ?",
+            (work_id,)):
+        for text in (label or "", origin_url or ""):
+            for token in _YEAR_RE.findall(text):
+                years.add(int(token))
+    return years
+
+
+def _unresolved_reviews(conn, work_id):
+    """(kind, detail-dict) of a work's unresolved review-queue rows."""
+    if "cat_review_queue" not in _tables(conn):
+        return []
+    rows = []
+    for kind, detail in conn.execute(
+            "SELECT kind, detail FROM cat_review_queue"
+            " WHERE work_id = ? AND resolved_at IS NULL", (work_id,)):
+        try:
+            parsed = json.loads(detail or "{}")
+        except (ValueError, TypeError):
+            parsed = {}
+        rows.append((str(kind or ""),
+                     parsed if isinstance(parsed, dict) else {}))
+    return rows
+
+
+def _title_group_ids(conn, title):
+    """Ids of every work sharing a normalized title (the year_conflict
+    review's own scope: the projector raises it within one base)."""
+    norm = _norm_title(title)
+    return {row[0] for row in conn.execute("SELECT id, title FROM cat_works")
+            if _norm_title(row[1]) == norm}
+
+
+def _suspect_explained(conn, work_id, group_ids):
+    """True when a work's identity_suspect flag is explained by the fold itself.
+
+    The year_conflict review is the split's own symptom: the projector
+    raises it exactly because two same-title works sit within 2 years
+    of each other. A member whose ONLY unresolved reviews are
+    year_conflict rows against a sibling in the same title group is
+    not an open identity question — folding IS the resolution. Any
+    other unresolved kind, or a year_conflict against a work outside
+    the title group, keeps the guard up.
+    """
+    for kind, detail in _unresolved_reviews(conn, work_id):
+        if kind != "year_conflict":
+            return False
+        try:
+            sibling = int(detail.get("sibling_work_id"))
+        except (TypeError, ValueError):
+            return False
+        if sibling not in group_ids:
+            return False
+    return True
+
+
+def plan_misfile_folds(conn, *, year_gap=MISFILE_YEAR_GAP):
+    """Misfile-fold pairs: an id-keyed survivor + same-title members.
+
+    The classic rule groups by title+year and refuses any suspect
+    member, so it can never fold the T3 shape: one canonical
+    ``imdb:``/``tmdb:`` work, a same-year ``movie:`` twin, and a twin
+    filed under the wrong year (a post whose year came from its scrape
+    date, not the film — the 2026 row's own origin URL says 2024).
+
+    A member folds only when ALL of these hold:
+    - same normalized title as the survivor, same work_type, same
+      is_18_plus;
+    - no conflicting external id (blank, or the survivor's own);
+    - year within ``year_gap`` of the survivor's;
+    - positive evidence: a shared language/industry token, a shared
+      external id, or — when the years differ — the member's releases
+      naming the survivor's year and never the member's own year (the
+      discriminator against a genuine remake filed under its own year);
+    - a suspect flag explained by the fold itself (see
+      ``_suspect_explained``).
+
+    Returns (pairs, held): pairs is [(survivor, member, MISFILE_RULE),
+    ...]; held counts the members each refusal reason held back.
+    """
+    rows = conn.execute(
+        "SELECT id, work_key, title, year, work_type, languages,"
+        " industry, imdb_id, tmdb_id, is_18_plus, identity_suspect,"
+        " release_count, site_count FROM cat_works").fetchall()
+    cols = ("id", "work_key", "title", "year", "work_type", "languages",
+            "industry", "imdb_id", "tmdb_id", "is_18_plus",
+            "identity_suspect", "release_count", "site_count")
+    works = [dict(zip(cols, row)) for row in rows]
+    by_title = defaultdict(list)
+    for work in works:
+        by_title[_norm_title(work["title"])].append(work)
+    pairs = []
+    held = Counter()
+    for title, group in sorted(by_title.items()):
+        if len(group) < 2:
+            continue
+        keyed = [w for w in group
+                 if _norm_ext_id(w["imdb_id"]) or _norm_ext_id(w["tmdb_id"])]
+        if not keyed:
+            held["no-id-survivor"] += len(group)
+            continue
+        # The richest id-carrying work is the survivor; a keyed twin
+        # whose own id conflicts is refused per member below ("imdb" /
+        # "tmdb") — it must not veto the group's other twins.
+        survivor = sorted(
+            keyed,
+            key=lambda w: (-(w["release_count"] or 0),
+                           -(w["site_count"] or 0), w["id"]))[0]
+        survivor_ev = _evidence_from_work_row(survivor)
+        candidates = []
+        for member in group:
+            if member["id"] == survivor["id"]:
+                continue
+            reason = None
+            member_ev = _evidence_from_work_row(member)
+            if (member_ev.work_type or "") != (survivor_ev.work_type or ""):
+                reason = "type"
+            elif (member_ev.imdb_id and survivor_ev.imdb_id
+                    and member_ev.imdb_id != survivor_ev.imdb_id):
+                reason = "imdb"
+            elif (member_ev.tmdb_id and survivor_ev.tmdb_id
+                    and member_ev.tmdb_id != survivor_ev.tmdb_id):
+                reason = "tmdb"
+            elif bool(member_ev.is_18_plus) != bool(survivor_ev.is_18_plus):
+                reason = "flag"
+            elif (member["year"] is None or survivor["year"] is None
+                    or abs(member["year"] - survivor["year"]) > year_gap):
+                reason = "year"
+            else:
+                positive = _misfile_positive(survivor_ev, member_ev)
+                years_differ = member["year"] != survivor["year"]
+                year_evidence = False
+                if years_differ:
+                    rel_years = _release_years(conn, member["id"])
+                    year_evidence = (survivor["year"] in rel_years
+                                     and member["year"] not in rel_years)
+                if not positive and not year_evidence:
+                    reason = "tied"
+                elif years_differ and not year_evidence:
+                    reason = "year-evidence"
+            if reason is not None:
+                held[reason] += 1
+            else:
+                candidates.append(member)
+        group_ids = {w["id"] for w in group}
+        for member in candidates:
+            explained = True
+            for work_id in (survivor["id"], member["id"]):
+                work = next(w for w in group if w["id"] == work_id)
+                if work["identity_suspect"] and not _suspect_explained(
+                        conn, work_id, group_ids):
+                    explained = False
+                    break
+            if not explained:
+                held["suspect"] += 1
+            else:
+                pairs.append((survivor["id"], member["id"], MISFILE_RULE))
+    pairs.sort()
+    return pairs, held
+
+
 # ── apply ───────────────────────────────────────────────────────────────────
 
 #: Metadata fields filled on the survivor from its merged members,
@@ -430,6 +669,281 @@ def _validate_pairs(conn, pairs):
             raise ValueError(
                 "fold pair (%d -> %d): member is now identity_suspect"
                 % (member_id, survivor_id))
+
+
+def _validate_misfile_pairs(conn, pairs, *, year_gap=MISFILE_YEAR_GAP):
+    """Gate-time re-validation of misfile pairs against current data.
+
+    Same checks as the planner, re-run on the staging copy at apply
+    time: a stale plan must not apply. The classic validator's exact
+    title+year match is replaced by the misfile rule — same normalized
+    title, year within ``year_gap``, release-year evidence when the
+    years differ, and a suspect flag explained by the fold itself.
+    """
+    for survivor_id, member_id, rule in pairs:
+        rows = conn.execute(
+            "SELECT id, title, year, work_type, is_18_plus,"
+            " identity_suspect, imdb_id, tmdb_id FROM cat_works"
+            " WHERE id IN (?, ?)",
+            (survivor_id, member_id)).fetchall()
+        by_id = {r[0]: r for r in rows}
+        if survivor_id not in by_id or member_id not in by_id:
+            raise ValueError(
+                "misfile pair (%d -> %d): work row missing"
+                % (member_id, survivor_id))
+        s, m = by_id[survivor_id], by_id[member_id]
+        if _norm_title(s[1]) != _norm_title(m[1]):
+            raise ValueError(
+                "misfile pair (%d -> %d): titles no longer match"
+                % (member_id, survivor_id))
+        if (s[3] or "") != (m[3] or ""):
+            raise ValueError(
+                "misfile pair (%d -> %d): work_type no longer matches"
+                % (member_id, survivor_id))
+        if bool(s[4]) != bool(m[4]):
+            raise ValueError(
+                "misfile pair (%d -> %d): is_18_plus no longer agrees"
+                % (member_id, survivor_id))
+        s_imdb, m_imdb = _norm_ext_id(s[6]), _norm_ext_id(m[6])
+        s_tmdb, m_tmdb = _norm_ext_id(s[7]), _norm_ext_id(m[7])
+        if s_imdb and m_imdb and s_imdb != m_imdb:
+            raise ValueError(
+                "misfile pair (%d -> %d): conflicting imdb_id"
+                % (member_id, survivor_id))
+        if s_tmdb and m_tmdb and s_tmdb != m_tmdb:
+            raise ValueError(
+                "misfile pair (%d -> %d): conflicting tmdb_id"
+                % (member_id, survivor_id))
+        if not s_imdb and not s_tmdb:
+            raise ValueError(
+                "misfile pair (%d -> %d): survivor has no external id"
+                % (member_id, survivor_id))
+        if (s[2] is None or m[2] is None
+                or abs(s[2] - m[2]) > year_gap):
+            raise ValueError(
+                "misfile pair (%d -> %d): year gap exceeds %d"
+                % (member_id, survivor_id, year_gap))
+        if s[2] != m[2]:
+            rel_years = _release_years(conn, member_id)
+            if s[2] not in rel_years or m[2] in rel_years:
+                raise ValueError(
+                    "misfile pair (%d -> %d): member releases do not name"
+                    " the survivor year %d" % (member_id, survivor_id, s[2]))
+        if s[5] or m[5]:
+            group_ids = _title_group_ids(conn, s[1])
+            for wid in (survivor_id, member_id):
+                if not _suspect_explained(conn, wid, group_ids):
+                    raise ValueError(
+                        "misfile pair (%d -> %d): identity_suspect on %d"
+                        " is not explained by this fold"
+                        % (member_id, survivor_id, wid))
+
+
+def validate_pairs(conn, pairs):
+    """Validate a mixed pair list: classic pairs by ``_validate_pairs``,
+    misfile-rule pairs by ``_validate_misfile_pairs``."""
+    classic = [(s, m, r) for s, m, r in pairs if r != MISFILE_RULE]
+    misfile = [(s, m, r) for s, m, r in pairs if r == MISFILE_RULE]
+    _validate_pairs(conn, classic)
+    _validate_misfile_pairs(conn, misfile)
+
+
+def _dict_rows(conn, sql, params=()):
+    """SELECT results as a list of {column: value} dicts."""
+    cur = conn.execute(sql, params)
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, row)) for row in cur.fetchall()]
+
+
+def _snapshot_member_rows(conn, member_ids):
+    """Pre-images of every member-scoped row the fold may move or drop.
+
+    ``{table: {rowid: row-dict}}`` for the member rows of ``cat_works``
+    and every child table the fold touches. Taken before any mutation;
+    ``_write_rollback_csv`` diffs it against the post-fold state.
+    (rowid is selected ``AS _rowid``: SQLite reports a bare rowid as
+    the INTEGER PRIMARY KEY column name, which would collapse the
+    dict key.)
+    """
+    present = _tables(conn)
+    snapshot = {}
+    if not member_ids:
+        return snapshot
+    ids = tuple(sorted(member_ids))
+    ph = ",".join("?" * len(ids))
+    for table in _KNOWN_TABLES:
+        if table not in present:
+            continue
+        cols = _columns(conn, table)
+        try:
+            if table == "cat_works":
+                rows = _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM cat_works WHERE id IN (%s)" % ph,
+                    ids)
+            elif "work_id" in cols:
+                rows = _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM %s WHERE work_id IN (%s)"
+                    % (table, ph), ids)
+            elif table in _KEYED_TABLES:
+                keys = [r["work_key"] for r in _dict_rows(
+                    conn,
+                    "SELECT work_key FROM cat_works WHERE id IN (%s)" % ph,
+                    ids)]
+                if not keys:
+                    continue
+                kph = ",".join("?" * len(keys))
+                rows = _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM %s WHERE work_key IN (%s)"
+                    % (table, kph), tuple(keys))
+            elif table == "cat_id_map":
+                rows = _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM cat_id_map WHERE kind = 'work'"
+                    " AND old_id IN (%s)" % ph, ids)
+            elif table == "cat_release_episodes":
+                # No work_id of its own: scoped by the member works'
+                # episodes, which the season merge re-points/drops.
+                rows = _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM cat_release_episodes"
+                    " WHERE episode_id IN (SELECT id FROM cat_episodes"
+                    " WHERE work_id IN (%s))" % ph, ids)
+            else:
+                continue
+        except sqlite3.Error:
+            continue
+        if rows:
+            snapshot[table] = {row["_rowid"]: row for row in rows}
+    return snapshot
+
+
+def _write_rollback_csv(path, conn, snapshot, member_ids, folded_at):
+    """Diff a pre-fold snapshot against the post-fold state into a CSV.
+
+    One row per affected row: ``delete_work`` (the member cat_works
+    row, payload = the full pre-image so it can be re-inserted),
+    ``repoint`` (child row moved to the survivor), ``drop`` (child row
+    the fold deleted as a collision/merge duplicate — including warm
+    demand rows, whose presses were summed into the survivor's row —
+    payload = full pre-image), ``journal`` (the new
+    dedup_fold_journal row), ``resolve_review`` (a year_conflict review
+    the fold mooted and stamped resolved). The gate backup remains the
+    authoritative rollback; this CSV is the row-level audit trail that
+    names exactly what moved.
+    """
+    import csv
+
+    def _ref(row):
+        for key in ("work_id", "work_key", "episode_id"):
+            if key in row:
+                return row[key]
+        return ""
+
+    out_rows = []
+    present = _tables(conn)
+    for table, before in sorted(snapshot.items()):
+        after = {}
+        if table in present and before:
+            try:
+                after = {row["_rowid"]: row for row in _dict_rows(
+                    conn,
+                    "SELECT rowid AS _rowid, * FROM %s WHERE rowid IN (%s)"
+                    % (table, ",".join("?" * len(before))),
+                    tuple(sorted(before)))}
+            except sqlite3.Error:
+                after = {}
+        for rowid, pre in sorted(before.items()):
+            post = after.get(rowid)
+            if table == "cat_works":
+                out_rows.append((table, rowid, "delete_work", pre.get("id"),
+                                 "", json.dumps(pre, default=str)))
+            elif post is None:
+                out_rows.append((table, rowid, "drop", _ref(pre), "",
+                                 json.dumps(pre, default=str)))
+            elif post != pre:
+                out_rows.append((table, rowid, "repoint", _ref(pre),
+                                 _ref(post), ""))
+    journal_rows = []
+    if "dedup_fold_journal" in present and member_ids:
+        ph = ",".join("?" * len(member_ids))
+        journal_rows = _dict_rows(
+            conn,
+            "SELECT * FROM dedup_fold_journal WHERE merged_id IN (%s)"
+            % ph, tuple(sorted(member_ids)))
+        for row in journal_rows:
+            out_rows.append(("dedup_fold_journal", row["merged_id"],
+                             "journal", row["merged_id"],
+                             row["survivor_id"],
+                             json.dumps(row, default=str)))
+    if "cat_id_map" in present and member_ids:
+        ph = ",".join("?" * len(member_ids))
+        seen = set(snapshot.get("cat_id_map", {}))
+        for row in _dict_rows(
+                conn,
+                "SELECT rowid AS _rowid, * FROM cat_id_map WHERE kind = 'work'"
+                " AND old_id IN (%s)" % ph, tuple(sorted(member_ids))):
+            if row["_rowid"] in seen:
+                continue
+            out_rows.append(("cat_id_map", row["_rowid"], "repoint",
+                             row["old_id"], row["new_id"],
+                             json.dumps(row, default=str)))
+    if "cat_review_queue" in present and journal_rows:
+        survivors = sorted({r["survivor_id"] for r in journal_rows})
+        ph = ",".join("?" * len(survivors))
+        for row in _dict_rows(
+                conn,
+                "SELECT rowid AS _rowid, * FROM cat_review_queue"
+                " WHERE kind = 'year_conflict' AND resolved_at = ?"
+                " AND work_id IN (%s)" % ph,
+                (folded_at,) + tuple(survivors)):
+            out_rows.append(("cat_review_queue", row["_rowid"],
+                             "resolve_review", row["work_id"],
+                             row["work_id"],
+                             json.dumps(row, default=str)))
+    out_rows.sort(key=lambda r: (r[0], r[1]))
+    with Path(path).open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(("table", "row_id", "action", "old_work_id",
+                         "new_work_id", "payload_json"))
+        writer.writerows(out_rows)
+    return len(out_rows)
+
+
+def _resolve_folded_year_conflicts(conn, to_apply, folded_at):
+    """Stamp resolved the year_conflict reviews the fold moots.
+
+    The re-pointed queue rows name the survivor now; the condition
+    they record (two same-title works within 2 years) no longer exists
+    once the member is gone — leaving them open would re-flag the
+    survivor identity_suspect in the roll-up below. Only reviews whose
+    sibling is a folded member are resolved; a review against a third
+    work stays open.
+    """
+    if "cat_review_queue" not in _tables(conn):
+        return
+    member_ids = set(to_apply)
+    for row in _dict_rows(
+            conn,
+            "SELECT id, detail FROM cat_review_queue"
+            " WHERE kind = 'year_conflict' AND resolved_at IS NULL"
+            " AND work_id IN (SELECT survivor_id FROM _fold_pairs)"):
+        try:
+            parsed = json.loads(row["detail"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        try:
+            sibling = int(parsed.get("sibling_work_id"))
+        except (TypeError, ValueError):
+            continue
+        if sibling in member_ids:
+            conn.execute(
+                "UPDATE cat_review_queue SET resolved_at = ? WHERE id = ?",
+                (folded_at, row["id"]))
 
 
 def _journal(conn, pairs, folded_at):
@@ -736,15 +1250,18 @@ def _fill_and_rollup(conn, present, survivors, members_by_survivor,
             (folded_at, survivor_id))
 
 
-def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild"):
+def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild",
+               rollback_csv=None):
     """Apply (survivor_id, member_id, rule) pairs to ``conn``.
 
     ``bridge``: ``"rebuild"`` (default) refreshes the language bridge
     with ``catalog_api.rebuild_language_bridge``; ``"invalidate"``
     deletes the merged members' bridge rows and drops the
     ``language_bridge_at`` stamp so browse falls back to the correct
-    EXISTS path (the ``fold.sql`` path). Runs in one transaction;
-    raises on the first inconsistency. Returns a stats dict.
+    EXISTS path (the ``fold.sql`` path). ``rollback_csv``: when given,
+    a row-level rollback CSV is written after the fold (see
+    ``_write_rollback_csv``). Runs in one transaction; raises on the
+    first inconsistency. Returns a stats dict.
     """
     if folded_at is None:
         folded_at = time.time()
@@ -758,6 +1275,12 @@ def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild"):
         raise ValueError("cat_works table missing")
     stats = {"applied": 0, "skipped": 0, "survivors": 0,
              "bridge": bridge}
+    # Row-level rollback pre-images, taken before any mutation (the
+    # journal partition inside the transaction decides which pairs are
+    # new; the snapshot covers every listed member, which is a superset
+    # and therefore safe).
+    snapshot = _snapshot_member_rows(
+        conn, {m for _s, m, _r in pairs}) if rollback_csv is not None else {}
     with conn:
         # Partition first: a pair whose member is already journaled
         # was applied by an earlier run (its member row is gone, so
@@ -776,9 +1299,12 @@ def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild"):
                 stats["skipped"] += 1
             else:
                 new_pairs.append((survivor_id, member_id, rule))
-        _validate_pairs(conn, new_pairs)
+        validate_pairs(conn, new_pairs)
         to_apply = _journal(conn, new_pairs, folded_at)
         if not to_apply:
+            if rollback_csv is not None:
+                stats["rollback_rows"] = _write_rollback_csv(
+                    rollback_csv, conn, snapshot, set(), folded_at)
             return stats
         conn.execute(
             "CREATE TEMP TABLE _fold_pairs ("
@@ -800,6 +1326,7 @@ def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild"):
                 (member_id,)).fetchone()
             members_by_survivor[survivor_id].append(dict(zip(cols, row)))
         _repoint_plain(conn, present, to_apply)
+        _resolve_folded_year_conflicts(conn, to_apply, folded_at)
         _repoint_collision_safe(conn, present, to_apply)
         _merge_seasons_episodes(conn, present, to_apply)
         _merge_parts(conn, present, to_apply)
@@ -854,6 +1381,9 @@ def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild"):
         conn.execute("DROP TABLE _fold_pairs")
         stats["applied"] = len(to_apply)
         stats["survivors"] = len(survivors)
+    if rollback_csv is not None:
+        stats["rollback_rows"] = _write_rollback_csv(
+            rollback_csv, conn, snapshot, set(to_apply), folded_at)
     return stats
 
 
@@ -953,29 +1483,48 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True,
                         help="catalog copy to fold (never the live DB)")
-    parser.add_argument("--pairs", required=True,
+    parser.add_argument("--pairs",
                         help="plan JSON ({\"pairs\": [[survivor, member,"
                         " rule], ...]}) or a bare pair list")
+    parser.add_argument("--plan-misfile", action="store_true",
+                        help="derive misfile-fold pairs from --db and print"
+                        " them as plan JSON (dry-run, nothing written)")
     parser.add_argument("--apply", action="store_true",
                         help="apply the fold (default is report-only)")
     parser.add_argument("--bridge", default="rebuild",
                         choices=("rebuild", "invalidate"),
                         help="language-bridge handling after the fold")
+    parser.add_argument("--rollback-csv",
+                        help="on --apply, write the row-level rollback CSV"
+                        " to this path")
     args = parser.parse_args(argv)
-    pairs = load_pairs(args.pairs)
+    if args.plan_misfile and args.pairs:
+        parser.error("--plan-misfile derives its own pairs; drop --pairs")
+    if not args.plan_misfile and not args.pairs:
+        parser.error("one of --pairs or --plan-misfile is required")
     conn = sqlite3.connect(args.db)
     try:
+        if args.plan_misfile:
+            pairs, held = plan_misfile_folds(conn)
+            print(json.dumps({"pairs": [list(p) for p in pairs],
+                              "held": dict(held)}, indent=2))
+            return 0
+        pairs = load_pairs(args.pairs)
         if not args.apply:
-            _validate_pairs(conn, pairs)
+            validate_pairs(conn, pairs)
             print("pairs: %d, validation OK (report-only, nothing written)"
                   % len(pairs))
             return 0
         before = conn.execute("SELECT COUNT(*) FROM cat_works").fetchone()[0]
-        stats = apply_fold(conn, pairs, bridge=args.bridge)
+        stats = apply_fold(conn, pairs, bridge=args.bridge,
+                           rollback_csv=args.rollback_csv)
         problems = verify_fold(conn, pairs, works_before=before)
         print("applied: %(applied)d skipped: %(skipped)d"
               " survivors: %(survivors)d bridge: %(bridge)s"
               % stats)
+        if args.rollback_csv:
+            print("rollback CSV: %s (%d rows)"
+                  % (args.rollback_csv, stats.get("rollback_rows", 0)))
         if problems:
             print("VERIFY FAILED:")
             for problem in problems:

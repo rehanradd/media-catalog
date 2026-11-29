@@ -653,6 +653,26 @@ def work_key_for(title: str, year, work_type: str, imdb_id: str = "", tmdb_id=No
     return f"{work_family(work_type)}:{norm}:{year or 'ny'}"
 
 
+def fold_journal_remap(conn: sqlite3.Connection) -> dict[str, str]:
+    """{merged_work_key: survivor_work_key} from dedup_fold_journal.
+
+    A fold the gate applied must survive the next projection: without
+    this, the misfiled post that minted ``movie:my penguin friend:2026``
+    re-mints it on the next rebuild and the split returns. The journal
+    is the durable record (``_reset`` never wipes it), so the projector
+    files any post whose computed key was folded under the survivor
+    instead. A print that carries its own external id never reaches a
+    merged ``movie:``/``series:`` key (``work_key_for`` prefers the id),
+    so a genuine later remake with its own imdb/tmdb id still mints its
+    own work; only id-less prints are re-filed, which is exactly the
+    population a misfiled year can corrupt.
+    """
+    if not _has_table(conn, "dedup_fold_journal"):
+        return {}
+    return {str(row[0]): str(row[1]) for row in conn.execute(
+        "SELECT merged_work_key, survivor_work_key FROM dedup_fold_journal")}
+
+
 # ── Link classification ──────────────────────────────────────────────────────
 
 def classify_link(service: str, source_url: str, final_url: str,
@@ -853,7 +873,7 @@ def _post_column(post, *names, default=None):
 class _WorkAccumulator:
     """One work across every site page that claims it."""
 
-    __slots__ = ("key", "posts", "best", "aliases", "suspect")
+    __slots__ = ("key", "posts", "best", "aliases", "suspect", "native_year")
 
     def __init__(self, key: str):
         self.key = key
@@ -861,6 +881,12 @@ class _WorkAccumulator:
         self.best: dict = {}
         self.aliases: set[tuple[str, str, str]] = set()
         self.suspect = 0
+        # Year of the first post that keyed here WITHOUT a fold-journal
+        # remap (None when every post arrived remapped). The work row's
+        # year comes from the head post; a remapped (misfiled-year) post
+        # absorbed before any native post must not drag the survivor's
+        # year to the misfiled year — see project().
+        self.native_year = None
 
     def absorb(self, post: sqlite3.Row) -> None:
         self.posts.append(post)
@@ -1068,6 +1094,10 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
     # DB-08: high-water post id, stamped into cat_projection_meta below so the
     # gap auditor can tell exactly which posts a later run has never seen.
     max_post_id = 0
+    # Fold-journal remap (T3): a post whose computed key was folded away
+    # is filed under the survivor instead, so the next rebuild cannot
+    # re-split a folded work. Loaded once — the journal survives _reset.
+    remap = fold_journal_remap(conn)
     for row in ledger:
         post_count += 1
         max_post_id = max(max_post_id, int(row["post_id"]))
@@ -1083,7 +1113,13 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
             clean_title, year, wtype,
             _post_column(row, "imdb_id", default=""), _post_column(row, "tmdb_id"),
         )
-        works.setdefault(key, _WorkAccumulator(key)).absorb(row)
+        remapped_key = remap.get(key)
+        if remapped_key is not None:
+            key = remapped_key
+        acc = works.setdefault(key, _WorkAccumulator(key))
+        if remapped_key is None and acc.native_year is None and year is not None:
+            acc.native_year = year
+        acc.absorb(row)
 
     _progress(f"ledger read: {post_count} posts -> {len(works)} works "
               f"({time.time() - started:.0f}s)")
@@ -1105,7 +1141,15 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
             is_animated,
             title,
         )
-        year = _post_column(head, "year")
+        # A remapped accumulator's head may be a misfiled-year post: the
+        # work row keeps the year of its first native (un-remapped) post
+        # instead. When nothing was remapped native_year IS the head's
+        # year, so this changes nothing for ordinary works; when every
+        # post arrived remapped (the survivor's own posts left the
+        # ledger) it falls back to the head's year and the year_conflict
+        # review still flags the row.
+        year = (acc.native_year if acc.native_year is not None
+                else _post_column(head, "year"))
         # One roll-up over the work's pages decides three things at once: the column,
         # whether this work may be counted in a public aggregate, and how many of its
         # prints/links are public. `/api/v1/stats` read the unfiltered totals from the
@@ -1311,11 +1355,15 @@ def projection_gap(conn: sqlite3.Connection) -> dict:
             f"SELECT {cols} FROM posts WHERE created_at > ? ORDER BY id",
             (stamp,)).fetchall()
     new_keys: dict[str, int] = {}
+    remap = fold_journal_remap(conn)
     for row in new_rows:
         clean_title = row[1] or row[2] or "Unknown"
         wtype = work_type_for(
             row[4] or "movie", int(row[5] or 0), clean_title)
         key = work_key_for(clean_title, row[3], wtype, row[6] or "", row[7])
+        # A post the journal already folded is not a new work: it folds
+        # into the survivor on the next projection (see project()).
+        key = remap.get(key, key)
         new_keys[key] = new_keys.get(key, 0) + 1
     new_works = sum(1 for key in new_keys if key not in work_keys)
     folding = sum(count for key, count in new_keys.items() if key in work_keys)

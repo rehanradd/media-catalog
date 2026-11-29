@@ -22,6 +22,7 @@ os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 
 import catalog_api
 import catalog_v2
+import dedup_fold
 import fast_fetch
 import link_health
 import redact
@@ -231,6 +232,125 @@ class WorkIdentityTests(ProjectionTestCase):
                       ])
         summary = self.project()
         self.assertEqual(summary["releases"], 2)
+
+
+class FoldJournalRemapTests(ProjectionTestCase):
+    """A fold the gate applied must survive the next projection (T3).
+
+    Without the journal remap, the misfiled post that minted
+    ``movie:my penguin friend:2026`` re-mints it on the next rebuild
+    and the split returns. The misfiled post is added FIRST here, so
+    its year would also win the work row without the native-year pin.
+    """
+
+    def add_penguin_posts(self):
+        # Misfiled post first (lower id): its year must not win.
+        self.add_post("moviesflix",
+                      "https://moviesflix.casa/movie/"
+                      "my-penguin-friend-2024-hindi-dubbed-web-dl-"
+                      "300mb-480p-720p-1080p",
+                      title="My Penguin Friend",
+                      clean_title="My Penguin Friend", year=2026,
+                      releases=[{"release_title": "My Penguin Friend [720p]",
+                                 "quality": "720p"}])
+        self.add_post("hdtvb", "https://hdtvb.test/my-penguin-friend/",
+                      title="My Penguin Friend",
+                      clean_title="My Penguin Friend", year=2024,
+                      imdb_id="tt8609660", tmdb_id=1159799,
+                      releases=[{"release_title":
+                                 "My Penguin Friend (2024) 1080p",
+                                 "quality": "1080p"}])
+
+    def journal_fold(self, survivor_id, merged_id):
+        # Only the keys matter to the projector; the ids are the audit
+        # trail (the live fold's real ids where the test DB has them).
+        self.conn.executescript(dedup_fold.FOLD_JOURNAL_DDL)
+        self.conn.execute(
+            "INSERT INTO dedup_fold_journal (survivor_id, merged_id,"
+            " survivor_work_key, merged_work_key, title, year, rule,"
+            " folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (survivor_id, merged_id, "imdb:tt8609660",
+             "movie:my penguin friend:2026", "My Penguin Friend", 2024,
+             dedup_fold.MISFILE_RULE, 1000.0))
+        self.conn.commit()
+
+    def test_fold_journal_remap_files_misfiled_post_under_survivor(self):
+        self.add_penguin_posts()
+        self.project()
+        self.assertEqual(len(self.works("My Penguin Friend")), 2)
+        survivor = self.conn.execute(
+            "SELECT id FROM cat_works"
+            " WHERE work_key = 'imdb:tt8609660'").fetchone()
+        misfiled = self.conn.execute(
+            "SELECT id FROM cat_works"
+            " WHERE work_key = 'movie:my penguin friend:2026'").fetchone()
+        self.journal_fold(survivor["id"], misfiled["id"])
+        # A full rebuild (reset=True) must not re-split the fold.
+        self.project(reset=True)
+        works = self.works("My Penguin Friend")
+        self.assertEqual(len(works), 1)
+        work = works[0]
+        self.assertEqual(work["work_key"], "imdb:tt8609660")
+        self.assertEqual(work["year"], 2024)
+        self.assertEqual(work["release_count"], 2)
+        self.assertEqual(work["site_count"], 2)
+
+    def test_projection_gap_counts_folded_post_as_folding(self):
+        self.add_post("hdtvb", "https://hdtvb.test/my-penguin-friend/",
+                      title="My Penguin Friend",
+                      clean_title="My Penguin Friend", year=2024,
+                      imdb_id="tt8609660", tmdb_id=1159799,
+                      releases=[{"release_title":
+                                 "My Penguin Friend (2024) 1080p",
+                                 "quality": "1080p"}])
+        self.project()
+        survivor = self.conn.execute(
+            "SELECT id FROM cat_works"
+            " WHERE work_key = 'imdb:tt8609660'").fetchone()
+        # One more misfiled post arrives after the watermark.
+        self.add_post("moviesflix",
+                      "https://moviesflix.casa/movie/"
+                      "my-penguin-friend-2024-hindi-dubbed-web-dl-"
+                      "300mb-480p-720p-1080p",
+                      title="My Penguin Friend",
+                      clean_title="My Penguin Friend", year=2026,
+                      releases=[{"release_title": "My Penguin Friend [480p]",
+                                 "quality": "480p"}])
+        gap = catalog_v2.projection_gap(self.conn)
+        self.assertEqual(gap["posts_since_projection"], 1)
+        self.assertEqual(gap["new_works"], 1)
+        self.assertEqual(gap["folding_posts"], 0)
+        self.journal_fold(survivor["id"], 193102)
+        gap = catalog_v2.projection_gap(self.conn)
+        self.assertEqual(gap["posts_since_projection"], 1)
+        self.assertEqual(gap["new_works"], 0)
+        self.assertEqual(gap["folding_posts"], 1)
+
+    def test_remap_does_not_touch_id_carrying_remake(self):
+        self.add_penguin_posts()
+        self.project()
+        survivor = self.conn.execute(
+            "SELECT id FROM cat_works"
+            " WHERE work_key = 'imdb:tt8609660'").fetchone()
+        misfiled = self.conn.execute(
+            "SELECT id FROM cat_works"
+            " WHERE work_key = 'movie:my penguin friend:2026'").fetchone()
+        self.journal_fold(survivor["id"], misfiled["id"])
+        # A genuine later film with its own imdb id still mints its
+        # own work: work_key_for prefers the id, so the remap never
+        # sees it.
+        self.add_post("vegamovies",
+                      "https://vegamovies.test/my-penguin-friend-2026/",
+                      title="My Penguin Friend",
+                      clean_title="My Penguin Friend", year=2026,
+                      imdb_id="tt9999999",
+                      releases=[{"release_title":
+                                 "My Penguin Friend (2026) 1080p",
+                                 "quality": "1080p"}])
+        self.project(reset=True)
+        keys = sorted(w["work_key"]
+                      for w in self.works("My Penguin Friend"))
+        self.assertEqual(keys, ["imdb:tt8609660", "imdb:tt9999999"])
 
 
 class PrintRankingTests(ProjectionTestCase):

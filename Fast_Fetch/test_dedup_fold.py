@@ -9,25 +9,33 @@ catalog_v2, catalog_api). No file writes, no network, no live DB.
 Coverage: the rule (merges on lang/industry/cast/director/imdb/tmdb;
 refuses when tied, on type mismatch, conflicting IDs, flag
 disagreement, or an identity-suspect member; different years never
-merge), survivor choice, transitive components and transitive
-conflicts, the apply (re-pointing, collision-safe merges for
+merge — except under the year-misfile rule, which folds an id-keyed
+survivor's same-title twins across a <=2-year gap on release-year
+evidence, and only when a suspect flag is explained by the fold's own
+year_conflict reviews), survivor choice, transitive components and
+transitive conflicts, the apply (re-pointing, collision-safe merges for
 aliases/sites/seasons/episodes/parts/segments, warm-demand summing,
 work_key re-keying, blank-metadata fill, roll-ups, journal
-idempotency, stale-plan rejection, bridge rebuild/invalidate), the
+idempotency, stale-plan rejection, bridge rebuild/invalidate, the
+misfile end-to-end fold and its rollback CSV), the
 verification queries, and parity between apply_fold and the
 standalone fold.sql.
 """
 from __future__ import annotations
 
+import csv
+import json
 import re
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
 import catalog_v2
 import dedup_fold
-from dedup_fold import (Evidence, Member, apply_fold, pair_evidence,
-                        plan_components, verify_fold)
+from dedup_fold import (MISFILE_RULE, Evidence, Member, apply_fold,
+                        pair_evidence, plan_components,
+                        plan_misfile_folds, validate_pairs, verify_fold)
 
 try:
     import analyze_fold  # the analysis script; only in the work dir
@@ -811,6 +819,218 @@ class TestApply(unittest.TestCase):
         self.assertGreater(checked, 10, "VERIFY section ran")
         a.close()
         b.close()
+
+
+class TestMisfileFold(unittest.TestCase):
+    """The year-misfile rule (T3): an imdb-keyed survivor absorbs its
+    same-title twins, including one filed under the wrong year."""
+
+    def setUp(self):
+        self.conn = fresh_db()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def build_trio(self, *, member_2026_url=None, extra_review=None,
+                   member_2026_type="movie", member_2026_flag=0,
+                   member_2024_imdb=None):
+        """The live "My Penguin Friend" shape, at fixture scale: the
+        imdb-keyed 2024 survivor, a same-year twin, and a 2026 twin
+        whose own origin URL says 2024. Both twins are
+        identity_suspect=1 on year_conflict reviews against each other
+        and nothing else — the split's own symptom."""
+        c = self.conn
+        add_work(c, 6863, "My Penguin Friend", 2024, languages="Dual",
+                 industry="Hollywood", imdb_id="tt8609660", tmdb_id=1159799,
+                 work_key="imdb:tt8609660", release_count=32, site_count=7)
+        add_work(c, 72556, "My Penguin Friend", 2024, languages="Dual",
+                 industry="Hollywood", imdb_id=member_2024_imdb,
+                 work_key="movie:my penguin friend:2024",
+                 identity_suspect=1, release_count=21, site_count=7)
+        add_work(c, 193102, "My Penguin Friend", 2026, languages="English",
+                 industry="Hollywood", work_type=member_2026_type,
+                 is_18_plus=member_2026_flag,
+                 work_key="movie:my penguin friend:2026",
+                 identity_suspect=1, release_count=3, site_count=1)
+        r1 = insert_row(c, "cat_releases", work_id=6863,
+                        label="My Penguin Friend (2024) 1080p",
+                        origin_url="https://vegamovies.example/"
+                        "my-penguin-friend-2024/",
+                        resolution="1080p", quality_score=80,
+                        streamable_count=1)
+        r2 = insert_row(c, "cat_releases", work_id=72556,
+                        label="My Penguin Friend (2024) 720p",
+                        origin_url="https://ssrmovies.example/"
+                        "my-penguin-friend-2024-dual-audio/",
+                        resolution="720p", quality_score=60,
+                        streamable_count=1)
+        r3 = insert_row(c, "cat_releases", work_id=193102,
+                        label="My Penguin Friend [1080p]",
+                        origin_url=member_2026_url or
+                        "https://moviesflix.casa/movie/"
+                        "my-penguin-friend-2024-hindi-dubbed-web-dl-"
+                        "300mb-480p-720p-1080p",
+                        resolution="1080p", quality_score=70,
+                        streamable_count=1)
+        for work_id, sibling_id, sibling_key in (
+                (72556, 193102, "movie:my penguin friend:2026"),
+                (193102, 72556, "movie:my penguin friend:2024")):
+            insert_row(c, "cat_review_queue", kind="year_conflict",
+                       work_id=work_id, resolved_at=None,
+                       detail=json.dumps({
+                           "base": "movie:my penguin friend",
+                           "sibling_work_id": sibling_id,
+                           "sibling_work_key": sibling_key,
+                           "years": [2024, 2026]}, sort_keys=True))
+        if extra_review is not None:
+            insert_row(c, "cat_review_queue", **extra_review)
+        return c, (r1, r2, r3)
+
+    def test_planner_folds_t3_trio(self):
+        c, _ = self.build_trio()
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 72556, MISFILE_RULE),
+                                 (6863, 193102, MISFILE_RULE)])
+        self.assertEqual(dict(held), {})
+
+    def test_planner_refuses_release_naming_member_year(self):
+        # A genuine 2026 remake files its releases under 2026: the
+        # year evidence fails, so the twin stays put.
+        c, _ = self.build_trio(member_2026_url=
+                               "https://moviesflix.casa/movie/"
+                               "my-penguin-friend-2026-hindi-dubbed/")
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 72556, MISFILE_RULE)])
+        self.assertEqual(held["year-evidence"], 1)
+
+    def test_planner_refuses_unexplained_suspect(self):
+        # A suspect flag no year_conflict explains keeps the guard up
+        # for that twin — but does not poison its sibling's fold.
+        c, _ = self.build_trio(extra_review={
+            "kind": "external_id_conflict", "work_id": 72556,
+            "resolved_at": None,
+            "detail": json.dumps({"alias": "Something Else"})})
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 193102, MISFILE_RULE)])
+        self.assertEqual(held["suspect"], 1)
+
+    def test_planner_refuses_conflicting_imdb(self):
+        c, _ = self.build_trio(member_2024_imdb="tt9999999")
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 193102, MISFILE_RULE)])
+        self.assertEqual(held["imdb"], 1)
+
+    def test_planner_refuses_different_type(self):
+        c, _ = self.build_trio(member_2026_type="series")
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 72556, MISFILE_RULE)])
+        self.assertEqual(held["type"], 1)
+
+    def test_planner_refuses_flag_disagreement(self):
+        c, _ = self.build_trio(member_2026_flag=1)
+        pairs, held = plan_misfile_folds(c)
+        self.assertEqual(pairs, [(6863, 72556, MISFILE_RULE)])
+        self.assertEqual(held["flag"], 1)
+
+    def test_misfile_validation_allows_year_gap(self):
+        c, _ = self.build_trio()
+        validate_pairs(c, [(6863, 72556, MISFILE_RULE),
+                           (6863, 193102, MISFILE_RULE)])
+        # The same 2026 pair under the classic rule still refuses:
+        # its title+year no longer match.
+        with self.assertRaises(ValueError):
+            validate_pairs(c, [(6863, 193102, "lang")])
+
+    def test_apply_misfile_fold_end_to_end(self):
+        c, (r1, r2, r3) = self.build_trio()
+        insert_row(c, "cat_work_sites", work_id=6863, source_site="a",
+                   post_id=10, page_url="https://a/1")
+        insert_row(c, "cat_work_sites", work_id=6863, source_site="b",
+                   post_id=11, page_url="https://b/2")
+        insert_row(c, "cat_work_sites", work_id=72556, source_site="b",
+                   post_id=12, page_url="https://b/2")  # collides
+        insert_row(c, "cat_work_sites", work_id=72556, source_site="c",
+                   post_id=13, page_url="https://c/3")
+        insert_row(c, "cat_work_sites", work_id=193102, source_site="c",
+                   post_id=14, page_url="https://c/3")  # collides
+        for release_id in (r1, r2, r3):
+            work_id = c.execute(
+                "SELECT work_id FROM cat_releases WHERE id = ?",
+                (release_id,)).fetchone()[0]
+            insert_row(c, "cat_links", release_id=release_id,
+                       work_id=work_id,
+                       url="https://cdn.example/%d.mkv" % release_id)
+        for work_id in (6863, 72556, 193102):
+            insert_row(c, "cat_seasons", work_id=work_id, number=0)
+        stats = apply_fold(c, [(6863, 72556, MISFILE_RULE),
+                               (6863, 193102, MISFILE_RULE)],
+                           folded_at=1000.0, bridge="invalidate")
+        self.assertEqual((stats["applied"], stats["survivors"]), (2, 1))
+        row = c.execute(
+            "SELECT work_key, year, release_count, episode_count,"
+            " site_count, max_resolution, best_quality_score,"
+            " available_stream, available_download, identity_suspect,"
+            " imdb_id, tmdb_id FROM cat_works WHERE id = 6863").fetchone()
+        self.assertEqual(row, ("imdb:tt8609660", 2024, 3, 0, 3, "1080p",
+                               80, 1, 0, 0, "tt8609660", 1159799))
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM cat_works")
+                         .fetchone()[0], 1)
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT work_id FROM cat_releases").fetchall()), [6863] * 3)
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT work_id FROM cat_links").fetchall()), [6863] * 3)
+        self.assertEqual(c.execute(
+            "SELECT work_id, number FROM cat_seasons").fetchall(),
+            [(6863, 0)])
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT page_url FROM cat_work_sites").fetchall()),
+            ["https://a/1", "https://b/2", "https://c/3"])
+        journal = c.execute(
+            "SELECT survivor_id, merged_id, rule FROM dedup_fold_journal"
+            " ORDER BY merged_id").fetchall()
+        self.assertEqual(journal, [(6863, 72556, MISFILE_RULE),
+                                   (6863, 193102, MISFILE_RULE)])
+        # The mooted year_conflict reviews resolved instead of
+        # re-flagging the survivor.
+        self.assertEqual(c.execute(
+            "SELECT COUNT(*) FROM cat_review_queue"
+            " WHERE resolved_at IS NULL").fetchone()[0], 0)
+        self.assertEqual(verify_fold(
+            c, [(6863, 72556, MISFILE_RULE),
+                (6863, 193102, MISFILE_RULE)], works_before=3), [])
+
+    def test_apply_misfile_fold_is_idempotent(self):
+        c, _ = self.build_trio()
+        pairs = [(6863, 72556, MISFILE_RULE), (6863, 193102, MISFILE_RULE)]
+        apply_fold(c, pairs, folded_at=1000.0, bridge="invalidate")
+        stats = apply_fold(c, pairs, folded_at=1001.0,
+                           bridge="invalidate")
+        self.assertEqual((stats["applied"], stats["skipped"]), (0, 2))
+
+    def test_apply_misfile_fold_writes_rollback_csv(self):
+        c, _ = self.build_trio()
+        pairs = [(6863, 72556, MISFILE_RULE), (6863, 193102, MISFILE_RULE)]
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "fold-rollback.csv"
+            stats = apply_fold(c, pairs, folded_at=1000.0,
+                               bridge="invalidate", rollback_csv=csv_path)
+            self.assertGreater(stats["rollback_rows"], 0)
+            with csv_path.open(newline="", encoding="utf-8") as handle:
+                rows = list(csv.DictReader(handle))
+        by_action = {}
+        for row in rows:
+            by_action.setdefault(row["action"], []).append(row)
+        deleted = {json.loads(r["payload_json"])["work_key"]
+                   for r in by_action["delete_work"]}
+        self.assertEqual(deleted, {"movie:my penguin friend:2024",
+                                   "movie:my penguin friend:2026"})
+        self.assertEqual(
+            sorted((r["table"], int(r["old_work_id"]))
+                   for r in by_action["repoint"]
+                   if r["table"] == "cat_releases"),
+            [("cat_releases", 72556), ("cat_releases", 193102)])
+        self.assertEqual(len(by_action["journal"]), 2)
+        self.assertEqual(len(by_action["resolve_review"]), 2)
 
 
 if __name__ == "__main__":
