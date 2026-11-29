@@ -942,6 +942,11 @@ fun RaddStreamNavGraph(
 
             composable(Screen.MyList.route) {
                 MyListScreen(
+                    // No-way-back (Nov 2026): My List is a route, not a
+                    // tab, so the bottom bar never renders here — the top
+                    // bar carries the way back, the same pop every other
+                    // non-tab screen uses.
+                    onBackClick = { navController.popBackStack() },
                     onPostClick = { post -> navController.navigateToPost(post) },
                     // Round 6 motion infra: the shared-transition scopes —
                     // My List's posters animate into Detail's hero on this key.
@@ -967,6 +972,11 @@ fun RaddStreamNavGraph(
 
             composable(Screen.LiveTv.route) {
                 LiveTvScreen(
+                    // No-way-back (Nov 2026): Live TV is a route, not a
+                    // tab, so the bottom bar never renders here — the top
+                    // bar carries the way back, the same pop every other
+                    // non-tab screen uses.
+                    onBackClick = { navController.popBackStack() },
                     onPlayChannel = { streamId, title ->
                         // The same player route a movie uses, addressed by
                         // the server's opaque stream handle — the player

@@ -101,6 +101,12 @@ fun MyListScreen(
     onOpenWatchHistory: () -> Unit = {},
     /** The empty list's way out: the catalog, not a sentence telling the user to go find it. */
     onBrowseClick: () -> Unit = {},
+    // No-way-back (Nov 2026): My List is a route, not a tab — the same
+    // trap Live TV shipped with. Nothing navigates to it at this tip,
+    // so it is latent, not live — but the top bar carries the way back
+    // now, before anything can open it. Null outside navigation: no
+    // icon, so the goldens do not move.
+    onBackClick: (() -> Unit)? = null,
     viewModel: MyListViewModel = hiltViewModel(),
     /**
      * Round 6 motion infra: the shared-transition scopes the NavHost
@@ -168,55 +174,9 @@ fun MyListScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                // CL-7, same as Settings: the title says "My List" and so does
-                // its nav tab — the title is paint, not a second announcement.
-                title = { Text("My List", modifier = Modifier.clearAndSetSemantics { }) },
-                actions = {
-                    // P2-7 (B-36): History leaves the top bar — a text
-                    // button with a clock icon read as a second title
-                    // next to "My List". The bar carries one icon-only
-                    // action now (the house overflow glyph, the same one
-                    // Detail's top bar uses) and History lives one tap
-                    // inside the menu. The destination is unchanged —
-                    // the same device, the same titles, one tap away in
-                    // every list state.
-                    var showOverflowMenu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier
-                                .testTag(MyListOverflowButtonTag)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_player_more),
-                                contentDescription = "More options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("History") },
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_action_history),
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenWatchHistory()
-                                },
-                                modifier = Modifier.testTag(MyListHistoryMenuItemTag),
-                            )
-                        }
-                    }
-                },
+            MyListTopBar(
+                onBackClick = onBackClick,
+                onOpenWatchHistory = onOpenWatchHistory,
             )
         },
     ) { contentPadding ->
@@ -313,6 +273,83 @@ fun MyListScreen(
             } // the pull-to-refresh spring Box
         }
     }
+}
+
+/**
+ * The My List top bar, split from the screen so tests can render it
+ * without the Hilt ViewModel (the LiveTvContent pattern): the title,
+ * the overflow menu that carries History, and — since Nov 2026 — the
+ * back arrow. My List is a route, not a tab, so the bottom bar never
+ * renders here; the top bar carries the way back. The arrow renders
+ * only when a back action is wired (null outside navigation): no icon,
+ * so the goldens do not move.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MyListTopBar(
+    onBackClick: (() -> Unit)?,
+    onOpenWatchHistory: () -> Unit,
+) {
+    TopAppBar(
+        // CL-7, same as Settings: the title says "My List" and so does
+        // its nav tab — the title is paint, not a second announcement.
+        title = { Text("My List", modifier = Modifier.clearAndSetSemantics { }) },
+        navigationIcon = {
+            // No-way-back (Nov 2026): the same trap Live TV shipped
+            // with — a route, not a tab, so no bottom bar. The house
+            // glyph every other non-tab screen uses.
+            onBackClick?.let { back ->
+                IconButton(onClick = back) {
+                    Icon(painterResource(R.drawable.ic_action_arrow_left), contentDescription = "Back")
+                }
+            }
+        },
+        actions = {
+            // P2-7 (B-36): History leaves the top bar — a text
+            // button with a clock icon read as a second title
+            // next to "My List". The bar carries one icon-only
+            // action now (the house overflow glyph, the same one
+            // Detail's top bar uses) and History lives one tap
+            // inside the menu. The destination is unchanged —
+            // the same device, the same titles, one tap away in
+            // every list state.
+            var showOverflowMenu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier
+                        .testTag(MyListOverflowButtonTag)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_player_more),
+                        contentDescription = "More options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("History") },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_action_history),
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenWatchHistory()
+                        },
+                        modifier = Modifier.testTag(MyListHistoryMenuItemTag),
+                    )
+                }
+            }
+        },
+    )
 }
 
 /**

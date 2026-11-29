@@ -101,6 +101,12 @@ import com.raddstream.app.ui.theme.RaddTokens
 fun LiveTvScreen(
     onPlayChannel: (streamId: String, title: String) -> Unit,
     viewModel: LiveTvViewModel = hiltViewModel(),
+    // No-way-back (Nov 2026): Live TV is a route, not a tab, so the
+    // bottom bar never renders here — the top bar carries the way back
+    // instead (see LiveTvContent). Null outside navigation (Paparazzi
+    // previews, tests that do not wire back): no icon, so the goldens
+    // do not move.
+    onBackClick: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     LiveTvContent(
@@ -123,6 +129,7 @@ fun LiveTvScreen(
             viewModel.stageLiveChannel(channel.streamId)
             onPlayChannel(channel.streamId, channel.name)
         },
+        onBackClick = onBackClick,
     )
 }
 
@@ -142,6 +149,11 @@ internal fun LiveTvContent(
     onFavouritesSelected: (Boolean) -> Unit,
     onToggleFavorite: (LiveTvChannel) -> Unit,
     onChannelClick: (LiveTvChannel) -> Unit,
+    // No-way-back (Nov 2026): Live TV is a route, not a tab, so the
+    // bottom bar never renders here — the top bar carries the way back
+    // instead. Null outside navigation (Paparazzi previews, tests that
+    // do not wire back): no icon, so the goldens do not move.
+    onBackClick: (() -> Unit)? = null,
 ) {
 
     Scaffold(
@@ -159,6 +171,17 @@ internal fun LiveTvContent(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.clearAndSetSemantics { },
                     )
+                },
+                navigationIcon = {
+                    // No-way-back (Nov 2026): the bottom bar only renders
+                    // on tab routes and Live TV is not a tab, so the top
+                    // bar carries the way back — the house glyph every
+                    // other non-tab screen uses (Browse, Settings, Detail).
+                    onBackClick?.let { back ->
+                        IconButton(onClick = back) {
+                            Icon(painterResource(R.drawable.ic_action_arrow_left), contentDescription = "Back")
+                        }
+                    }
                 },
                 actions = {
                     // Live TV review D3: a channel that dies mid-session
