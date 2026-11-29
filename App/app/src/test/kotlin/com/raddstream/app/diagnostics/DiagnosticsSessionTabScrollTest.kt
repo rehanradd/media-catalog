@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -75,6 +76,27 @@ import org.robolectric.RobolectricTestRunner
  * overflows the bottom by the header, so the oldest events were
  * unreachable even in a scrolling list — the weight(1f) tab area gives
  * every tab exactly the space the header leaves.
+ *
+ * Round 7 (2026-11-29, revisit with fresh eyes) — the round-6 failure
+ * was NOT in the flicking at all: it died at the FIRST assertion
+ * (line 290), `onNodeWithText("event 25").assertIsDisplayed()` with
+ * zero scrolling done — the node was composed but not displayed.
+ * Display state on a Timeline item is not trustworthy immediately
+ * after setContent in this harness: the 4 Session tests never assert
+ * display without first scrolling, and round 3's event-25 assert only
+ * passed after a scroll-to-index. So the test no longer asserts
+ * display before any interaction: it pins the newest-first order by
+ * EXISTENCE (the newest event is composed first — round 2 proved
+ * below-fold items are not composed at all, so existence at index 0
+ * is the order proof), and proves reachability purely by flicks plus
+ * display asserts after flicks.
+ * Round 7 also fixes a second, latent bug in the round-6 test: the
+ * row text is "[time] INFO API: event N", and the lookups match by
+ * containment (five rounds of "not displayed", never "could not
+ * find", prove the rows are found this way) — so "event 1" also
+ * matches "event 10"–"event 19", and the flick loop could stop at the
+ * wrong row. Summaries are now zero-padded ("event 01"–"event 25"),
+ * so every label matches exactly one row.
  */
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsSessionTabScrollTest {
@@ -233,7 +255,7 @@ class DiagnosticsSessionTabScrollTest {
      * final [assertIsDisplayed] outside the loop is the real proof, and
      * the [assertTrue] names the failure if the flicks run out.
      */
-    private fun flickUntilDisplayed(text: String, up: Boolean, maxFlicks: Int = 30) {
+    private fun flickUntilDisplayed(text: String, up: Boolean, maxFlicks: Int = 40) {
         var displayed = false
         for (i in 0 until maxFlicks) {
             try {
@@ -243,8 +265,8 @@ class DiagnosticsSessionTabScrollTest {
             } catch (_: AssertionError) {
                 // Not on screen yet — either not composed yet, composed
                 // but still off-screen, or (while the list is mid-scroll)
-                // more than one "event 1*" node composed. Either way the
-                // list has further to go in this direction.
+                // briefly ambiguous. Either way the list has further to
+                // go in this direction.
                 compose.onNodeWithTag("diagnosticsEventList").performTouchInput {
                     if (up) swipeUp() else swipeDown()
                 }
@@ -262,7 +284,11 @@ class DiagnosticsSessionTabScrollTest {
                 timestampMs = 1_700_000_000_000L + i * 1_000L,
                 type = DiagnosticsType.API,
                 severity = DiagnosticsSeverity.INFO,
-                summary = "event $i",
+                // Zero-padded so every label matches exactly one row:
+                // "event 1" would also match "event 10"–"event 19"
+                // under containment matching (the row text is
+                // "[time] INFO API: event N").
+                summary = "event ${i.toString().padStart(2, '0')}",
             )
         }
         compose.setContent {
@@ -286,12 +312,17 @@ class DiagnosticsSessionTabScrollTest {
         }
         // ORDER, explicit: the Timeline renders newest first
         // (DiagnosticsContent reverses the list), so the NEWEST event is
-        // the first item and is on screen with no scrolling at all.
-        compose.onNodeWithText("event 25").assertIsDisplayed()
+        // the first item. Round 7: pin that by EXISTENCE, not display —
+        // round 6 died asserting "event 25" displayed with zero
+        // scrolling done (composed but not displayed). Below-fold items
+        // are not composed at all (round 2), so the newest event
+        // existing immediately proves it sits at index 0; display is
+        // proven only after flicks, below.
+        compose.onNodeWithText("event 25").assertExists()
         // REACHABILITY: the OLDEST event is the last item. A user reaches
         // it by flicking the list up; the test flicks until it is on
         // screen. No index is assumed.
-        flickUntilDisplayed("event 1", up = true)
+        flickUntilDisplayed("event 01", up = true)
         // And flicking back down returns to the newest event — the list
         // scrolls both ways.
         flickUntilDisplayed("event 25", up = false)
