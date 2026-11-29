@@ -442,11 +442,11 @@ jobs:
       # verdicts for pressed rows, then the background pending scan.
       - name: 🧪 test_link_state_runner.py
         run: python3 -S Fast_Fetch/test_link_state_runner.py
-      
+
       # The dropgalaxy host remap (2026-11-29): dgdrive.pro -> dropgalaxy.vip,
-            # host-only rewrite on source_url + final_url. Offline, stdlib, temp DBs.
-                  - name: 🧪 test_remap_dropgalaxy.py
-                          run: python3 -S Fast_Fetch/test_remap_dropgalaxy.py
+      # host-only rewrite on source_url + final_url. Offline, stdlib, temp DBs.
+      - name: 🧪 test_remap_dropgalaxy.py
+        run: python3 -S Fast_Fetch/test_remap_dropgalaxy.py
 
       # The host-partitioned, keep-alive, HEAD-only prober pilot
       # (2026-11-18): dedup, per-host serialisation, single writer.
