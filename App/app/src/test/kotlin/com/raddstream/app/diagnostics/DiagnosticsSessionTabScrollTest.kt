@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.diagnostics.debug.DiagnosticsContent
@@ -237,9 +238,19 @@ class DiagnosticsSessionTabScrollTest {
         // (index 24) and "event 25" — the newest — is the FIRST (index
         // 0). Scrolling to the last item and back pins that the tab area
         // fits the remaining height instead of overflowing it.
+        //
+        // Two steps per target, and both are needed: performScrollToIndex
+        // composes the item (a LazyColumn only composes items near its
+        // viewport, so the node does not exist until the list is scrolled
+        // to it — round 2 proved performScrollTo alone cannot find it),
+        // then performScrollTo brings the composed node fully into view
+        // (round 4: after the index scroll alone the last item was
+        // composed but still not displayed). A phone user does the same
+        // thing in one flick; the test splits it because the harness
+        // cannot find an uncomposed node to flick at.
         compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(24)
-        compose.onNodeWithText("event 1").assertIsDisplayed()
+        compose.onNodeWithText("event 1").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
-        compose.onNodeWithText("event 25").assertIsDisplayed()
+        compose.onNodeWithText("event 25").performScrollTo().assertIsDisplayed()
     }
 }
