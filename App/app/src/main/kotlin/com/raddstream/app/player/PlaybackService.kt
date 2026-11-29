@@ -1441,7 +1441,11 @@ class PlaybackService : MediaSessionService() {
             // per-attempt event above already captured it. A failover
             // hop that fails is its own hit: three dead hops for one
             // post are three failures for that post.
-            store.bundle.value?.target.id.takeIf { it > 0 }?.let { postId ->
+            // A `?.` chain stays nullable all the way down: the bundle
+            // itself may be null, so the target id is nullable too even
+            // though `PlayTarget.id` is a plain Int — the safe calls
+            // below are required, not style.
+            store.bundle.value?.target?.id?.takeIf { it > 0 }?.let { postId ->
                 DiagnosticsBus.recordPostHealth(
                     postId = postId.toString(),
                     title = titleHint,
