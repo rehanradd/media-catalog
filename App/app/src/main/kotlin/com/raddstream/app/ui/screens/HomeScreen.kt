@@ -1228,9 +1228,9 @@ internal fun HomeHeader(
             Text(
                 // B-9 (audit, Nov 2026): sentence case everywhere — the
                 // brand name paints exactly as brand.properties defines
-                // it ("RADD Stream"), never forced through .uppercase().
-                // The old .uppercase() rendered "RADD STREAM", the caps
-                // wordmark the audit names as the fastest "old app" tell.
+                // it, never forced through .uppercase(). The old
+                // .uppercase() call rendered it in all caps, the fastest
+                // "old app" tell the audit names.
                 text = Brand.name,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,

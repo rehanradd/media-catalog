@@ -20,11 +20,14 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import com.raddstream.app.network.models.CoverageType
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
 import com.raddstream.app.network.models.ReleaseDetail
+import com.raddstream.app.network.models.ReleaseLabelParsing
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.EpisodeGroup
+import com.raddstream.app.viewmodel.RankedPrint
 import com.raddstream.app.viewmodel.SeasonGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -180,6 +183,12 @@ class DetailRedesignTest {
         // dropdown + an inline episode list on this page. No season
         // rows, no sub-page: six seasons read as one dropdown, and
         // picking one lists its episodes below it.
+        // Frame-audit T6 (Nov 2026): the episode row paints the stable
+        // plain-words sub-line from the prints' structured fields, never
+        // the raw release title — so the fixture's episodes carry prints,
+        // and the assertions below read the sub-line. Season 1: 720p +
+        // Hindi audio + English subtitles; season 2: 1080p + Hindi audio,
+        // so picking it swaps the visible line.
         val seasons = (1..6).map { number ->
             SeasonGroup(
                 number = number,
@@ -189,7 +198,7 @@ class DetailRedesignTest {
                         numberWithinSeason = 1,
                         absoluteNumber = number,
                         title = if (number == 2) "Second" else "Pilot",
-                        prints = emptyList(),
+                        prints = listOf(seasonPrint(number)),
                     ),
                 ),
                 packedPrints = emptyList(),
@@ -219,20 +228,44 @@ class DetailRedesignTest {
         }
         // The first season's episode is listed inline, under the dropdown.
         compose.onNodeWithText("Season 1").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Pilot").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("720p · Hindi audio · English subtitles").performScrollTo().assertIsDisplayed()
         // Picking Season 2 in the dropdown swaps the list to its episode.
         compose.onNodeWithText("Season 1").performScrollTo().performClick()
         // The menu item is already visible in its Popup — no scroll-to.
         compose.onNodeWithText("Season 2 · 1 episode").performClick()
         compose.onNodeWithText("Season 2").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Second").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Pilot").assertDoesNotExist()
+        compose.onNodeWithText("1080p · Hindi audio").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("720p · Hindi audio · English subtitles").assertDoesNotExist()
         // Nothing here opens the season sub-page any more.
         assertEquals(null, opened)
         // Tapping an episode row plays it.
-        compose.onNodeWithText("Second").performScrollTo().performClick()
+        compose.onNodeWithText("1080p · Hindi audio").performScrollTo().performClick()
         assertEquals(2 to 1, played)
     }
+
+    // T6 fixture print: the structured fields the sub-line derives
+    // from — resolution via the quality word, audio languages, subtitle
+    // languages. Season 2 differs (1080p, no subtitles) so the dropdown
+    // pick visibly swaps the row's second line.
+    private fun seasonPrint(season: Int) = RankedPrint(
+        releaseId = season,
+        rawTitle = "copy",
+        descriptor = ReleaseLabelParsing.describe(
+            releaseTitle = "A Show",
+            quality = if (season == 2) "1080p" else "720p",
+        ).copy(
+            subtitlesAvailable = season != 2,
+            subtitleLangs = if (season == 2) emptyList() else listOf("English"),
+            channelLayout = "unknown",
+        ),
+        languages = listOf("Hindi"),
+        sizeBytes = null,
+        coverage = CoverageType.WHOLE_WORK,
+        season = season,
+        episodeFrom = 1,
+        episodeTo = 1,
+        links = emptyList(),
+    )
 
     @Test
     fun genresLiveInTheDetailsBlockNotTheHero() {

@@ -138,8 +138,11 @@ class TwoButtonDetailTest {
     fun downloadSheetShowsSizeWhenKnownAndNeverInventsOne() {
         val rows = sheetRowsFor(ladder(), QualitySheetMode.DOWNLOAD, premiumAccess = false, freeQualityCap = "720p")
         assertEquals("1.0 GB", rows.first { it.band == "1080p" }.sizeLine)
-        // 720p's server never named a size: the line is omitted, never guessed.
-        assertNull(rows.first { it.band == "720p" }.sizeLine)
+        // Frame-audit D2 (29 Nov 2026): 720p's server never named a size,
+        // so the row says so — "Size shows once downloading" — instead of
+        // a blank where the size should be. Nothing is invented: no size
+        // is guessed, the line just states when it appears.
+        assertEquals("Size shows once downloading", rows.first { it.band == "720p" }.sizeLine)
         // No data/hour on a download row.
         assertTrue(rows.all { it.dataPerHour == null })
     }

@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
@@ -87,9 +88,11 @@ class SearchFilterSheetTest {
                 }
             }
         }
+        // The note sits below the fold in the sheet's scrolling list —
+        // bring it into view before asserting it is displayed.
         compose.onNodeWithText(
             "Year range only narrows the titles already loaded — the other filters search the whole catalog.",
-        ).assertIsDisplayed()
+        ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(
             "Filters narrow the whole catalog — only the year range applies to the titles already loaded.",
         ).assertDoesNotExist()

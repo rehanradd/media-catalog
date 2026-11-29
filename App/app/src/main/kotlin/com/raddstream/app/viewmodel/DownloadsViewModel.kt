@@ -142,17 +142,25 @@ data class KeptItem(
      * title-to-print-label fallback in toKeptItem) and once as the print
      * label — and two such keeps speak identically. The row paints the label
      * only when it says something the title does not already say.
+     *
+     * The title compared against is the one the row PAINTS (the caller
+     * passes the display title): frame-audit D3 (29 Nov 2026) replaces a
+     * title that is only the print label with "Untitled download", so
+     * against the stored title the label would hide and the rank would
+     * appear nowhere — against the painted title it is new information
+     * and paints once.
      */
-    internal fun shownPrintLabel(): String? =
-        printLabel.takeIf { it.isNotBlank() && it != title }
+    internal fun shownPrintLabel(displayTitle: String = title): String? =
+        printLabel.takeIf { it.isNotBlank() && it != displayTitle }
 
     /**
      * The row's spoken print label. The title rides along so two keeps that
      * share a rank label ("Rank #1") never speak identically — the painted
      * text stays the short label, the spoken line names the title too (the
-     * run-6 printSpokenLabel pattern).
+     * run-6 printSpokenLabel pattern). Same display-title rule as
+     * [shownPrintLabel]: the spoken title is the painted one.
      */
-    internal fun printLabelDescription(): String = "$title — $printLabel"
+    internal fun printLabelDescription(displayTitle: String = title): String = "$displayTitle — $printLabel"
 
     /** Whole-file percent for the downloading line; null when the size was never learned. */
     val percent: Int?

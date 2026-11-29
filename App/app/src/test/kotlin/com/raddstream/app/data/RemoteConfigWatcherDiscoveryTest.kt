@@ -200,8 +200,12 @@ class RemoteConfigWatcherDiscoveryTest {
         try {
             fixture.discovery.migrationResult = "https://radd-stream.ccwu.cc"
             fixture.watcher.start()
+            // The fake counts the migration when it STARTS, before the
+            // DataStore save lands — waiting on the counter reads the
+            // old saved URL. Wait for the effect instead: the saved
+            // server moved to .cc.
             withTimeout(10_000) {
-                while (fixture.discovery.migrationCalls == 0) delay(25)
+                while (fixture.settings.serverUrl.first() != "https://radd-stream.ccwu.cc") delay(25)
             }
             assertEquals(1, fixture.discovery.migrationCalls)
             assertEquals("https://radd-stream.ccwu.cc", fixture.settings.serverUrl.first())

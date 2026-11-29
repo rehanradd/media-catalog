@@ -317,9 +317,13 @@ class DevCleanupSettingsCopyTest {
         assertTrue(setupScreen.contains("Catalog address"))
         assertTrue(maintenanceScreen.contains("Use a different catalog"))
         assertTrue(profileScreen.contains("Last opened:"))
-        // P2-iconfirst (Nov 2026): the signed-out paragraph is one line now —
-        // the account-code reassurance lives at sign-in, not on Profile.
-        assertTrue(profileScreen.contains("No account yet — sign in from Settings."))
+        // Frame-audit e7eb2d58: the signed-out paragraph is an EmptyState
+        // now — title + message + an Open Settings button — not the old
+        // one-liner. The account-code reassurance lives at sign-in, not
+        // on Profile.
+        assertTrue(profileScreen.contains("No account yet"))
+        assertTrue(profileScreen.contains("Sign in from Settings to see your membership and dates."))
+        assertTrue(profileScreen.contains("Open Settings"))
         assertTrue(syncContract.contains("takeLast(4)"))
         // MX idea #8: the ceiling sentence is gone on purpose — the
         // software gain stage applies the excess now, so the caption

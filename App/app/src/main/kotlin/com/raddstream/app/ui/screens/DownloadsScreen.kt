@@ -652,8 +652,12 @@ internal fun DeviceDownloadRow(
                 maxLines = 2,
             )
             DownloadMetaLine(
-                printLabel = item.shownPrintLabel(),
-                printLabelDescription = item.printLabelDescription(),
+                // D3 (29 Nov 2026): the label compares against the PAINTED
+                // title — cleanTitle may have replaced a label-only title
+                // with "Untitled download", and then the label is new
+                // information, not a duplicate.
+                printLabel = item.shownPrintLabel(cleanTitle),
+                printLabelDescription = item.printLabelDescription(cleanTitle),
                 // Dev-cleanup (Nov 2026): an unknown total paints no size
                 // segment at all — the old lowercase "unknown size" read as
                 // a broken value, and the progress bar already says the
@@ -1031,8 +1035,12 @@ internal fun KeptItemRow(
         ) {
             Text(cleanTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 2)
             DownloadMetaLine(
-                printLabel = item.shownPrintLabel(),
-                printLabelDescription = item.printLabelDescription(),
+                // D3 (29 Nov 2026): the label compares against the PAINTED
+                // title — cleanTitle may have replaced a label-only title
+                // with "Untitled download", and then the label is new
+                // information, not a duplicate.
+                printLabel = item.shownPrintLabel(cleanTitle),
+                printLabelDescription = item.printLabelDescription(cleanTitle),
                 sizeText = if (item.bytesTotal > 0) formatMiB(item.bytesTotal) else null,
             )
             // Round 6: a state change animates — same fade + scale on the

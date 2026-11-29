@@ -335,7 +335,9 @@ class DownloadsMockupTest {
         // video player" is the engineer-facing copy the empty state dropped.
         // P2 (Nov 2026): the full sentence wrapped to three lines in the
         // narrow text column — one short line now.
-        compose.onNodeWithText("Downloaded ✓").assertIsDisplayed()
+        // Frame-audit D5 (29 Nov 2026): the check lives in the DoneCheck
+        // icon — "Downloaded ✓" in words was a second checkmark.
+        compose.onNodeWithText("Downloaded").assertIsDisplayed()
         compose.onNodeWithText("High bitrate").assertIsDisplayed()
         compose.onNodeWithText("1.3 GB").assertIsDisplayed()
     }
@@ -1198,6 +1200,8 @@ class DownloadsMockupTest {
         // D15: a finished keep says so in words, with the jade check beside it.
         // P2 (Nov 2026): the full sentence wrapped in the narrow text
         // column, same as the device row — one short line now.
+        // Frame-audit D5 (29 Nov 2026): the check lives in the DoneCheck
+        // icon — "Downloaded ✓" in words was a second checkmark.
         compose.setContent {
             RaddStreamTheme {
                 KeptItemRow(
@@ -1216,6 +1220,6 @@ class DownloadsMockupTest {
                 )
             }
         }
-        compose.onNodeWithText("Downloaded ✓").assertIsDisplayed()
+        compose.onNodeWithText("Downloaded").assertIsDisplayed()
     }
 }
