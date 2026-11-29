@@ -12,6 +12,7 @@ import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.KeepState
 import com.raddstream.app.viewmodel.KeptItem
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith

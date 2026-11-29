@@ -1,6 +1,7 @@
 package com.raddstream.app.brand
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.FileInputStream
