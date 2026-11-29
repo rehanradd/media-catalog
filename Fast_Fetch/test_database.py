@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import current_hosts
 import fast_fetch
+import repair_implausible_sizes
 import viewer
 
 
@@ -6509,6 +6510,135 @@ class SiteScoutStagingIsolationTests(unittest.TestCase):
     def test_challenge_page_is_flagged_not_bypassed(self):
         html = "<html><body><div class='cf-turnstile'>Just a moment...</div></body></html>"
         self.assertTrue(self.site_scout.is_challenge_interstitial(html))
+
+
+class RepairImplausibleSizesTests(unittest.TestCase):
+    """Data flag 4 (2026-11-29): the repair for the 26 banked-513 rows.
+
+    ``repair_implausible_sizes.py`` restores the true size from the
+    release's ``releases.size`` text where it parses, and NULLs the row
+    where it does not — never leaving a bogus count. Dry-run is the
+    default and writes nothing; ``--apply`` is the gate-time step.
+    The fixture mirrors the live rows: pixeldrain 513s whose releases
+    say "2.72GB" / "450.00 MB" / "1.81 GB", plus one with an empty
+    release size (NULL, not a guess).
+    """
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "catalog.db"
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("CREATE TABLE releases (id INTEGER PRIMARY KEY,"
+                     " size TEXT)")
+        conn.execute("CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+                     " release_id INTEGER, service TEXT,"
+                     " file_size_bytes INTEGER)")
+        conn.executemany(
+            "INSERT INTO releases (id, size) VALUES (?, ?)",
+            [(1, "2.72GB"), (2, "450.00 MB"), (3, ""), (4, "1.81 GB"),
+             (5, "700MB"), (6, "3.05 GB")])
+        conn.executemany(
+            "INSERT INTO download_sources (id, release_id, service,"
+            " file_size_bytes) VALUES (?, ?, ?, ?)",
+            [(706840, 1, "pixeldrain", 513),
+             (2783809, 2, "pixeldrain", 513),
+             (8679197, 3, "pixeldrain", 513),
+             (10118754, 4, "pixeldrain", 513),
+             (10118760, 5, "gofile", 513),
+             (9, 6, "pixeldrain", 3050000000),
+             (10, 6, "pixeldrain", None)])
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_parse_release_size_units(self):
+        parse = repair_implausible_sizes.parse_release_size
+        self.assertEqual(parse("2.72GB"), 2920577761)
+        self.assertEqual(parse("450.00 MB"), 471859200)
+        self.assertEqual(parse("1.81 GB"), 1943472701)
+        self.assertEqual(parse("700MB"), 734003200)
+        self.assertEqual(parse("440Mb"), 461373440)
+        self.assertEqual(parse("1024 KB"), 1048576)
+        self.assertEqual(parse("1.5 TB"), 1649267441664)
+        self.assertEqual(parse("1234567"), 1234567)
+        self.assertIsNone(parse(""))
+        self.assertIsNone(parse(None))
+        self.assertIsNone(parse("unknown"))
+        self.assertIsNone(parse("0 MB"))
+
+    def test_scan_finds_only_the_implausible_rows(self):
+        import repair_implausible_sizes
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = repair_implausible_sizes.scan(conn)
+        finally:
+            conn.close()
+        self.assertEqual([r["id"] for r in rows],
+                         [706840, 2783809, 8679197, 10118754, 10118760])
+        by_id = {r["id"]: r for r in rows}
+        self.assertEqual(by_id[706840]["parsed_bytes"], 2920577761)
+        self.assertEqual(by_id[2783809]["parsed_bytes"], 471859200)
+        self.assertIsNone(by_id[8679197]["parsed_bytes"])
+        self.assertEqual(by_id[10118754]["parsed_bytes"], 1943472701)
+        self.assertEqual(by_id[10118760]["parsed_bytes"], 734003200)
+
+    def test_scan_service_filter(self):
+        import repair_implausible_sizes
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = repair_implausible_sizes.scan(conn, service="gofile")
+        finally:
+            conn.close()
+        self.assertEqual([r["id"] for r in rows], [10118760])
+
+    def test_dry_run_writes_nothing(self):
+        import repair_implausible_sizes
+        result = repair_implausible_sizes.repair(self.db_path)
+        self.assertEqual(result["stats"]["implausible"], 5)
+        self.assertEqual(result["stats"]["recoverable"], 4)
+        self.assertEqual(result["stats"]["by_service"],
+                         {"pixeldrain": 4, "gofile": 1})
+        conn = sqlite3.connect(self.db_path)
+        try:
+            stored = dict(conn.execute(
+                "SELECT id, file_size_bytes FROM download_sources"))
+        finally:
+            conn.close()
+        self.assertEqual(stored[706840], 513)
+        self.assertEqual(stored[9], 3050000000)
+
+    def test_apply_restores_true_sizes_and_nulls_the_rest(self):
+        import repair_implausible_sizes
+        result = repair_implausible_sizes.repair(self.db_path, apply=True)
+        stats = result["stats"]
+        self.assertEqual(stats["restored"], 4)
+        self.assertEqual(stats["nulled"], 1)
+        self.assertEqual(stats["remaining"], 0)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            stored = dict(conn.execute(
+                "SELECT id, file_size_bytes FROM download_sources"))
+            remaining = repair_implausible_sizes.count_implausible(conn)
+        finally:
+            conn.close()
+        self.assertEqual(stored[706840], 2920577761)
+        self.assertEqual(stored[2783809], 471859200)
+        self.assertIsNone(stored[8679197])
+        self.assertEqual(stored[10118754], 1943472701)
+        self.assertEqual(stored[10118760], 734003200)
+        self.assertEqual(stored[9], 3050000000)
+        self.assertIsNone(stored[10])
+        self.assertEqual(remaining, 0)
+
+    def test_apply_is_idempotent(self):
+        import repair_implausible_sizes
+        repair_implausible_sizes.repair(self.db_path, apply=True)
+        second = repair_implausible_sizes.repair(self.db_path, apply=True)
+        self.assertEqual(second["stats"]["implausible"], 0)
+        self.assertEqual(second["stats"]["restored"], 0)
+        self.assertEqual(second["stats"]["nulled"], 0)
 
 
 if __name__ == "__main__":

@@ -903,5 +903,43 @@ class ProbeSingleSourceFileSizeTests(unittest.TestCase):
         self.assertIsNone(got["file_size_bytes"], "a playlist's length is not a file size")
 
 
+class VerdictForFileSizeFloorTests(unittest.TestCase):
+    """Data flag 4 (2026-11-29): the sweep's write path floors too.
+
+    The sweep's own prober is already Range-aware
+    (``link_health._total_size``), so it never produced a 513 — but
+    ``verdict_for`` is the write path, and the floor belongs there so
+    no future prober can bank a slice length, a page length, or an
+    error body as a file size. A video file smaller than 1 MiB is
+    unknown, never a bogus count; a plausible size passes through.
+    """
+
+    ROW = {"id": 1, "source_url": "https://h/a.mkv",
+           "final_url": "https://h/a.mkv"}
+
+    def _verdict_size(self, size_bytes):
+        got = link_state.verdict_for(self.ROW, live("https://h/a.mkv",
+                                                    size=size_bytes))
+        self.assertIsNotNone(got)
+        return got["file_size_bytes"]
+
+    def test_513_is_floored_to_unknown(self):
+        self.assertIsNone(self._verdict_size(513))
+
+    def test_sub_mib_is_floored_to_unknown(self):
+        self.assertIsNone(self._verdict_size(1048575))
+
+    def test_exactly_one_mib_passes_through(self):
+        self.assertEqual(self._verdict_size(1048576), 1048576)
+
+    def test_plausible_size_passes_through(self):
+        self.assertEqual(self._verdict_size(2000000000), 2000000000)
+
+    def test_floor_constant_matches_current_hosts(self):
+        import current_hosts
+        self.assertEqual(link_state.MIN_PLAUSIBLE_FILE_BYTES,
+                         current_hosts.MIN_PLAUSIBLE_FILE_BYTES)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

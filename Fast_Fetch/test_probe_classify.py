@@ -235,5 +235,115 @@ class ProbeMediaWiringTests(unittest.TestCase):
         self.assertFalse(verdict["resumable"])
 
 
+class ClassifyProbeFileSizeTests(unittest.TestCase):
+    """Data flag 4 (2026-11-29): 26 live pixeldrain rows banked 513.
+
+    A "file" probe asks for ``Range: bytes=0-512``, so a Range-honoring
+    host answers 206 with ``Content-Length: 513`` — the slice — and
+    ``Content-Range: bytes 0-512/<true total>``. ``classify_probe`` took
+    Content-Length at face value, and the resolver banked the slice
+    length as ``file_size_bytes`` (513 for 208 MB–2.7 GB files). The
+    size must come from the Content-Range total, a 206 without one
+    reports unknown, and a video file smaller than 1 MiB is never a
+    real file — it reports unknown too, never a bogus count.
+
+    The pixeldrain shape below is the measured one: 206,
+    ``video/x-matroska``, ``Content-Length: 513``,
+    ``Content-Range: bytes 0-512/218103808`` (208 MB).
+    """
+
+    PIXELDRAIN_206 = {
+        "content-length": "513",
+        "content-range": "bytes 0-512/218103808",
+    }
+
+    def test_206_range_slice_reports_total_not_slice_length(self):
+        verdict = classify_probe(
+            _result(status=206, content_type="video/x-matroska",
+                    body=EBML_BODY, headers=dict(self.PIXELDRAIN_206)),
+            "https://pixeldrain.com/api/file/6TL9SGfr")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["kind"], "file")
+        self.assertEqual(verdict["size"], 218103808)
+
+    def test_206_without_content_range_reports_unknown(self):
+        verdict = classify_probe(
+            _result(status=206, content_type="video/x-matroska",
+                    body=EBML_BODY, headers={"content-length": "513"}),
+            "https://pixeldrain.com/api/file/6TL9SGfr")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertIsNone(verdict["size"], "513 is the slice, not the file")
+
+    def test_206_with_tiny_total_is_floored_to_unknown(self):
+        verdict = classify_probe(
+            _result(status=206, content_type="video/x-matroska",
+                    body=EBML_BODY,
+                    headers={"content-length": "513",
+                             "content-range": "bytes 0-512/513"}),
+            "https://pixeldrain.com/api/file/6TL9SGfr")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertIsNone(verdict["size"], "a 513-byte video is not a file")
+
+    def test_200_tiny_content_length_is_floored_to_unknown(self):
+        verdict = classify_probe(
+            _result(status=200, content_type="video/mp4",
+                    body=EBML_BODY, headers={"content-length": "513"}),
+            "https://cdn.example/film.mkv")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertIsNone(verdict["size"])
+
+    def test_200_plausible_content_length_passes_through(self):
+        verdict = classify_probe(
+            _result(status=200, content_type="video/mp4",
+                    body=EBML_BODY,
+                    headers={"content-length": "2000000000"}),
+            "https://cdn.example/film.mkv")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["size"], 2000000000)
+
+    def test_206_plausible_total_passes_through(self):
+        # The shared fixture's Content-Range total (999872522) with no
+        # Content-Length: the total is the size.
+        verdict = classify_probe(_result(body=EBML_BODY), R2_URL)
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["size"], 999872522)
+
+    def test_playlist_manifest_size_is_not_floored(self):
+        """Only the file branch is floored: a manifest is legitimately
+        small, and its length is the playlist's size, not a file size
+        claim. The floor must not rewrite it."""
+        verdict = classify_probe(
+            _result(status=200,
+                    content_type="application/vnd.apple.mpegurl",
+                    body=b"#EXTM3U\n#EXTINF:10,\nseg.ts\n",
+                    headers={"content-length": "513"}),
+            "https://cdn.example/master.m3u8")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["kind"], "playlist")
+        self.assertEqual(verdict["size"], 513)
+
+    def test_floor_constant_is_one_mib(self):
+        self.assertEqual(current_hosts.MIN_PLAUSIBLE_FILE_BYTES, 1048576)
+
+    def test_probe_media_banks_the_total_for_the_pixeldrain_shape(self):
+        """The function the resolver actually calls: the pixeldrain 206
+        shape must come back with the total, so the stage-1 bank stores
+        218103808 — never 513 — in download_sources.file_size_bytes."""
+        def fake_fetch(url, referer=None, range_bytes=None, **_kw):
+            self.assertEqual(range_bytes, (0, 512))
+            return FetchResult(
+                status=206, content_type="video/x-matroska",
+                body=EBML_BODY,
+                headers=dict(self.PIXELDRAIN_206),
+                final_url=url)
+
+        verdict = current_hosts.probe_media(
+            "https://pixeldrain.com/api/file/6TL9SGfr",
+            kind_hint="file", fetch=fake_fetch)
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["kind"], "file")
+        self.assertEqual(verdict["size"], 218103808)
+
+
 if __name__ == "__main__":
     unittest.main()

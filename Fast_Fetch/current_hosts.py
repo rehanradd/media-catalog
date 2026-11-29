@@ -90,6 +90,39 @@ DEFAULT_TIMEOUT = 15.0
 MAX_BODY_BYTES = 524288
 FILE_PROBE_BYTES = 512
 
+#: Smallest byte count a video file may honestly carry. A probe verdict
+#: for a "file" smaller than this is a slice, a page, or an error body —
+#: never a movie or an episode — so it is reported as unknown (None),
+#: never banked as a file size. The app already floors >= 1 MB
+#: client-side (Chunk 0); this is the server-side half (data flag 4,
+#: 2026-11-29: 26 pixeldrain rows banked 513 for 208 MB–2.7 GB files).
+#: Kept in sync with ``link_state.MIN_PLAUSIBLE_FILE_BYTES``.
+MIN_PLAUSIBLE_FILE_BYTES = 1_048_576
+
+
+def _total_size_from_headers(headers, status) -> int | None:
+    """Whole-file byte count from Range-aware headers, or None.
+
+    Content-Range total wins; a 206 without one is a slice length, not a
+    file size; otherwise Content-Length names the whole body. Never
+    raises: an unparsable header is unknown, not zero. Same rule as
+    ``link_health._total_size`` / ``fast_fetch._probe_total``.
+    """
+    crange = headers.get("content-range") or ""
+    if "/" in crange:
+        total = crange.rsplit("/", 1)[-1].strip()
+        if total.isdigit():
+            return int(total)
+    if status == 206:
+        return None
+    try:
+        clen = headers.get("content-length")
+        if clen:
+            return int(clen)
+    except (TypeError, ValueError):
+        return None
+    return None
+
 #: Backends this module can resolve. "modiplay" is a front-end, not a
 #: backend: resolve_copy returns the backend it actually resolved to.
 STAGE1_BACKENDS = frozenset({
@@ -338,12 +371,14 @@ def classify_probe(result: FetchResult, url: str = "") -> dict:
     body = result.body or b""
     text = body.decode("utf-8", errors="ignore")
     headers = result.headers or {}
-    size = None
-    try:
-        if headers.get("content-length"):
-            size = int(headers["content-length"])
-    except (TypeError, ValueError):
-        size = None
+    # File size, from the header that names the WHOLE file — never from a
+    # Range slice. A "file" probe asks for bytes 0-512, so a 206 answer's
+    # Content-Length is the 513-byte slice, not the file: pixeldrain
+    # /api/file/ answers exactly that, and the resolver banked the slice
+    # length as file_size_bytes (26 live rows read 513 for 208 MB–2.7 GB
+    # files, 2026-11-29). Content-Range carries the true total; a 206
+    # without one says nothing about the whole file, so size stays None.
+    size = _total_size_from_headers(headers, status)
 
     if status == 0 or result.error.startswith("transport"):
         return {"ok": False, "kind": None, "mime": None, "size": size,
@@ -404,12 +439,20 @@ def classify_probe(result: FetchResult, url: str = "") -> dict:
                                   "text/html" not in ct)):
         ranges = (headers.get("accept-ranges") or "").lower()
         resumable = status == 206 or "bytes" in ranges
+        # Data flag 4 (2026-11-29): a video file smaller than 1 MiB is not
+        # a real video file — it is a slice, a page, or an error body that
+        # slipped past the mime checks. Report unknown, never the bogus
+        # count: the resolver banks this size verbatim, and the app shows
+        # it. A playlist manifest is legitimately small, so only the file
+        # branch is floored.
+        file_size = (size if size is None
+                     or size >= MIN_PLAUSIBLE_FILE_BYTES else None)
         return {"ok": True, "kind": "file",
                 # The bytes proved the container where the content type did
                 # not: report the container mime so the tier ranking reads
                 # the copy as video (H4 R6), not as an unknown octet-stream.
                 "mime": (ct if _is_video_mime(ct) else (magic_mime or ct)) or None,
-                "size": size, "resumable": resumable,
+                "size": file_size, "resumable": resumable,
                 "renditions": [], "failure": None}
 
     if status == 200 and ("text/html" in ct or "<html" in text.lower()[:2048]):

@@ -443,6 +443,28 @@ def should_probe(row) -> bool:
     return target.lower().startswith(("http://", "https://"))
 
 
+#: Smallest byte count a video file may honestly carry; kept in sync with
+#: ``current_hosts.MIN_PLAUSIBLE_FILE_BYTES`` (same value, same rule).
+MIN_PLAUSIBLE_FILE_BYTES = 1_048_576
+
+
+def _floor_file_size(size):
+    """None for an implausibly small file size, else the size unchanged.
+
+    Data flag 4 (2026-11-29): 26 pixeldrain rows banked 513 for 208 MB–
+    2.7 GB files — a Range slice length, not a file size. The sweep's own
+    prober is already Range-aware (``link_health._total_size``), but the
+    write path floors anyway so no future prober can bank a 513 again.
+    """
+    if size is None:
+        return None
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        return None
+    return size if size >= MIN_PLAUSIBLE_FILE_BYTES else None
+
+
 def verdict_for(row, payload) -> dict | None:
     """Column values to write for one row + one probe. ``None`` = leave the row alone.
 
@@ -462,7 +484,8 @@ def verdict_for(row, payload) -> dict | None:
         "http_status": int(_field(payload, "http_status", 0) or 0),
         "is_resumable": 1 if bool(_field(payload, "accepts_ranges", False)) else 0,
         "resumable": 1 if bool(_field(payload, "resumable", False)) else 0,
-        "file_size_bytes": int(_field(payload, "size_bytes", 0) or 0) or None,
+        "file_size_bytes": _floor_file_size(
+            int(_field(payload, "size_bytes", 0) or 0) or None),
         "mime_type": _field(payload, "content_type", "") or None,
         "protocol": str(_field(payload, "protocol", "") or ""),
         "probe_error": error,
