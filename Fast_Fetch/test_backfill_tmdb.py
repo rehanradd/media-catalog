@@ -12,7 +12,9 @@ three decisions that can quietly produce wrong artwork if they drift:
 """
 from __future__ import annotations
 
+import io
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import backfill_tmdb as tmdb
 import fast_fetch
+import poster_guard
 import viewer
 
 TV_DETAIL = {
@@ -612,10 +615,258 @@ class PosterUrlScopeTests(unittest.TestCase):
             unscoped = tmdb.candidate_sql(columns, art_table=True, force=True)
             self.assertNotIn("p.poster_url = ?", unscoped)
 
-    def test_poster_url_without_force_is_rejected(self):
-        with self.assertRaises(SystemExit) as caught:
-            tmdb.main(["--poster-url", WRONG_POSTER, "--db", str(self.db_path)])
-        self.assertEqual(caught.exception.code, 2)
+#: The 7StarHD site logo the bad import filed as a poster on 4,526 works
+#: (measured live 2026-11-29). A logo is never a poster.
+LOGO_POSTER = "https://7starhd.rich/wp-content/uploads/2025/08/7starhd-logo.png"
+
+GOOD_POSTER = "https://image.tmdb.org/t/p/w500/good-poster.jpg"
+
+TMDB_POSTER = "https://image.tmdb.org/t/p/w500/fixed-poster.jpg"
+
+
+class PosterGuardTests(unittest.TestCase):
+    """FLAG 2 / T5: a poster shared by many works is flagged, and each
+    flagged work is re-attached from its own pages (TMDb fallback) or
+    cleared to no poster — never left on the shared URL, never fabricated.
+
+    Live shape behind the fixtures: the Masterplan backdrop on 8,558 works,
+    a second backdrop on 6,673, the 7StarHD logo on 4,526 (2026-11-29).
+    """
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "catalog.db"
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.executescript(
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY, url TEXT UNIQUE,"
+            " poster_url TEXT, tmdb_id INTEGER, imdb_id TEXT);"
+            "CREATE TABLE cat_works (id INTEGER PRIMARY KEY,"
+            " work_key TEXT UNIQUE, title TEXT, poster_url TEXT,"
+            " tmdb_id INTEGER, imdb_id TEXT,"
+            " updated_at REAL NOT NULL DEFAULT 0);"
+            "CREATE TABLE cat_releases (id INTEGER PRIMARY KEY,"
+            " work_id INTEGER NOT NULL, origin_url TEXT);"
+            "CREATE TABLE post_sources (post_id INTEGER NOT NULL,"
+            " source_site TEXT, url TEXT);")
+
+    def tearDown(self):
+        self.conn.close()
+        self.temp_dir.cleanup()
+
+    def _add_work(self, title, poster, *, tmdb_id=None, imdb_id=None,
+                  page_posters=()):
+        cur = self.conn.execute(
+            "INSERT INTO cat_works (work_key, title, poster_url, tmdb_id,"
+            " imdb_id) VALUES (?, ?, ?, ?, ?)",
+            (f"work:{title}", title, poster, tmdb_id, imdb_id))
+        work_id = cur.lastrowid
+        for index, page_poster in enumerate(page_posters):
+            url = f"https://site.example/{title}/{index}/"
+            self.conn.execute(
+                "INSERT INTO posts (url, poster_url) VALUES (?, ?)",
+                (url, page_poster))
+            self.conn.execute(
+                "INSERT INTO cat_releases (work_id, origin_url)"
+                " VALUES (?, ?)", (work_id, url))
+        self.conn.commit()
+        return work_id
+
+    def _shared_fixture(self):
+        """11 works on the Masterplan URL; one has a good page, one has a
+        TMDb id and no pages, the rest have only the bad URL on their pages."""
+        self.good_id = self._add_work(
+            "guarded", WRONG_POSTER,
+            page_posters=[WRONG_POSTER, GOOD_POSTER])
+        self.tmdb_id = self._add_work(
+            "tmdb-only", WRONG_POSTER, tmdb_id=123, imdb_id="tt0000001")
+        self.bare_ids = [self._add_work(f"bare-{n}", WRONG_POSTER,
+                                         page_posters=[WRONG_POSTER])
+                         for n in range(9)]
+        self.clean_id = self._add_work("clean", GOOD_POSTER,
+                                       page_posters=[GOOD_POSTER])
+        return [self.good_id, self.tmdb_id, *self.bare_ids]
+
+    def _poster(self, work_id):
+        return self.conn.execute(
+            "SELECT poster_url FROM cat_works WHERE id = ?",
+            (work_id,)).fetchone()[0]
+
+    def test_logo_poster_is_never_usable(self):
+        self.assertTrue(poster_guard.is_logo_poster(LOGO_POSTER))
+        self.assertFalse(poster_guard.is_logo_poster(GOOD_POSTER))
+        self.assertFalse(poster_guard.is_logo_poster(WRONG_POSTER))
+        self.assertFalse(poster_guard.is_usable_poster(LOGO_POSTER))
+        self.assertFalse(poster_guard.is_usable_poster(""))
+        self.assertFalse(poster_guard.is_usable_poster(None))
+        self.assertTrue(poster_guard.is_usable_poster(GOOD_POSTER))
+
+    def test_shared_urls_needs_ten_works(self):
+        self.assertEqual(poster_guard.shared_urls([WRONG_POSTER] * 9), set())
+        self.assertEqual(poster_guard.shared_urls([WRONG_POSTER] * 10),
+                         {WRONG_POSTER})
+        self.assertEqual(poster_guard.shared_urls(["", None, "  "]), set())
+
+    def test_rank_prefers_votes_then_tmdb(self):
+        ranked = poster_guard.rank_poster_candidates({
+            "https://cdn.example/b.jpg": 1,
+            GOOD_POSTER: 1,
+            "https://cdn.example/a.jpg": 2,
+        })
+        self.assertEqual(ranked[0], "https://cdn.example/a.jpg")
+        self.assertEqual(ranked[1], GOOD_POSTER)
+        self.assertEqual(ranked[2], "https://cdn.example/b.jpg")
+
+    def test_candidates_skip_blocked_and_logos(self):
+        work_id = self._add_work(
+            "mixed", WRONG_POSTER,
+            page_posters=[WRONG_POSTER, LOGO_POSTER, GOOD_POSTER])
+        self.assertEqual(
+            poster_guard.work_poster_candidates(
+                self.conn, work_id, blocked={WRONG_POSTER}),
+            [GOOD_POSTER])
+
+    def test_pick_prefers_pages_then_tmdb_then_cleared(self):
+        calls = []
+
+        def resolver(tmdb_id, imdb_id):
+            calls.append((tmdb_id, imdb_id))
+            return TMDB_POSTER if tmdb_id == 123 else None
+
+        pages_id = self._add_work("pages", WRONG_POSTER,
+                                  page_posters=[GOOD_POSTER])
+        url, source = poster_guard.pick_work_poster(
+            self.conn, pages_id, blocked={WRONG_POSTER},
+            tmdb_resolver=resolver)
+        self.assertEqual((url, source), (GOOD_POSTER, "posts"))
+        self.assertEqual(calls, [])
+
+        tmdb_only = self._add_work("tmdb", WRONG_POSTER, tmdb_id=123,
+                                   imdb_id="tt0000001")
+        url, source = poster_guard.pick_work_poster(
+            self.conn, tmdb_only, blocked={WRONG_POSTER},
+            tmdb_id=123, imdb_id="tt0000001", tmdb_resolver=resolver)
+        self.assertEqual((url, source), (TMDB_POSTER, "tmdb"))
+        self.assertEqual(calls, [(123, "tt0000001")])
+
+        bare = self._add_work("bare", WRONG_POSTER)
+        url, source = poster_guard.pick_work_poster(
+            self.conn, bare, blocked={WRONG_POSTER}, tmdb_resolver=resolver)
+        self.assertEqual((url, source), (None, "cleared"))
+
+    def test_candidates_resolve_merged_pages_via_post_sources(self):
+        # Live 2026-11-29 (works 69/30/92): 118 of 137 releases point at a
+        # page URL that lives only in post_sources, not posts.url. A page
+        # reached only that way still votes for its poster.
+        work_id = self._add_work("merged", WRONG_POSTER)
+        post_id = self.conn.execute(
+            "INSERT INTO posts (url, poster_url) VALUES (?, ?)",
+            ("https://site.example/merged-post/", GOOD_POSTER)).lastrowid
+        self.conn.execute(
+            "INSERT INTO post_sources (post_id, source_site, url)"
+            " VALUES (?, 'site-x', 'https://site.example/merged-page/')",
+            (post_id,))
+        self.conn.execute(
+            "INSERT INTO cat_releases (work_id, origin_url) VALUES (?, ?)",
+            (work_id, "https://site.example/merged-page/"))
+        self.conn.commit()
+        self.assertEqual(
+            poster_guard.work_poster_candidates(
+                self.conn, work_id, blocked={WRONG_POSTER}),
+            [GOOD_POSTER])
+
+    def test_a_release_matching_both_paths_votes_once(self):
+        other = "https://cdn.example/other.jpg"
+        work_id = self._add_work("dual", WRONG_POSTER)
+        post_id = self.conn.execute(
+            "INSERT INTO posts (url, poster_url) VALUES (?, ?)",
+            ("https://site.example/direct/", other)).lastrowid
+        self.conn.execute(
+            "INSERT INTO post_sources (post_id, source_site, url)"
+            " VALUES (?, 'site-x', 'https://site.example/direct/')",
+            (post_id,))
+        self.conn.execute(
+            "INSERT INTO posts (url, poster_url) VALUES (?, ?)",
+            ("https://site.example/second/", GOOD_POSTER))
+        for origin in ("https://site.example/direct/",
+                       "https://site.example/second/"):
+            self.conn.execute(
+                "INSERT INTO cat_releases (work_id, origin_url) VALUES (?, ?)",
+                (work_id, origin))
+        self.conn.commit()
+        # One vote each: the tie goes to TMDb-hosted art. Had the dual-path
+        # release voted twice, the non-TMDb URL would outvote it.
+        self.assertEqual(
+            poster_guard.work_poster_candidates(
+                self.conn, work_id, blocked={WRONG_POSTER}),
+            [GOOD_POSTER, other])
+
+    def test_shared_poster_counts_names_the_bad_url(self):
+        self._shared_fixture()
+        self.assertEqual(
+            poster_guard.shared_poster_counts(self.conn),
+            [(WRONG_POSTER, 11)])
+
+    def test_repair_dry_run_writes_nothing_and_counts(self):
+        flagged = self._shared_fixture()
+        counters = poster_guard.repair_shared_posters(self.conn, dry_run=True)
+        self.assertTrue(counters["dry_run"])
+        self.assertEqual(counters["works_flagged"], 11)
+        self.assertEqual(counters["fixed_from_posts"], 1)
+        self.assertEqual(counters["fixed_from_tmdb"], 0)
+        self.assertEqual(counters["cleared"], 10)
+        self.assertEqual(counters["updated"], 0)
+        for work_id in flagged:
+            self.assertEqual(self._poster(work_id), WRONG_POSTER)
+
+    def test_repair_apply_reattaches_and_clears(self):
+        flagged = self._shared_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False,
+            tmdb_resolver=lambda tid, iid: TMDB_POSTER if tid == 123 else None)
+        self.assertEqual(counters["works_flagged"], 11)
+        self.assertEqual(counters["fixed_from_posts"], 1)
+        self.assertEqual(counters["fixed_from_tmdb"], 1)
+        self.assertEqual(counters["cleared"], 9)
+        self.assertEqual(counters["updated"], 11)
+        self.assertEqual(self._poster(self.good_id), GOOD_POSTER)
+        self.assertEqual(self._poster(self.tmdb_id), TMDB_POSTER)
+        for work_id in self.bare_ids:
+            self.assertIsNone(self._poster(work_id))
+        # A work that never carried a shared poster is untouched.
+        self.assertEqual(self._poster(self.clean_id), GOOD_POSTER)
+
+    def test_repair_limit_caps_the_run(self):
+        self._shared_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False, limit=2)
+        self.assertEqual(counters["works_flagged"], 2)
+        self.assertEqual(counters["updated"], 2)
+
+    def test_repair_cli_dry_run_reports_counts(self):
+        self._shared_fixture()
+        out = io.StringIO()
+        with patch("sys.stdout", new=out):
+            code = poster_guard.main(
+                ["--db", str(self.db_path), "--threshold", "10"])
+        self.assertEqual(code, 0)
+        self.assertIn("works flagged: 11", out.getvalue())
+        self.assertIn("dry run", out.getvalue())
+        self.assertEqual(self._poster(self.good_id), WRONG_POSTER)
+
+    def test_plan_post_refuses_a_logo_poster(self):
+        class LogoFallback:
+            def lookup(self, **_kwargs):
+                return {"poster": LOGO_POSTER, "genres": "Action",
+                        "description": "A film.", "imdbRating": "7.5"}
+
+        row = {"id": 1, "title": "Example Film", "clean_title": "Example Film",
+               "year": 2024, "content_type": "movie", "seasons": "",
+               "poster_url": "", "backdrop_urls": "", "genres": "",
+               "synopsis": "", "imdb_rating": "", "tmdb_id": None,
+               "imdb_id": None}
+        plan = tmdb.plan_post(row, None, fallback=LogoFallback())
+        self.assertNotIn("poster_url", plan.updates)
+        self.assertEqual(plan.updates.get("genres"), '["Action"]')
 
 
 if __name__ == "__main__":

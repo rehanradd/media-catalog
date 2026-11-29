@@ -62,7 +62,8 @@ class ProjectionTestCase(unittest.TestCase):
     # ---- ledger builders -------------------------------------------------- #
     def add_post(self, site, url, *, title=None, clean_title="Example Film", year=2024,
                  content_type="movie", imdb_id=None, tmdb_id=None, is_18_plus=0,
-                 is_animated=0, releases=()):
+                 is_animated=0, poster_url="https://cdn/poster.jpg",
+                 canonical_key=None, releases=()):
         data = {
             "url": url,
             "slug": url.rstrip("/").split("/")[-1],
@@ -71,7 +72,7 @@ class ProjectionTestCase(unittest.TestCase):
             "year": year,
             "content_type": content_type,
             "seasons": None,
-            "poster_url": "https://cdn/poster.jpg",
+            "poster_url": poster_url,
             "backdrop_urls": None,
             "imdb_rating": 7.5,
             "genres": '["Action"]',
@@ -82,7 +83,7 @@ class ProjectionTestCase(unittest.TestCase):
             "industry": "Bollywood",
             "country": "India",
             "language": "Hindi",
-            "canonical_key": fast_fetch.generate_canonical_key(clean_title, year),
+            "canonical_key": canonical_key or fast_fetch.generate_canonical_key(clean_title, year),
             "tmdb_id": tmdb_id,
             "imdb_id": imdb_id,
             "releases": [dict(r) for r in releases],
@@ -2397,6 +2398,87 @@ class ResetFalseUpsertTests(ProjectionTestCase):
                          "reviews must not re-raise on a repeat run")
         # Season 1 from the episode prints + season 0 from the suspect print.
         self.assertEqual(self._count("cat_seasons"), 2, "no duplicate season")
+
+
+class SharedPosterGuardTests(ProjectionTestCase):
+    """FLAG 2 / T5: the projection must never stamp one poster URL onto
+    many works. Live shape (2026-11-29): the Masterplan backdrop on 8,558
+    works, a second backdrop on 6,673, a site logo on 4,526 — because the
+    projector took the first post's poster unconditionally."""
+
+    # The Masterplan backdrop shared by 8,558 live works.
+    BAD_POSTER = ("https://image.tmdb.org/t/p/original/"
+                  "7ULXMNvmZSi13zN3EZjz8wbER9B.jpg")
+    GOOD_POSTER = "https://image.tmdb.org/t/p/w500/good-poster.jpg"
+    LOGO_POSTER = ("https://7starhd.rich/wp-content/uploads/2025/08/"
+                   "7starhd-logo.png")
+
+    def test_shared_poster_is_not_stamped_on_works(self):
+        for n in range(11):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Shared Film {n}", year=2000 + n,
+                          poster_url=self.BAD_POSTER)
+        self.project()
+        for n in range(11):
+            rows = self.works(f"Shared Film {n}", 2000 + n)
+            self.assertEqual(len(rows), 1)
+            self.assertIsNone(rows[0]["poster_url"],
+                              "a poster shared by 11 works is a bad import, "
+                              "not art — the work ships with no poster")
+
+    def test_shared_poster_reattaches_from_the_works_own_pages(self):
+        # Ingest merges same-title+year pages into one posts row (fuzzy
+        # title+year match), so the work's second page is inserted directly
+        # — matching the production ledger, where cross-key twins are
+        # separate rows (e.g. `suzume-2022` vs `suzume_2022`) and the
+        # projection groups them by title+year.
+        self.add_post("site-a", "https://a.example/guarded/",
+                      clean_title="Guarded Film", year=2024,
+                      poster_url=self.BAD_POSTER)
+        self.conn.execute(
+            "INSERT INTO posts (url, slug, title, clean_title, year,"
+            " content_type, seasons, poster_url, backdrop_urls, imdb_rating,"
+            " genres, synopsis, is_18_plus, is_animated, source_site,"
+            " industry, country, language, canonical_key, tmdb_id, imdb_id)"
+            " VALUES ('https://b.example/guarded/', 'guarded',"
+            " 'Guarded Film (2024)', 'Guarded Film', 2024, 'movie', NULL,"
+            " ?, NULL, 7.5, '[\"Action\"]', 'Guarded Film synopsis', 0, 0,"
+            " 'site-b', 'Bollywood', 'India', 'Hindi',"
+            " 'guarded_film_2024', NULL, NULL)",
+            (self.GOOD_POSTER,))
+        self.conn.commit()
+        for n in range(10):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Filler Film {n}", year=2000 + n,
+                          poster_url=self.BAD_POSTER)
+        self.project()
+        rows = self.works("Guarded Film", 2024)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["poster_url"], self.GOOD_POSTER)
+        for n in range(10):
+            filler = self.works(f"Filler Film {n}", 2000 + n)
+            self.assertEqual(len(filler), 1)
+            self.assertIsNone(filler[0]["poster_url"])
+
+    def test_site_logo_never_becomes_a_work_poster(self):
+        self.add_post("site-a", "https://a.example/logo-film/",
+                      clean_title="Logo Film", year=2024,
+                      poster_url=self.LOGO_POSTER)
+        self.project()
+        rows = self.works("Logo Film", 2024)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["poster_url"])
+
+    def test_a_poster_on_a_few_works_is_left_alone(self):
+        for n in range(3):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Small Film {n}", year=2000 + n,
+                          poster_url=self.GOOD_POSTER)
+        self.project()
+        for n in range(3):
+            rows = self.works(f"Small Film {n}", 2000 + n)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["poster_url"], self.GOOD_POSTER)
 
 
 if __name__ == "__main__":

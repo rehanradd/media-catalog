@@ -28,6 +28,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import poster_guard
 import title_clean
 
 BASE_DIR = Path(__file__).parent.resolve()
@@ -873,7 +874,8 @@ def _post_column(post, *names, default=None):
 class _WorkAccumulator:
     """One work across every site page that claims it."""
 
-    __slots__ = ("key", "posts", "best", "aliases", "suspect", "native_year")
+    __slots__ = ("key", "posts", "best", "aliases", "suspect", "native_year",
+                 "poster_votes")
 
     def __init__(self, key: str):
         self.key = key
@@ -887,14 +889,39 @@ class _WorkAccumulator:
         # absorbed before any native post must not drag the survivor's
         # year to the misfiled year — see project().
         self.native_year = None
+        # T5 poster guard: every usable poster this work's pages carry, in
+        # first-seen order, so a shared pick can be re-voted from its own
+        # pages instead of keeping the first post's stamp.
+        self.poster_votes: dict[str, int] = {}
+
+    def best_usable_poster(self, blocked) -> str | None:
+        """Most-voted usable poster not in `blocked`, or None.
+
+        A None answer means "no poster", never a fabrication: a work whose
+        pages name nothing usable ships without art rather than with
+        another work's."""
+        counts = {url: votes for url, votes in self.poster_votes.items()
+                  if url not in blocked}
+        if not counts:
+            return None
+        ranked = poster_guard.rank_poster_candidates(counts)
+        return ranked[0] if ranked else None
 
     def absorb(self, post: sqlite3.Row) -> None:
         self.posts.append(post)
+        # T5 poster guard: a site logo is never a poster. The first post's
+        # stamp used to win unconditionally, so one 7StarHD logo file
+        # became the "poster" of 4,526 works.
+        poster = _post_column(post, "poster_url")
+        if poster_guard.is_logo_poster(poster):
+            poster = None
+        if poster_guard.is_usable_poster(poster):
+            self.poster_votes[poster] = self.poster_votes.get(poster, 0) + 1
         pairs = {
             "synopsis": _post_column(post, "synopsis"),
             "genres": _post_column(post, "genres"),
             "imdb_rating": _post_column(post, "imdb_rating"),
-            "poster_url": _post_column(post, "poster_url"),
+            "poster_url": poster,
             "backdrop_urls": _post_column(post, "backdrop_urls"),
             "tmdb_id": _post_column(post, "tmdb_id"),
             "imdb_id": _post_column(post, "imdb_id"),
@@ -1063,6 +1090,36 @@ def _release_coverage(desc: dict, season_hint, work_family: str) -> tuple[str, i
     return "whole_work", season, 0
 
 
+def _guard_shared_posters(works: dict[str, _WorkAccumulator]) -> dict:
+    """Re-pick the poster of any work whose pick is shared by many works.
+
+    T5 poster guard (FLAG 2): a poster URL stamped onto many works is a bad
+    import, not art — measured 2026-11-29, one Masterplan backdrop on 8,558
+    works, a second backdrop on 6,673, a site logo on 4,526. The shared set
+    is counted over this run's own picks, so a rebuild can never re-stamp
+    the same URL onto thousands of works: each flagged work re-votes from
+    its own pages, or ships with no poster. Returns exact counts."""
+    picks = [acc.best.get("poster_url") for acc in works.values()]
+    blocked = poster_guard.shared_urls(
+        [pick for pick in picks if pick],
+        threshold=poster_guard.SHARED_POSTER_THRESHOLD)
+    reattached = 0
+    cleared = 0
+    for acc in works.values():
+        pick = acc.best.get("poster_url")
+        if pick and (pick in blocked or poster_guard.is_logo_poster(pick)):
+            replacement = acc.best_usable_poster(blocked)
+            acc.best["poster_url"] = replacement
+            if replacement is None:
+                cleared += 1
+            else:
+                reattached += 1
+    if blocked:
+        _progress(f"poster guard: {len(blocked)} shared poster(s) blocked, "
+                  f"{reattached} works re-attached, {cleared} cleared to no poster")
+    return {"blocked": len(blocked), "reattached": reattached, "cleared": cleared}
+
+
 def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = True,
              verbose: bool = True) -> dict:
     """Rebuild the canonical catalog from the ingest ledger in `conn`.
@@ -1123,6 +1180,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
 
     _progress(f"ledger read: {post_count} posts -> {len(works)} works "
               f"({time.time() - started:.0f}s)")
+    _guard_shared_posters(works)
 
     work_ids: dict[str, int] = {}
     adult_keys: set[str] = set()

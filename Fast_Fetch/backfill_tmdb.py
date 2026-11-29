@@ -80,6 +80,7 @@ from pathlib import Path
 
 import config
 import fast_fetch
+import poster_guard
 
 TMDB_API_ROOT = "https://api.themoviedb.org/3"
 TMDB_IMAGE_ROOT = "https://image.tmdb.org/t/p"
@@ -877,6 +878,13 @@ def plan_post(row, client: TmdbClient | None, *, force: bool = False,
                 updates.setdefault(key, value)
             if detail is None:
                 outcome = "matched-cinemeta"
+
+    # T5 poster guard: a site logo is never a poster. TMDB's own poster_path
+    # cannot be one, but the keyless fallback's `poster` field is whatever
+    # the upstream stored, so the refusal sits here, covering both paths —
+    # the row keeps its old poster (or none) instead of gaining a logo.
+    if poster_guard.is_logo_poster(updates.get("poster_url")):
+        del updates["poster_url"]
 
     if outcome == "no-match" and not updates:
         return PostPlan(post_id=post_id, outcome="no-match")
