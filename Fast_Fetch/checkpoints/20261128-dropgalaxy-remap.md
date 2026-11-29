@@ -70,3 +70,6 @@ ALIVE, no deletion — migration, not death (the vCloud pattern).
   registration (see CONTINUITY.md entry).
 * The script was NOT run against the live DB or any live data.
   No service was stopped, started or restarted. No sweep action.
+
+## Follow-up 06:29 PKT 29 Nov (parent)
+- Backend CI on 82a83d2 failed on exactly one test: test_docs_invariants.py demanded test_remap_dropgalaxy.py be removed from UNREGISTERED (now that it is a real CI step). One-line fix committed + pushed as 72cae9df ("test: drop test_remap_dropgalaxy.py from UNREGISTERED — now a real CI step"); test_docs_invariants.py + test_ci_manifest.py both green locally. Backend run 46211437883 + Android run 46211442661 dispatched on 72cae9df; watcher round 2 watching.
