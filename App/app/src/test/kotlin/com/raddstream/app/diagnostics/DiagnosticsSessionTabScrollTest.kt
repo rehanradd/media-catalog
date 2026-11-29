@@ -5,12 +5,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.diagnostics.debug.DiagnosticsContent
 import com.raddstream.app.diagnostics.debug.DiagnosticsSessionInfo
@@ -34,11 +31,15 @@ import org.robolectric.RobolectricTestRunner
  *
  * These tests render [DiagnosticsContent] in a phone-sized box
  * (360×640dp) with a long Session tab, switch to the Session tab, and
- * swipe the list until the bottom buttons appear — the same gestures the
- * device tester used. On the old code the swipes move nothing (no
- * scrollable container), so the buttons stay off-screen and
- * `assertIsDisplayed` fails; on the fixed code they scroll into view and
- * the taps fire the callbacks.
+ * bring the bottom buttons into view with `performScrollTo` — the repo's
+ * established idiom for a node below the fold (SearchFilterSheetTest,
+ * DetailQualitySelectorTest, DashboardPaywallTest). On the old code there
+ * is no scrollable container, so `performScrollTo` cannot bring the node
+ * into view and `assertIsDisplayed` fails; on the fixed code it scrolls
+ * into view and the taps fire the callbacks. (Round 1 tried swipe
+ * gestures instead; under Robolectric the swipes moved nothing — the
+ * nodes were found but stayed off-screen — so the tests use the
+ * scroll-to mechanism the repo already proves.)
  *
  * The Timeline test pins the other half of the fix: a fillMaxSize child
  * of a Column is measured at the Column's full height and overflows the
@@ -132,19 +133,12 @@ class DiagnosticsSessionTabScrollTest {
         compose.onNodeWithText("Session").performClick()
     }
 
-    /** Swipe the list up until its bottom is in view (no-op on unscrollable content). */
-    private fun scrollListToBottom(tag: String, swipes: Int = 10) {
-        repeat(swipes) {
-            compose.onNodeWithTag(tag).performTouchInput { swipeUp() }
-        }
-    }
-
     @Test
     fun exportButtonIsReachableByScrollingAndFiresOnExport() {
         var exported = false
         showSessionTab(onExport = { exported = true })
-        scrollListToBottom("diagnosticsSessionList")
         compose.onNodeWithText("Export diagnostics")
+            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Export button did not fire onExport", exported)
@@ -154,8 +148,8 @@ class DiagnosticsSessionTabScrollTest {
     fun copyButtonIsReachableByScrollingAndFiresOnCopy() {
         var copied = false
         showSessionTab(onCopy = { copied = true })
-        scrollListToBottom("diagnosticsSessionList")
         compose.onNodeWithText("Copy diagnostics JSONL")
+            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Copy button did not fire onCopy", copied)
@@ -165,8 +159,8 @@ class DiagnosticsSessionTabScrollTest {
     fun clearButtonIsReachableByScrollingAndFiresOnClearEvents() {
         var cleared = false
         showSessionTab(onClearEvents = { cleared = true })
-        scrollListToBottom("diagnosticsSessionList")
         compose.onNodeWithText("Clear events")
+            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Clear button did not fire onClearEvents", cleared)
@@ -175,10 +169,9 @@ class DiagnosticsSessionTabScrollTest {
     @Test
     fun postHealthRowIsReachableByScrolling() {
         showSessionTab()
-        scrollListToBottom("diagnosticsSessionList")
         // The post-health rows sit between the endpoint stats and the
         // buttons — reachable only if the tab scrolls.
-        compose.onNodeWithText("The Penguin").assertIsDisplayed()
+        compose.onNodeWithText("The Penguin").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -214,13 +207,8 @@ class DiagnosticsSessionTabScrollTest {
         // The Timeline shows newest first, so the oldest event is the
         // last item — reachable only if the tab area fits the remaining
         // height instead of overflowing it.
-        scrollListToBottom("diagnosticsEventList", swipes = 12)
-        compose.onNodeWithText("event 1").assertIsDisplayed()
+        compose.onNodeWithText("event 1").performScrollTo().assertIsDisplayed()
         // And scrolling back up returns to the newest event.
-        repeat(12) {
-            compose.onNodeWithTag("diagnosticsEventList")
-                .performTouchInput { swipeDown() }
-        }
-        compose.onNodeWithText("event 25").assertIsDisplayed()
+        compose.onNodeWithText("event 25").performScrollTo().assertIsDisplayed()
     }
 }
