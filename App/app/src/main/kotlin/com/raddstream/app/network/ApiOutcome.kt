@@ -18,7 +18,7 @@ import retrofit2.HttpException
  * unexplained "no response". This file is the fix: the outcome names
  * the class of failure, the cause names it in viewer words.
  *
- * Classification rules (pinned by ClientErrorsTest + DebugDiagnosticsTest):
+ * Classification rules (pinned by ClientErrorsTest + the debug-side diagnostics tests):
  * - TIMEOUT: the server was reached but did not answer in time
  *   (SocketTimeoutException / TimeoutException). Never a generic error.
  * - NETWORK_ERROR: the request never got an answer — DNS did not resolve

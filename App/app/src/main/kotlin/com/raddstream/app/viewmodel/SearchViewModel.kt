@@ -680,7 +680,7 @@ class SearchViewModel @Inject constructor(
             // timeout. A timeout settles like a failure: the section hides
             // instead of spinning forever.
             runCatching { withTimeoutOrNull(8_000) { catalogRepository.getTrending(limit = 10) } }
-                .onSuccess { page -> page?.let { _uiState.update { it.copy(trending = it.results) } } }
+                .onSuccess { page -> page?.let { _uiState.update { it.copy(trending = page.results) } } }
             markDiscoverySettled(trending = true)
         }
         // Mockup (Nov 2026): the "For you" grid, loaded once.
@@ -697,7 +697,7 @@ class SearchViewModel @Inject constructor(
                 withTimeoutOrNull(8_000) {
                     catalogRepository.getPosts(sort = SearchSort.NEWEST.wireValue, page = 1, limit = 18)
                 }
-            }.onSuccess { page -> page?.let { _uiState.update { it.copy(recommended = it.results) } } }
+            }.onSuccess { page -> page?.let { _uiState.update { it.copy(recommended = page.results) } } }
             markDiscoverySettled(trending = false)
         }
         // P1-12: Continue Watching for the discovery page — the same merge

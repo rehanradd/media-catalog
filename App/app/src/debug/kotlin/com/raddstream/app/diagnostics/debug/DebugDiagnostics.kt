@@ -3,6 +3,7 @@ package com.raddstream.app.diagnostics.debug
 import android.content.Context
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import com.raddstream.app.diagnostics.ApiEndpointStats
 import com.raddstream.app.diagnostics.Diagnostics
 import com.raddstream.app.diagnostics.DiagnosticsEvent
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
