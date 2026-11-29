@@ -232,13 +232,14 @@ class DiagnosticsSessionTabScrollTest {
                 }
             }
         }
-        // The list is passed in order 1..25, so "event 25" is the last
-        // item (index 24) and "event 1" is the first (index 0). Scrolling
-        // to the last item and back pins that the tab area fits the
-        // remaining height instead of overflowing it.
+        // The Timeline shows newest first (DiagnosticsContent reverses
+        // the list), so "event 1" — the oldest — is the LAST item
+        // (index 24) and "event 25" — the newest — is the FIRST (index
+        // 0). Scrolling to the last item and back pins that the tab area
+        // fits the remaining height instead of overflowing it.
         compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(24)
-        compose.onNodeWithText("event 25").assertIsDisplayed()
-        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
         compose.onNodeWithText("event 1").assertIsDisplayed()
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
+        compose.onNodeWithText("event 25").assertIsDisplayed()
     }
 }
