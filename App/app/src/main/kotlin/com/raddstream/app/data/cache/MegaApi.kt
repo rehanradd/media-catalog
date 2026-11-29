@@ -1,5 +1,6 @@
 package com.raddstream.app.data.cache
 
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -91,6 +92,10 @@ class MegaApi(
             val client = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
+                // Chunk 2 (2026-11-29, D-GAP-3): the Mega API call is an
+                // API call — the same debug-only timing interceptor as the
+                // catalog client. Null (release) adds nothing.
+                .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
                 .build()
             val mediaType = "application/json".toMediaType()
             return { url, body ->

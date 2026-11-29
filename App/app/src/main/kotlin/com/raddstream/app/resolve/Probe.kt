@@ -1,5 +1,6 @@
 package com.raddstream.app.resolve
 
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
@@ -128,6 +129,11 @@ class OkHttpResolveTransport : ResolveHttpTransport {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
+        // Chunk 2 (2026-11-29, D-GAP-3): the resolve hops are API calls
+        // too — the same debug-only timing interceptor as the catalog
+        // client, so a dead or slow hoster is visible in diagnostics
+        // instead of invisible. Null (release) adds nothing.
+        .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
         .build()
 
     override suspend fun postJson(url: String, jsonBody: String, headers: Map<String, String>): TransportResponse {

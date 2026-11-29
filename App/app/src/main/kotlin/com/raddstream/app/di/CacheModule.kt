@@ -23,6 +23,7 @@ import com.raddstream.app.data.cache.SourceResolver
 import com.raddstream.app.data.cache.StorageGate
 import com.raddstream.app.data.cache.TtlHours
 import com.raddstream.app.data.cache.UptimeClock
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -66,6 +67,12 @@ object CacheModule {
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
+        // Chunk 2 (2026-11-29, D-GAP-3): the diagnostics timing
+        // interceptor IS attached (debug only) — the recording path
+        // redacts media URLs before storing anything, so this is not a
+        // logging interceptor in the sense above, and a stalled range
+        // pull is exactly what diagnostics needs to see.
+        .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
         .build()
 
     @Provides

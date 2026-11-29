@@ -60,6 +60,17 @@ interface Diagnostics {
      */
     val apiStats: StateFlow<Map<String, ApiEndpointStats>>
 
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-1): per-post health — which posts are
+     * dead or keep failing, and why. Keyed by post id (as a string, so a
+     * work id and a post id share one key space). One row per post that
+     * hit a dead end, a failed play, or a failed similar-rail load this
+     * session, so the Problems view can rank unhealthy posts instead of
+     * only counting attempts. Session-scoped and in-memory only, like
+     * [apiStats]: [clear] resets it, and it is not persisted.
+     */
+    val postHealth: StateFlow<Map<String, PostHealthStats>>
+
     /** How many oldest events were evicted once the buffer filled (R-1). */
     val droppedCount: StateFlow<Long>
 
@@ -115,6 +126,34 @@ interface Diagnostics {
     )
 
     /**
+     * Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): record one post-health
+     * hit — a Detail dead end, a failed play, or a failed similar-rail
+     * load — for the post [postId] (title for display only). The
+     * recorder aggregates per post AND records one event, so the hit is
+     * visible in the timeline and the Problems ranking as well as in
+     * [postHealth]. [cause] is the viewer-words reason (the dead-end
+     * sentence, the playback error summary, the rail cause) — never a
+     * raw exception message.
+     */
+    fun recordPostHealth(
+        postId: String,
+        title: String?,
+        outcome: PostHealthOutcome,
+        cause: String?,
+    )
+
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-2): record the last crash (read back
+     * from the persisted trace) as one event, so the crash joins the
+     * timeline, the Problems ranking and the export instead of living
+     * only on the Crash tab. A null or blank trace records nothing, and
+     * a crash already in the buffer is not recorded twice — the same
+     * trace re-read on a later screen open is a repeat, not a new crash.
+     * The trace itself is never changed here; that stays with Telemetry.
+     */
+    fun recordCrash(trace: String?)
+
+    /**
      * Feed one aggregate-counter increment (review N-6 — `Telemetry`
      * counters). The debug implementation keeps a totals map for the Session
      * tab and records one low-frequency APP INFO event per increment.
@@ -146,12 +185,58 @@ interface Diagnostics {
 }
 
 /**
+ * Chunk 2 (2026-11-29, D-GAP-1): why one post is unhealthy. A dead end
+ * is the Detail page with nothing to play; a playback failure is a play
+ * attempt that died; a rail failure is the similar-titles rail failing
+ * to load for this post (the post itself is fine — its supporting load
+ * is what failed).
+ */
+enum class PostHealthOutcome {
+    DEAD_END,
+    PLAYBACK_FAILED,
+    RAIL_FAILED,
+}
+
+/**
+ * Chunk 2 (2026-11-29, D-GAP-1): one row of per-post health totals for
+ * the Session tab. Failure-focused by design: a post with no failures
+ * has no row, so the tab lists only the posts worth looking at.
+ * `lastCause` is the viewer-words reason of the most recent hit, so the
+ * row says why the post is unhealthy, not just how often.
+ */
+data class PostHealthStats(
+    val postId: String,
+    val title: String? = null,
+    val total: Long = 0L,
+    val deadEnds: Long = 0L,
+    val playbackFailures: Long = 0L,
+    val railFailures: Long = 0L,
+    val lastCause: String? = null,
+    val lastFailureMs: Long = 0L,
+) {
+    /** One line for the Session tab, e.g. "3 failures · 2 dead-end · last: No working versions right now." */
+    fun summaryLine(): String = buildString {
+        append("$total failure${if (total == 1L) "" else "s"}")
+        if (deadEnds > 0) append(" · $deadEnds dead-end")
+        if (playbackFailures > 0) append(" · $playbackFailures playback")
+        if (railFailures > 0) append(" · $railFailures rail")
+        if (lastCause != null) append(" · last: $lastCause")
+    }
+}
+
+/**
  * Diagnostics overhaul (2026-11-29): one row of per-endpoint API totals
  * for the Session tab. `slow` counts every call slower than
  * [SLOW_API_MS], whatever its outcome — a slow no-data answer is slow
  * AND no-data, so the slow count is never lost inside another bucket.
  * `lastDurationMs` / `maxDurationMs` are the attribution: which
  * endpoint was slow, and how slow it got.
+ *
+ * Chunk 2 (D-GAP-5): `lastCause` / `dominantCause` are the why beside
+ * the counts — the most recent failure cause, and the cause that
+ * failed most often. Causes live on the individual events too, but
+ * events are evicted from the ring buffer under heavy traffic; the
+ * stats keep the why after the events are gone.
  */
 data class ApiEndpointStats(
     val endpoint: String,
@@ -164,6 +249,8 @@ data class ApiEndpointStats(
     val noData: Long = 0L,
     val lastDurationMs: Long = 0L,
     val maxDurationMs: Long = 0L,
+    val lastCause: String? = null,
+    val dominantCause: String? = null,
 ) {
     /** One line for the Session tab, e.g. "12 calls · 3 slow · slowest 15003ms". */
     fun summaryLine(): String = buildString {
@@ -175,5 +262,6 @@ data class ApiEndpointStats(
         if (serverError > 0) append(" · $serverError server")
         if (noData > 0) append(" · $noData no-data")
         if (maxDurationMs > 0) append(" · slowest ${maxDurationMs}ms")
+        if (dominantCause != null) append(" · $dominantCause")
     }
 }

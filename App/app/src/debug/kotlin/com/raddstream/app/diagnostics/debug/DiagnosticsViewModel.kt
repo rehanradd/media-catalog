@@ -100,6 +100,11 @@ class DiagnosticsViewModel @Inject constructor(
             // previous process, so it cannot change while this screen is
             // open — no refresh needed.
             _uiState.update { it.copy(lastCrashTrace = Telemetry.readLastCrashTrace(appContext)) }
+            // Chunk 2 (D-GAP-2): the crash also becomes an event — the
+            // same trace, read once above, joins the timeline, the
+            // Problems ranking and the export. The recorder dedupes by
+            // signature, so re-opening the screen does not double-count.
+            diagnostics.recordCrash(_uiState.value.lastCrashTrace)
             val serverUrl = settings.serverUrl.first()
             val remoteConfig = readRemoteConfig()
             _uiState.update { state ->
@@ -113,6 +118,7 @@ class DiagnosticsViewModel @Inject constructor(
                         counters = diagnostics.counters.value,
                         remoteConfig = remoteConfig,
                         apiStats = diagnostics.apiStats.value,
+                        postHealth = diagnostics.postHealth.value,
                     ),
                 )
             }
@@ -150,6 +156,15 @@ class DiagnosticsViewModel @Inject constructor(
             diagnostics.apiStats.collect { stats ->
                 _uiState.update { state ->
                     state.copy(sessionInfo = state.sessionInfo.copy(apiStats = stats))
+                }
+            }
+        }
+        // Chunk 2 (D-GAP-1): same pattern as apiStats — the post-health
+        // rows flow into the Session tab as they are recorded.
+        viewModelScope.launch {
+            diagnostics.postHealth.collect { health ->
+                _uiState.update { state ->
+                    state.copy(sessionInfo = state.sessionInfo.copy(postHealth = health))
                 }
             }
         }
@@ -211,12 +226,22 @@ class DiagnosticsViewModel @Inject constructor(
 
     /** The shareable Markdown form for the current events. Pure. */
     fun buildExportText(events: List<DiagnosticsEvent>): String {
-        return DiagnosticsExport.buildText(_uiState.value.sessionInfo, events)
+        return DiagnosticsExport.buildText(
+            _uiState.value.sessionInfo,
+            events,
+            postHealth = diagnostics.postHealth.value,
+            lastCrashTrace = _uiState.value.lastCrashTrace,
+        )
     }
 
     /** The machine-readable JSONL form for the current events. Pure. */
     fun buildExportJsonLines(events: List<DiagnosticsEvent>): String {
-        return DiagnosticsExport.buildJsonLines(_uiState.value.sessionInfo, events)
+        return DiagnosticsExport.buildJsonLines(
+            _uiState.value.sessionInfo,
+            events,
+            postHealth = diagnostics.postHealth.value,
+            lastCrashTrace = _uiState.value.lastCrashTrace,
+        )
     }
 
     /**

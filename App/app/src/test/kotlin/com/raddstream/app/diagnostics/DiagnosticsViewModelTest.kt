@@ -182,6 +182,36 @@ class DiagnosticsViewModelTest {
         )
     }
 
+    // Chunk 2 (2026-11-29, D-GAP-1): a post-health hit recorded before
+    // the ViewModel exists lands in sessionInfo from init; one recorded
+    // after lands through the postHealth collector — the same real-
+    // dispatcher, event-driven wait as the other session-info tests.
+    @Test
+    fun `session info carries post health recorded before and after init`() {
+        DebugDiagnostics.recordPostHealth(
+            "123", "The Penguin", PostHealthOutcome.DEAD_END, "No working versions right now.",
+        )
+        Dispatchers.setMain(Dispatchers.Default)
+        val fresh = DiagnosticsViewModel(context, settings, DebugDiagnostics)
+        val info = runBlocking {
+            withTimeout(10_000) {
+                fresh.uiState.first { it.sessionInfo.postHealth.containsKey("123") }
+            }.sessionInfo
+        }
+        assertEquals(1L, info.postHealth["123"]?.deadEnds)
+        assertEquals("No working versions right now.", info.postHealth["123"]?.lastCause)
+        DebugDiagnostics.recordPostHealth(
+            "123", "The Penguin", PostHealthOutcome.PLAYBACK_FAILED, "Playback failed",
+        )
+        val updated = runBlocking {
+            withTimeout(10_000) {
+                fresh.uiState.first { it.sessionInfo.postHealth["123"]?.total == 2L }
+            }.sessionInfo
+        }
+        assertEquals(1L, updated.postHealth["123"]?.playbackFailures)
+        assertEquals("Playback failed", updated.postHealth["123"]?.lastCause)
+    }
+
     @Test
     fun `buildExportText is Markdown with the header and the events`() {
         val text = viewModel.buildExportText(sampleEvents())

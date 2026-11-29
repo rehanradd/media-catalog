@@ -24,6 +24,7 @@ import com.raddstream.app.brand.Brand
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import java.io.FileOutputStream
@@ -81,6 +82,10 @@ class DownloadService : Service() {
         .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        // Chunk 2 (2026-11-29, D-GAP-3): the download pull is a network
+        // call like any other — the same debug-only timing interceptor
+        // as the catalog client. Null (release) adds nothing.
+        .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
         .build()
 
     private val notifications by lazy {

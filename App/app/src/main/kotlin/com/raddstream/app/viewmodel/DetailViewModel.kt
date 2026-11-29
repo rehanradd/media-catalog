@@ -20,6 +20,8 @@ import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.data.local.WatchHistoryEntity
+import com.raddstream.app.diagnostics.DiagnosticsBus
+import com.raddstream.app.diagnostics.PostHealthOutcome
 import com.raddstream.app.images.ImageSizingPolicy
 import com.raddstream.app.network.ApiOutcome
 import com.raddstream.app.network.ApiProvider
@@ -456,6 +458,28 @@ internal fun deadEndReasonFor(
 }
 
 /**
+ * Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the dedupe key for one
+ * post-health record — the post id plus the cause that was recorded.
+ * A dead end (or a rail failure) is a STATE, not an event: the ViewModel
+ * re-publishes it on every refresh, every rotation, every re-open, and
+ * without this the same dead end would count once per publish. Returns
+ * the key to record (and to remember as the last recorded key), or null
+ * when there is nothing to record — no cause, no post id, or the exact
+ * same key as last time. A CHANGED cause re-records: a post that first
+ * timed out and then came back with no versions is two different
+ * failures, not one. Pure so DetailDeadEndReasonTest pins it.
+ */
+internal fun postHealthRecordKey(
+    postId: Int,
+    cause: String?,
+    lastRecordedKey: String?,
+): String? {
+    if (postId <= 0 || cause.isNullOrBlank()) return null
+    val key = "$postId|$cause"
+    return if (key == lastRecordedKey) null else key
+}
+
+/**
  * Detail review (Nov 2026, P1): the dead end's Download target — the
  * best-ranked print this viewer may actually keep. The gate must allow
  * its resolution (the same 3-arg check [seasonKeepPlan] applies) and it
@@ -666,6 +690,17 @@ class DetailViewModel @Inject constructor(
 
     /** The v1 post id the favorite/resume/adoption calls may use — 0 until the v2 bridge resolves. */
     private var resolvedPostId: Int = postId
+
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the last post-health
+     * keys this screen recorded — one for the dead end, one for the
+     * similar-rail failure. A dead end is a state the ViewModel
+     * re-publishes on every refresh, so the record fires only on a
+     * transition (see [postHealthRecordKey]): a repeat publish of the
+     * same reason is not a new failure.
+     */
+    private var lastRecordedDeadEndKey: String? = null
+    private var lastRecordedRailKey: String? = null
 
     private val _uiState = MutableStateFlow(DetailUiState())
     val uiState = _uiState.asStateFlow()
@@ -1129,6 +1164,24 @@ class DetailViewModel @Inject constructor(
                 includedPill = includedPill,
                 deadEndReason = deadEndReason,
                 deadEndKeepPrint = deadEndKeepPrint(gatedPrints, premiumAccess, freeQualityCap),
+            )
+        }
+        // Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the dead end is no
+        // longer UI-only — the same sentence the screen shows is
+        // recorded per post, so the Problems view can rank unhealthy
+        // posts. Only on a transition (see [postHealthRecordKey]): a
+        // re-publish of the same reason is the same dead end, not a
+        // new one. A healthy publish clears the key, so a LATER dead
+        // end with the same reason is a new transition and records
+        // again. In release the bus is the no-op, so this is free.
+        if (deadEndReason == null) lastRecordedDeadEndKey = null
+        postHealthRecordKey(detail.id, deadEndReason, lastRecordedDeadEndKey)?.let { key ->
+            lastRecordedDeadEndKey = key
+            DiagnosticsBus.recordPostHealth(
+                postId = detail.id.toString(),
+                title = detail.title,
+                outcome = PostHealthOutcome.DEAD_END,
+                cause = deadEndReason,
             )
         }
         // 2-button detail (Nov 2026): the two buttons are computed from
@@ -2525,6 +2578,26 @@ class DetailViewModel @Inject constructor(
                     similarTitles = items,
                     similarLoading = false,
                     similarLoadCause = loadCause,
+                )
+            }
+            // Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the rail failure
+            // is recorded per post with the same cause the screen shows
+            // — a failed rail used to be UI-only, so a post whose rail
+            // never loads was invisible in diagnostics. Only on a
+            // transition (see [postHealthRecordKey]): a retry that fails
+            // the same way is the same failure, not a new one. A
+            // successful load clears the key, so a LATER failure with
+            // the same cause records again. The post itself is fine —
+            // its supporting load is what failed — so this is a rail
+            // failure, not a dead end.
+            if (loadCause == null) lastRecordedRailKey = null
+            postHealthRecordKey(seedPostId, loadCause, lastRecordedRailKey)?.let { key ->
+                lastRecordedRailKey = key
+                DiagnosticsBus.recordPostHealth(
+                    postId = seedPostId.toString(),
+                    title = current.title,
+                    outcome = PostHealthOutcome.RAIL_FAILED,
+                    cause = loadCause,
                 )
             }
             // App-speed (Nov 2026): warm the first similar titles'

@@ -133,4 +133,82 @@ class DiagnosticsExportTest {
         assertNull(DiagnosticsExport.parseEventJsonLine("{\"id\": 1}"))
         assertNull(DiagnosticsExport.parseEventJsonLine(""))
     }
+
+    // Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-2): the text export carries
+    // the post-health rows and the last crash, between Problems and the
+    // timeline — most failures first, the crash trace in a code block.
+    @Test
+    fun `buildText carries post health and the last crash between problems and timeline`() {
+        val health = mapOf(
+            "123" to PostHealthStats(
+                postId = "123", title = "The Penguin", total = 2,
+                deadEnds = 1, playbackFailures = 1,
+                lastCause = "No working versions right now.",
+                lastFailureMs = 1_700_000_005_000L,
+            ),
+            "456" to PostHealthStats(
+                postId = "456", title = null, total = 1, railFailures = 1,
+                lastCause = "Similar titles took too long — try again",
+                lastFailureMs = 1_700_000_006_000L,
+            ),
+        )
+        val trace = "time=1790000000000\nthread=main\n" +
+            "java.lang.NullPointerException: test crash"
+        val text = DiagnosticsExport.buildText(header, sampleEvents(), health, trace)
+        assertTrue(text.contains("## Post health (2)"))
+        assertTrue(text.contains("The Penguin: 2 failures · 1 dead-end · 1 playback · last: No working versions right now."))
+        assertTrue(text.contains("Post 456: 1 failure · 1 rail · last: Similar titles took too long — try again"))
+        assertTrue(text.contains("## Last crash"))
+        assertTrue(text.contains("java.lang.NullPointerException: test crash"))
+        assertTrue(text.indexOf("## Problems") < text.indexOf("## Post health"))
+        assertTrue(text.indexOf("## Post health") < text.indexOf("## Last crash"))
+        assertTrue(text.indexOf("## Last crash") < text.indexOf("## Timeline"))
+    }
+
+    // Chunk 2 (D-GAP-1 + D-GAP-2): an empty session says so, instead of
+    // omitting the sections — the reader can tell "nothing failed" from
+    // "this export predates the sections".
+    @Test
+    fun `buildText says none when no post failed and no crash was recorded`() {
+        val text = DiagnosticsExport.buildText(header, sampleEvents())
+        assertTrue(text.contains("## Post health (0)"))
+        assertTrue(text.contains("None — no post recorded a failure this session."))
+        assertTrue(text.contains("No crash recorded this session."))
+    }
+
+    // Chunk 2 (D-GAP-1 + D-GAP-2): the JSONL header carries the same
+    // post-health rows and the crash trace a machine reader needs.
+    @Test
+    fun `buildJsonLines header carries post health and the last crash trace`() {
+        val health = mapOf(
+            "123" to PostHealthStats(
+                postId = "123", title = "The Penguin", total = 2,
+                deadEnds = 1, playbackFailures = 1,
+                lastCause = "No working versions right now.",
+                lastFailureMs = 1_700_000_005_000L,
+            ),
+        )
+        val trace = "time=1790000000000\nthread=main\n" +
+            "java.lang.NullPointerException: test crash"
+        val jsonl = DiagnosticsExport.buildJsonLines(header, sampleEvents(), health, trace)
+        val lines = jsonl.trim().split("\n")
+        assertEquals(3, lines.size)
+        assertTrue(lines[0].contains("\"post_health\": ["))
+        assertTrue(lines[0].contains("\"post_id\": \"123\""))
+        assertTrue(lines[0].contains("\"dead_ends\": 1"))
+        assertTrue(lines[0].contains("\"playback_failures\": 1"))
+        assertTrue(lines[0].contains("\"last_cause\": \"No working versions right now.\""))
+        assertTrue(lines[0].contains("\"last_crash_trace\": \"time=1790000000000\\nthread=main\\njava.lang.NullPointerException: test crash\""))
+    }
+
+    // Chunk 2 (D-GAP-1 + D-GAP-2): without them the header still
+    // carries empty post health and a null crash trace — the shape is
+    // stable, so a reader never has to guess which fields exist.
+    @Test
+    fun `buildJsonLines header carries empty post health and null crash trace by default`() {
+        val jsonl = DiagnosticsExport.buildJsonLines(header, sampleEvents())
+        val headerLine = jsonl.trim().split("\n")[0]
+        assertTrue(headerLine.contains("\"post_health\": []"))
+        assertTrue(headerLine.contains("\"last_crash_trace\": null"))
+    }
 }

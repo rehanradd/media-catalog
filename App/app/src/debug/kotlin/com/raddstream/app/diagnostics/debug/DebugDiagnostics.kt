@@ -8,6 +8,8 @@ import com.raddstream.app.diagnostics.Diagnostics
 import com.raddstream.app.diagnostics.DiagnosticsEvent
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.diagnostics.DiagnosticsType
+import com.raddstream.app.diagnostics.PostHealthOutcome
+import com.raddstream.app.diagnostics.PostHealthStats
 import com.raddstream.app.diagnostics.SLOW_API_MS
 import com.raddstream.app.network.ApiOutcome
 import com.raddstream.app.network.apiEndpointName
@@ -111,6 +113,23 @@ object DebugDiagnostics : Diagnostics {
     private val apiStatsMap = mutableMapOf<String, ApiEndpointStats>()
     private val _apiStats = MutableStateFlow<Map<String, ApiEndpointStats>>(emptyMap())
     override val apiStats: StateFlow<Map<String, ApiEndpointStats>> = _apiStats.asStateFlow()
+
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-1): per-post health, keyed by post id
+     * (as a string). Failure-focused: a post gets a row only after a
+     * dead end, a failed play, or a failed similar-rail load.
+     * Session-scoped: [clear] resets it.
+     */
+    private val postHealthMap = mutableMapOf<String, PostHealthStats>()
+    private val _postHealth = MutableStateFlow<Map<String, PostHealthStats>>(emptyMap())
+    override val postHealth: StateFlow<Map<String, PostHealthStats>> = _postHealth.asStateFlow()
+
+    /**
+     * Chunk 2 (D-GAP-5): per-endpoint failure-cause counts, so the
+     * stats keep the why after the ring-buffer events are evicted.
+     * Keyed by endpoint, then by the cause string of that call.
+     */
+    private val causeCountsMap = mutableMapOf<String, MutableMap<String, Long>>()
 
     private val _droppedCount = MutableStateFlow(0L)
     override val droppedCount: StateFlow<Long> = _droppedCount.asStateFlow()
@@ -253,14 +272,34 @@ object DebugDiagnostics : Diagnostics {
             durationMs = durationMs,
             outcome = resolvedOutcome,
         )
-        recordApiStats(endpoint, resolvedOutcome, durationMs)
+        recordApiStats(endpoint, resolvedOutcome, durationMs, resolvedCause)
     }
 
     /** One cheap per-endpoint counter update, under the buffer lock. */
-    private fun recordApiStats(endpoint: String, outcome: ApiOutcome, durationMs: Long) {
+    private fun recordApiStats(
+        endpoint: String,
+        outcome: ApiOutcome,
+        durationMs: Long,
+        cause: String? = null,
+    ) {
         synchronized(lock) {
             val prev = apiStatsMap[endpoint] ?: ApiEndpointStats(endpoint)
             val isSlow = durationMs > SLOW_API_MS
+            // Chunk 2 (D-GAP-5): keep the why with the counts. A call
+            // with no cause (an OK call, a slow call with no failure)
+            // leaves the cause fields alone; a failing call counts its
+            // cause and becomes the latest. The dominant cause only
+            // changes hands when a challenger count is strictly greater
+            // — a tie keeps the incumbent, so the value is stable
+            // instead of flickering between two equal causes.
+            var dominantCause = prev.dominantCause
+            if (cause != null) {
+                val counts = causeCountsMap.getOrPut(endpoint) { mutableMapOf() }
+                val newCount = (counts[cause] ?: 0L) + 1
+                counts[cause] = newCount
+                val dominantCount = dominantCause?.let { counts[it] ?: 0L } ?: 0L
+                if (newCount > dominantCount) dominantCause = cause
+            }
             apiStatsMap[endpoint] = prev.copy(
                 total = prev.total + 1,
                 ok = prev.ok + if (outcome == ApiOutcome.OK) 1 else 0,
@@ -271,6 +310,8 @@ object DebugDiagnostics : Diagnostics {
                 noData = prev.noData + if (outcome == ApiOutcome.NO_DATA) 1 else 0,
                 lastDurationMs = durationMs,
                 maxDurationMs = maxOf(prev.maxDurationMs, durationMs),
+                lastCause = cause ?: prev.lastCause,
+                dominantCause = dominantCause,
             )
             _apiStats.value = apiStatsMap.toMap()
         }
@@ -332,6 +373,121 @@ object DebugDiagnostics : Diagnostics {
     }
 
     /**
+     * Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): one post-health hit.
+     * Updates the per-post aggregate AND records one event, so the hit
+     * is visible in the timeline and the Problems ranking as well as in
+     * [postHealth]. A blank post id records nothing — the aggregate is
+     * keyed by the id, and a hit without one cannot be ranked. The cause
+     * is viewer-words (the dead-end sentence, the playback error summary,
+     * the rail cause), already sanitized by [record] like every other
+     * free-text field.
+     */
+    override fun recordPostHealth(
+        postId: String,
+        title: String?,
+        outcome: PostHealthOutcome,
+        cause: String?,
+    ) {
+        if (postId.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val (type, severity, summary) = when (outcome) {
+            PostHealthOutcome.DEAD_END -> Triple(
+                DiagnosticsType.APP,
+                DiagnosticsSeverity.ERROR,
+                "Dead end: ${title ?: "Post $postId"}",
+            )
+            PostHealthOutcome.PLAYBACK_FAILED -> Triple(
+                DiagnosticsType.PLAYBACK,
+                DiagnosticsSeverity.ERROR,
+                "Playback failed: ${title ?: "Post $postId"}",
+            )
+            PostHealthOutcome.RAIL_FAILED -> Triple(
+                DiagnosticsType.APP,
+                DiagnosticsSeverity.WARNING,
+                "Similar rail failed: ${title ?: "Post $postId"}",
+            )
+        }
+        synchronized(lock) {
+            val prev = postHealthMap[postId] ?: PostHealthStats(postId = postId)
+            postHealthMap[postId] = prev.copy(
+                title = title ?: prev.title,
+                total = prev.total + 1,
+                deadEnds = prev.deadEnds + if (outcome == PostHealthOutcome.DEAD_END) 1 else 0,
+                playbackFailures = prev.playbackFailures +
+                    if (outcome == PostHealthOutcome.PLAYBACK_FAILED) 1 else 0,
+                railFailures = prev.railFailures +
+                    if (outcome == PostHealthOutcome.RAIL_FAILED) 1 else 0,
+                lastCause = cause ?: prev.lastCause,
+                lastFailureMs = nowMs,
+            )
+            _postHealth.value = postHealthMap.toMap()
+        }
+        record(
+            type = type,
+            severity = severity,
+            summary = summary,
+            detail = cause,
+            screen = "detail/$postId",
+            title = title,
+            error = cause,
+            timestampMs = nowMs,
+        )
+    }
+
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-2): the last crash as one event, so
+     * it joins the timeline, the Problems ranking and the export
+     * instead of living only on the Crash tab. The trace format comes
+     * from `Telemetry` (line 1 `time=<ms>`, line 2 `thread=<name>`,
+     * then the exception's `stackTraceToString()`): the signature is
+     * the `time=` value when present, else the exception line — the
+     * one stable thing that identifies THIS crash across reads. A
+     * crash already in the buffer (same signature) is not recorded
+     * twice: the screen re-reads the same trace on every open, and a
+     * re-read is a repeat, not a new crash. The check and the record
+     * run under the same lock — `record` re-enters `synchronized`
+     * (reentrant), so no second crash can slip between them. A null or
+     * blank trace records nothing. The trace itself is never changed
+     * here; that stays with Telemetry.
+     *
+     * Limitation, by design: the file holds only the last crash, so a
+     * crash that overwrote an earlier one is unrecoverable — this
+     * records the one that survived.
+     */
+    override fun recordCrash(trace: String?) {
+        if (trace.isNullOrBlank()) return
+        val lines = trace.lines()
+        val timeLine = lines.firstOrNull { it.startsWith("time=") }
+        val exceptionLine = lines.firstOrNull { it.isNotBlank() && !it.startsWith("time=") && !it.startsWith("thread=") }
+            ?: return
+        val signature = timeLine ?: exceptionLine
+        // Compare against the stored form: record() sanitizes (truncates
+        // + redacts) the detail before storing it, so a long exception
+        // line would never equal its raw self on the second read and
+        // the same crash would be recorded twice.
+        val storedSignature = sanitize(signature)
+        val crashMs = timeLine
+            ?.removePrefix("time=")
+            ?.toLongOrNull()
+            ?: System.currentTimeMillis()
+        synchronized(lock) {
+            val alreadyRecorded = buffer.any { event ->
+                event.type == DiagnosticsType.APP &&
+                    event.summary.startsWith("Crash in previous session") &&
+                    event.detail == storedSignature
+            }
+            if (alreadyRecorded) return
+            record(
+                type = DiagnosticsType.APP,
+                severity = DiagnosticsSeverity.ERROR,
+                summary = "Crash in previous session: $exceptionLine",
+                detail = storedSignature,
+                timestampMs = crashMs,
+            )
+        }
+    }
+
+    /**
      * Feed one aggregate-counter increment (review N-6 — `Telemetry`
      * counters). Keeps a totals map for the Session tab and records one
      * low-frequency APP INFO event per increment, so the timeline can show
@@ -360,8 +516,15 @@ object DebugDiagnostics : Diagnostics {
         synchronized(lock) {
             buffer.clear()
             apiStatsMap.clear()
+            // Chunk 2: the post-health rows and the per-endpoint cause
+            // counts are session aggregates like apiStats — a clear
+            // empties them too, or the Session tab would show stale
+            // failures after the timeline was wiped.
+            postHealthMap.clear()
+            causeCountsMap.clear()
             _events.value = emptyList()
             _apiStats.value = emptyMap()
+            _postHealth.value = emptyMap()
         }
     }
 
@@ -422,10 +585,16 @@ object DebugDiagnostics : Diagnostics {
             buffer.clear()
             countersMap.clear()
             apiStatsMap.clear()
+            // Chunk 2: same reset for the post-health rows and the
+            // per-endpoint cause counts, or a test that records a
+            // failure would see the previous test's rows.
+            postHealthMap.clear()
+            causeCountsMap.clear()
             dropped = 0L
             _events.value = emptyList()
             _counters.value = emptyMap()
             _apiStats.value = emptyMap()
+            _postHealth.value = emptyMap()
             _droppedCount.value = 0L
         }
     }

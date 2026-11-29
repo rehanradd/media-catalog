@@ -50,6 +50,12 @@ data class DiagnosticsSessionInfo(
      * Empty when nothing has been recorded yet.
      */
     val apiStats: Map<String, com.raddstream.app.diagnostics.ApiEndpointStats> = emptyMap(),
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-1): per-post health for this session
+     * (post id → failure totals + last cause). Empty when no post has
+     * recorded a failure yet.
+     */
+    val postHealth: Map<String, com.raddstream.app.diagnostics.PostHealthStats> = emptyMap(),
 )
 
 /**
@@ -66,6 +72,7 @@ fun buildSessionInfo(
     counters: Map<String, Long> = emptyMap(),
     remoteConfig: Map<String, Boolean> = emptyMap(),
     apiStats: Map<String, com.raddstream.app.diagnostics.ApiEndpointStats> = emptyMap(),
+    postHealth: Map<String, com.raddstream.app.diagnostics.PostHealthStats> = emptyMap(),
 ): DiagnosticsSessionInfo {
     return DiagnosticsSessionInfo(
         appVersion = Brand.versionName,
@@ -81,6 +88,7 @@ fun buildSessionInfo(
         counters = counters,
         remoteConfig = remoteConfig,
         apiStats = apiStats,
+        postHealth = postHealth,
     )
 }
 

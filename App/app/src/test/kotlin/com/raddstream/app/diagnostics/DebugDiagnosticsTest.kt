@@ -289,4 +289,143 @@ class DebugDiagnosticsTest {
         assertEquals(8_579L, related.maxDurationMs)
         assertEquals(95L, related.lastDurationMs)
     }
+
+    // Chunk 2 (2026-11-29, D-GAP-1): per-post health aggregates by post
+    // and per outcome, and every hit records one event as well.
+    @Test
+    fun `post health aggregates per post and per outcome with one event per hit`() {
+        DebugDiagnostics.recordPostHealth(
+            "123", "The Penguin", PostHealthOutcome.DEAD_END, "No working versions right now.",
+        )
+        DebugDiagnostics.recordPostHealth(
+            "123", "The Penguin", PostHealthOutcome.PLAYBACK_FAILED, "Playback failed",
+        )
+        DebugDiagnostics.recordPostHealth(
+            "456", null, PostHealthOutcome.RAIL_FAILED, "Similar titles took too long — try again",
+        )
+        val health = DebugDiagnostics.postHealth.value
+        assertEquals(2, health.size)
+        val penguin = health["123"]!!
+        assertEquals(2L, penguin.total)
+        assertEquals(1L, penguin.deadEnds)
+        assertEquals(1L, penguin.playbackFailures)
+        assertEquals(0L, penguin.railFailures)
+        assertEquals("Playback failed", penguin.lastCause)
+        assertEquals("The Penguin", penguin.title)
+        assertTrue(penguin.lastFailureMs > 0L)
+        assertTrue(penguin.summaryLine().contains("2 failures"))
+        assertTrue(penguin.summaryLine().contains("1 dead-end"))
+        assertTrue(penguin.summaryLine().contains("1 playback"))
+        val railOnly = health["456"]!!
+        assertEquals(1L, railOnly.total)
+        assertEquals(1L, railOnly.railFailures)
+        assertTrue(railOnly.summaryLine().contains("1 rail"))
+        // One event per hit: the dead end and the playback failure are
+        // ERROR, the rail failure is a WARNING.
+        val events = DebugDiagnostics.snapshot()
+        assertEquals(3, events.size)
+        assertEquals(DiagnosticsSeverity.ERROR, events[0].severity)
+        assertEquals(DiagnosticsSeverity.ERROR, events[1].severity)
+        assertEquals(DiagnosticsSeverity.WARNING, events[2].severity)
+        assertEquals("detail/123", events[0].screen)
+    }
+
+    // Chunk 2 (D-GAP-1): a hit without a post id has nowhere to
+    // aggregate — it records nothing, not even an event.
+    @Test
+    fun `post health ignores a blank post id`() {
+        DebugDiagnostics.recordPostHealth(
+            "", "No Id", PostHealthOutcome.DEAD_END, "No working versions right now.",
+        )
+        assertTrue(DebugDiagnostics.postHealth.value.isEmpty())
+        assertTrue(DebugDiagnostics.snapshot().isEmpty())
+    }
+
+    // Chunk 2 (D-GAP-2): the last crash becomes one event; the same
+    // trace read again is a repeat, not a new crash; a different crash
+    // (a different time=) is a second event.
+    @Test
+    fun `recordCrash records once and dedupes on repeat but not on a new crash`() {
+        val first = "time=1790000000000\nthread=main\n" +
+            "java.lang.NullPointerException: test crash\n" +
+            "\tat com.example.Foo.bar(Foo.kt:1)"
+        DebugDiagnostics.recordCrash(first)
+        DebugDiagnostics.recordCrash(first)
+        var events = DebugDiagnostics.snapshot()
+        assertEquals(1, events.size)
+        assertEquals(DiagnosticsSeverity.ERROR, events.single().severity)
+        assertTrue(events.single().summary.startsWith("Crash in previous session:"))
+        assertTrue(events.single().summary.contains("NullPointerException: test crash"))
+        assertEquals("time=1790000000000", events.single().detail)
+        assertEquals(1_790_000_000_000L, events.single().timestampMs)
+        val second = first.replace("1790000000000", "1790000001000")
+        DebugDiagnostics.recordCrash(second)
+        events = DebugDiagnostics.snapshot()
+        assertEquals(2, events.size)
+    }
+
+    // Chunk 2 (D-GAP-2): a trace with no exception line records nothing.
+    @Test
+    fun `recordCrash ignores a blank trace and a trace with no exception line`() {
+        DebugDiagnostics.recordCrash(null)
+        DebugDiagnostics.recordCrash("   \n")
+        DebugDiagnostics.recordCrash("time=1790000000000\nthread=main\n")
+        assertTrue(DebugDiagnostics.snapshot().isEmpty())
+    }
+
+    // Chunk 2 (D-GAP-5): the per-endpoint stats keep the dominant and
+    // the last failure cause; an OK call leaves both alone.
+    @Test
+    fun `per-endpoint stats carry dominant and last cause`() {
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 500, 90)
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 500, 120)
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 200, 95)
+        val stats = DebugDiagnostics.apiStats.value["GET /api/v1/posts"]!!
+        assertEquals(3L, stats.total)
+        assertEquals(2L, stats.serverError)
+        assertEquals("server error (HTTP 500)", stats.dominantCause)
+        assertEquals("server error (HTTP 500)", stats.lastCause)
+        assertTrue(stats.summaryLine().contains("server error (HTTP 500)"))
+    }
+
+    // Chunk 2 (D-GAP-5): a tie keeps the incumbent dominant cause —
+    // the value must not flicker between two equal causes.
+    @Test
+    fun `dominant cause is stable on a tie`() {
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 500, 90)
+        DebugDiagnostics.recordApi(
+            "GET", "https://catalog.example.com/api/v1/posts", null, 15_000,
+            failure = "SocketTimeoutException",
+        )
+        val stats = DebugDiagnostics.apiStats.value["GET /api/v1/posts"]!!
+        assertEquals("server error (HTTP 500)", stats.dominantCause)
+        assertEquals("timed out — the server took too long to answer", stats.lastCause)
+    }
+
+    // Chunk 2 (D-GAP-1 + D-GAP-5): clear empties the post-health rows
+    // and the cause counts too, or the Session tab would show stale
+    // failures after the timeline was wiped.
+    @Test
+    fun `clear empties post health and cause counts`() {
+        DebugDiagnostics.recordPostHealth(
+            "123", "The Penguin", PostHealthOutcome.DEAD_END, "No working versions right now.",
+        )
+        DebugDiagnostics.recordApi("GET", "https://catalog.example.com/api/v1/posts", 500, 90)
+        assertTrue(DebugDiagnostics.postHealth.value.isNotEmpty())
+        assertEquals(
+            "server error (HTTP 500)",
+            DebugDiagnostics.apiStats.value["GET /api/v1/posts"]?.dominantCause,
+        )
+        DebugDiagnostics.clear()
+        assertTrue(DebugDiagnostics.postHealth.value.isEmpty())
+        assertTrue(DebugDiagnostics.apiStats.value.isEmpty())
+        // And the counts are gone for good: the next failure starts
+        // from zero, it does not resurrect the old dominant cause.
+        DebugDiagnostics.recordApi(
+            "GET", "https://catalog.example.com/api/v1/posts", null, 15_000,
+            failure = "SocketTimeoutException",
+        )
+        val stats = DebugDiagnostics.apiStats.value["GET /api/v1/posts"]!!
+        assertEquals("timed out — the server took too long to answer", stats.dominantCause)
+    }
 }

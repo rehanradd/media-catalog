@@ -109,6 +109,7 @@ import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.network.ApiProvider
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.parseCastNames
 import com.raddstream.app.network.streamRedirectUrl
@@ -2964,6 +2965,20 @@ class PlayerViewModel @Inject constructor(
         _ui.update { it.copy(customSubtitleLoaded = null) }
     }
 
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-3): the subtitle fetch's own client —
+     * the same debug-only timing interceptor as the catalog client, so
+     * a failed subtitle fetch is visible in diagnostics instead of
+     * invisible. One client for the ViewModel's lifetime, not one per
+     * fetch: the interceptor is stateless, and a fresh client per call
+     * would churn connection pools. Null (release) adds nothing.
+     */
+    private val subtitleClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
+            .build()
+    }
+
     private suspend fun fetchSubtitleText(url: String): String? = withContext(Dispatchers.IO) {
         try {
             when {
@@ -2973,7 +2988,7 @@ class PlayerViewModel @Inject constructor(
                     }
                 url.startsWith("http://") || url.startsWith("https://") -> {
                     val request = okhttp3.Request.Builder().url(url).build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+                    subtitleClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) null
                         else response.body?.string()?.takeIf { it.length < MAX_SUBTITLE_BYTES }
                     }

@@ -5,7 +5,6 @@ import com.raddstream.app.BuildConfig
 import com.raddstream.app.brand.Brand
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.Telemetry
-import com.raddstream.app.diagnostics.DiagnosticsBus
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
@@ -14,7 +13,6 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import okhttp3.Cache
 import okhttp3.CertificatePinner
@@ -378,70 +376,14 @@ open class ApiProvider @Inject constructor(
             }
             // APP-13: the diagnostics timing interceptor (review B-2 + U-1).
             // Added ONLY in debug builds — the release client has no
-            // diagnostics interceptor at all. It records structured fields
-            // only — method, redacted path, status, duration — never headers
-            // or bodies (a media URL is a bearer credential; App/AGENTS.md
-            // §3). The duration is measured with `System.nanoTime()` around
-            // `chain.proceed` BEFORE any recording happens (review R-2), so
-            // logging cannot push a borderline call over the slow threshold;
-            // the `Date` header rides along for the R-4 clock offset. A
-            // cancelled call records nothing: a debounce cancel is not an
-            // error, and the Problems tab must not fill with them. The
-            // recording itself lives in the debug implementation via
-            // `DiagnosticsBus` — a no-op in release.
-            //
-            // Diagnostics overhaul (2026-11-29, Revyl retest build 2329):
-            // every call now also records its outcome ([ApiOutcome]) and
-            // its short human cause ([apiFailureCause]), computed here
-            // from the live failure — a timeout reads as a timeout, not
-            // as a bare "no response". A 2xx with an empty body is
-            // NO_DATA, never an error. The empty-body peek reads at most
-            // 2 KB of the response head ([isEmptyApiBody]) and never
-            // consumes the body; the per-endpoint counters update in the
-            // recorder under its own lock, with no disk I/O on this
-            // thread. Still debug-only by design: in release
-            // `DiagnosticsBus` is the no-op, so there is nothing to
-            // record into — the Problems screen itself is debug-only.
+            // diagnostics interceptor at all. The interceptor itself lives
+            // in [diagnosticsTimingInterceptor], shared with every other
+            // client in the app (Chunk 2, D-GAP-3) — this call site only
+            // attaches it. Still debug-only by design: in release the
+            // factory returns null, and `DiagnosticsBus` is the no-op, so
+            // there is nothing to record into.
             if (BuildConfig.DEBUG) {
-                clientBuilder.addInterceptor { chain ->
-                    val request = chain.request()
-                    val startedNs = System.nanoTime()
-                    try {
-                        val response = chain.proceed(request)
-                        val durationMs = (System.nanoTime() - startedNs) / 1_000_000
-                        val emptyBody = isEmptyApiBody(response)
-                        val outcome = classifyApiCall(
-                            response.code, null, durationMs, emptyBody,
-                        )
-                        DiagnosticsBus.recordApi(
-                            method = request.method,
-                            url = request.url.toString(),
-                            status = response.code,
-                            durationMs = durationMs,
-                            dateHeader = response.header("Date"),
-                            outcome = outcome,
-                            cause = apiFailureCause(
-                                null, response.code, durationMs, emptyBody,
-                            ),
-                            emptyBody = emptyBody,
-                        )
-                        response
-                    } catch (failure: Exception) {
-                        if (failure is CancellationException) throw failure
-                        val durationMs = (System.nanoTime() - startedNs) / 1_000_000
-                        val outcome = classifyApiCall(null, failure, durationMs)
-                        DiagnosticsBus.recordApi(
-                            method = request.method,
-                            url = request.url.toString(),
-                            status = null,
-                            durationMs = durationMs,
-                            failure = failure::class.java.simpleName,
-                            outcome = outcome,
-                            cause = apiFailureCause(failure, null, durationMs),
-                        )
-                        throw failure
-                    }
-                }
+                diagnosticsTimingInterceptor()?.let { clientBuilder.addInterceptor(it) }
             }
             val client = clientBuilder.build()
             // MUST be buildRaddGson(), not GsonBuilder().create(): the v1 wire sends

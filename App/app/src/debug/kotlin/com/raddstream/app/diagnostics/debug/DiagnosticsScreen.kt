@@ -383,6 +383,18 @@ private fun DiagnosticsSessionTab(
                 DiagnosticsSessionRow(endpoint, stats.summaryLine())
             }
         }
+        // Chunk 2 (2026-11-29, D-GAP-1): post health — which posts
+        // are unhealthy this session, and why. Most failures first,
+        // so the worst post is the first row, not the last. Only posts
+        // with a recorded failure have a row.
+        if (sessionInfo.postHealth.isNotEmpty()) {
+            for ((_, stats) in sessionInfo.postHealth.entries
+                .sortedByDescending { it.value.total }) {
+                val label = stats.title?.takeIf { it.isNotBlank() }
+                    ?: "Post ${stats.postId}"
+                DiagnosticsSessionRow(label, stats.summaryLine())
+            }
+        }
         if (sessionInfo.remoteConfig.isNotEmpty()) {
             TextButton(onClick = { remoteExpanded = !remoteExpanded }) {
                 Text(

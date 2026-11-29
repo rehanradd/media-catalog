@@ -2,6 +2,7 @@ package com.raddstream.app.network
 
 import com.raddstream.app.brand.Brand
 import com.raddstream.app.data.ServerSettingsRepository
+import com.raddstream.app.diagnostics.DiagnosticsBus
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -300,9 +301,19 @@ open class DynamicServerDiscovery @Inject constructor(
      * be testable without ever touching the real servers.
      */
     open fun probeNodeHealth(serverUrl: String, timeoutMs: Int = 3000): Boolean {
-        return try {
-            val cleanUrl = serverUrl.trim().trimEnd('/')
-            val testEndpoint = URL("$cleanUrl/api/v1/posts?limit=1")
+        // Chunk 2 (2026-11-29, D-GAP-3): the probe cannot take the
+        // timing interceptor — it is a raw HttpURLConnection, not an
+        // OkHttp call — so it records its call by hand, with the same
+        // outcome + cause the interceptor computes. A failed probe is
+        // exactly the "server unreachable" signal diagnostics most
+        // needs, and it used to leave no trace at all. In release the
+        // bus is the no-op, so this costs one dead call.
+        val testUrl = serverUrl.trim().trimEnd('/') + "/api/v1/posts?limit=1"
+        val startedNs = System.nanoTime()
+        var status: Int? = null
+        var failureName: String? = null
+        val healthy = try {
+            val testEndpoint = URL(testUrl)
             val conn = (testEndpoint.openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
@@ -310,10 +321,24 @@ open class DynamicServerDiscovery @Inject constructor(
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", Brand.userAgent)
             }
-            conn.responseCode in 200..399
-        } catch (_: Exception) {
+            val code = conn.responseCode
+            status = code
+            code in 200..399
+        } catch (e: Exception) {
+            failureName = e::class.java.simpleName
             false
         }
+        val durationMs = (System.nanoTime() - startedNs) / 1_000_000
+        DiagnosticsBus.recordApi(
+            method = "GET",
+            url = testUrl,
+            status = status,
+            durationMs = durationMs,
+            failure = failureName,
+            outcome = classifyApiCallByName(status, failureName, durationMs),
+            cause = apiFailureCauseByName(failureName, status, durationMs),
+        )
+        return healthy
     }
 
     /**

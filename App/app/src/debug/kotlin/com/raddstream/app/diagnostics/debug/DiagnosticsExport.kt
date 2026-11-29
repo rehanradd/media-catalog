@@ -4,6 +4,7 @@ import com.raddstream.app.brand.Brand
 import com.raddstream.app.diagnostics.DiagnosticsEvent
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.diagnostics.DiagnosticsType
+import com.raddstream.app.diagnostics.PostHealthStats
 import com.raddstream.app.resolve.jsonEscape
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,7 +35,20 @@ object DiagnosticsExport {
 
     fun sessionTime(timestampMs: Long): String = dateFormat.format(Date(timestampMs))
 
-    fun buildText(header: DiagnosticsSessionInfo, events: List<DiagnosticsEvent>): String {
+    /**
+     * Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-2): the post-health rows and
+     * the last crash trace ride along with the export, so a shared
+     * report shows which posts are unhealthy and what the last crash
+     * was — not just the event timeline. Both default to empty/absent,
+     * so older callers (and the persist round-trip, which writes events
+     * only) are unaffected.
+     */
+    fun buildText(
+        header: DiagnosticsSessionInfo,
+        events: List<DiagnosticsEvent>,
+        postHealth: Map<String, PostHealthStats> = emptyMap(),
+        lastCrashTrace: String? = null,
+    ): String {
         val counts = countEvents(events)
         val problems = rankProblems(events)
         val out = StringBuilder()
@@ -60,6 +74,23 @@ object DiagnosticsExport {
             for (event in problems) {
                 out.append("- ${eventLine(event)}\n")
             }
+        }
+        out.append("\n## Post health (${postHealth.size})\n\n")
+        if (postHealth.isEmpty()) {
+            out.append("None — no post recorded a failure this session.\n")
+        } else {
+            for (stats in postHealth.values.sortedByDescending { it.total }) {
+                val label = stats.title?.takeIf { it.isNotBlank() } ?: "Post ${stats.postId}"
+                out.append("- $label: ${stats.summaryLine()}\n")
+            }
+        }
+        out.append("\n## Last crash\n\n")
+        if (lastCrashTrace.isNullOrBlank()) {
+            out.append("No crash recorded this session.\n")
+        } else {
+            out.append("```\n")
+            out.append(lastCrashTrace.trim())
+            out.append("\n```\n")
         }
         out.append("\n## Timeline (${events.size})\n\n")
         if (events.isEmpty()) {
@@ -120,8 +151,18 @@ object DiagnosticsExport {
      * The machine-readable form (N-3): a header line, then one JSON object
      * per event. Defensive second pass (R-5) over the whole text, same as
      * [buildText].
+     *
+     * Chunk 2 (D-GAP-1 + D-GAP-2): the header also carries the
+     * post-health rows (`"post_health"`) and the last crash trace
+     * (`"last_crash_trace"`, null when there is none), so a machine
+     * reader gets the same picture as the text export.
      */
-    fun buildJsonLines(header: DiagnosticsSessionInfo, events: List<DiagnosticsEvent>): String {
+    fun buildJsonLines(
+        header: DiagnosticsSessionInfo,
+        events: List<DiagnosticsEvent>,
+        postHealth: Map<String, PostHealthStats> = emptyMap(),
+        lastCrashTrace: String? = null,
+    ): String {
         val out = StringBuilder()
         out.append("{")
         out.append("\"type\": \"header\",")
@@ -134,13 +175,39 @@ object DiagnosticsExport {
         out.append(" \"server_host\": \"${jsonEscape(header.serverHost)}\",")
         out.append(" \"session_id\": \"${jsonEscape(header.sessionId)}\",")
         out.append(" \"session_started_ms\": ${header.sessionStartedMs},")
-        out.append(" \"clock_offset_ms\": ${header.clockOffsetMs}")
+        out.append(" \"clock_offset_ms\": ${header.clockOffsetMs},")
+        out.append(" \"post_health\": [")
+        out.append(
+            postHealth.values.sortedByDescending { it.total }
+                .joinToString(", ") { postHealthJson(it) },
+        )
+        out.append("],")
+        out.append(
+            " \"last_crash_trace\": " +
+                (lastCrashTrace?.let { "\"${jsonEscape(it)}\"" } ?: "null"),
+        )
         out.append("}\n")
         for (event in events) {
             out.append(eventJsonLine(event))
             out.append("\n")
         }
         return DiagnosticsRedactor.redactText(out.toString())
+    }
+
+    /** One post-health row as a single JSON object (inside the header line). */
+    fun postHealthJson(stats: PostHealthStats): String {
+        return buildString {
+            append("{")
+            append("\"post_id\": \"${jsonEscape(stats.postId)}\",")
+            append(" \"title\": ${stats.title?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
+            append(" \"total\": ${stats.total},")
+            append(" \"dead_ends\": ${stats.deadEnds},")
+            append(" \"playback_failures\": ${stats.playbackFailures},")
+            append(" \"rail_failures\": ${stats.railFailures},")
+            append(" \"last_cause\": ${stats.lastCause?.let { "\"${jsonEscape(it)}\"" } ?: "null"},")
+            append(" \"last_failure_ms\": ${stats.lastFailureMs}")
+            append("}")
+        }
     }
 
     /**

@@ -48,6 +48,8 @@ object DiagnosticsBus {
 
     val apiStats: StateFlow<Map<String, ApiEndpointStats>> get() = instance.apiStats
 
+    val postHealth: StateFlow<Map<String, PostHealthStats>> get() = instance.postHealth
+
     val droppedCount: StateFlow<Long> get() = instance.droppedCount
 
     fun record(event: DiagnosticsEvent) = instance.record(event)
@@ -84,6 +86,15 @@ object DiagnosticsBus {
         detail: String? = null,
         error: String? = null,
     ) = instance.recordDownload(severity, summary, title, quality, detail, error)
+
+    fun recordPostHealth(
+        postId: String,
+        title: String?,
+        outcome: PostHealthOutcome,
+        cause: String?,
+    ) = instance.recordPostHealth(postId, title, outcome, cause)
+
+    fun recordCrash(trace: String?) = instance.recordCrash(trace)
 
     fun recordCounter(name: String, value: Long = 1L) = instance.recordCounter(name, value)
 

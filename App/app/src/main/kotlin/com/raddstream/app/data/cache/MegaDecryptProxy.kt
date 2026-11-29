@@ -1,6 +1,7 @@
 package com.raddstream.app.data.cache
 
 import android.net.Uri
+import com.raddstream.app.network.diagnosticsTimingInterceptor
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -290,6 +291,11 @@ class MegaDecryptProxy(
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // Chunk 2 (2026-11-29, D-GAP-3): the Mega byte fetch is a
+            // network call like any other — the same debug-only timing
+            // interceptor as the catalog client. Null (release) adds
+            // nothing. (MegaProxyHolder reuses this client.)
+            .apply { diagnosticsTimingInterceptor()?.let { addInterceptor(it) } }
             .build()
     }
 }

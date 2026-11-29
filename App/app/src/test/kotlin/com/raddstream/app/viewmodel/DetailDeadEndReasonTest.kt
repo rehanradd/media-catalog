@@ -229,4 +229,56 @@ class DetailDeadEndReasonTest {
         val prints = listOf(keepablePrint(2, "720p", playability = Playability.WEBVIEW))
         assertNull(deadEndKeepPrint(prints, premiumAccess = false, freeQualityCap = "720p"))
     }
+
+    // Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the post-health dedupe
+    // key — a dead end records once per transition, not once per
+    // publish.
+    @Test
+    fun `postHealthRecordKey records a new post and cause`() {
+        assertEquals(
+            "123|No working versions right now.",
+            postHealthRecordKey(123, "No working versions right now.", null),
+        )
+    }
+
+    @Test
+    fun `postHealthRecordKey dedupes the same key`() {
+        assertNull(
+            postHealthRecordKey(
+                123, "No working versions right now.",
+                "123|No working versions right now.",
+            ),
+        )
+    }
+
+    @Test
+    fun `postHealthRecordKey re-records when the cause changes`() {
+        assertEquals(
+            "123|No versions for this title yet.",
+            postHealthRecordKey(
+                123, "No versions for this title yet.",
+                "123|No working versions right now.",
+            ),
+        )
+    }
+
+    @Test
+    fun `postHealthRecordKey records nothing without a cause or a post id`() {
+        assertNull(postHealthRecordKey(123, null, null))
+        assertNull(postHealthRecordKey(123, "   ", null))
+        assertNull(postHealthRecordKey(0, "No working versions right now.", null))
+        assertNull(postHealthRecordKey(-1, "No working versions right now.", null))
+    }
+
+    @Test
+    fun `postHealthRecordKey keys on the post id, not just the cause`() {
+        // The same dead end on two different posts is two records.
+        assertEquals(
+            "456|No working versions right now.",
+            postHealthRecordKey(
+                456, "No working versions right now.",
+                "123|No working versions right now.",
+            ),
+        )
+    }
 }

@@ -34,6 +34,7 @@ import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.MediaDownloadCache
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
+import com.raddstream.app.diagnostics.PostHealthOutcome
 import com.raddstream.app.player.audio.DelayAudioProcessor
 import com.raddstream.app.player.audio.EnhancementAudioProcessor
 import kotlinx.coroutines.CoroutineScope
@@ -1430,6 +1431,24 @@ class PlaybackService : MediaSessionService() {
                 error = summarize(error),
                 durationMs = attemptDurationMs,
             )
+            // Chunk 2 (2026-11-29, D-GAP-1): the failed play also
+            // aggregates by post, so the Problems view can rank the
+            // posts that keep failing instead of only counting attempts.
+            // The bundle's target id IS the staged post id
+            // (PlayerViewModel.withStagedTarget stages it, kind
+            // work/episode) — a play with no bundle left, or a zero id,
+            // has no post to blame and records nothing here; the
+            // per-attempt event above already captured it. A failover
+            // hop that fails is its own hit: three dead hops for one
+            // post are three failures for that post.
+            store.bundle.value?.target.id.takeIf { it > 0 }?.let { postId ->
+                DiagnosticsBus.recordPostHealth(
+                    postId = postId.toString(),
+                    title = titleHint,
+                    outcome = PostHealthOutcome.PLAYBACK_FAILED,
+                    cause = summarize(error),
+                )
+            }
             val bundle = store.bundle.value ?: return
             lastKnownPositionMs = maxOf(lastKnownPositionMs, errorGetMs())
             // MX #9 — an error on the receiver is not a local failover:

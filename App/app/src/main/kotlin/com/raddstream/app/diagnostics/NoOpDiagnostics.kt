@@ -34,6 +34,9 @@ object NoOpDiagnostics : Diagnostics {
     override val apiStats: StateFlow<Map<String, ApiEndpointStats>> =
         MutableStateFlow(emptyMap<String, ApiEndpointStats>()).asStateFlow()
 
+    override val postHealth: StateFlow<Map<String, PostHealthStats>> =
+        MutableStateFlow(emptyMap<String, PostHealthStats>()).asStateFlow()
+
     override val droppedCount: StateFlow<Long> =
         MutableStateFlow(0L).asStateFlow()
 
@@ -71,6 +74,15 @@ object NoOpDiagnostics : Diagnostics {
         detail: String?,
         error: String?,
     ) = Unit
+
+    override fun recordPostHealth(
+        postId: String,
+        title: String?,
+        outcome: PostHealthOutcome,
+        cause: String?,
+    ) = Unit
+
+    override fun recordCrash(trace: String?) = Unit
 
     override fun recordCounter(name: String, value: Long) = Unit
 
