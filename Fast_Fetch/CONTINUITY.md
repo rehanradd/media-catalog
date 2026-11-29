@@ -71,7 +71,6 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-28 — rotated out:** the three oldest session entries (2026-11-26 P2 cast backend; 2026-11-27 self-healing Branch 5 + Branch 6) — verbatim in `checkpoints/20261128-continuity-rotation-hdr-banding.md`.
 - **2026-11-28 — rotated out:** the two oldest session entries (2026-11-28 HDR banding fix; 2026-11-28 projection reset=False upsert fix) — verbatim in `checkpoints/20261128-continuity-rotation-importer-wiring.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 http_get keep-alive) — verbatim in `checkpoints/20261128-continuity-rotation-probe-schedule.md`.
 - **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 importer domain-resolver wiring) — verbatim in `checkpoints/20261128-continuity-rotation-sweep-hardening.md`.
@@ -85,13 +84,15 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-29 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261129-continuity-rotation-item14.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (dropgalaxy remap build) — verbatim in `checkpoints/20261129-continuity-rotation-item14-rebase.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (item 9 P2) — verbatim in `checkpoints/20261129-continuity-rotation-phase5-rebase.md`.
+- **2026-11-29 — rotated out:** the Phase 5 resolver-coverage entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-29 - Phase 5 resolver coverage (backend-loop)
-- Census read-only: 4,782,947 rows / 831 services; 89 routed, 742 MISS. Full note: checkpoints/20261129-phase5-census.md.
-- Built: doodstream JIT + unwrap_direct_media (aryzap-vod/bcdnxw); RESOLVER_VERSION 17→18. Prep only: embedpk soft-delete + rollback CSVs. Tests: host_resolvers 325/325, docs 22/22. No live writes/gate.
+## 2026-11-29 - Phase 5 CI regression fix (backend-loop)
+- CI 46254634286: 6 routing tests failed: the doodstream elif reads hr.SERVICE_DOODSTREAM / hr.is_doodstream_url, which _FakeResolvers lacked — the swallowed AttributeError aborted every later branch (4/4 pass on main, 4/4 fail on branch).
+- Fix: _FakeResolvers mirrors the new API + 2 routing tests; production guard `!= source_u` dropped — unwrap_direct_media is the identity function, so it skipped the success return.
+- Tests: test_database 245/245, host_resolvers 325/325. No live writes/gate; embedpk prep-only.
 
 ## 2026-11-29 - backend-loop item 14: link-scoring flaws
 - Branch `loop-item14-link-scoring` from `4d1dbd78`. Dead could still win: the prior's -450 lost to +800 stacked bonuses (dead stream 350 > live resolve_required 220), and `for_release` named dead copies as tier link/backup. Fix: `RANK_SCORE_EXPR` zeroes dead/expired; `for_release` excludes dead from winner/backup pool (dead-only tier: band kept, `link: None`); `merge()` ranks link-less tiers last. Expired counted playable+dead: `_finalize` counts now exclude dead/expired states. HDR-as-4K was already fixed by `8096172d`; new matrix test pins it. Tests: tiers 68, catalog_v2 118, catalog_api 183, api_v2 125, docs_invariants 22. No gate. Push/CI pending GitHub auth.

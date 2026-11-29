@@ -12429,7 +12429,18 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 "unwrap_failed" if (_unwrap_branch_taken or stage1_tried)
                 else "no_unwrapper")
 
-    if fresh_url and fresh_url != source_u:
+    # Phase 5 (2026-11-29): the direct-media identity resolver returns
+    # the stored URL itself (aryzap-vod / bcdnxw), so fresh_url ==
+    # source_u for those rows — the old `fresh_url != source_u` guard
+    # skipped the whole block, including the success return, and the
+    # press fell through to stale_probe_failed even though the
+    # unwrapper had just proved the URL playable. The UPDATE below
+    # writes the same address back, but that write is not redundant:
+    # it marks the row active and clears the failure record the cached
+    # probe just wrote, or the next press would skip the dispatch on
+    # it. Every other unwrapper mints a new address, so this changes
+    # nothing for them.
+    if fresh_url:
         # A packer's verdict carries more than a URL. `verify=True` means the
         # resolver already read the first 512 bytes of the file, so its container,
         # its length and the status it came back with are measurements we paid

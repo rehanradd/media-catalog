@@ -2413,6 +2413,9 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_CINEVERSE = "cineverse"
         SERVICE_HUBCLOUD = "hubcloud"
         SERVICE_VIDOUT = "vidout"
+        SERVICE_DOODSTREAM = "doodstream"
+        SERVICE_ARYZAP_VOD = "aryzap-vod"
+        SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 
         def __init__(self, verdict=None):
             self.verdict = verdict
@@ -2631,6 +2634,44 @@ class DatabaseSaveTests(unittest.TestCase):
                 "status": "active",
                 "final_url": "https://cdn.example/vidrift/master.m3u8",
                 "is_temporary": True, "expires_in": 129600.0,
+                "content_type": "application/vnd.apple.mpegurl",
+                "http_status": 200, "size_bytes": 512}
+
+        def is_doodstream_url(self, url):
+            # Phase 5 (2026-11-29): keep in sync with
+            # host_resolvers.is_doodstream_url (DOODSTREAM_HOST_RE +
+            # DOODSTREAM_CONTENT_RE) — the dispatch reads this before
+            # the iqsmart branch, so a missing method aborts the whole
+            # dispatch (same rule as is_animahd_player above). The
+            # branch shipped without this method and the six routing
+            # tests after the doodstream branch in the chain all died
+            # on the swallowed AttributeError (stale_probe_failed).
+            parts = urllib.parse.urlsplit(
+                (url or "").strip() if "://" in (url or "")
+                else "https:" + (url or "").strip())
+            host = (parts.hostname or "").lower()
+            if not re.search(
+                    r"(?:^|\.)(?:doodstream\.com|dood\.(?:watch|pm|to|la|so|li|sh|yt)|playmogo\.com|dooood\.com)$",
+                    host):
+                return False
+            return re.match(r"^/(?:e|d)/[A-Za-z0-9]+/?$",
+                            parts.path or "/") is not None
+
+        def unwrap_doodstream(self, url, fetch=None, verify=True, referer=None):
+            self.calls.append(("doodstream", url, verify))
+            return self.verdict or {
+                "status": "active",
+                "final_url": "https://cdn.example/doodstream/abc123.mp4",
+                "is_temporary": True, "expires_in": 3600.0,
+                "content_type": "video/mp4", "http_status": 206,
+                "size_bytes": 2000000000}
+
+        def unwrap_direct_media(self, url, fetch=None, verify=True, referer=None):
+            self.calls.append(("direct-media", url, verify))
+            return self.verdict or {
+                "status": "active",
+                "final_url": url,
+                "is_temporary": True, "expires_in": None,
                 "content_type": "application/vnd.apple.mpegurl",
                 "http_status": 200, "size_bytes": 512}
 
@@ -4235,6 +4276,59 @@ seg-00002.ts
         self.assertEqual(res["url"],
                          "https://img01.tlnob.example/video/abc/index_401.m3u8")
         self.assertEqual(resolvers.calls, [("castle", embed, True)])
+
+    def test_resolve_live_source_routes_a_doodstream_row_to_the_doodstream_unwrapper(self):
+        """Phase 5 (2026-11-29): a doodstream embed row reaches
+        unwrap_doodstream — the unwrapper existed but no play-time
+        branch called it, so the rows answered no_unwrapper. The
+        verified verdict serves even though the Stage-2 probe is
+        stubbed to fail. Regression pin: the branch first shipped
+        without is_doodstream_url on this fake, and the swallowed
+        AttributeError aborted the whole dispatch, failing the six
+        routing tests after the doodstream branch in the chain."""
+        embed = "https://doodstream.com/e/abc123"
+        stored = self._embed_source("moviesmela", "doodstream", embed)
+        resolvers = self._FakeResolvers()
+        failing = {"ok": False, "kind": None, "mime": None, "size": None,
+                   "resumable": False, "renditions": [],
+                   "failure": "probe_error"}
+        with patch.object(fast_fetch, "_embed_resolvers",
+                          return_value=resolvers), \
+             patch.object(fast_fetch, "_stage2_probe",
+                          return_value=failing):
+            res = fast_fetch.resolve_live_source(stored["id"])
+
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"],
+                         "https://cdn.example/doodstream/abc123.mp4")
+        # Host registry: the unwrapper receives the rewritten host
+        # (doodstream.com -> playmogo.com, the current brand host),
+        # exactly as the hubcloud test documents for .ist -> .mov.
+        self.assertEqual(resolvers.calls,
+                         [("doodstream", "https://playmogo.com/e/abc123",
+                           True)])
+
+    def test_resolve_live_source_routes_an_aryzap_vod_row_to_the_direct_media_unwrapper(self):
+        """Phase 5 (2026-11-29): an aryzap-vod row reaches
+        unwrap_direct_media — the stored URL IS the media (an HLS
+        master), so the identity resolver returns it and the Range
+        probe is the gate evidence. The verified verdict serves even
+        though the Stage-2 probe is stubbed to fail."""
+        embed = "https://aryzap-vod.example/vod/abc123/master.m3u8"
+        stored = self._embed_source("moviesmela", "aryzap-vod", embed)
+        resolvers = self._FakeResolvers()
+        failing = {"ok": False, "kind": None, "mime": None, "size": None,
+                   "resumable": False, "renditions": [],
+                   "failure": "probe_error"}
+        with patch.object(fast_fetch, "_embed_resolvers",
+                          return_value=resolvers), \
+             patch.object(fast_fetch, "_stage2_probe",
+                          return_value=failing):
+            res = fast_fetch.resolve_live_source(stored["id"])
+
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"], embed)
+        self.assertEqual(resolvers.calls, [("direct-media", embed, True)])
 
     def test_resolve_live_source_unwraps_a_pkembed_embed_to_its_top_rendition(self):
         embed = "https://pkembed.site/embed-g64v61whic26.html"
