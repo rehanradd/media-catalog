@@ -77,6 +77,9 @@ internal suspend fun prefetchPosterArt(
         val serverHost = ArtUrlPolicy.hostOf(serverSettingsRepository(context).serverUrl.first())
         val loader = context.imageLoader
         clean.forEach { url ->
+            // Bundled seed art is already on disk: prefetching it warms
+            // nothing and only burns a Coil enqueue.
+            if (ArtUrlPolicy.isBundledAsset(url)) return@forEach
             val sized = PosterUrlPolicy.displayUrl(url, sizing.posterMaxWidthPx, bypassProxy = bypassResizeProxy)
             if (!ArtUrlPolicy.isAllowed(sized, serverHost)) return@forEach
             loader.enqueue(

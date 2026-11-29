@@ -313,6 +313,16 @@ data class HomeSection(
      */
     val forYou: Boolean = false,
     /**
+     * Bundled seed (Nov 2026): true while this rail's rows are the ones
+     * shipped inside the APK (`bundled_home.json`), not rows the server
+     * answered. A seeded rail renders exactly like a live one, but it is
+     * a first-open bridge, never a fact: [cachedSectionsOf] drops it, so
+     * a seed row can never be written to the disk cache as if it were
+     * live data, and a successful [HomeViewModel.loadSection] clears it
+     * when the server's rows replace the seed's.
+     */
+    val seeded: Boolean = false,
+    /**
      * REA #2 (Netflix, Nov 2026): the "97% Match" per pick, keyed by post
      * id — the [matchPercentage] of each pick's ranker score. Only the
      * "For you" row sets one: every other rail has no ranker score to
@@ -854,6 +864,12 @@ class HomeViewModel @Inject constructor(
     private val downloadsForYouDao: DownloadsForYouDao,
     /** REA #5: the keeps list, so the row shows only episodes still on the device. */
     private val cacheRepository: CacheRepository,
+    /**
+     * Bundled Home seed (Nov 2026): the first-open rows shipped in the APK.
+     * Nullable with a null default so call sites that do not carry it keep
+     * compiling — Hilt provides the real source.
+     */
+    private val bundledSeedSource: BundledHomeSeedSource? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -1266,22 +1282,40 @@ class HomeViewModel @Inject constructor(
     /**
      * Gap A5: show the last good Home instantly. A corrupt or empty cache
      * is a no-op — the network load below proceeds exactly as before.
+     * With no usable cache at all (a fresh install, or a corrupt one),
+     * the bundled seed renders real rows instead of skeletons, and the
+     * live load behind it replaces each rail as it answers. lastHomeSyncMs
+     * stays null for the seed: it is not a sync, and stamping it as one
+     * would print a "synced X ago" line a fresh install never earned.
      */
     private suspend fun restoreCachedHome() {
-        val json = runCatching { settingsRepository.homeCacheJson.first() }.getOrNull() ?: return
-        val payload = decodeHomeCache(json) ?: return
-        val restored = restoreHomeSections(payload)
-        val existingKeys = restored.mapTo(HashSet()) { it.key }
-        val merged = restored + regionalHomeSections().filter { it.key !in existingKeys }
-        _uiState.update {
-            it.copy(sections = merged, lastHomeSyncMs = payload.updatedAtMs)
+        val json = runCatching { settingsRepository.homeCacheJson.first() }.getOrNull()
+        val payload = json?.let { decodeHomeCache(it) }
+        if (payload != null) {
+            val restored = restoreHomeSections(payload)
+            val existingKeys = restored.mapTo(HashSet()) { it.key }
+            val merged = restored + regionalHomeSections().filter { it.key !in existingKeys }
+            _uiState.update {
+                it.copy(sections = merged, lastHomeSyncMs = payload.updatedAtMs)
+            }
+            return
         }
+        val seed = BundledHomeSeed.load { bundledSeedSource?.readJson() } ?: return
+        val seeded = restoreSeedSections(seed)
+        val existingKeys = seeded.mapTo(HashSet()) { it.key }
+        val merged = seeded + regionalHomeSections().filter { it.key !in existingKeys }
+        _uiState.update { it.copy(sections = merged) }
     }
 
     /** Gap A5: keep the cache behind the screen — only a load that actually returned rows. */
     private suspend fun saveHomeCacheIfWorthwhile() {
+        // Only cacheable rows count: a state that is all seed has nothing
+        // the server answered, and saving it would stamp the seed as the
+        // last good Home. cachedSectionsOf drops seeded (and panel/for-you)
+        // rails, so an all-seed state saves nothing at all.
+        val cacheable = cachedSectionsOf(_uiState.value.sections)
+        if (cacheable.none { it.items.isNotEmpty() }) return
         val sections = _uiState.value.sections
-        if (sections.none { it.items.isNotEmpty() }) return
         val nowMs = System.currentTimeMillis()
         runCatching { settingsRepository.saveHomeCacheJson(encodeHomeCache(sections, nowMs)) }
         _uiState.update { it.copy(lastHomeSyncMs = nowMs) }
@@ -1609,7 +1643,10 @@ class HomeViewModel @Inject constructor(
                     }
                 }
             }
-            markSection(section.key) { it.copy(items = results, loading = false, error = null) }
+            // A live answer replaces the rail whole — including a seeded
+            // rail, whose flag clears with its rows: the seed was a
+            // first-open bridge, and the server's rows are the fact now.
+            markSection(section.key) { it.copy(items = results, loading = false, error = null, seeded = false) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

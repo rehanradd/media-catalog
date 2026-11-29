@@ -294,7 +294,12 @@ fun CatalogImage(
         val clean = url?.takeIf { it.isNotBlank() }
             ?.let { PosterUrlPolicy.displayUrl(it, decision.widthPx, bypassProxy = bypassResizeProxy) }
         val allowed = allowAnyHost || ArtUrlPolicy.isAllowed(clean, serverHost)
-        if (clean != null && (forceLoad || decision.shouldLoad) && allowed) {
+        // Bundled seed art lives in the APK itself: it costs no network
+        // bytes, so the metered-data gate — which exists to save the
+        // viewer's mobile data — must not block it. A fresh install on
+        // mobile data still opens on real posters, not fallback cards.
+        val loadable = forceLoad || decision.shouldLoad || ArtUrlPolicy.isBundledAsset(clean)
+        if (clean != null && loadable && allowed) {
             ImageRequest.Builder(context)
                 .data(clean)
                 .size(decision.widthPx, decision.widthPx)

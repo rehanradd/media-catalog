@@ -65,9 +65,30 @@ object ArtUrlPolicy {
      */
     val IMAGE_PROXY_HOSTS: Set<String> = setOf("wsrv.nl")
 
+    /**
+     * Bundled Home seed art (Nov 2026): the poster/backdrop files shipped
+     * inside the APK for the first-open Home (`bundled_home.json` +
+     * `bundled_posters/` in assets). The prefix is pinned to that one
+     * directory on purpose — a `file:` URL anywhere else is still refused
+     * below, so a row can never smuggle a local path past this policy.
+     * `..` segments are refused too: an asset URI is an address the app
+     * itself authored, and a traversal in one is not an address at all.
+     */
+    const val BUNDLED_ASSET_PREFIX = "file:///android_asset/bundled_posters/"
+
+    /** True when [url] names a bundled seed image inside this APK. */
+    fun isBundledAsset(url: String?): Boolean {
+        val clean = url?.trim() ?: return false
+        return clean.startsWith(BUNDLED_ASSET_PREFIX) && ".." !in clean
+    }
+
     /** True when Coil may fetch [url]: our server, a public CDN, or a neutral upload host. */
     fun isAllowed(url: String?, serverHost: String?): Boolean {
         if (url.isNullOrBlank()) return false
+        // Bundled art is not a fetch at all: the bytes are already on the
+        // device, inside this APK, so no host is ever contacted and the
+        // scheme/host checks below do not apply to it.
+        if (isBundledAsset(url)) return true
         if (serverHost == null) return true
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false

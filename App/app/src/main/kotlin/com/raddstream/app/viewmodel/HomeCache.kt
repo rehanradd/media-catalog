@@ -16,7 +16,10 @@ import com.raddstream.app.network.models.Post
  * loaded through the posts route as if it were a built-in rail. The
  * "For you" row is dropped for the same reason: its rows are computed
  * from this device's history, and a restored copy would be loaded
- * through the posts route as if it were a built-in rail.
+ * through the posts route as if it were a built-in rail. A bundled-seed
+ * rail is dropped for the same reason again: its rows were authored at
+ * build time, and caching them would stamp the seed as the last good
+ * Home and serve it as if the server had answered.
  */
 internal data class CachedHomeSection(
     val key: String,
@@ -36,7 +39,7 @@ internal data class CachedHomePayload(
 private val homeCacheGson = Gson()
 
 internal fun cachedSectionsOf(sections: List<HomeSection>): List<CachedHomeSection> =
-    sections.filterNot { it.panelManaged || it.forYou }.map { section ->
+    sections.filterNot { it.panelManaged || it.forYou || it.seeded }.map { section ->
         CachedHomeSection(
             key = section.key,
             title = section.title,
@@ -67,5 +70,28 @@ internal fun restoreHomeSections(payload: CachedHomePayload): List<HomeSection> 
             relatedWorkId = cached.relatedWorkId,
             loading = false,
             industry = cached.industry,
+        )
+    }
+
+/**
+ * Bundled seed (Nov 2026): the same payload shape, restored as seeded
+ * rails. A seeded rail renders like a live one but carries the flag that
+ * keeps it out of the disk cache ([cachedSectionsOf] drops it) until the
+ * server's rows replace it. The payload decodes through the same
+ * [decodeHomeCache] path, so a malformed bundled file degrades to
+ * nothing exactly like a corrupt disk cache — it can never blank Home.
+ */
+internal fun restoreSeedSections(payload: CachedHomePayload): List<HomeSection> =
+    payload.sections.map { cached ->
+        HomeSection(
+            key = cached.key,
+            title = cached.title,
+            type = cached.type,
+            items = cached.items,
+            sort = cached.sort,
+            relatedWorkId = cached.relatedWorkId,
+            loading = false,
+            industry = cached.industry,
+            seeded = true,
         )
     }

@@ -84,6 +84,31 @@ class ArtUrlPolicyTest {
     }
 
     @Test
+    fun `a bundled seed asset is allowed even with the server host set`() {
+        assertTrue(
+            ArtUrlPolicy.isAllowed(
+                "file:///android_asset/bundled_posters/p3831.webp",
+                serverHost,
+            ),
+        )
+        assertTrue(ArtUrlPolicy.isBundledAsset("file:///android_asset/bundled_posters/b3831.webp"))
+    }
+
+    @Test
+    fun `a file url outside the seed directory is still refused`() {
+        assertFalse(ArtUrlPolicy.isAllowed("file:///android_asset/other/p1.webp", serverHost))
+        assertFalse(
+            ArtUrlPolicy.isAllowed(
+                "file:///android_asset/bundled_posters/../../secret.txt",
+                serverHost,
+            ),
+        )
+        assertFalse(ArtUrlPolicy.isBundledAsset("file:///android_asset/other/p1.webp"))
+        assertFalse(ArtUrlPolicy.isBundledAsset("file:///etc/passwd"))
+        assertFalse(ArtUrlPolicy.isBundledAsset(null))
+    }
+
+    @Test
     fun `an unknown host fails open only while the server host is still loading`() {
         assertTrue(ArtUrlPolicy.isAllowed("https://hindilinks4u.example/poster.jpg", null))
         assertFalse(ArtUrlPolicy.isAllowed("https://hindilinks4u.example/poster.jpg", serverHost))

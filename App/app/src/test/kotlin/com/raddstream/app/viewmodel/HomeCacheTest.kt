@@ -80,4 +80,41 @@ class HomeCacheTest {
 
         assertEquals("bollywood", restored.single().industry)
     }
+
+    @Test
+    fun `seeded sections are never cached`() {
+        val seeded = restoreSeedSections(
+            decodeHomeCache(encodeHomeCache(sections(), updatedAtMs = 1_000L))!!,
+        )
+
+        assertTrue(seeded.all { it.seeded })
+        assertNull(decodeHomeCache(encodeHomeCache(seeded, updatedAtMs = 2_000L)))
+    }
+
+    @Test
+    fun `restored seed sections keep their rows and are not loading`() {
+        val decoded = decodeHomeCache(encodeHomeCache(sections(), updatedAtMs = 1_000L))!!
+        val restored = restoreSeedSections(decoded)
+
+        assertEquals(listOf("recent", "movie"), restored.map { it.key })
+        assertTrue(restored.all { it.seeded })
+        assertTrue(restored.none { it.loading })
+        assertEquals(listOf(1, 2), restored.first().items.map { it.id })
+    }
+
+    @Test
+    fun `a live section next to a seeded one caches only the live one`() {
+        val seeded = restoreSeedSections(
+            decodeHomeCache(encodeHomeCache(sections(), updatedAtMs = 1_000L))!!,
+        )
+        val live = HomeSection(
+            key = "series",
+            title = "Series",
+            type = "series",
+            items = listOf(post(7)),
+        )
+        val decoded = decodeHomeCache(encodeHomeCache(seeded + live, updatedAtMs = 2_000L))
+
+        assertEquals(listOf("series"), decoded?.sections?.map { it.key })
+    }
 }
