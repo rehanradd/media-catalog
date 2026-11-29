@@ -2,6 +2,7 @@ package com.raddstream.app.ui.components
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -585,8 +586,13 @@ internal fun blurredFillBitmap(bitmap: Bitmap, slotAspect: Float): Bitmap {
     // is the safe fallback: the fill is unblurred but still paints, and no
     // second fetch runs. The try/catch is the second lock (a recycled
     // bitmap throws the same way). Same guard as ArtworkAccent.kt's
-    // rememberArtworkAccent.
-    if (bitmap.config == Bitmap.Config.HARDWARE) return bitmap
+    // rememberArtworkAccent. The SDK check comes first: HARDWARE exists
+    // only from API 26 (minSdk 24), and the field reference itself would
+    // throw below 26 — short-circuit && keeps it unread there, and the
+    // check also satisfies lint's NewApi rule.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        bitmap.config == Bitmap.Config.HARDWARE
+    ) return bitmap
     return try {
         val width = 32
         val height = (width / slotAspect.coerceAtLeast(0.1f)).toInt().coerceAtLeast(16)
@@ -614,8 +620,13 @@ internal fun isWhiteLogoArt(bitmap: Bitmap): Boolean {
     // in a PosterCard. A hardware bitmap is never sampled: it cannot be
     // classified as white-logo art from here, and the try/catch below is
     // the second lock (a recycled bitmap throws the same way). Same guard
-    // as ArtworkAccent.kt's rememberArtworkAccent.
-    if (bitmap.config == Bitmap.Config.HARDWARE) return false
+    // as ArtworkAccent.kt's rememberArtworkAccent. The SDK check comes
+    // first: HARDWARE exists only from API 26 (minSdk 24), and the field
+    // reference itself would throw below 26 — short-circuit && keeps it
+    // unread there, and the check also satisfies lint's NewApi rule.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        bitmap.config == Bitmap.Config.HARDWARE
+    ) return false
     return try {
         var white = 0
         var total = 0
