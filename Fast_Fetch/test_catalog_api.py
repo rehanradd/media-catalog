@@ -635,6 +635,37 @@ class BrowseTests(CatalogApiTestCase):
         self.assertEqual(item["poster"]["src"], "https://image.tmdb.org/t/p/w500/abc.jpg",
                          "TMDB art names nothing about us, so it needs no handle")
 
+    def test_browse_item_with_no_poster_still_carries_a_poster_dict(self):
+        # T5 poster guard: a work whose poster was cleared (shared/logo, no
+        # alternate on its own pages) stores poster_url NULL — the grid shape
+        # still carries a poster dict, addressed at the work's own art slot
+        # (the art route 404s it until real art exists), never a null poster.
+        row = self.work["Dune"]
+        self.conn.execute("UPDATE cat_works SET poster_url = NULL WHERE id = ?",
+                          (row["id"],))
+        item = [i for i in catalog_api.browse(self.conn, limit=100)["items"]
+                if i["id"] == row["id"]][0]
+        self.assertIsInstance(item["poster"], dict)
+        self.assertTrue(item["poster"]["src"].startswith("/api/v1/art?"),
+                        "a missing poster is still our own art handle")
+        self.assertNotIn("cdn", item["poster"]["src"])
+        self.assertNotIn("url", item["poster"])
+        self.assertIsNone(item["poster"]["width"])
+        self.assertEqual(item["poster"]["kind"], "poster")
+        self.assertEqual(item["poster"]["index"], 0)
+
+    def test_missing_poster_handle_is_absolute_when_a_base_url_is_known(self):
+        # The same placeholder through the absolute form: our host plus the
+        # work's own art handle, never a fabricated upstream URL.
+        value = catalog_api._images(
+            {"id": 4242, "poster_url": None, "backdrop_urls": "[]"},
+            base_url="https://radd-stream.ccwu.cc", secret="test-secret")
+        self.assertTrue(
+            value["poster"]["src"].startswith(
+                "https://radd-stream.ccwu.cc/api/v1/art?id="))
+        self.assertIn("&k=poster&n=0&t=works", value["poster"]["src"])
+        self.assertEqual(value["backdrops"], [])
+
     def test_browse_exposes_identity_suspect_instead_of_hiding_it(self):
         page = catalog_api.browse(self.conn, limit=100)
         broken = [item for item in page["items"] if item["title"] == "Broken Season Show"][0]

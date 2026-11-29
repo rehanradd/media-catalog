@@ -71,11 +71,6 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-29 — rotated out:** the Phase 5 fix entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix2.md`.
-- **2026-11-29 — rotated out:** the Phase 5 fix round 2 entry — verbatim in `checkpoints/20261129-continuity-rotation-phase5-fix2.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-phase5-rebase2.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-item10-rebase.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 Phase 5 fix round 4) — verbatim in `checkpoints/20261129-continuity-rotation-item10-rebase2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-t3-rebase.md`.
 - **2026-11-29 — rotated out:** (Item 9 P2) — verbatim in `checkpoints/20261129-continuity-rotation-t3.md`.
 - **2026-11-29 — rotated out:** the Phase 5 fix round 4 entry — verbatim in `checkpoints/20261129-continuity-rotation-t3-rebase2.md`.
@@ -83,10 +78,14 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 Item 9 P2 interleaved crawl order) — verbatim in `checkpoints/20261129-continuity-rotation-t5.md`., together with the seven oldest index bullets below.
 - **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-t5-rebase.md`.
 - **2026-11-29 — rotated out:** the Phase 5 fix round 4 session entry — verbatim in `checkpoints/20261129-continuity-rotation-t5-rebase2.md`.
-- **2026-11-30 — rotated out:** the oldest session entry (2026-11-29 FLAG 2 / T5 poster re-attach) — verbatim in `checkpoints/20261130-continuity-rotation-t5-rebase4.md`, together with the four oldest index bullets below.
+- **2026-11-30 — rotated out:** the oldest session entry (2026-11-29 FLAG 2 / T5 poster re-attach) — verbatim in `checkpoints/20261130-continuity-rotation-t5-rebase4.md`, together with the nine oldest index bullets below.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 ## 2026-11-29 - T3: My Penguin Friend dedupe
 - Live: 6863 imdb:tt8609660/2024 + 72556 :2024 + 193102 :2026 (URL says 2024; only year_conflict reviews). dataflag-t3-dedupe: misfile fold + remap guard. Tests 48/48 + 119/119. NOT gated; gate applies plan JSON to staging + rollback CSV.
+
+## 2026-11-29 - FLAG 2 / T5 CI fix: a cleared poster still carries a poster dict
+- Backend CI 46272059039 failed 2 BrowseTests: the guard cleared no-alternate posters to NULL and `catalog_api._images` emitted `poster: None` against the documented grid shape. Fix: `_images` now falls back to the work's own art handle (`_missing_art_src`, minted as `public_art_value` mints one; the art route 404s it until real art exists) — never a fabricated URL, never a null poster. Backdrops unchanged (a missing backdrop stays absent). New tests in BrowseTests (NULL poster + absolute-handle form). Tests: catalog_api 185, catalog_v2 122, backfill_tmdb 50, redact 127, docs 22, ci_manifest 10. Rebased onto c78072a0; CI re-dispatched.
+

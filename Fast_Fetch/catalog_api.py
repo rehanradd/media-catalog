@@ -735,6 +735,22 @@ def _text(value):
     return None if value is None else redact.scrub_text(value)
 
 
+def _missing_art_src(target, key, base) -> str:
+    """The art handle for a work with no stored poster.
+
+    Minted exactly as :func:`redact.public_art_value` mints one, so the
+    value is indistinguishable in shape from a real poster's handle; the
+    art route answers 404 for it because there is no stored URL to redirect
+    to. `target` may be None (a hand-built work dict) — id 0 resolves to no
+    row, which is the same honest 404."""
+    scope = "&t=works"
+    if not base:
+        return (f"/api/v1/art?id={redact.mint_token(target or 0, key)}"
+                f"&k=poster&n=0{scope}")
+    return redact.art_ref(target or 0, key, base, kind="poster", index=0,
+                          table="works")
+
+
 def _images(work: dict, *, base_url: str | None = None, secret: str | None = None,
             work_id=None) -> dict:
     poster = work.get("poster_url")
@@ -754,8 +770,22 @@ def _images(work: dict, *, base_url: str | None = None, secret: str | None = Non
         return {"src": value, "kind": kind, "index": index,
                 "width": None, "height": None, "locale": None}
 
+    poster_art = art(poster, "poster", 0)
+    if poster_art is None:
+        # T5 poster guard: a work whose poster was cleared (shared/logo, no
+        # alternate on its own pages) still carries a poster dict. The grid
+        # shape is a contract — every item has poster.src — and the address
+        # of the work's own art slot is the honest placeholder: the art route
+        # answers 404 for it until real art exists, and the app draws its own
+        # placeholder. Never a fabricated URL, never a null poster. (A missing
+        # backdrop stays absent from the list below — only the poster slot is
+        # guaranteed.)
+        poster_art = {"src": _missing_art_src(target, key, base),
+                      "kind": "poster", "index": 0,
+                      "width": None, "height": None, "locale": None}
+
     return {
-        "poster": art(poster, "poster", 0),
+        "poster": poster_art,
         # The projector stores no poster dimensions or locales: reported as null,
         # never guessed (API_V2.md §9 wants structured images with width).
         # The key is `src`, not `url`: `url` is on the public deny-list (every
