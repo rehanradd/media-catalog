@@ -570,12 +570,6 @@ class WorkflowSuiteCoverageTests(unittest.TestCase):
     # step in backend-ci.yml. Only the live-network audit remains.
     UNREGISTERED = frozenset({
         "test_all_sites.py", "test_wp_rest.py",
-        # test_remap_dropgalaxy.py (2026-11-29): CI registration deferred —
-        # the push token has no `workflow` scope, so backend-ci.yml cannot be
-        # touched by this push; register it as a real CI step as a follow-up
-        # once the scope lands. Locally green 11/11 on the tip.
-        "test_remap_dropgalaxy.py",
-
     })
 
     def _steps(self):
