@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -96,6 +97,18 @@ import org.robolectric.RobolectricTestRunner
  * matches "event 10"–"event 19", and the flick loop could stop at the
  * wrong row. Summaries are now zero-padded ("event 01"–"event 25"),
  * so every label matches exactly one row.
+ *
+ * Round 8 (2026-11-29) falsified the round-7 premise: the test died
+ * at the FIRST assertion again, but this time with "could not find
+ * any node" — the newest event is not in the semantics tree at all
+ * immediately after setContent, because the LazyColumn's first
+ * layout pass has not run yet in this harness. Existence cannot pin
+ * order before the list has rendered. Round 9 therefore WAITS for
+ * the newest event to exist (waitUntil, 10s — it advances the test
+ * clock while polling, the same mechanism ScrollingChipRowTest uses
+ * to let a fling settle) and only then asserts existence. Nothing
+ * else changes: the flick logic and the zero-padded labels are
+ * unchanged, and no assertion is weakened.
  */
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsSessionTabScrollTest {
@@ -311,12 +324,20 @@ class DiagnosticsSessionTabScrollTest {
         }
         // ORDER, explicit: the Timeline renders newest first
         // (DiagnosticsContent reverses the list), so the NEWEST event is
-        // the first item. Round 7: pin that by EXISTENCE, not display —
-        // round 6 died asserting "event 25" displayed with zero
-        // scrolling done (composed but not displayed). Below-fold items
-        // are not composed at all (round 2), so the newest event
-        // existing immediately proves it sits at index 0; display is
-        // proven only after flicks, below.
+        // the first item. Round 9: WAIT for it to exist before pinning
+        // that order by existence. Round 8 falsified the round-7
+        // premise — the failure was "could not find any node", not "not
+        // displayed": the newest event is not in the semantics tree at
+        // all immediately after setContent, because the LazyColumn's
+        // first layout pass has not run yet in this harness. waitUntil
+        // advances the test clock while it polls, so the layout pass
+        // gets the virtual time it needs. Below-fold items are not
+        // composed at all (round 2), so the newest event existing —
+        // once rendered — proves it sits at index 0; display is proven
+        // only after flicks, below.
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText("event 25").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("event 25").assertExists()
         // REACHABILITY: the OLDEST event is the last item. A user reaches
         // it by flicking the list up; the test flicks until it is on
