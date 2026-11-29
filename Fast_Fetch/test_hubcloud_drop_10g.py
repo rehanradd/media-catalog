@@ -185,10 +185,11 @@ class Drop10gBankingTests(unittest.TestCase):
             self.assertTrue(fast_fetch.is_bridge_url(url), url)
             self.assertFalse(fast_fetch.is_direct_media_url(url), url)
 
-    def test_resolver_version_is_17(self):
-        """RV 17 stacks on the expiry-voe-stream branch's RV 16 (15 is
-        the parallel keepalive branch's number)."""
-        self.assertEqual(fast_fetch.RESOLVER_VERSION, 17)
+    def test_resolver_version_is_18(self):
+        """RV 18 stacks on the Phase 5 direct-media resolver's RV 17 (16
+        is the expiry-voe-stream branch's number, 15 the parallel
+        keepalive branch's number)."""
+        self.assertEqual(fast_fetch.RESOLVER_VERSION, 18)
 
 
 if __name__ == "__main__":
