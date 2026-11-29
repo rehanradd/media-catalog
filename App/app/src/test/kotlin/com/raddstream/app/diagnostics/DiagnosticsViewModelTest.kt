@@ -263,14 +263,19 @@ class DiagnosticsViewModelTest {
         assertEquals(null, viewModel.uiState.value.notice)
     }
 
+    // Chunk 2.1 (2026-11-29): clear() leaves one marker event behind, so
+    // a future wipe always says what cleared it — the recorder holds the
+    // marker and nothing else after a clear.
     @Test
-    fun `clearEvents empties the recorder`() {
+    fun `clearEvents leaves only the clear marker`() {
         DebugDiagnostics.record(
             DiagnosticsType.API, DiagnosticsSeverity.INFO, "GET /api/v1/posts → 200 in 90ms",
         )
         assertFalse(DebugDiagnostics.snapshot().isEmpty())
         viewModel.clearEvents()
-        assertTrue(DebugDiagnostics.snapshot().isEmpty())
+        val after = DebugDiagnostics.snapshot()
+        assertEquals(1, after.size)
+        assertEquals("Diagnostics log cleared", after.single().summary)
     }
 
     @Test

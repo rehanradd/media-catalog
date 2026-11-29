@@ -49,13 +49,22 @@ class DebugDiagnosticsTest {
         assertEquals(listOf("first", "second"), snapshot.map { it.summary })
     }
 
+    // Chunk 2.1 (2026-11-29): clear() leaves one marker event behind,
+    // so a future 84→0 always says what cleared it — a marker means the
+    // Clear button was tapped, a zero with no marker means the buffer died
+    // another way (e.g. the process died unpersisted). The snapshot is
+    // still a copy: mutating it affects nothing.
     @Test
-    fun `clear empties the buffer and snapshot is a copy`() {
+    fun `clear leaves one marker event and snapshot is a copy`() {
         DebugDiagnostics.record(DiagnosticsType.API, DiagnosticsSeverity.INFO, "one")
         val copy = DebugDiagnostics.snapshot()
         assertEquals(1, copy.size)
         DebugDiagnostics.clear()
-        assertTrue(DebugDiagnostics.snapshot().isEmpty())
+        val after = DebugDiagnostics.snapshot()
+        assertEquals(1, after.size)
+        assertEquals("Diagnostics log cleared", after.single().summary)
+        assertEquals(DiagnosticsType.APP, after.single().type)
+        assertEquals(DiagnosticsSeverity.INFO, after.single().severity)
         assertEquals(1, copy.size)
     }
 

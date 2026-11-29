@@ -2,6 +2,7 @@ package com.raddstream.app.diagnostics.debug
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -243,27 +245,36 @@ fun DiagnosticsContent(
                     text = { Text(stringResource(R.string.diagnostics_tab_crash)) },
                 )
             }
-            when (tab) {
-                0 -> DiagnosticsEventList(
-                    events = timelineVisible,
-                    emptyText = stringResource(R.string.diagnostics_empty_timeline),
-                )
-                1 -> DiagnosticsEventList(
-                    events = problemsVisible,
-                    emptyText = stringResource(R.string.diagnostics_empty_problems),
-                )
-                2 -> DiagnosticsSessionTab(
-                    sessionInfo = uiState.sessionInfo,
-                    counts = counts,
-                    eventsEmpty = events.isEmpty(),
-                    onExport = onExport,
-                    onCopy = onCopy,
-                    onClearEvents = onClearEvents,
-                )
-                else -> DiagnosticsCrashTab(
-                    lastCrashTrace = uiState.lastCrashTrace,
-                    onCopy = onCopyCrashTrace,
-                )
+            // Chunk 2.1 (2026-11-29): the tab area takes the REMAINING
+            // height, not the full height. A fillMaxSize child of a Column
+            // is measured at the Column's full height and overflows the
+            // bottom by the header (intro + search + chips + tabs), so the
+            // last items of a tab were unreachable even in a scrolling
+            // list. weight(1f) gives the tab area exactly the space the
+            // header leaves, for every tab.
+            Box(modifier = Modifier.weight(1f)) {
+                when (tab) {
+                    0 -> DiagnosticsEventList(
+                        events = timelineVisible,
+                        emptyText = stringResource(R.string.diagnostics_empty_timeline),
+                    )
+                    1 -> DiagnosticsEventList(
+                        events = problemsVisible,
+                        emptyText = stringResource(R.string.diagnostics_empty_problems),
+                    )
+                    2 -> DiagnosticsSessionTab(
+                        sessionInfo = uiState.sessionInfo,
+                        counts = counts,
+                        eventsEmpty = events.isEmpty(),
+                        onExport = onExport,
+                        onCopy = onCopy,
+                        onClearEvents = onClearEvents,
+                    )
+                    else -> DiagnosticsCrashTab(
+                        lastCrashTrace = uiState.lastCrashTrace,
+                        onCopy = onCopyCrashTrace,
+                    )
+                }
             }
         }
     }
@@ -276,7 +287,7 @@ private fun DiagnosticsEventList(events: List<DiagnosticsEvent>, emptyText: Stri
         return
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("diagnosticsEventList"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(events, key = { it.id }) { event ->
@@ -340,37 +351,56 @@ private fun DiagnosticsSessionTab(
     onClearEvents: () -> Unit,
 ) {
     var remoteExpanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DiagnosticsSessionRow("App", "${sessionInfo.appVersion} (${sessionInfo.versionCode})")
-        DiagnosticsSessionRow("Application ID", sessionInfo.applicationId)
-        DiagnosticsSessionRow("Device", sessionInfo.deviceModel)
-        DiagnosticsSessionRow("Android", sessionInfo.androidVersion)
-        DiagnosticsSessionRow("Network", sessionInfo.networkType)
-        DiagnosticsSessionRow("Server", sessionInfo.serverHost)
+    // Chunk 2.1 (2026-11-29): this was a plain Column inside a plain
+    // Column — no scroll anywhere — so on a phone the rows below the fold
+    // (post health, and the Export / Copy / Clear buttons at the bottom)
+    // were unreachable: the build-2354 Revyl retest tried wheel scroll,
+    // anchored scroll, drag and program swipes and found no export control
+    // at all. A LazyColumn scrolls like the Timeline/Problems tabs, so
+    // every row and button is reachable. The outer Column stays
+    // unscrollable on purpose: each tab already scrolls internally, and
+    // one scrolling container per tab avoids nested-scroll fights.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("diagnosticsSessionList"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { DiagnosticsSessionRow("App", "${sessionInfo.appVersion} (${sessionInfo.versionCode})") }
+        item { DiagnosticsSessionRow("Application ID", sessionInfo.applicationId) }
+        item { DiagnosticsSessionRow("Device", sessionInfo.deviceModel) }
+        item { DiagnosticsSessionRow("Android", sessionInfo.androidVersion) }
+        item { DiagnosticsSessionRow("Network", sessionInfo.networkType) }
+        item { DiagnosticsSessionRow("Server", sessionInfo.serverHost) }
         if (sessionInfo.sessionId.isNotBlank()) {
-            DiagnosticsSessionRow("Session ID", sessionInfo.sessionId)
+            item { DiagnosticsSessionRow("Session ID", sessionInfo.sessionId) }
         }
-        DiagnosticsSessionRow(
-            "Session started",
-            if (sessionInfo.sessionStartedMs > 0) {
-                DiagnosticsExport.sessionTime(sessionInfo.sessionStartedMs)
-            } else {
-                "—"
-            },
-        )
+        item {
+            DiagnosticsSessionRow(
+                "Session started",
+                if (sessionInfo.sessionStartedMs > 0) {
+                    DiagnosticsExport.sessionTime(sessionInfo.sessionStartedMs)
+                } else {
+                    "—"
+                },
+            )
+        }
         if (sessionInfo.clockOffsetMs != 0L) {
-            DiagnosticsSessionRow("Server clock offset", "${sessionInfo.clockOffsetMs}ms")
+            item { DiagnosticsSessionRow("Server clock offset", "${sessionInfo.clockOffsetMs}ms") }
         }
-        DiagnosticsSessionRow(
-            "Events",
-            "${counts.total} total · ${counts.errors} errors · " +
-                "${counts.warnings} warnings",
-        )
+        item {
+            DiagnosticsSessionRow(
+                "Events",
+                "${counts.total} total · ${counts.errors} errors · " +
+                    "${counts.warnings} warnings",
+            )
+        }
         for (type in DiagnosticsType.entries) {
-            DiagnosticsSessionRow(type.name.lowercase(), "${counts.byType[type] ?: 0}")
+            item { DiagnosticsSessionRow(type.name.lowercase(), "${counts.byType[type] ?: 0}") }
         }
         if (sessionInfo.counters.isNotEmpty()) {
-            for ((name, total) in sessionInfo.counters.entries.sortedBy { it.key }) {
+            items(
+                items = sessionInfo.counters.entries.sortedBy { it.key },
+                key = { (name, _) -> "counter-$name" },
+            ) { (name, total) ->
                 DiagnosticsSessionRow("Counter $name", "$total")
             }
         }
@@ -378,8 +408,11 @@ private fun DiagnosticsSessionTab(
         // which endpoint was slow, how slow, and how often. Slowest
         // first, so the worst endpoint is the first row, not the last.
         if (sessionInfo.apiStats.isNotEmpty()) {
-            for ((endpoint, stats) in sessionInfo.apiStats.entries
-                .sortedByDescending { it.value.maxDurationMs }) {
+            items(
+                items = sessionInfo.apiStats.entries
+                    .sortedByDescending { it.value.maxDurationMs },
+                key = { (endpoint, _) -> "api-$endpoint" },
+            ) { (endpoint, stats) ->
                 DiagnosticsSessionRow(endpoint, stats.summaryLine())
             }
         }
@@ -388,45 +421,59 @@ private fun DiagnosticsSessionTab(
         // so the worst post is the first row, not the last. Only posts
         // with a recorded failure have a row.
         if (sessionInfo.postHealth.isNotEmpty()) {
-            for ((_, stats) in sessionInfo.postHealth.entries
-                .sortedByDescending { it.value.total }) {
+            items(
+                items = sessionInfo.postHealth.entries
+                    .sortedByDescending { it.value.total },
+                key = { (postId, _) -> "post-$postId" },
+            ) { (_, stats) ->
                 val label = stats.title?.takeIf { it.isNotBlank() }
                     ?: "Post ${stats.postId}"
                 DiagnosticsSessionRow(label, stats.summaryLine())
             }
         }
         if (sessionInfo.remoteConfig.isNotEmpty()) {
-            TextButton(onClick = { remoteExpanded = !remoteExpanded }) {
-                Text(
-                    if (remoteExpanded) "Remote config (hide)" else "Remote config (show)",
-                )
+            item {
+                TextButton(onClick = { remoteExpanded = !remoteExpanded }) {
+                    Text(
+                        if (remoteExpanded) "Remote config (hide)" else "Remote config (show)",
+                    )
+                }
             }
             if (remoteExpanded) {
-                for ((key, value) in sessionInfo.remoteConfig.entries.sortedBy { it.key }) {
+                items(
+                    items = sessionInfo.remoteConfig.entries.sortedBy { it.key },
+                    key = { (key, _) -> "remote-$key" },
+                ) { (key, value) ->
                     DiagnosticsSessionRow(key, "$value")
                 }
             }
         }
-        Button(
-            onClick = onExport,
-            enabled = !eventsEmpty,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.diagnostics_export))
+        item {
+            Button(
+                onClick = onExport,
+                enabled = !eventsEmpty,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.diagnostics_export))
+            }
         }
-        OutlinedButton(
-            onClick = onCopy,
-            enabled = !eventsEmpty,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.diagnostics_copy_jsonl))
+        item {
+            OutlinedButton(
+                onClick = onCopy,
+                enabled = !eventsEmpty,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.diagnostics_copy_jsonl))
+            }
         }
-        OutlinedButton(
-            onClick = onClearEvents,
-            enabled = !eventsEmpty,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.diagnostics_clear))
+        item {
+            OutlinedButton(
+                onClick = onClearEvents,
+                enabled = !eventsEmpty,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.diagnostics_clear))
+            }
         }
     }
 }

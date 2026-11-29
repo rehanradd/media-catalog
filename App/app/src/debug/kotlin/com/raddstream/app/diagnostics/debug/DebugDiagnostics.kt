@@ -526,6 +526,23 @@ object DebugDiagnostics : Diagnostics {
             _apiStats.value = emptyMap()
             _postHealth.value = emptyMap()
         }
+        // Chunk 2.1 (2026-11-29): a wipe that leaves no trace is
+        // indistinguishable from a process death — the build-2354 retest
+        // saw Timeline 84→0 with no Clear tap in between, and no code
+        // path in the tree can explain it (the Session rows are not
+        // clickable, clear() is wired only to the Clear button, and
+        // loadPersisted() never zeroes a live buffer). Leave one marker
+        // event behind, so a future wipe always says what cleared it: a
+        // marker means the Clear button was tapped; a zero with no marker
+        // means something else emptied the buffer — e.g. the process died
+        // and the buffer was never persisted. Recorded after the wipe,
+        // under the same lock (record re-enters synchronized), so it is
+        // the only event in the fresh buffer.
+        record(
+            type = DiagnosticsType.APP,
+            severity = DiagnosticsSeverity.INFO,
+            summary = "Diagnostics log cleared",
+        )
     }
 
     /** A copy of the buffer, newest last. Mutating it affects nothing. */
