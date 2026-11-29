@@ -5,9 +5,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.diagnostics.debug.DiagnosticsContent
 import com.raddstream.app.diagnostics.debug.DiagnosticsSessionInfo
@@ -30,16 +31,24 @@ import org.robolectric.RobolectricTestRunner
  * Timeline/Problems tabs.
  *
  * These tests render [DiagnosticsContent] in a phone-sized box
- * (360×640dp) with a long Session tab, switch to the Session tab, and
- * bring the bottom buttons into view with `performScrollTo` — the repo's
- * established idiom for a node below the fold (SearchFilterSheetTest,
- * DetailQualitySelectorTest, DashboardPaywallTest). On the old code there
- * is no scrollable container, so `performScrollTo` cannot bring the node
- * into view and `assertIsDisplayed` fails; on the fixed code it scrolls
- * into view and the taps fire the callbacks. (Round 1 tried swipe
- * gestures instead; under Robolectric the swipes moved nothing — the
- * nodes were found but stayed off-screen — so the tests use the
- * scroll-to mechanism the repo already proves.)
+ * (360×640dp) with a long Session tab and scroll the tab's LazyColumn to
+ * the item that holds each below-the-fold target, then assert the target
+ * is displayed and (for the buttons) that tapping it fires the callback.
+ *
+ * Why `performScrollToIndex`, not swipes or `performScrollTo` (the two
+ * round-1/round-2 attempts, both failed on the same 5 tests):
+ * - Round 1 used swipeUp gestures: under Robolectric the swipes moved
+ *   the list only a little — the nodes were composed but stayed
+ *   off-screen, so `assertIsDisplayed` failed.
+ * - Round 2 used `performScrollTo` on the target node: it failed with
+ *   "could not find any node" — a LazyColumn only composes the items in
+ *   or near its viewport, so a below-the-fold node does not exist in the
+ *   semantics tree at all until the list is scrolled to it.
+ * `performScrollToIndex` is the mechanism built for exactly this: it
+ * scrolls the lazy list to the given item, composing it, after which the
+ * node is found and displayed. The indices below are derived from the
+ * test data and the production item order (see the comments at each
+ * site); if the production order changes, the index math must follow.
  *
  * The Timeline test pins the other half of the fix: a fillMaxSize child
  * of a Column is measured at the Column's full height and overflows the
@@ -106,6 +115,20 @@ class DiagnosticsSessionTabScrollTest {
         summary = "GET /api/v1/posts → 200 in 90ms",
     )
 
+    /**
+     * Session-tab item indices for [sessionInfo], in production order:
+     * 10 fixed rows (App, Application ID, Device, Android, Network,
+     * Server, Session ID, Session started, Server clock offset, Events),
+     * then 6 [DiagnosticsType] rows, 15 counter rows, 5 endpoint rows,
+     * 2 post-health rows ("The Penguin" first — most failures first —
+     * then "Salaar"), 1 remote-config toggle (collapsed, so its entries
+     * are not items), then Export, Copy, Clear.
+     */
+    private val penguinIndex = 10 + DiagnosticsType.entries.size + 15 + 5
+    private val exportIndex = penguinIndex + 2 + 1
+    private val copyIndex = exportIndex + 1
+    private val clearIndex = copyIndex + 1
+
     private fun showSessionTab(
         onExport: () -> Unit = {},
         onCopy: () -> Unit = {},
@@ -133,12 +156,16 @@ class DiagnosticsSessionTabScrollTest {
         compose.onNodeWithText("Session").performClick()
     }
 
+    private fun scrollSessionTo(index: Int) {
+        compose.onNodeWithTag("diagnosticsSessionList").performScrollToIndex(index)
+    }
+
     @Test
     fun exportButtonIsReachableByScrollingAndFiresOnExport() {
         var exported = false
         showSessionTab(onExport = { exported = true })
+        scrollSessionTo(exportIndex)
         compose.onNodeWithText("Export diagnostics")
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Export button did not fire onExport", exported)
@@ -148,8 +175,8 @@ class DiagnosticsSessionTabScrollTest {
     fun copyButtonIsReachableByScrollingAndFiresOnCopy() {
         var copied = false
         showSessionTab(onCopy = { copied = true })
+        scrollSessionTo(copyIndex)
         compose.onNodeWithText("Copy diagnostics JSONL")
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Copy button did not fire onCopy", copied)
@@ -159,8 +186,8 @@ class DiagnosticsSessionTabScrollTest {
     fun clearButtonIsReachableByScrollingAndFiresOnClearEvents() {
         var cleared = false
         showSessionTab(onClearEvents = { cleared = true })
+        scrollSessionTo(clearIndex)
         compose.onNodeWithText("Clear events")
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         assertTrue("scrolling to the Clear button did not fire onClearEvents", cleared)
@@ -171,7 +198,8 @@ class DiagnosticsSessionTabScrollTest {
         showSessionTab()
         // The post-health rows sit between the endpoint stats and the
         // buttons — reachable only if the tab scrolls.
-        compose.onNodeWithText("The Penguin").performScrollTo().assertIsDisplayed()
+        scrollSessionTo(penguinIndex)
+        compose.onNodeWithText("The Penguin").assertIsDisplayed()
     }
 
     @Test
@@ -204,11 +232,13 @@ class DiagnosticsSessionTabScrollTest {
                 }
             }
         }
-        // The Timeline shows newest first, so the oldest event is the
-        // last item — reachable only if the tab area fits the remaining
-        // height instead of overflowing it.
-        compose.onNodeWithText("event 1").performScrollTo().assertIsDisplayed()
-        // And scrolling back up returns to the newest event.
-        compose.onNodeWithText("event 25").performScrollTo().assertIsDisplayed()
+        // The list is passed in order 1..25, so "event 25" is the last
+        // item (index 24) and "event 1" is the first (index 0). Scrolling
+        // to the last item and back pins that the tab area fits the
+        // remaining height instead of overflowing it.
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(24)
+        compose.onNodeWithText("event 25").assertIsDisplayed()
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
+        compose.onNodeWithText("event 1").assertIsDisplayed()
     }
 }
