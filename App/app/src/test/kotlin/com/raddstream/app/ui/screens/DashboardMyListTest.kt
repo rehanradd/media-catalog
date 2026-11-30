@@ -1,8 +1,8 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChildren
@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollTo
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.AccountOverviewUiState
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -108,11 +109,11 @@ class DashboardMyListTest {
         )
         compose.onNodeWithText("Library").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("library-door-my-list").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("library-door-my-list").onChildren().assertAny(hasText("1"))
+        doorShowsCount("library-door-my-list", "1")
         compose.onNodeWithTag("library-door-downloads").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("library-door-downloads").onChildren().assertAny(hasText("2"))
+        doorShowsCount("library-door-downloads", "2")
         compose.onNodeWithTag("library-door-watch-history").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("library-door-watch-history").onChildren().assertAny(hasText("5"))
+        doorShowsCount("library-door-watch-history", "5")
     }
 
     @Test
@@ -121,8 +122,24 @@ class DashboardMyListTest {
         // the doors are always there, even with nothing behind them.
         content(AccountOverviewUiState(signedIn = true))
         compose.onNodeWithText("Library").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("library-door-my-list").onChildren().assertAny(hasText("0"))
-        compose.onNodeWithTag("library-door-downloads").onChildren().assertAny(hasText("0"))
-        compose.onNodeWithTag("library-door-watch-history").onChildren().assertAny(hasText("0"))
+        doorShowsCount("library-door-my-list", "0")
+        doorShowsCount("library-door-downloads", "0")
+        doorShowsCount("library-door-watch-history", "0")
+    }
+
+    /**
+     * One door's count, read from its children: the count is a Text
+     * child of the door row (the `fetchSemanticsNodes` pattern, as
+     * ScreenSnapshotTest uses it — there is no `assertAny` on the
+     * collection in this Compose version).
+     */
+    private fun doorShowsCount(doorTag: String, count: String) {
+        val nodes = compose.onNodeWithTag(doorTag).onChildren().fetchSemanticsNodes()
+        assertTrue(
+            "Door $doorTag must show count $count",
+            nodes.any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == count } == true
+            },
+        )
     }
 }
