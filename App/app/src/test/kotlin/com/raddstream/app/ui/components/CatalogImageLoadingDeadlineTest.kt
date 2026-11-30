@@ -1,12 +1,10 @@
 package com.raddstream.app.ui.components
 
 import android.content.Context
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
-import coil3.compose.LocalImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
 import com.raddstream.app.ui.theme.RaddStreamTheme
@@ -58,14 +56,16 @@ class CatalogImageLoadingDeadlineTest {
             .components { add(StallForeverInterceptor()) }
             .build()
         compose.setContent {
-            CompositionLocalProvider(LocalImageLoader provides stallingLoader) {
-                RaddStreamTheme {
-                    CatalogImage(
-                        url = "https://example.test/poster.jpg",
-                        contentDescription = "Stalled poster",
-                        fallbackLabel = "MC",
-                    )
-                }
+            RaddStreamTheme {
+                // Coil 3 removed the LocalImageLoader CompositionLocal,
+                // so the stalling loader is handed to the tile directly
+                // (CatalogImage's imageLoader seam, null in production).
+                CatalogImage(
+                    url = "https://example.test/poster.jpg",
+                    contentDescription = "Stalled poster",
+                    fallbackLabel = "MC",
+                    imageLoader = stallingLoader,
+                )
             }
         }
         // Still loading: the shimmer shows, no fallback text yet.

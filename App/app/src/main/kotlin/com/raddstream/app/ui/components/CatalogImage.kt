@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import coil3.asDrawable
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -207,6 +209,15 @@ fun CatalogImage(
      * Defaults off: only poster slots pass true.
      */
     fitWideArt: Boolean = false,
+    /**
+     * Screenshot pass 2, issue 6 (30 Nov 2026): the loader this tile
+     * fetches with. Null (the default) keeps the singleton every
+     * production caller uses. Only a test passes one — Coil 3 removed
+     * the `LocalImageLoader` CompositionLocal, so a test that needs a
+     * stalled or fake fetch (the loading deadline) hands its loader
+     * here instead of providing it through composition.
+     */
+    imageLoader: ImageLoader? = null,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -368,6 +379,7 @@ fun CatalogImage(
     SubcomposeAsyncImage(
         model = request,
         contentDescription = contentDescription,
+        imageLoader = imageLoader ?: SingletonImageLoader.get(context),
         modifier = modifier
             .then(if (loaded) Modifier else Modifier.clearAndSetSemantics { })
             .then(
