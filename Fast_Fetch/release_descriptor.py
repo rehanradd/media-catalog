@@ -317,8 +317,26 @@ def _detect_episode_range(text: str) -> str:
     for pattern in _RANGE_PATTERNS:
         for m in re.finditer(pattern, text):
             lo, hi = int(m.group(1)), int(m.group(2))
-            if 1 <= lo <= 999 and 1 <= hi <= 999:
-                return f"{min(lo, hi)}-{max(lo, hi)}"
+            if not (1 <= lo <= 999 and 1 <= hi <= 999):
+                continue
+            # The hi end must not be a resolution token. "Episode 01 -
+            # 1080p 10bit" (katmoviehd, The Penguin S1) used to read "1-108"
+            # off the resolution — "108" is the first three digits of
+            # "1080" — and "Episode 01 - 720p"/"480p" read as "1-720"/"1-480".
+            # The projector then enumerated the "1-108" span into 108 phantom
+            # episode rows (the 480/720 spans exceeded the enumeration cap and
+            # stayed inert). So when the digit run the hi digits start
+            # continues into a "p"-suffixed token (1080p, 720p, 480p), this is
+            # not a range; the match is skipped and the label falls back to
+            # its single-episode marker. A bare long number is different:
+            # "E1-E4000" still mints "1-400" (the pinned truncation the read
+            # layer resolves past the enumeration cap), because "4000" carries
+            # no "p".
+            run = re.match(r"\d+", text[m.start(2):])
+            after = text[m.start(2) + len(run.group(0)):m.start(2) + len(run.group(0)) + 1]
+            if after in ("p", "P"):
+                continue
+            return f"{min(lo, hi)}-{max(lo, hi)}"
     return ""
 
 

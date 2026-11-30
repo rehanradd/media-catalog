@@ -568,8 +568,14 @@ class WorkflowSuiteCoverageTests(unittest.TestCase):
     # INF-04 (2026-11-24) paid 39 of the 40 names that were here: each was
     # measured offline-green solo (1,300 tests) and registered as a real CI
     # step in backend-ci.yml. Only the live-network audit remains.
+    # Penguin episodes (2026-11-30): test_repair_penguin_episodes.py is
+    # offline-green solo (5 tests, ~0.25 s) and SHOULD be a CI step — it is
+    # listed here only because this lane was barred from touching
+    # .github/workflows/*. The landing lane must register it in
+    # backend-ci.yml (one 🧪 step running it) and delete it from here.
     UNREGISTERED = frozenset({
         "test_all_sites.py", "test_wp_rest.py",
+        "test_repair_penguin_episodes.py",
     })
 
     def _steps(self):

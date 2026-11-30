@@ -456,7 +456,9 @@ class ReleaseDescriptorTests(unittest.TestCase):
         # The truncation is the projector's own behaviour, pinned here
         # rather than hidden: "E1-E4000" reads its second number as the
         # three digits "400", so describe() mints "1-400" and the bounds
-        # agree with it instead of inventing a second rule.
+        # agree with it instead of inventing a second rule. (The Penguin
+        # guard refuses only a "p"-suffixed hi end, so this bare long
+        # number is untouched by it.)
         self.assertEqual(rd.episode_range_bounds("E1-E4000"), (1, 400))
         self.assertEqual(rd.describe("E1-E4000")["episode_range"], "1-400")
         # Property: for every label, the bounds are exactly what
@@ -480,6 +482,33 @@ class ReleaseDescriptorTests(unittest.TestCase):
             else:
                 expected = (0, 0)
             with self.subTest(label=label):
+                self.assertEqual(rd.episode_range_bounds(label), expected)
+
+    def test_resolution_after_dash_is_not_an_episode_range(self):
+        """katmoviehd "Episode NN - <res>p" must not mint a range.
+
+        The Penguin S1 (work 4179, imdb tt15435876) shipped 110 episodes
+        because "Episode 01 - 1080p 10bit" read as range "1-108" ("108" is
+        the first three digits of "1080"), "720p" as "1-720" and "480p" as
+        "1-480"; the projector enumerated the 1-108 span into 108 phantom
+        rows, so the season showed 110 episodes instead of the real 8
+        (HBO/TMDb 194764: E01-E08). Each such label is one episode, and the
+        read-layer bounds must agree with describe().
+        """
+        cases = {
+            "Episode 01 - 1080p 10bit": (1, 1),
+            "Episode 01 - 720p 10bit": (1, 1),
+            "Episode 01 - 480p": (1, 1),
+            "Episode 02 - 1080p 10bit": (2, 2),
+            "Episode 08 - 1080p 10bit": (8, 8),
+        }
+        for label, expected in cases.items():
+            with self.subTest(label=label):
+                p = rd.describe(label, season="1")
+                self.assertEqual(p["episode_range"], "")
+                self.assertEqual(p["episode"], expected[0])
+                self.assertEqual(p["season"], 1)
+                self.assertEqual(p["scope"], "episode")
                 self.assertEqual(rd.episode_range_bounds(label), expected)
 
     def test_every_watermark_marker_is_recognised(self):
