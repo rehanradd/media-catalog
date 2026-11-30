@@ -213,7 +213,14 @@ internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit
             // swap is a 30ms crossfade with no slide, same as the chrome
             // fade. Only the title animates; the subtitle is static text
             // under it, so the bar height never jumps mid-fade.
-            val titleText = state.pendingTitle ?: print?.displayLabel() ?: Brand.name
+            // Screenshot pass 2 (30 Nov 2026): the old fallback was
+            // `print?.displayLabel()` — but displayLabel() is quality
+            // language only ("1080p · High bitrate", or "Standard quality"
+            // when nothing is known; Session 121: a title is not a quality),
+            // so a live channel whose pending title was missing showed
+            // "Standard quality" in the title slot. A missing title reads as
+            // the app name, never as a quality rung.
+            val titleText = state.pendingTitle?.takeIf { it.isNotBlank() } ?: Brand.name
             val reduceMotion = rememberReduceMotion()
             AnimatedContent(
                 targetState = titleText,
@@ -640,7 +647,10 @@ internal fun EdgeHud(
                 )
             }
             Text(
-                text = state.pendingTitle ?: state.activeRendition?.displayLabel() ?: Brand.name,
+                // Screenshot pass 2 (30 Nov 2026): displayLabel() is quality
+                // language ("Standard quality"), never a title — same rule as
+                // the top bar. A missing title reads as the app name.
+                text = state.pendingTitle?.takeIf { it.isNotBlank() } ?: Brand.name,
                 color = PlayerOnVideo.mutedText,
                 fontSize = brandSp(12),
                 fontWeight = FontWeight.Medium,
@@ -1425,7 +1435,12 @@ internal fun KeepTimeRowStatus(
         }
         Spacer(Modifier.width(4.dp))
         Text(
-            CacheAffordance.chipText(keep),
+            // Screenshot pass 2 (30 Nov 2026): the full chipText sentences
+            // ("Kept ✓ · Playable in RADD Stream only", 41 chars) do not fit
+            // this row's 110dp slot and truncated mid-word. The short form
+            // carries the same status in ≤ 20 characters; the dropped half
+            // lives in the keep sheet the tap opens.
+            CacheAffordance.timeRowChipText(keep),
             color = PlayerOnVideo.mutedText,
             fontSize = brandSp(11),
             maxLines = 1,

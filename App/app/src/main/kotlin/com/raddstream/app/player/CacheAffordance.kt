@@ -175,4 +175,26 @@ object CacheAffordance {
         is KeepUiState.Blocked -> state.message
         KeepUiState.Unavailable -> "Keep unavailable"
     }
+
+    /**
+     * The time-row form of [chipText]: the scrubber/time row gives the keep
+     * status a 110dp slot ([KeepTimeRowStatus]), and the full sentences do
+     * not fit it — screenshot pass 2 (30 Nov 2026) caught a live channel
+     * reading "Kept ✓ · Playable i…" mid-word, and "Saving a copy in the
+     * background · 1.2 MB/s" (31+ chars) and "40.0 MB of 3.05 GB saved"
+     * (26 chars) truncate the same way. The row is a status chip, not the
+     * explanation: the dropped half lives where there is room for it — the
+     * lock note in the keep sheet, the total in the keep sheet, the rate
+     * on the progress ring. Every form here is ≤ 20 characters, which the
+     * 110dp slot holds at 11sp. Blocked never rides the row at all (its own
+     * full-width line, frame-audit P3); it is listed only so the when stays
+     * exhaustive and honest if the gate ever changes.
+     */
+    fun timeRowChipText(state: KeepUiState): String = when (state) {
+        is KeepUiState.Watching -> "${formatBytes(state.savedBytes)} saved"
+        is KeepUiState.Keeping -> "Saving a copy"
+        is KeepUiState.Stored -> "Kept ✓"
+        is KeepUiState.Blocked -> state.message
+        KeepUiState.Unavailable -> "Keep unavailable"
+    }
 }

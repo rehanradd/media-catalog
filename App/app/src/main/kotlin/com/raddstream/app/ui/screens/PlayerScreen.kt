@@ -501,7 +501,11 @@ private fun PlayerScreenContent(
         // 1 — video surface or audio-only placeholder
         if (state.audioOnly) {
             AudioOnlySurface(
-                title = state.pendingTitle ?: state.activeRendition?.displayLabel() ?: stringResource(R.string.player_audio_title),
+                // Screenshot pass 2 (30 Nov 2026): same rule as the top bar —
+                // displayLabel() is quality language ("Standard quality"), never
+                // a title, so a missing title falls back to the audio label,
+                // not to a quality rung.
+                title = state.pendingTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.player_audio_title),
                 isPlaying = state.isPlaying,
             )
         } else {
