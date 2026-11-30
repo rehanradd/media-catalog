@@ -335,14 +335,29 @@ def check_timer(state, timer, dry_run):
 # ---------------------------------------------------------------- checks
 
 def check_service():
-    """A1: API service active with a PID."""
+    """A1: API service active with a PID.
+
+    The API runs via nohup (``fast_fetch.py serve``), NOT the
+    ``radd-stream.service`` unit, which is dead by design — so a dead
+    unit is not proof the API is down. Check the unit first; when it
+    is not active, fall back to the live serve process before crying
+    CRIT. The pgrep pattern is anchored to a leading python so the
+    bash wrapper that launched the serve process (whose cmdline also
+    contains the serve command) does not match.
+    """
     rc, out, err = run_cmd(["systemctl", "is-active", "radd-stream.service"],
                            timeout=15)
-    if rc != 0 or out != "active":
-        return CRIT, "service not active: %s %s" % (out, err)
-    _, pid, _ = run_cmd(["systemctl", "show", "radd-stream.service",
-                         "-p", "MainPID", "--value"], timeout=15)
-    return OK, "active, PID %s" % (pid or "?"),
+    if rc == 0 and out == "active":
+        _, pid, _ = run_cmd(["systemctl", "show", "radd-stream.service",
+                             "-p", "MainPID", "--value"], timeout=15)
+        return OK, "active, PID %s" % (pid or "?"),
+    rc, pids, _ = run_cmd(
+        ["pgrep", "-f", "^[^ ]*python3 -S .*fast_fetch.py serve"],
+        timeout=15)
+    if rc == 0 and pids:
+        pid = pids.split()[0]
+        return OK, "nohup serve, PID %s (unit %s)" % (pid, out or "inactive"),
+    return CRIT, "service not active: %s %s" % (out, err)
 
 
 def check_posts_endpoint():

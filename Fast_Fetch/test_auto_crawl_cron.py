@@ -32,6 +32,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import radd_watchdog
 
 SCRIPT = Path(__file__).resolve().parent / "auto_crawl_cron.sh"
 
@@ -350,6 +353,86 @@ class AutoCrawlCronTests(unittest.TestCase):
         self.assertIn("already in progress", self.log())
         self.assertNotIn("COMPLETED SUCCESSFULLY", self.log())
         self.assertEqual(self.invoked(), "")
+
+
+class WatchdogA1ServiceDetectionTests(unittest.TestCase):
+    """Watchdog A1 (radd_watchdog.check_service): the API is detected.
+
+    PLACEMENT NOTE (sweep 2026-11-30): the watchdog has no own suite and
+    the CI drift guard (test_ci_manifest.py) fails any new top-level
+    Fast_Fetch/test_*.py that has neither a run step nor an EXCLUDED line
+    in .github/workflows/backend-ci.yml — a file this lane may not touch.
+    So these regression tests live here, with the autonomous pipeline's
+    own cycle tests, until a lane that may touch the workflow promotes
+    them to test_radd_watchdog.py + a real run step. The behaviour they
+    pin is the A1 false-CRIT measured 2026-11-30: radd-stream.service
+    is dead by design (the API runs via nohup ``fast_fetch.py serve``),
+    so every watchdog tier exited 2 with ``A1 crit service not active:
+    inactive`` while the API answered 200 — the watchdog's alert signal
+    was permanently red. Offline: run_cmd is stubbed, no systemd, no
+    process table, no network.
+    """
+
+    # Live cmdlines measured 2026-11-30 08:49 PKT on the Oracle VM.
+    SERVE_CMDLINE = (
+        "/usr/bin/python3 -S Fast_Fetch/fast_fetch.py serve "
+        "--host 127.0.0.1 --port 8080"
+    )
+    WRAPPER_CMDLINE = (
+        "bash -c cd /opt/radd-stream && nohup /usr/bin/python3 -S "
+        "Fast_Fetch/fast_fetch.py serve --host 127.0.0.1 --port 8080"
+    )
+
+    def _run_cmd_stub(self, unit_rc, unit_out, pgrep_rc, pgrep_out):
+        """A run_cmd fake answering the unit probe, then the pgrep probe."""
+        calls = []
+
+        def fake(argv, timeout=60):
+            calls.append(argv)
+            if argv[:2] == ["systemctl", "is-active"]:
+                return unit_rc, unit_out, ""
+            if argv[:2] == ["systemctl", "show"]:
+                return 0, "1687068", ""
+            if argv[0] == "pgrep":
+                return pgrep_rc, pgrep_out, ""
+            raise AssertionError("unexpected argv: %r" % (argv,))
+
+        return fake, calls
+
+    def test_unit_active_reports_its_pid(self):
+        fake, _ = self._run_cmd_stub(0, "active", 1, "")
+        with mock.patch.object(radd_watchdog, "run_cmd", side_effect=fake):
+            status, value = radd_watchdog.check_service()
+        self.assertEqual(status, radd_watchdog.OK)
+        self.assertIn("1687068", value)
+
+    def test_dead_unit_with_live_nohup_serve_is_ok(self):
+        fake, _ = self._run_cmd_stub(0, "inactive", 0, "1687068\n")
+        with mock.patch.object(radd_watchdog, "run_cmd", side_effect=fake):
+            status, value = radd_watchdog.check_service()
+        self.assertEqual(status, radd_watchdog.OK)
+        self.assertIn("1687068", value)
+        self.assertIn("nohup serve", value)
+
+    def test_dead_unit_and_no_serve_process_is_crit(self):
+        fake, _ = self._run_cmd_stub(0, "inactive", 1, "")
+        with mock.patch.object(radd_watchdog, "run_cmd", side_effect=fake):
+            status, value = radd_watchdog.check_service()
+        self.assertEqual(status, radd_watchdog.CRIT)
+        self.assertIn("inactive", value)
+
+    def test_pgrep_pattern_matches_serve_not_wrapper(self):
+        """The anchor is the fix: an unanchored ``fast_fetch.py serve``
+        pattern also matches the bash wrapper that launched the API, so
+        A1 would report the wrapper's PID as the service."""
+        fake, calls = self._run_cmd_stub(0, "inactive", 0, "1687068\n")
+        with mock.patch.object(radd_watchdog, "run_cmd", side_effect=fake):
+            radd_watchdog.check_service()
+        pgrep_argv = [c for c in calls if c[0] == "pgrep"]
+        self.assertEqual(len(pgrep_argv), 1)
+        pattern = pgrep_argv[0][2]
+        self.assertIsNotNone(re.search(pattern, self.SERVE_CMDLINE))
+        self.assertIsNone(re.search(pattern, self.WRAPPER_CMDLINE))
 
 
 if __name__ == "__main__":

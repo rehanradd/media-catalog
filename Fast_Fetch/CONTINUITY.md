@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 252 session files (249 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 255 session files (252 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-11-30 — rotated out:** the fourteen oldest rotation pointers (branch side of the watchdog re-rebase union) plus the two oldest session entries (Adult-home-leak rebase onto a6c32205; Penguin re-rebase onto 15977be4) — verbatim in `checkpoints/20261130-continuity-rotation-watchdog-rerebase.md`.
 - **2026-11-30 — rotated out:** the ten oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-t5tmdb-rebase.md`.
 - **2026-11-30 — rotated out:** the seventeen oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-pixeldrain-rebase.md`.
 - **2026-11-30 — rotated out:** the four oldest session entries (Embedpk, Crack-xfs, Pixeldrain rebases, Adult content on Home) — verbatim in `checkpoints/20261130-continuity-rotation-adult-home-leak.md`.
@@ -81,8 +82,10 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-30 - Adult-home-leak rebase onto a6c32205 (t5-fallback landed)
-- Rebased `dataflag-adult-home-leak` (51dde492) onto main a6c32205; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides' rotated-out pointers (main's 1 + adult's 2); the Pixeldrain rebase entry stays rotated out (verbatim in `20261130-continuity-rotation-adult-home-leak.md`); count claim 247→249 / 244→246 dated (verified against `ls checkpoints/*.md` minus README). No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
 
-## 2026-11-30 - Penguin re-rebase onto 15977be4 (adult-home-leak gate landed)
-- Rebased `dataflag-penguin-episodes` (b370bd14) onto main 15977be4; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides' rotated-out pointers; the two oldest session entries (T5, Penguin build) rotated verbatim into `20261130-continuity-rotation-penguin-rerebase.md`; count claim 249→252 / 246→249 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
+
+## 2026-11-30 - Watchdog A1 re-rebase onto 7cc143bd (penguin gate landed)
+- Rebased `sweep/watchdog-a1-false-crit-20261130` (eb9bf180) onto main 7cc143bd; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides' rotated-out pointers; the fourteen oldest rotation pointers (branch side) + the two oldest session entries (Adult-home-leak rebase; Penguin re-rebase) rotated verbatim into `20261130-continuity-rotation-watchdog-rerebase.md`; count claim 252→255 / 249→252 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
+
+## 2026-11-30 - Sweep (c): watchdog A1 false-CRIT fix
+- Branch sweep/watchdog-a1-false-crit-20261130: A1 falls back to pgrep nohup serve (unit dead by design); was crit every run since ≥27 Nov. Tests 4 new, 20/20 local. Full log: checkpoints/20261130-sweep-jobs-health.md.
