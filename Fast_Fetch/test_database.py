@@ -2395,6 +2395,8 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_ANIMAHD = "animahd-player"
         SERVICE_GOFILE = "gofile"
         SERVICE_FILEPRESS = "filepress"
+        SERVICE_DROPGALAXY = "dropgalaxy"
+        SERVICE_VIKINGFILE = "vikingfile"
         SERVICE_STREAMTAPE = "streamtape"
         SERVICE_STREAM = "stream"
         SERVICE_STREAMWISH = "streamwish"
@@ -2544,6 +2546,28 @@ class DatabaseSaveTests(unittest.TestCase):
                 "is_temporary": True, "expires_in": None,
                 "content_type": "video/x-matroska", "http_status": 206,
                 "size_bytes": 1800000000}
+
+        def unwrap_dropgalaxy(self, url, fetch=None, verify=True):
+            # Session crack-dropgalaxy-vikingfile (2026-11-30): the real
+            # unwrapper is a probe, never a mint — the host says the file
+            # is gone — so the fake's default is dead, never served.
+            self.calls.append(("dropgalaxy", url, verify))
+            return self.verdict or {
+                "status": "dead", "final_url": "",
+                "is_temporary": True, "expires_in": None,
+                "notes": ["live host says 'File Not Found' for this id"]}
+
+        def unwrap_vikingfile(self, url, fetch=None, verify=True,
+                              turnstile_token=None):
+            # Session crack-dropgalaxy-vikingfile (2026-11-30): the real
+            # unwrapper answers blocked without a browser-solved
+            # Turnstile token, so the fake's default is blocked, never
+            # served; a test injects a verdict to exercise the mint.
+            self.calls.append(("vikingfile", url, verify))
+            return self.verdict or {
+                "status": "blocked", "final_url": "",
+                "is_temporary": True, "expires_in": None,
+                "notes": ["challenge_required"]}
 
         def unwrap_streamtape(self, embed_url, fetch=None, verify=True):
             self.calls.append(("streamtape", embed_url, verify))

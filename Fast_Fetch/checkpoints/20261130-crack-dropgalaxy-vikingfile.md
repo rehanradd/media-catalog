@@ -98,8 +98,17 @@ Evidence:
 - `Fast_Fetch/importers/test_host_resolvers.py`: 25 new offline tests
   (fake fetch; fixtures are the hosts' real answers). Full module:
   **348 tests, OK** (was 323). `fast_fetch.py` import-check OK.
+- `Fast_Fetch/test_database.py`: `_FakeResolvers` gained the two new
+  `SERVICE_*` constants + `unwrap_dropgalaxy` / `unwrap_vikingfile`
+  stubs (defaults dead / blocked, matching production). REQUIRED: the
+  first CI run failed on `test_database.py` (21 failures, all
+  `test_resolve_live_source_*` with `stale_probe_failed`) because the
+  ladder reads `hr.SERVICE_DROPGALAXY` before the branches the fake
+  covers — a missing attribute aborts the whole dispatch (the fake's
+  own comment at the `is_animahd_player` stub says so). Fixed in the
+  follow-up commit; local `test_database.py` 245 tests OK after it.
+- CI: Backend run 46331510560 on a961eaf4 FAILED (test_database.py,
+  above); Android run 46331517444 on a961eaf4 SUCCESS. Backend
+  re-dispatched on the fix tip (run ID in the follow-up commit note).
 - No registry change: `host_registry` has no entry for either host,
   so `_rewrite_host` passes URLs through unchanged.
-- NOT done: no gate, no merge, no live-DB write, no deletion, no
-  service restart, no workflow edit. CI pending (dispatched after
-  this note; run IDs in the CONTINUITY entry).
