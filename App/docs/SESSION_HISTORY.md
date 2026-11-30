@@ -4163,3 +4163,11 @@ Rebase onto e75f2c55 (T5 poster gate) was clean — 11 commits replayed, no conf
 **Rebase:** onto a3f0c81c (item-17 main) was clean — 12 commits replayed, no conflicts; `Fast_Fetch/CONTINUITY.md` 11,213 B / 83 lines, under budget, no rotation needed.
 
 **Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).
+
+## Fix round 5, outcome + the unmerged-tree query (30 Nov 2026, ~12:20 PKT)
+
+**Round-5 CI on 35623ee1: Backend 46372152820 SUCCESS; Android 46372166135 FAILURE — 3,424 tests, 1 failed, 1 skipped (was 2).** The probe test (`stallingFactoryIsConsultedBeforeTheDeadline`) PASSES now: the `forceLoad` seam works — the request is built, the factory is consulted, the tile loads. The one remaining failure is `stalledPosterDegradesToFallbackPastTheDeadline`, now at the SECOND assertion (line 201, `assertExists` past the deadline): `Expected exactly '1' node but could not find any node that satisfies: (Text ... contains 'MC'). However, the unmerged tree contains '1' node that matches. Are you missing useUnmergedNode = true in your finder?`
+
+**Diagnosis:** the first assertion (no MC while loading) passes, so the stall premise holds. Past the deadline the fallback paints from the ERROR slot inside `SubcomposeAsyncImage`, whose semantics are cleared until a bitmap loads (the run-7 ShimmerBox pattern) — the MC node exists but is unmerged, so a merged-tree query misses it. In runs 3–5 the MC node came from the null-request early return (outside the cleared subtree, hence merged-visible), which is why the same query found it then. The fix is test-only: both assertions query with `useUnmergedTree = true`.
+
+**Follow-up (not this round):** the two fallback presentations differ in tree visibility — the null-request fallback's label is merged (visible to a checker/screen reader), the error slot's is not. Same card, different accessibility. Worth its own diagnosis before touching the clearing logic, which the loading test pins.

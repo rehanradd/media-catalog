@@ -193,11 +193,16 @@ class CatalogImageLoadingDeadlineTest {
                 )
             }
         }
-        // Still loading: the shimmer shows, no fallback text yet.
-        compose.onNode(hasText("MC")).assertDoesNotExist()
+        // Still loading: the shimmer shows, no fallback text yet. The
+        // query reads the unmerged tree: past the deadline the fallback
+        // paints from the error slot inside SubcomposeAsyncImage, whose
+        // semantics are cleared until a bitmap loads (the run-7
+        // ShimmerBox pattern) — the node exists but is unmerged, so a
+        // merged-tree query would miss it and the assertion would lie.
+        compose.onNode(hasText("MC"), useUnmergedTree = true).assertDoesNotExist()
         // Past the deadline the tile degrades to the fallback instead of
         // shimmering on — the same branded card the error slot paints.
         compose.mainClock.advanceTimeBy(IMAGE_LOADING_DEADLINE_MS + 1)
-        compose.onNode(hasText("MC")).assertExists()
+        compose.onNode(hasText("MC"), useUnmergedTree = true).assertExists()
     }
 }
