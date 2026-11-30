@@ -1,0 +1,13 @@
+# CONTINUITY.md rotation — 2026-12-01 (hdtvb re-rebase onto 2b7a3c9d)
+
+The five oldest rotation pointers plus the oldest session entry below were moved verbatim out of `Fast_Fetch/CONTINUITY.md` during the re-rebase of `loop-hdtvb-remap` onto main 2b7a3c9d (item-10 gate landed), to bring the index back under its 12,000-byte budget. Nothing was reworded or summarized.
+
+- **2026-12-01 — rotated out:** the nine oldest rotation pointers plus the two oldest session entries (Latest-released rows re-rebase3 onto 317fa455; Metadata-capture re-rebase onto e96387a6) — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase.md`.
+- **2026-11-30 — rotated out:** the seven oldest rotation pointers plus the two oldest session entries (Penguin re-rebase onto 15977be4; Latest-released rows re-rebase2 onto 7cc143bd) — verbatim in `checkpoints/20261130-continuity-rotation-latest-released-rows-rebase3.md`.
+- **2026-11-30 — rotated out (re-rebase3, CI-fix replay):** the four oldest rotation pointers plus the two oldest session entries (Latest-released rows re-rebase2 onto 7cc143bd, updated; Latest-released rows: CI fix) — verbatim in `checkpoints/20261130-continuity-rotation-latest-released-rows-rebase3.md`.
+- **2026-12-01 — rotated out:** the seven oldest rotation pointers plus the three oldest session entries (Metadata-capture re-rebase2 onto 7cc143bd; Metadata-capture re-rebase onto 15977be4; Live-health re-rebase onto 3f00da53) — verbatim in `checkpoints/20261201-continuity-rotation-metadata-capture-rebase.md`.
+- **2026-11-30 — rotated out:** the oldest session entry (2026-11-29 T3: My Penguin Friend dedupe) — verbatim in `checkpoints/20261130-continuity-rotation-hdtvb.md`.
+
+## 2026-11-30 - HDTVB registry remap: hdboss.in → hdhubs4u.pro (build-only)
+- Live probe (Oracle VM, 30 Nov): every old host 301s to hdhubs.in, which 301s to hdhubs4u.pro (200, same title/sitemap/slug shape as hdboss.in) — hdhubs.in is a hop, not the home; registry + importer now point at hdhubs4u.pro, slug alias "hdhubs" added (without it the resolver fails host-no-site-slug).
+- Stored rows are hdtvb.net 3,716 + hdutv.com 16 (hdboss.in 0): new remap_hdtvb.py rewrites posts.url 3,732 + poster_url 343 host-only (guards 3732/343 ±10%, collision guard); post_sources 7,720 NOT rewritten (3,850 slugs on both hosts would PK-collide — gate dedupe follow-up). Tests: remap 12/12, resolver 97/97 (+4+12 folded), hdtvb-import 15/15, current-hosts 91/91; no new CI step. NOT gated; gate after T5, rebase first. Full note: checkpoints/20261130-hdtvb-remap.md. Re-rebased 2026-12-01 onto ce724720; remap tests folded into test_domain_resolver.py, 0 workflow files in diff.

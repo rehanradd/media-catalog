@@ -18,7 +18,7 @@ fresh at play time):
   cookie, no wait, no captcha; a removed file still answers ok with
   null FileName/filesize, so that is the dead signal; the file host
   answers image/png on genuine Matroska bytes and honors ranges only
-  via a ?range= query param, so not resumable); hubcdn (hdboss.in gateway:
+  via a ?range= query param, so not resumable); hubcdn (hdhubs4u.pro gateway:
   /cloud/<token> page -> /l.php 302s; the public R2 mirror is permanent on
   a proven bucket only (DOC-01 2026-11-24: per-bucket — old bucket
   pub-5703… permanent, a freshly minted bucket 403s) and preferred,
@@ -533,7 +533,7 @@ def classify_backend(url_a: str = "", url_b: str = "") -> str:
             return "vidrift"
         if host == "vidbolt.xyz":
             return "vidbolt"
-        # hubcdn: the hdboss.in gateway. Only /cloud/<token> pages unwrap;
+        # hubcdn: the hdhubs4u.pro gateway. Only /cloud/<token> pages unwrap;
         # an /l.php hop URL on its own is not a saved shape (the importer
         # banks the cloud link), so it stays unknown rather than guessed.
         if host == "hubcdn.io" or host.endswith(".hubcdn.io"):

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 280 session files (277 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 284 session files (281 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,8 +71,10 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-01 — rotated out:** the five oldest rotation pointers plus the oldest session entry — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase2.md`.
 - **2026-12-01 — rotated out:** the four rotation pointers plus the three oldest session entries (Bundled-posters re-rebase onto 0bfc617b; Bundled-posters re-rebase onto 956f7ccf; Autocrawl lock hardening re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-autocrawl-lock-hardening-rebase2.md`.
 - **2026-12-01 — rotated out:** the five oldest session entries (2026-11-30 Item-10 retry pass; Autocrawl lock hardening re-rebase onto 822856fc; Metadata-capture re-rebase onto e96387a6; Item-10 retry rewrite; Item-10 retry re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-item10-rebase2.md`.
+
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

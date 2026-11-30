@@ -36,7 +36,7 @@ probes, 2026-11-21):
   removed file ("dead_file"). megaup.net resets the connection from
   Oracle egress (megaup.mobi fails TLS), so the chain is unproven live.
 
-HubCDN (2026-11-23, hdboss.in gateway) — fixtures are the measured live
+HubCDN (2026-11-23, hdhubs4u.pro gateway) — fixtures are the measured live
 shapes (Oracle VM probes, 2026-11-23, The Raid 2026 720p-HEVC):
 
 - the cloud page renders 8 /l.php buttons (4 routes x 2 labels); five

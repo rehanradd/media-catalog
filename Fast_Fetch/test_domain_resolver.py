@@ -37,11 +37,13 @@ Tests:
 
 import fcntl
 import json
+import sqlite3
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
@@ -49,6 +51,7 @@ if str(BASE_DIR) not in sys.path:
 
 import domain_resolver as dr
 import recheck_queue as rq
+import remap_hdtvb as rm
 
 WP_GOOD = json.dumps([
     {"link": "https://new1.ssrmovies.page/post/one/",
@@ -818,9 +821,9 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(entry.get("active_base_url"), name)
         self.assertEqual(reg["sites"]["hdtvb"]["status"], "active")
         self.assertEqual(reg["sites"]["hdtvb"]["active_base_url"],
-                         "https://hdboss.in")
+                         "https://hdhubs4u.pro")
         self.assertEqual(reg["sites"]["hdtvb"]["known_mirrors"][0],
-                         "https://hdboss.in")
+                         "https://hdhubs4u.pro")
         self.assertEqual(reg["sites"]["vegamovies"]["telegram_channel"], "vega_officials")
         self.assertEqual(reg["sites"]["vegamovies"]["bookmark_domain"], "https://vglist.nl")
         self.assertEqual(reg["sites"]["hdhub4u"]["numeric_pattern"]["host"], "hdhub4u.cl")
@@ -1291,6 +1294,350 @@ class RegistryCorrections20261123Tests(unittest.TestCase):
                                 fetcher=stub)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["verified_by"], "wp-json")
+
+
+class HdtvbRemap20261130Tests(unittest.TestCase):
+    """hdtvb registry remap (30 Nov 2026): hdboss.in -> hdhubs4u.pro.
+
+    The second-egress re-check said the site moved to hdhubs.in, but
+    the 30 Nov Oracle-VM probe followed the chain one hop further:
+    hdboss.in / hdtvb.net / hdutv.com all 301 to hdhubs.in, which 301s
+    to hdhubs4u.pro — the only host that answers 200 with the site's
+    content shape (same title as hdboss.in had, /sitemap.xml 5,883
+    locs, a stored slug served 200 with 3 hubcdn.io /cloud/ refs).
+    hdhubs.in is a redirect hop, never a content host, so the remap
+    points at hdhubs4u.pro and keeps hdhubs.in as a mirror. The
+    resolver can only accept that home because of the "hdhubs" slug
+    alias — without it the final host fails host-no-site-slug, which
+    is exactly what the 28 Nov re-verification saw.
+    """
+
+    def _hdtvb_entry(self, **over):
+        entry = {
+            "site_name": "hdtvb",
+            "slug_variants": ["hdtvb", "hdutv", "hdboss", "hdhubs"],
+            "api_type": "xml_sitemap",
+            "active_base_url": "https://hdhubs4u.pro",
+            "known_mirrors": ["https://hdhubs4u.pro", "https://hdhubs.in",
+                              "https://hdboss.in", "https://hdtvb.net",
+                              "https://hdutv.com"],
+            "sitemap_endpoint": "/sitemap.xml",
+            "status": "active",
+        }
+        entry.update(over)
+        return entry
+
+    def _sitemap(self, host="hdhubs4u.pro"):
+        return ("<urlset>" + "".join(
+            f"<url><loc>https://{host}/film-{i}-2026.html</loc></url>"
+            for i in range(12)) + "</urlset>")
+
+    def test_shipped_hdtvb_entry_points_at_hdhubs4u_pro(self):
+        reg = dr.load_registry()
+        entry = reg["sites"]["hdtvb"]
+        self.assertEqual(entry["active_base_url"], "https://hdhubs4u.pro")
+        self.assertEqual(entry["known_mirrors"][0], "https://hdhubs4u.pro")
+        self.assertIn("https://hdhubs.in", entry["known_mirrors"])
+        self.assertIn("https://hdboss.in", entry["known_mirrors"])
+        self.assertIn("hdhubs", entry["slug_variants"])
+        self.assertIn("pro", entry["tld_history"])
+        rotations = [r["domain"] for r in entry["rotation_history"]]
+        self.assertIn("https://hdhubs4u.pro", rotations)
+        closed = [r for r in entry["rotation_history"]
+                  if r["domain"] == "https://hdboss.in"][0]
+        self.assertEqual(closed["seen_from"], "2026-11-23")
+        self.assertEqual(closed["seen_until"], "2026-11-30")
+
+    def test_verify_candidate_accepts_hdhubs4u_sitemap_via_alias(self):
+        ok, reason, by = dr.verify_candidate(
+            self._hdtvb_entry(), "https://hdhubs4u.pro", 200,
+            "https://hdhubs4u.pro/sitemap.xml", self._sitemap())
+        self.assertTrue(ok, reason)
+        self.assertEqual(by, "sitemap")
+
+    def test_verify_candidate_rejects_hdhubs4u_without_the_alias(self):
+        # The 28 Nov failure, pinned: without "hdhubs" in slug_variants
+        # the live home can never verify, however perfect its sitemap.
+        entry = self._hdtvb_entry(
+            slug_variants=["hdtvb", "hdutv", "hdboss"])
+        ok, reason, _ = dr.verify_candidate(
+            entry, "https://hdhubs4u.pro", 200,
+            "https://hdhubs4u.pro/sitemap.xml", self._sitemap())
+        self.assertFalse(ok)
+        self.assertEqual(reason, "host-no-site-slug:hdhubs4u.pro")
+
+    def test_resolve_site_follows_hdboss_hop_to_hdhubs4u_pro(self):
+        # Old cached base, new alias: the chain follows the 301 hop and
+        # promotes the final home — the shipped entry self-heals.
+        tmp, path = temp_registry({
+            "hdtvb": site_entry(
+                active_base_url="https://hdboss.in",
+                known_mirrors=["https://hdboss.in", "https://hdtvb.net",
+                               "https://hdutv.com"],
+                slug_variants=["hdtvb", "hdutv", "hdboss", "hdhubs"],
+                tld_history=["net", "com", "in", "pro"],
+                api_type="xml_sitemap", status="active")})
+        stub = StubFetch({
+            "https://hdboss.in/sitemap.xml": (
+                200, "https://hdhubs4u.pro/sitemap.xml",
+                self._sitemap(), None),
+        })
+        got = dr.resolve_site("hdtvb", registry_path=path, fetcher=stub)
+        self.assertEqual(got, "https://hdhubs4u.pro")
+        entry = dr.load_registry(path)["sites"]["hdtvb"]
+        self.assertEqual(entry["active_base_url"], "https://hdhubs4u.pro")
+        tmp.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# HDTVB remap-script tests — folded in from test_remap_hdtvb.py (2026-12-01
+# re-rebase): that module is deleted so this branch touches no workflow file;
+# its 12 tests run here, in the already-registered test_domain_resolver.py.
+# Offline tests for `remap_hdtvb.py`. Temp databases only, no network, never
+# touches a real catalog. The fixture is a minimal `posts` table (id, url,
+# poster_url, source_site, title) with one row per URL shape the live catalog
+# actually carries, measured 2026-11-30 (posts.url: hdtvb.net 3,716 /
+# hdutv.com 16 / hdboss.in 0 / hdhubs.in 0; poster_url: hdtvb.net 343; all
+# 3,732 slugs distinct, no cross-host twin — so the rewrite cannot collide).
+# ---------------------------------------------------------------------------
+
+#: (url, poster_url, source_site) — the last two columns of the tuple
+#: are the expected post-remap values, None when the column must not move.
+FIXTURE = [
+    # Plain hdtvb.net post + poster — the verdict's proof slug.
+    ("https://hdtvb.net/" + rm.PROOF_SLUG,
+     "https://hdtvb.net/uploads/posts/covers/photo_x.png", "hdtvb",
+     "https://hdhubs4u.pro/" + rm.PROOF_SLUG,
+     "https://hdhubs4u.pro/uploads/posts/covers/photo_x.png"),
+    # hdutv.com post, http scheme + query preserved.
+    ("http://hdutv.com/film-2026.html?x=1&y=2", None, "hdtvb",
+     "http://hdhubs4u.pro/film-2026.html?x=1&y=2", None),
+    # hdboss.in post (0 live rows, but the script must still catch one)
+    # + port preserved.
+    ("https://hdboss.in:8443/film-2025.html", None, "hdtvb",
+     "https://hdhubs4u.pro:8443/film-2025.html", None),
+    # hdhubs.in post (the 301 hop; 0 live rows) + fragment preserved.
+    ("https://hdhubs.in/film-2024.html#part", None, "hdtvb",
+     "https://hdhubs4u.pro/film-2024.html#part", None),
+    # Already on the live domain — untouched.
+    ("https://hdhubs4u.pro/film-2023.html", None, "hdtvb", None, None),
+    # Another site's row pointing at the old host still moves —
+    # the host is the authority, not the source_site label.
+    ("https://hdtvb.net/other-site-film.html", None, "vegamovies",
+     "https://hdhubs4u.pro/other-site-film.html", None),
+    # Subdomain is a different host — left alone and reported.
+    ("https://www.hdtvb.net/film-2022.html", None, "hdtvb", None, None),
+    # Host substring, not host — left alone.
+    ("https://evil-hdtvb.net/film-2021.html", None, "hdtvb", None, None),
+    # Old host inside a path/query is not the host — left alone.
+    ("https://example.com/dl?u=https://hdtvb.net/film-2020.html",
+     None, "hdtvb", None, None),
+    # Uppercase host — matched (LIKE + hostname lowercasing).
+    ("https://HDTVB.NET/film-2019.html", None, "hdtvb",
+     "https://hdhubs4u.pro/film-2019.html", None),
+    # Poster on the old host while the post URL is already live.
+    ("https://hdhubs4u.pro/film-2018.html",
+     "https://hdtvb.net/uploads/posts/covers/photo_y.png", "hdtvb",
+     None, "https://hdhubs4u.pro/uploads/posts/covers/photo_y.png"),
+    # NULL / empty / malformed URLs — skipped, never a crash.
+    (None, None, "hdtvb", None, None),
+    ("", None, "hdtvb", None, None),
+    ("not a url", None, "hdtvb", None, None),
+]
+
+REWRITE_CASES = [
+    ("https://hdtvb.net/film-x.html", "https://hdhubs4u.pro/film-x.html"),
+    ("https://hdutv.com/film-x.html", "https://hdhubs4u.pro/film-x.html"),
+    ("https://hdboss.in/film-x.html", "https://hdhubs4u.pro/film-x.html"),
+    ("https://hdhubs.in/film-x.html", "https://hdhubs4u.pro/film-x.html"),
+    ("http://hdutv.com/film-x?q=1#f", "http://hdhubs4u.pro/film-x?q=1#f"),
+    ("https://hdtvb.net:8443/film-x", "https://hdhubs4u.pro:8443/film-x"),
+    ("https://user:pass@hdtvb.net/film-x",
+     "https://user:pass@hdhubs4u.pro/film-x"),
+    ("https://HDTVB.NET/film-x", "https://hdhubs4u.pro/film-x"),
+    ("https://hdhubs4u.pro/film-x", None),
+    ("https://www.hdtvb.net/film-x", None),
+    ("https://evil-hdtvb.net/film-x", None),
+    ("https://example.com/?u=https://hdtvb.net/film-x", None),
+    ("hdtvb.net/film-x", None),  # no scheme, no netloc — not a URL row
+    ("not a url", None),
+    ("", None),
+    (None, None),
+]
+
+
+class RemapHdtvbTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "remap.db"
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY,"
+            " url TEXT UNIQUE, poster_url TEXT, source_site TEXT,"
+            " title TEXT)")
+        conn.executemany(
+            "INSERT INTO posts (url, poster_url, source_site, title)"
+            " VALUES (?, ?, ?, ?)",
+            [(u, p, s, f"title {i}") for i, (u, p, s, _, _)
+             in enumerate(FIXTURE)])
+        # Report-only tables: a colliding post_sources twin pair
+        # (same slug on both old hosts — the live table's exact shape)
+        # plus empty download_sources / cat_links.
+        conn.execute(
+            "CREATE TABLE post_sources (post_id INTEGER NOT NULL,"
+            " source_site TEXT NOT NULL, url TEXT NOT NULL,"
+            " PRIMARY KEY (source_site, url))")
+        conn.executemany(
+            "INSERT INTO post_sources (post_id, source_site, url)"
+            " VALUES (?, ?, ?)",
+            [(1, "hdtvb", "https://hdtvb.net/twin-film.html"),
+             (1, "hdtvb", "https://hdutv.com/twin-film.html")])
+        conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " source_url TEXT, final_url TEXT)")
+        conn.execute(
+            "CREATE TABLE cat_links (id INTEGER PRIMARY KEY, url TEXT)")
+        conn.commit()
+        conn.close()
+        # The guards expect ~3,732 url / ~343 poster rows; the fixture
+        # has 6 planned url rows and 2 planned poster rows, so tests
+        # pass expected=6 / expected_poster=2 explicitly.
+        self.expected = 6
+        self.expected_poster = 2
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _row(self, row_id):
+        with sqlite3.connect(str(self.db_path)) as conn:
+            return conn.execute(
+                "SELECT url, poster_url FROM posts WHERE id = ?",
+                (row_id,)).fetchone()
+
+    def test_rewrite_url_cases(self):
+        for url, want in REWRITE_CASES:
+            with self.subTest(url=url):
+                self.assertEqual(rm.rewrite_url(url), want)
+
+    def test_scan_plans_exactly_the_old_host_rows(self):
+        with sqlite3.connect(str(self.db_path)) as conn:
+            plan = rm.scan(conn)
+        self.assertEqual(len(plan["planned_url"]), 6)
+        self.assertEqual(len(plan["planned_poster"]), 2)
+        self.assertEqual(plan["skipped"], 3)
+        self.assertEqual(plan["hdtvb_hosts"]["hdtvb.net"], 2)
+        self.assertEqual(plan["hdtvb_hosts"]["hdhubs4u.pro"], 2)
+        self.assertEqual(plan["post_sources_old_hosts"]["hdtvb.net"], 1)
+        self.assertEqual(plan["post_sources_old_hosts"]["hdutv.com"], 1)
+        self.assertEqual(plan["post_sources_colliding_slugs"], 1)
+        self.assertEqual(
+            sum(plan["download_sources_old_hosts"].values()), 0)
+        self.assertEqual(sum(plan["cat_links_old_hosts"].values()), 0)
+
+    def test_dry_run_writes_nothing(self):
+        report = rm.run(self.db_path, apply=False, expected=self.expected,
+                        expected_poster=self.expected_poster)
+        self.assertEqual(report["planned_url"], 6)
+        self.assertEqual(report["planned_poster"], 2)
+        self.assertEqual(report["applied"], {"url": 0, "poster": 0})
+        self.assertEqual(report["verified_remaining"], 6)
+        with sqlite3.connect(str(self.db_path)) as conn:
+            plan = rm.scan(conn)
+        self.assertEqual(len(plan["planned_url"]), 6)
+
+    def test_apply_rewrites_both_columns_and_keeps_other_columns(self):
+        report = rm.run(self.db_path, apply=True, expected=self.expected,
+                        expected_poster=self.expected_poster, progress=False)
+        self.assertEqual(report["applied"], {"url": 6, "poster": 2})
+        self.assertEqual(report["verified_remaining"], 0)
+        for row_id, (_, _, _, want_url, want_poster) in enumerate(
+                FIXTURE, start=1):
+            url, poster_url = self._row(row_id)
+            if want_url is not None:
+                self.assertEqual(url, want_url, f"row {row_id}")
+            if want_poster is not None:
+                self.assertEqual(poster_url, want_poster, f"row {row_id}")
+        # post_sources is report-only: the colliding twin pair survives.
+        with sqlite3.connect(str(self.db_path)) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM post_sources").fetchone()[0]
+        self.assertEqual(count, 2)
+
+    def test_apply_is_idempotent(self):
+        rm.run(self.db_path, apply=True, expected=self.expected,
+               expected_poster=self.expected_poster, progress=False)
+        with self.assertRaises(SystemExit):
+            # Second run plans zero rows: the guard refuses, by design.
+            rm.run(self.db_path, apply=True, expected=self.expected,
+                   expected_poster=self.expected_poster, progress=False)
+
+    def test_proof_slug_row_is_in_the_report(self):
+        report = rm.run(self.db_path, apply=False, expected=self.expected,
+                        expected_poster=self.expected_poster)
+        row = report["proof_slug_row"]
+        self.assertIsNotNone(row)
+        self.assertIn(rm.PROOF_SLUG, row["before"])
+        self.assertEqual(row["after"],
+                         "https://hdhubs4u.pro/" + rm.PROOF_SLUG)
+
+    def test_guard_refuses_zero_rows(self):
+        empty = Path(self.temp_dir.name) / "empty.db"
+        with sqlite3.connect(str(empty)) as conn:
+            conn.execute(
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY,"
+                " url TEXT UNIQUE, poster_url TEXT, source_site TEXT)")
+            conn.execute(
+                "INSERT INTO posts (url, source_site)"
+                " VALUES ('https://hdhubs4u.pro/film-x.html', 'hdtvb')")
+        with self.assertRaises(SystemExit):
+            rm.run(empty, apply=False, expected=self.expected,
+                   expected_poster=self.expected_poster)
+
+    def test_guard_refuses_a_drifted_count(self):
+        # 6 planned url rows against an expected 3,732 is outside +/-10%.
+        with self.assertRaises(SystemExit):
+            rm.run(self.db_path, apply=False, expected=3732,
+                   expected_poster=self.expected_poster)
+
+    def test_guard_accepts_within_tolerance(self):
+        report = rm.run(self.db_path, apply=False, expected=7,
+                        expected_poster=2, tolerance=0.20)
+        self.assertEqual(report["planned_url"], 6)
+
+    def test_collision_refuses_the_rewrite(self):
+        # Same slug on hdtvb.net and hdutv.com: both would map to one
+        # new URL, which posts.url UNIQUE forbids. The live table has
+        # no such twin (measured 30 Nov); a drifted table must refuse.
+        twin = Path(self.temp_dir.name) / "twin.db"
+        with sqlite3.connect(str(twin)) as conn:
+            conn.execute(
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY,"
+                " url TEXT UNIQUE, poster_url TEXT, source_site TEXT)")
+            conn.executemany(
+                "INSERT INTO posts (url, poster_url, source_site)"
+                " VALUES (?, ?, ?)",
+                [("https://hdtvb.net/twin.html",
+                  "https://hdtvb.net/uploads/posts/covers/t.png", "hdtvb"),
+                 ("https://hdutv.com/twin.html", None, "hdtvb")])
+        with self.assertRaises(SystemExit):
+            rm.run(twin, apply=True, expected=2, expected_poster=1,
+                   progress=False)
+
+    def test_live_filename_refused_without_flag(self):
+        live = Path(self.temp_dir.name) / "merged_catalog_20261025.db"
+        live.touch()
+        self.assertEqual(rm.main([str(live)]), 2)
+
+    def test_main_dry_run_prints_the_plan(self):
+        with patch("sys.stdout") as stdout:
+            self.assertEqual(
+                rm.main([str(self.db_path), "--expected", "6",
+                         "--expected-poster", "2"]), 0)
+        printed = "".join(c.args[0] for c in stdout.write.call_args_list)
+        self.assertIn("planned url: 6", printed)
+        self.assertIn("hdtvb.net: 2", printed)
+        self.assertIn("post_sources old-host rows", printed)
+        self.assertIn("dry run", printed)
 
 
 if __name__ == "__main__":

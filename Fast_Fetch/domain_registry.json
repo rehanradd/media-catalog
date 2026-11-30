@@ -295,10 +295,12 @@
       "site_name": "hdhub4u"
     },
     "hdtvb": {
-      "active_base_url": "https://hdboss.in",
-      "last_verified": "2026-11-23T03:20:00Z",
-      "verified_by": "hubcdn-probe",
+      "active_base_url": "https://hdhubs4u.pro",
+      "last_verified": "2026-11-30T00:45:00Z",
+      "verified_by": "hdhubs-probe",
       "known_mirrors": [
+        "https://hdhubs4u.pro",
+        "https://hdhubs.in",
         "https://hdboss.in",
         "https://hdtvb.net",
         "https://hdutv.com"
@@ -306,12 +308,14 @@
       "slug_variants": [
         "hdtvb",
         "hdutv",
-        "hdboss"
+        "hdboss",
+        "hdhubs"
       ],
       "tld_history": [
         "net",
         "com",
-        "in"
+        "in",
+        "pro"
       ],
       "api_type": "xml_sitemap",
       "status": "active",
@@ -322,10 +326,15 @@
         },
         {
           "domain": "https://hdboss.in",
-          "seen_from": "2026-11-23"
+          "seen_from": "2026-11-23",
+          "seen_until": "2026-11-30"
+        },
+        {
+          "domain": "https://hdhubs4u.pro",
+          "seen_from": "2026-11-30"
         }
       ],
-      "last_checked": "2026-11-23T03:20:00Z",
+      "last_checked": "2026-11-30T00:45:00Z",
       "sitemap_endpoint": "/sitemap.xml",
       "site_name": "hdtvb"
     },
