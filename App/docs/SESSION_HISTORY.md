@@ -4199,3 +4199,7 @@ Rebase onto e75f2c55 (T5 poster gate) was clean — 11 commits replayed, no conf
 ## Fix — CI round 2: assertAny does not exist (30 Nov 2026, ~15:50 PKT)
 
 **CI on 792617b2: Backend 46401151677 SUCCESS; Android 46401041182 FAILURE — test-source compile error.** lintDebug GREEN (the PostDetail overload fixed round 1), but `:app:compileDebugUnitTestKotlin` failed: `DashboardMyListTest.kt` — `Unresolved reference 'assertAny'` (6×). `assertAny` is not on `SemanticsNodeInteractionCollection` in this Compose version. **Fix:** the door-count assertions now read the door's children with `fetchSemanticsNodes()` (the ScreenSnapshotTest pattern) via a `doorShowsCount` helper — no new API, no other change. Fix commit on top of 792617b2, plain push, CI re-dispatched on the new tip.
+
+## Fix — CI round 3: SemanticsConfiguration.getOrNull does not exist (30 Nov 2026, ~16:05 PKT)
+
+**CI on cae3e2c0: Backend 46402330434 SUCCESS; Android 46402312189 FAILURE — test-source compile error.** lintDebug GREEN; `:app:compileDebugUnitTestKotlin` failed: `DashboardMyListTest.kt:141` — `Unresolved reference 'getOrNull'` (`SemanticsConfiguration` has no `getOrNull` in this Compose version; the round-2 `fetchSemanticsNodes` helper used it). **Fix:** the helper now reads the count with `SemanticsProperties.Text in node.config && node.config[...].any { it.text == count }` — the `contains` + indexed-get form. No other change. Fix commit on top of cae3e2c0, plain push, CI re-dispatched on the new tip.
