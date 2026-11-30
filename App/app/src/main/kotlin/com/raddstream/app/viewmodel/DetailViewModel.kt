@@ -3919,12 +3919,21 @@ internal fun keepTargetFor(mimeType: String?): KeepTarget =
  * four untitled rows on build 2484). Blank-safe here: the cleaned title
  * when it has content, else the raw title, else the "Stream" fallback the
  * null-post path always used. Pure, so a unit test pins the blank case
- * without a ViewModel. Used by both Detail keep call sites
+ * without a ViewModel. Two overloads because Detail's state holds a
+ * [PostDetail] while the tests (and any list caller) hold a [Post] —
+ * both carry the same two title fields, and both go through the one
+ * core below. Used by both Detail keep call sites
  * ([DetailViewModel.keep] and the batch keep).
  */
 internal fun downloadWorkTitle(post: Post?): String =
-    post?.cleanTitle?.takeIf { it.isNotBlank() }
-        ?: post?.title?.takeIf { it.isNotBlank() }
+    downloadWorkTitle(post?.cleanTitle, post?.title)
+
+internal fun downloadWorkTitle(detail: PostDetail?): String =
+    downloadWorkTitle(detail?.cleanTitle, detail?.title)
+
+private fun downloadWorkTitle(cleanTitle: String?, title: String?): String =
+    cleanTitle?.takeIf { it.isNotBlank() }
+        ?: title?.takeIf { it.isNotBlank() }
         ?: "Stream"
 
 /**

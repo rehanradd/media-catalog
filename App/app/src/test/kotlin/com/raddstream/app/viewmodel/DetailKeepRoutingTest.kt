@@ -1,6 +1,7 @@
 package com.raddstream.app.viewmodel
 
 import com.raddstream.app.network.models.Post
+import com.raddstream.app.network.models.PostDetail
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -65,7 +66,23 @@ class DetailKeepRoutingTest {
 
     @Test
     fun `download work title falls back to Stream when there is no post`() {
-        assertEquals("Stream", downloadWorkTitle(null))
+        assertEquals("Stream", downloadWorkTitle(null as Post?))
         assertEquals("Stream", downloadWorkTitle(Post(id = 1, title = "", cleanTitle = "")))
+    }
+
+    @Test
+    fun `download work title takes a PostDetail too`() {
+        // The Detail keep call sites pass the state's post, which is a
+        // PostDetail — the overload must apply the same blank-safe rule
+        // (CI 46399760864: the Post-only helper did not compile there).
+        assertEquals(
+            "Doraemon",
+            downloadWorkTitle(PostDetail(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "Doraemon")),
+        )
+        assertEquals(
+            "Doraemon (2023) 720p",
+            downloadWorkTitle(PostDetail(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "")),
+        )
+        assertEquals("Stream", downloadWorkTitle(null as PostDetail?))
     }
 }
