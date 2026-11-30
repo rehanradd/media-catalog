@@ -313,13 +313,16 @@ class PlayerMockupTest {
         // copy running; the Downloads screen is not the only witness.
         // P1-16 (audit B-21): the KeepChip row is gone — the status rides
         // the scrubber/time row now, so this pins it there, not on a chip.
+        // Screenshot pass 2 (30 Nov 2026): the row carries the short form
+        // ("Saving a copy") — the long sentence truncated in its 110dp
+        // slot, so the time row reads the status, not the explanation.
         setBottom(
             vodBase().copy(
                 keep = KeepUiState.Keeping(40_000_000L, 3_050_000_000L, 1_200_000L),
                 keepRequested = true,
             ),
         )
-        compose.onNodeWithText("Saving a copy in the background · 1.2 MB/s").assertIsDisplayed()
+        compose.onNodeWithText("Saving a copy").assertIsDisplayed()
     }
 
     @Test
@@ -330,13 +333,16 @@ class PlayerMockupTest {
         // happened; refreshKeepState also resets it on every switch, so a
         // stale request from a previous title cannot un-silence this one.
         // P1-16: the gate moved with the status into the time row.
+        // Screenshot pass 2 (30 Nov 2026): the silent check follows the
+        // short form — a wrongly-shown automatic keep would read
+        // "Saving a copy" now, and the old long sentence would miss it.
         setBottom(
             vodBase().copy(
                 keep = KeepUiState.Keeping(40_000_000L, 3_050_000_000L, 1_200_000L),
                 keepRequested = false,
             ),
         )
-        compose.onNodeWithText("Saving a copy in the background", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Saving a copy", substring = true).assertDoesNotExist()
     }
 
     @Test

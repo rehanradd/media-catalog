@@ -1436,10 +1436,10 @@ internal fun KeepTimeRowStatus(
         Spacer(Modifier.width(4.dp))
         Text(
             // Screenshot pass 2 (30 Nov 2026): the full chipText sentences
-            // ("Kept ✓ · Playable in RADD Stream only", 41 chars) do not fit
-            // this row's 110dp slot and truncated mid-word. The short form
-            // carries the same status in ≤ 20 characters; the dropped half
-            // lives in the keep sheet the tap opens.
+            // (the Stored one runs 41 chars) do not fit this row's 110dp
+            // slot and truncated mid-word. The short form carries the same
+            // status in ≤ 20 characters; the dropped half lives in the keep
+            // sheet the tap opens.
             CacheAffordance.timeRowChipText(keep),
             color = PlayerOnVideo.mutedText,
             fontSize = brandSp(11),

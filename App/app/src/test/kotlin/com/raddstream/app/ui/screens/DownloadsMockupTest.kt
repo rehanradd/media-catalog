@@ -127,7 +127,11 @@ class DownloadsMockupTest {
         }
         // Real percent + real bytes + real speed + ETA, from the engine's own numbers.
         // Phase 4 (Downloads #1): the device row carries its bytes, like the keep row.
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · 12.0 MB/s · 1 min left").assertIsDisplayed()
+        // Screenshot pass 2 (30 Nov 2026): two lines, not one string — the
+        // bytes line carries percent + bytes, the speed line the speed +
+        // ETA, so the speed token never wraps mid-unit.
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("12.0 MB/s · 1 min left").assertIsDisplayed()
         compose.onNode(hasContentDescription("Pause Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Cancel Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Play Echoes of Silence")).assertDoesNotExist()
@@ -161,8 +165,10 @@ class DownloadsMockupTest {
             }
         }
         // No live rate yet, so "calculating", never a guessed number — but
-        // the bytes are already there (Phase 4, Downloads #1).
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · calculating…").assertIsDisplayed()
+        // the bytes are already there (Phase 4, Downloads #1). Two lines
+        // now: the bytes line, then the speed line.
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("calculating…").assertIsDisplayed()
     }
 
     @Test
@@ -207,8 +213,9 @@ class DownloadsMockupTest {
             }
         }
         // No percent without a total — the bytes-so-far stand alone, never
-        // "X / unknown size" (Phase 4, Downloads #1).
-        compose.onNodeWithText("450 MB · calculating…").assertIsDisplayed()
+        // "X / unknown size" (Phase 4, Downloads #1). Two lines now.
+        compose.onNodeWithText("450 MB").assertIsDisplayed()
+        compose.onNodeWithText("calculating…").assertIsDisplayed()
     }
 
     @Test
@@ -390,8 +397,10 @@ class DownloadsMockupTest {
             }
         }
         // Percent + bytes + speed/ETA: no live rate yet, so "calculating",
-        // never a guessed number — the same rule as the device row.
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · calculating…").assertIsDisplayed()
+        // never a guessed number — the same rule as the device row. Two
+        // lines now: the bytes line, then the speed line.
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("calculating…").assertIsDisplayed()
         compose.onNode(hasContentDescription("Pause Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Cancel Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Play Echoes of Silence")).assertDoesNotExist()
@@ -417,7 +426,8 @@ class DownloadsMockupTest {
                 )
             }
         }
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · 12.0 MB/s · 45 sec left").assertIsDisplayed()
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("12.0 MB/s · 45 sec left").assertIsDisplayed()
     }
 
     @Test
@@ -1130,7 +1140,8 @@ class DownloadsMockupTest {
                 )
             }
         }
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · Stalled — check connection").assertIsDisplayed()
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("Stalled — check connection").assertIsDisplayed()
     }
 
     @Test
@@ -1153,7 +1164,8 @@ class DownloadsMockupTest {
                 )
             }
         }
-        compose.onNodeWithText("45% · 450 MB / 1.0 GB · Stalled — check connection").assertIsDisplayed()
+        compose.onNodeWithText("45% · 450 MB / 1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("Stalled — check connection").assertIsDisplayed()
     }
 
     @Test

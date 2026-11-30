@@ -371,4 +371,20 @@ class UserWordsTest {
         // empties the title.
         assertEquals("S1", UserWords.stripTitleSuffixes("S1", null, "series", emptyList()))
     }
+
+    @Test
+    fun stripTitleSuffixesStripsEpisodeRangeSuffixes() {
+        // Screenshot pass 2, issue 8 (30 Nov 2026): the "(EP 5-20)"
+        // slice the catalog filed the work under must not ride the
+        // header title — the episode section already states it, and
+        // the rail's "(EP 5-20)" read against "Season 1 — 26 episodes".
+        assertEquals("Show", UserWords.stripTitleSuffixes("Show (EP 5-20)", null, "series", emptyList()))
+        assertEquals("Show", UserWords.stripTitleSuffixes("Show (EP5-20)", null, "series", emptyList()))
+        assertEquals("Show", UserWords.stripTitleSuffixes("Show (Episode 5-20)", null, "series", emptyList()))
+        assertEquals("Show", UserWords.stripTitleSuffixes("Show (2023) (EP 5-20)", 2023, "series", emptyList()))
+        // A single episode is not a range — it stays.
+        assertEquals("Show (EP 5)", UserWords.stripTitleSuffixes("Show (EP 5)", null, "series", emptyList()))
+        // A title that IS the marker keeps it.
+        assertEquals("(EP 5-20)", UserWords.stripTitleSuffixes("(EP 5-20)", null, "series", emptyList()))
+    }
 }

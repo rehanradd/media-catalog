@@ -56,8 +56,11 @@ class DashboardMyListTest {
             ),
         )
         compose.onNodeWithText("My List").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Jawan").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Money Heist").performScrollTo().assertIsDisplayed()
+        // PosterCard merges the title into the tile's semantics, so the
+        // title text lives in the unmerged tree (the PosterCardTitleCleanup
+        // pattern) — the rail itself is what the viewer scrolls.
+        compose.onNodeWithText("Jawan", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Money Heist", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         // The See all speaks its section, so a screen reader can tell it
         // from any other See all on the way here.
         compose.onNodeWithContentDescription("See all My List").performScrollTo().assertIsDisplayed()

@@ -234,6 +234,13 @@ object UserWords {
      * survives, because the server's display title is the answer for
      * that shape, not a strip. Pure string work, so the rule is
      * assertable without a layout.
+     *
+     * Screenshot pass 2, issue 8 (30 Nov 2026): a trailing episode
+     * range "(EP 5-20)" is the slice the catalog filed this work
+     * under, and the episode section already states it — the header
+     * title must not carry it, or the rail "(EP 5-20)" reads against
+     * "Season 1 — 26 episodes". Same remainder guard as the season
+     * range: a title that IS the marker keeps it.
      */
     fun stripTitleSuffixes(
         title: String,
@@ -261,6 +268,12 @@ object UserWords {
             Regex("""\s+Season\s+\d{1,2}(?:\s*[-–—]\s*\d{1,2})?\s*$""", RegexOption.IGNORE_CASE),
             Regex("""\s+S\d{1,2}\s*$""", RegexOption.IGNORE_CASE),
         )
+        // Trailing episode range — "(EP 5-20)", "(EP5-20)", "(E 5-20)",
+        // "(Episode 5-20)": the slice the catalog filed this work
+        // under, stated already by the episode section. The dash must
+        // carry a second number, so a single "(EP 5)" never strips.
+        val episodeRangeSuffix =
+            Regex("""\s*\(\s*(?:EPISODES?|EPISODE|EP|E)\s*\.?\s*\d{1,3}\s*[-–—]\s*(?:EP\s*\.?\s*)?\d{1,3}\s*\)\s*$""", RegexOption.IGNORE_CASE)
         // Four passes are enough for every real suffix stack
         // ("(2023) English Movie" needs three: type, language, year);
         // the loop stops the moment a pass changes nothing.
@@ -308,6 +321,14 @@ object UserWords {
                     val remainder = next.substring(0, match.range.first).trim()
                     if (remainder.isNotBlank()) next = remainder
                 }
+            }
+            // Trailing episode range — the slice lives in the episode
+            // section, not the title. Same remainder guard as the
+            // season range, and inside the same loop, so a year the
+            // range was hiding falls to the year pass next round.
+            episodeRangeSuffix.find(next)?.let { match ->
+                val remainder = next.substring(0, match.range.first).trim()
+                if (remainder.isNotBlank()) next = remainder
             }
             if (next != current) {
                 current = next

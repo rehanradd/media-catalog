@@ -178,6 +178,52 @@ class ReleaseLayoutBuilderTest {
     }
 
     @Test
+    fun `a bare episode column range becomes the print's range not its first episode`() {
+        // Screenshot pass 2, issue 8 (30 Nov 2026): the wire sends
+        // episode="5-20" for a range print and the label names no
+        // range — the column must feed range detection, or the print
+        // collapses to a single episode.
+        val descriptor = ReleaseLabelParsing.describe(
+            releaseTitle = "Alpha 1080p",
+            season = "1",
+            episode = "5-20",
+        )
+        assertEquals("5-20", descriptor.episodeRange)
+        assertEquals(0, descriptor.episode)
+        assertEquals(CoverageType.EPISODE_RANGE, descriptor.coverageType)
+        assertEquals(16, descriptor.episodeCountCovered)
+        // And a bare single episode still parses as one episode.
+        val single = ReleaseLabelParsing.describe(
+            releaseTitle = "Alpha 1080p",
+            season = "1",
+            episode = "5",
+        )
+        assertEquals("", single.episodeRange)
+        assertEquals(5, single.episode)
+        assertEquals(CoverageType.SINGLE_EPISODE, single.coverageType)
+    }
+
+    @Test
+    fun `a range print from the episode column expands to every episode it covers`() {
+        // Screenshot pass 2, issue 8 (30 Nov 2026): the pass's list
+        // showed Ep 1 then Ep 4 because each range print collapsed to
+        // its first episode. Every covered episode becomes a row now,
+        // and the range print covers each of its rows, not just the first.
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "tv",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Alpha 1080p", season = "1", episode = "5-20"),
+                release(id = 2, releaseTitle = "Alpha 1080p", season = "1", episode = "1"),
+            ),
+        )
+        assertTrue(layout.isSeriesLike)
+        val s1 = layout.seasons.first { it.number == 1 }
+        assertEquals((1..20).toList(), s1.episodes.map { it.numberWithinSeason })
+        val ep20 = s1.episodes.first { it.numberWithinSeason == 20 }
+        assertTrue(ep20.prints.any { it.releaseId == 1 })
+    }
+
+    @Test
     fun `season pack prints land in packedSeasons not seasons`() {
         val layout = ReleaseLayoutBuilder.build(
             contentType = "tv",

@@ -553,7 +553,20 @@ object ReleaseLabelParsing {
         val hdr = detectHdr(allText)
         val audio = detectAudio(allText, langText)
         val subtitles = detectSubtitles(allText)
-        val episodeRange = detectEpisodeRange(allText)
+        // Screenshot pass 2, issue 8 (30 Nov 2026): the episode column
+        // carries the range the label never names — the wire sends
+        // episode="5-20" for a range print (V2CatalogWire
+        // .toReleaseDetail), but range detection only read the label
+        // text, so the column's bare range never became one and
+        // detectIndex read its leading digits as a single episode
+        // (a 5–20 print collapsed to episode 5 alone, and the
+        // episode list jumped 1 → 4). The column is the fallback,
+        // not the source: a range the label names still wins, and
+        // a bare single episode ("5") parses to no range at all.
+        val episodeRange = detectEpisodeRange(allText).takeIf { it.isNotEmpty() } ?: run {
+            val (lo, hi) = parseRange(eText)
+            if (hi > lo) "$lo-$hi" else ""
+        }
         val hasRange = episodeRange.isNotEmpty()
         val seasonNo = detectIndex(sText, allText, SEASON_PATTERNS, 99)
         // A range or a pack yields 0: that file covers many episodes, not one.
