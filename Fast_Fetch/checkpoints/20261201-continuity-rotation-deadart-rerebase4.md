@@ -1,0 +1,14 @@
+# CONTINUITY.md rotation — deadart re-rebase4 onto 43ce34ea (2026-12-01)
+
+The two oldest session entries (Deadart re-rebase2 onto e96387a6; Deadart re-rebase3 onto 0bfc617b) plus the four oldest rotation pointers, moved verbatim out of `Fast_Fetch/CONTINUITY.md` during the re-rebase of `sweep-catalog-deadart-20261130` onto main 43ce34ea (play-ranking merge-fix gate + re-pin landed), to bring the index back under its 12,000-byte budget.
+
+- **2026-12-01 — rotated out:** the five oldest session entries (2026-11-30 Item-10 retry pass; Autocrawl lock hardening re-rebase onto 822856fc; Metadata-capture re-rebase onto e96387a6; Item-10 retry rewrite; Item-10 retry re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-item10-rebase2.md`.
+- **2026-12-01 — rotated out:** the two oldest rotation pointers plus the two oldest session entries (Latest-released rows re-rebase3 onto 317fa455; Metadata-capture re-rebase onto e96387a6) — verbatim in `checkpoints/20261201-continuity-rotation-deadart-rebase2.md`.
+- **2026-12-01 — rotated out:** the seven oldest rotation pointers plus the three oldest session entries (Metadata-capture re-rebase2 onto 7cc143bd; Metadata-capture re-rebase onto 15977be4; Live-health re-rebase onto 3f00da53) — verbatim in `checkpoints/20261201-continuity-rotation-metadata-capture-rebase.md`.
+- **2026-12-01 — rotated out:** the ten oldest rotation bullets plus the two oldest session entries (Deadart re-rebase onto 7cc143bd; Live-health re-rebase onto 3f00da53) — verbatim in `checkpoints/20261201-continuity-rotation-deadart-rebase.md`.
+
+## 2026-12-01 - Deadart re-rebase3 onto 0bfc617b (metadata-capture gate + re-pin landed)
+- Rebased `sweep-catalog-deadart-20261130` (5a07d94b) onto main 0bfc617b; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides; the two oldest rotation pointers plus the two oldest session entries rotated verbatim into `20261201-continuity-rotation-deadart-rebase2.md`; count claim 268→272 / 265→269 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched, repair script never opened/read/run (parent runs the staging step). Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
+
+## 2026-12-01 - Deadart re-rebase2 onto e96387a6 (latest-rows gate landed)
+- Rebased `sweep-catalog-deadart-20261130` (4bbfadd1) onto main e96387a6; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides; the ten oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261201-continuity-rotation-deadart-rebase.md`; count claim 262→265 / 259→262 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched, repair script never opened/read/run (parent runs the staging step). Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
