@@ -15,6 +15,7 @@ import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -169,6 +170,53 @@ class LiveTvChannelCardTest {
         assertEquals("News", channelShortMetaLine(channel.copy(language = "Unknown")))
         // A language that duplicates the category is not repeated.
         assertEquals("News", channelShortMetaLine(channel.copy(country = "Pakistan", language = "pakistan")))
+    }
+
+    @Test
+    fun channelMetaFitsGridWidthWithoutTruncating() {
+        // Screenshot pass 2 (30 Nov 2026): the 48dp star shared the meta
+        // row, so in the three-column grid (~101dp cards) the category
+        // line had ~41dp and truncated on every card ("News · Ur…"). The
+        // meta owns the full width now. The pin is metric-independent
+        // (same run, same font): the meta node's allocated width must
+        // cover the same text's intrinsic width in the same style.
+        val channel = LiveTvChannel(
+            id = 1,
+            name = "Geo News",
+            category = "news",
+            country = "PK",
+            language = "urdu",
+            logoUrl = "",
+            streamId = "stream-1",
+        )
+        compose.setContent {
+            RaddStreamTheme {
+                Column {
+                    LiveTvChannelCard(
+                        channel = channel,
+                        onClick = {},
+                        modifier = Modifier.width(104.dp),
+                    )
+                    Text(
+                        text = "News · Urdu",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("liveTv_metaReference"),
+                    )
+                }
+            }
+        }
+        val metas = compose.onAllNodesWithTag("liveTv_channelMeta", useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        assertEquals(1, metas.size)
+        val references = compose.onAllNodesWithTag("liveTv_metaReference", useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        assertEquals(1, references.size)
+        assertTrue(
+            "meta gets ${metas[0].boundsInRoot.width}px but \"News · Urdu\" needs " +
+                "${references[0].boundsInRoot.width}px — it truncates",
+            metas[0].boundsInRoot.width >= references[0].boundsInRoot.width - 1f,
+        )
     }
 
     @Test

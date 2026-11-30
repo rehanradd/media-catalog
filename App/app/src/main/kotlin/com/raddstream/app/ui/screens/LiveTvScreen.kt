@@ -877,8 +877,18 @@ internal fun LiveTvChannelCard(
             // row with the 48dp star, leaving it ~33dp — so even short
             // names broke mid-word ("Eurospo… rt India", "Madani
             // Chann…"). The name now owns the full card width and wraps
-            // to two lines at word boundaries; the star rides the short
-            // meta line below, where it costs the name nothing.
+            // to two lines at word boundaries.
+            //
+            // Screenshot pass 2 (30 Nov 2026): the star then rode the
+            // meta line below — the same disease one row down. The grid
+            // is three ~101dp columns (CatalogGridColumns), so the star
+            // left the meta ~41dp and the category line truncated on
+            // every card ("News · Ur…"). The meta owns the full width
+            // now; the star rides its own end-aligned row beneath it
+            // (the card grows ~18dp — the star row is 48dp, the meta row
+            // it replaces was 48dp too, so the footer goes 48 → 66dp).
+            // The star stays 48dp (the touch floor); it never goes back
+            // over the logo (#15) or onto a text row (L1, this fix).
             Text(
                 text = channel.name,
                 style = MaterialTheme.typography.bodySmall,
@@ -890,37 +900,42 @@ internal fun LiveTvChannelCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
                     .padding(top = 6.dp, bottom = 2.dp).clearAndSetSemantics { },
             )
+            Text(
+                text = channelShortMetaLine(channel),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // Video-audit #36: ONE short meta line, not two — the tile
+                // carries name + one line only, smaller text, uniform size.
+                // The full triple survives in the card's spoken sentence.
+                // Screenshot pass 2 (30 Nov 2026): the line owns the full
+                // card width now — with the star sharing the row it had
+                // ~41dp in the grid and truncated on every card.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // The tag MUST sit before clearAndSetSemantics: the clear
+                // wipes every semantics set after it in the chain, so a tag
+                // after it is never on the node at all — the wrap test
+                // failed twice on "could not find any node" (CI 44236763707,
+                // 44238820887) before this order was fixed. Before the
+                // clear, the tag survives and the text stays paint-only.
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 2.dp)
+                    .testTag("liveTv_channelMeta").clearAndSetSemantics { },
+            )
+            // E2 slice 1: the star is a nested click inside the card:
+            // tapping it stars the channel and never plays it. The
+            // filled star takes the Detail favourite's secondary tint,
+            // so a starred card reads starred at a glance without a
+            // second colour language. No disc background here — the
+            // disc existed only to keep the mark legible over logo art,
+            // and the card surface behind it needs none. It used to ride
+            // the meta row (L1) and before that the logo's corner (#15);
+            // both starved or covered something, so it owns this row.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, bottom = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(end = 2.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = channelShortMetaLine(channel),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    // Video-audit #36: ONE short meta line, not two — the tile
-                    // carries name + one line only, smaller text, uniform size.
-                    // The full triple survives in the card's spoken sentence.
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // The tag MUST sit before clearAndSetSemantics: the clear
-                    // wipes every semantics set after it in the chain, so a tag
-                    // after it is never on the node at all — the wrap test
-                    // failed twice on "could not find any node" (CI 44236763707,
-                    // 44238820887) before this order was fixed. Before the
-                    // clear, the tag survives and the text stays paint-only.
-                    modifier = Modifier.weight(1f)
-                        .testTag("liveTv_channelMeta").clearAndSetSemantics { },
-                )
-                // E2 slice 1: the star is a nested click inside the card:
-                // tapping it stars the channel and never plays it. The
-                // filled star takes the Detail favourite's secondary tint,
-                // so a starred card reads starred at a glance without a
-                // second colour language. No disc background here — the
-                // disc existed only to keep the mark legible over logo art,
-                // and the card surface behind it needs none. It moved off
-                // the name row for L1 (above): it was eating the name's
-                // width and breaking words mid-word.
                 IconButton(
                     onClick = onFavoriteClick,
                     modifier = Modifier.size(48.dp)
