@@ -259,8 +259,11 @@ class SearchAuditFixesTest {
     // never the old fixed 48dp. This test pins the new rule on the real
     // rail: the fade exists, it is narrower than the old strip (the last
     // chip here is short, so the dynamic width stays under 48dp), and it
-    // covers to the row's right edge. The arithmetic itself is pinned by
-    // the pure [endFadeWidthPx] tests in ScrollingChipRowTest.
+    // covers to the ROW's right edge — the row is weight(1f) beside the
+    // Filters button inside a 16dp-padded column, so its edge is NOT the
+    // 360dp box edge (an earlier draft asserted 360dp and failed by
+    // exactly that padding). The arithmetic itself is pinned by the pure
+    // [endFadeWidthPx] tests in ScrollingChipRowTest.
 
     @Test
     fun railFadeIsDynamicNotFixed48dpWide() {
@@ -271,6 +274,8 @@ class SearchAuditFixesTest {
                 }
             }
         }
+        val row = compose.onNodeWithTag(FilterRailRowTag)
+            .fetchSemanticsNode().boundsInRoot
         val fade = compose.onNodeWithTag(FilterRailFadeTag)
             .fetchSemanticsNode().boundsInRoot
         with(compose.density) {
@@ -281,7 +286,7 @@ class SearchAuditFixesTest {
             )
             assertTrue(
                 "Fade must cover to the row's right edge",
-                kotlin.math.abs(fade.right - 360.dp.toPx()) < 2f,
+                kotlin.math.abs(fade.right - row.right) < 2f,
             )
         }
     }

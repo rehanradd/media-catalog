@@ -141,8 +141,13 @@ object UserWords {
         // (see [normalizeSynopsisBreaks]) become real line breaks first —
         // otherwise a "/Story" marker glued to the synopsis by a literal
         // escape is one line with the text, and the filter below cannot
-        // see it as a line of its own.
-        return text.replace(Regex("\\\\[rnt]"), "\n").lineSequence()
+        // see it as a line of its own. The pair collapses to ONE break:
+        // replacing each escape on its own turns `\r\n` into two breaks,
+        // and the marker's removal leaves blank lines behind (the
+        // synopsisDropsAMarkerGluedByLiteralEscapes failure, CI 46403577601).
+        return text
+            .replace(Regex("\\\\r\\\\n"), "\n")
+            .replace(Regex("\\\\[rnt]"), "\n").lineSequence()
             .filterNot { marker.matches(it.trim()) }
             .joinToString("\n")
             .trim()

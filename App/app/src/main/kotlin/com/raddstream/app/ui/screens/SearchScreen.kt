@@ -207,6 +207,7 @@ internal const val SeeAllRecommendedTag = "see-all-recommended"
 
 /** Test tag on the filter rail's right-edge fade mask. */
 internal const val FilterRailFadeTag = "filter-rail-fade"
+internal const val FilterRailRowTag = "filter-rail-row"
 
 /** Test tag on the quick-chips row's right-edge fade mask (S3, round 5). */
 internal const val QuickChipsFadeTag = "quick-chips-fade"
@@ -1425,6 +1426,7 @@ internal fun FilterRail(
             // pads 16 dp.
             contentPadding = PaddingValues(start = 0.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            rowTestTag = FilterRailRowTag,
             fadeTestTag = FilterRailFadeTag,
         ) {
             items(railTypeChips) { (label, value) ->

@@ -101,7 +101,7 @@ internal val ChipRowSnapPosition = SnapPosition.Start
  * not do this — the chip's first glyphs sat left of the strip, fully
  * legible, and the strip only dimmed the tail.
  */
-internal val ChipRowEndPeek = 8.dp
+internal val ChipRowEndPeek = 8.dp // token-exempt: fade geometry, not spacing — the scroll cue's visible sliver
 
 /**
  * Screenshot pass 3 (30 Nov 2026): the fade never shrinks below this
@@ -112,7 +112,7 @@ internal val ChipRowEndPeek = 8.dp
  * (its label ends ~8dp before its edge, so no glyph is touched) and
  * keeps the "more" cue on a row that overflows by a hair.
  */
-internal val ChipRowFadeMinWidth = 12.dp
+internal val ChipRowFadeMinWidth = 12.dp // token-exempt: fade geometry, not spacing — the strip's minimum width
 
 /**
  * Screenshot pass 3 (30 Nov 2026): the end fade's width in pixels, as a
@@ -230,7 +230,7 @@ fun ScrollingChipRow(
 @Composable
 internal fun RowEndFade(
     modifier: Modifier = Modifier,
-    height: Dp = 36.dp,
+    height: Dp = 36.dp, // token-exempt: fade geometry, not spacing — the strip's height
     // Screenshot pass 3 (30 Nov 2026): the width and the ramp are the
     // caller's now. [ScrollingChipRow] passes the dynamic width
     // ([endFadeWidthPx]) with the steep dynamic ramp below, so the
