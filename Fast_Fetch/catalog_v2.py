@@ -557,6 +557,16 @@ CREATE INDEX IF NOT EXISTS idx_cat_links_work ON cat_links(work_id, playability,
 CREATE INDEX IF NOT EXISTS idx_cat_links_ledger ON cat_links(ledger_link_id);
 CREATE INDEX IF NOT EXISTS idx_cat_episodes_work ON cat_episodes(work_id, number);
 
+-- The v1↔v2 bridge: `cat_work_sites.post_id` is the column the v1 lists
+-- use to reach a post's work. `/api/v1/posts?sort=released` excludes a
+-- post whose work is flagged via `NOT EXISTS (... s.post_id = p.id ...)`
+-- (see `viewer.api_v1_get_posts`); without this index that seek is a
+-- full scan of the bridge per dated row. The index lived only in the
+-- owner-scheduled `migrate_search_indexes.py` before — it is in the
+-- schema now, so any database this code builds has it (the live catalog
+-- already does). Additive, `IF NOT EXISTS`, no behaviour change.
+CREATE INDEX IF NOT EXISTS idx_cat_work_sites_post ON cat_work_sites(post_id);
+
 -- The two join directions the roll-ups and Layer-2 reads actually ask about, which the
 -- composite primary keys do not lead with. `cat_release_episodes` is keyed
 -- (release_id, episode_id), so "which prints cover this episode" — asked once per episode

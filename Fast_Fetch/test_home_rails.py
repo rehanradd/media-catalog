@@ -24,6 +24,7 @@ What had to be proven, in this order:
     python3 -S Fast_Fetch/test_home_rails.py
 """
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -48,6 +49,13 @@ import viewer              # noqa: E402
 
 _BASELINE_NEEDLES = redact.needles()
 _BASELINE_TEXT_NEEDLES = redact.text_needles()
+
+
+def _utc_today():
+    """Today on the server's clock: `date('now')` is UTC, so the test's
+    "today" must be UTC too, or a run near midnight local time disagrees
+    with the server about which day it is."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
 
 
 class Fixture(unittest.TestCase):
@@ -140,7 +148,8 @@ class Fixture(unittest.TestCase):
             n_releases=2, n_sources=3)
 
     def ingest(self, *, title, year, content_type, genres, cast,
-               industry, language, is_18_plus=0, n_releases=1, n_sources=1):
+               industry, language, is_18_plus=0, n_releases=1, n_sources=1,
+               release_date=None):
         slug = title.lower().replace(" ", "-").replace(":", "")
         # Distinct release titles, qualities and source URLs per row, so
         # no two releases or sources collapse into one in the ledger.
@@ -172,6 +181,7 @@ class Fixture(unittest.TestCase):
             "cast_names": json.dumps(cast),
             "synopsis": "%s synopsis" % title,
             "is_18_plus": is_18_plus,
+            "release_date": release_date,
             "source_site": "somecdn.site",
             "industry": industry,
             "country": "India",
@@ -1274,6 +1284,171 @@ class RailDedupeTests(Fixture):
         wonka = [t for t in self._titles(resp) if t == "Wonka"]
         self.assertEqual(len(wonka), 1)
         self.assertIn(self.wonka_id, self.ids(resp))
+
+
+class ReleasedFeedTests(Fixture):
+    """`sort=released` — Home row 1, "New releases": the latest RELEASED
+    movies first, not the latest scraped. Only a parseable YYYY-MM-DD
+    release_date counts, only a release that already happened (<= today,
+    UTC), flagged posts and flagged works are excluded, and the window
+    is today first, then this week, then the most recent releases. The
+    seven seeded fixture films carry no release_date, so they never
+    appear here — only the dated rows each test ingests do."""
+
+    def _released_titles(self, **kwargs):
+        answer = viewer.api_v1_get_posts(sort="released", **kwargs)
+        return [(row.get("clean_title") or row.get("title") or "")
+                for row in answer["results"]]
+
+    def _dated(self, title, *, days_ago, **kwargs):
+        day = _utc_today() - datetime.timedelta(days=days_ago)
+        return self.ingest(
+            title=title, year=2026, content_type="movie",
+            genres=["Action"], cast=["Nobody"], industry="Hollywood",
+            language="English", release_date=day.isoformat(), **kwargs)
+
+    def test_only_parseable_yyyy_mm_dd_release_dates_appear(self):
+        self._dated("Dated One", days_ago=3)
+        self.ingest(title="Messy Date", year=2026, content_type="movie",
+                    genres=["Action"], cast=["Nobody"], industry="Hollywood",
+                    language="English",
+                    release_date="Video 6 November 2015")
+        self.ingest(title="Empty Date", year=2026, content_type="movie",
+                    genres=["Action"], cast=["Nobody"], industry="Hollywood",
+                    language="English", release_date="")
+        self.ingest(title="Impossible Date", year=2026,
+                    content_type="movie", genres=["Action"], cast=["Nobody"],
+                    industry="Hollywood", language="English",
+                    release_date="2026-13-45")
+        self.assertEqual(["Dated One"], self._released_titles())
+
+    def test_future_release_dates_are_excluded(self):
+        self._dated("Out Now", days_ago=2)
+        future = _utc_today() + datetime.timedelta(days=30)
+        self.ingest(title="Coming Soon", year=2026, content_type="movie",
+                    genres=["Action"], cast=["Nobody"], industry="Hollywood",
+                    language="English", release_date=future.isoformat())
+        self.assertEqual(["Out Now"], self._released_titles())
+
+    def test_flagged_post_is_excluded(self):
+        self._dated("Clean Film", days_ago=2)
+        self._dated("Flagged Film", days_ago=1, is_18_plus=1)
+        self.assertEqual(["Clean Film"], self._released_titles())
+
+    def test_post_of_a_flagged_work_is_excluded(self):
+        # The post row itself is unflagged; its WORK is flagged in the
+        # projection. The rail must still hide it — the flag belongs to
+        # the work, not to one row.
+        self._dated("Flagged Work Film", days_ago=1)
+        self._dated("Clean Film", days_ago=2)
+        self._dated("Linked Clean Film", days_ago=3)
+        post_id = self.conn.execute(
+            "SELECT id FROM posts WHERE title = 'Flagged Work Film (2026)'"
+        ).fetchone()[0]
+        work_id = self.conn.execute(
+            "INSERT INTO cat_works"
+            " (work_key, title, year, is_18_plus, updated_at)"
+            " VALUES (?, ?, ?, 1, '2026-11-30 00:00:00')",
+            ("flagged-work-film-2026", "Flagged Work Film", 2026)
+        ).lastrowid
+        self.conn.execute(
+            "INSERT INTO cat_work_sites"
+            " (work_id, source_site, post_id, page_url)"
+            " VALUES (?, ?, ?, ?)",
+            (work_id, "somecdn.site", post_id,
+             "https://somecdn.site/movie/flagged-work-film/"))
+        # A post linked to an UNFLAGGED work is still served — the
+        # exclusion is the flag, not the link.
+        clean_id = self.conn.execute(
+            "SELECT id FROM posts WHERE title = 'Linked Clean Film (2026)'"
+        ).fetchone()[0]
+        clean_work = self.conn.execute(
+            "INSERT INTO cat_works"
+            " (work_key, title, year, is_18_plus, updated_at)"
+            " VALUES (?, ?, ?, 0, '2026-11-30 00:00:00')",
+            ("linked-clean-film-2026", "Linked Clean Film", 2026)
+        ).lastrowid
+        self.conn.execute(
+            "INSERT INTO cat_work_sites"
+            " (work_id, source_site, post_id, page_url)"
+            " VALUES (?, ?, ?, ?)",
+            (clean_work, "somecdn.site", clean_id,
+             "https://somecdn.site/movie/linked-clean-film/"))
+        self.conn.commit()
+        self.assertEqual(["Clean Film", "Linked Clean Film"],
+                         self._released_titles())
+
+    def test_window_is_today_then_week_then_most_recent(self):
+        self._dated("Today Film", days_ago=0)
+        self._dated("Week Film", days_ago=3)
+        self._dated("Old Film", days_ago=30)
+        self.assertEqual(["Today Film"], self._released_titles())
+        self.conn.execute("DELETE FROM posts WHERE title LIKE 'Today Film%'")
+        self.conn.commit()
+        self.assertEqual(["Week Film"], self._released_titles())
+        self.conn.execute("DELETE FROM posts WHERE title LIKE 'Week Film%'")
+        self.conn.commit()
+        self.assertEqual(["Old Film"], self._released_titles())
+
+    def test_order_is_release_date_desc_then_created_at_desc(self):
+        self._dated("Older Release", days_ago=2)
+        self._dated("Newer Release", days_ago=1)
+        self._dated("Same Day Early", days_ago=2)
+        self._dated("Same Day Late", days_ago=2)
+        # Same release_date: the later scrape wins. Pin created_at
+        # explicitly — ingests in one second share a timestamp.
+        self.conn.execute(
+            "UPDATE posts SET created_at = '2026-01-01 00:00:00'"
+            " WHERE title LIKE 'Older Release%'")
+        self.conn.execute(
+            "UPDATE posts SET created_at = '2026-03-01 00:00:00'"
+            " WHERE title LIKE 'Same Day Early%'")
+        self.conn.execute(
+            "UPDATE posts SET created_at = '2026-06-01 00:00:00'"
+            " WHERE title LIKE 'Same Day Late%'")
+        self.conn.commit()
+        self.assertEqual(
+            ["Newer Release", "Same Day Late", "Same Day Early",
+             "Older Release"],
+            self._released_titles())
+
+    def test_cursor_pages_through_the_released_feed(self):
+        for index in range(5):
+            self._dated("Film %d" % (index + 1), days_ago=index + 1)
+        page1 = viewer.api_v1_get_posts(sort="released", limit=2)
+        self.assertEqual(["Film 1", "Film 2"],
+                         [(row.get("clean_title") or row.get("title"))
+                          for row in page1["results"]])
+        self.assertTrue(page1["has_more"])
+        self.assertIsNotNone(page1["next_cursor"])
+        page2 = viewer.api_v1_get_posts(
+            sort="released", limit=2, cursor=page1["next_cursor"])
+        self.assertEqual(["Film 3", "Film 4"],
+                         [(row.get("clean_title") or row.get("title"))
+                          for row in page2["results"]])
+        page3 = viewer.api_v1_get_posts(
+            sort="released", limit=2, cursor=page2["next_cursor"])
+        self.assertEqual(["Film 5"],
+                         [(row.get("clean_title") or row.get("title"))
+                          for row in page3["results"]])
+        self.assertFalse(page3["has_more"])
+
+    def test_search_with_released_sort_dedupes_and_pages(self):
+        self._dated("Alpha One", days_ago=1)
+        self._dated("Alpha Two", days_ago=2)
+        self._dated("Alpha Three", days_ago=3)
+        page1 = viewer.api_v1_get_posts(
+            query="alpha", sort="released", limit=2)
+        self.assertEqual(["Alpha One", "Alpha Two"],
+                         [(row.get("clean_title") or row.get("title"))
+                          for row in page1["results"]])
+        self.assertIsNotNone(page1["next_cursor"])
+        page2 = viewer.api_v1_get_posts(
+            query="alpha", sort="released", limit=2,
+            cursor=page1["next_cursor"])
+        self.assertEqual(["Alpha Three"],
+                         [(row.get("clean_title") or row.get("title"))
+                          for row in page2["results"]])
 
 
 if __name__ == "__main__":

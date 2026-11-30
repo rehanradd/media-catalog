@@ -33,8 +33,10 @@ interface CatalogPreloadCatalog {
  * runs, as a pure function of its four calls so a test can pin it without
  * a server: v2 first; an empty v2 page falls back; a rail ordered by a
  * server sort ("Most copies", `sort=trending`) tries the dedicated
- * trending route, then the v1 list; every other rail goes straight to the
- * v1 list. A related rail asks its own route. Cancellation is rethrown,
+ * trending route, then the v1 list; a rail ordered by `sort=released`
+ * ("New releases") goes straight to the v1 list — v2 has no release_date
+ * to sort by; every other rail goes straight to the v1 list. A related
+ * rail asks its own route. Cancellation is rethrown,
  * never swallowed into a fallback — a cancelled warm must stop, not fetch
  * the same rail twice.
  */
@@ -46,6 +48,12 @@ internal suspend fun fetchRailFirstPage(
     related: suspend () -> List<Post>,
 ): List<Post> {
     if (section.relatedWorkId != null) return related()
+    if (section.sort == "released") {
+        // "New releases": v2 has no release_date to sort by — straight
+        // to the v1 list, the way loadSection does it (a v2 call here
+        // would 400 on the unknown sort and fall back anyway).
+        return list()
+    }
     // Home's loadSection treats a v2 failure exactly like a null page:
     // fall back, never abort the rail. Cancellation is the one exception —
     // a cancelled warm must stop, not fetch the same rail twice.

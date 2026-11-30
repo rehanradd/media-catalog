@@ -3558,7 +3558,8 @@ def _dedupe_search_page(conn, where_sql, params, step1_order, page, limit,
     search's own order (a group's position is its earliest member's) and
     `total` counts works, not rows. The representative is the row with the
     most prints, then mirrors, then the newest id. `last_rep` is that
-    representative's row (it carries `imdb_rating` so the caller can mint
+    representative's row (it carries `imdb_rating` — and `release_date`
+    plus `created_at` for `sort=released` — so the caller can mint
     the next cursor's keys from it), or None when the page is the last.
     A cursor page passes `after_id`: the groups up to and including the
     group holding that row are already on screen, so the page starts
@@ -3567,7 +3568,7 @@ def _dedupe_search_page(conn, where_sql, params, step1_order, page, limit,
     """
     rows = conn.execute(
         "SELECT p.id, p.clean_title, p.title, p.year, p.content_type,"
-        " p.imdb_rating FROM posts p "
+        " p.imdb_rating, p.release_date, p.created_at FROM posts p "
         f"WHERE {where_sql} ORDER BY {step1_order}",
         params).fetchall()
     if not rows:
@@ -3588,6 +3589,8 @@ def _dedupe_search_page(conn, where_sql, params, step1_order, page, limit,
         "title": r["title"], "year": r["year"],
         "content_type": r["content_type"],
         "imdb_rating": r["imdb_rating"],
+        "release_date": r["release_date"],
+        "created_at": r["created_at"],
         "release_count": counts.get(int(r["id"]), (0, 0))[0],
         "source_count": counts.get(int(r["id"]), (0, 0))[1],
     } for r in rows]
@@ -3651,7 +3654,7 @@ def _dedupe_search_page_windowed(conn, where_sql, params, step1_order,
     """
     rows = conn.execute(
         "SELECT p.id, p.clean_title, p.title, p.year, p.content_type,"
-        " p.imdb_rating FROM posts p "
+        " p.imdb_rating, p.release_date, p.created_at FROM posts p "
         f"WHERE {where_sql} ORDER BY {step1_order} LIMIT ?",
         list(params) + [_SEARCH_DEDUPE_CAP]).fetchall()
     if not rows:
@@ -3673,6 +3676,8 @@ def _dedupe_search_page_windowed(conn, where_sql, params, step1_order,
         "title": r["title"], "year": r["year"],
         "content_type": r["content_type"],
         "imdb_rating": r["imdb_rating"],
+        "release_date": r["release_date"],
+        "created_at": r["created_at"],
         "release_count": counts.get(int(r["id"]), (0, 0))[0],
         "source_count": counts.get(int(r["id"]), (0, 0))[1],
     } for r in rows]
@@ -4366,6 +4371,18 @@ _POSTS_CURSOR_KEYS = {
         " OR (CAST(p.imdb_rating AS REAL) = ? AND ? IS NOT NULL))"
         " AND p.id < ?))",
     ),
+    # `released` (Home row 1, "New releases"): the release_date, then the
+    # scrape time, then the id. `created_at` defaults to CURRENT_TIMESTAMP
+    # on insert and no code path writes NULL, but the COALESCE makes the
+    # keyset exact even for a NULL: a NULL sorts last in DESC, and ''
+    # is smaller than any timestamp, so COALESCE sorts it last too.
+    "released": (
+        ["p.release_date", "COALESCE(p.created_at, '')"],
+        "(p.release_date < ?"
+        " OR (p.release_date = ? AND COALESCE(p.created_at, '') < ?)"
+        " OR (p.release_date = ? AND COALESCE(p.created_at, '') = ?"
+        " AND p.id < ?))",
+    ),
 }
 
 
@@ -4375,6 +4392,10 @@ def _posts_cursor_keyset_params(sort_key: str, values: list, post_id: int) -> li
         flag, rating = values
         return [flag, flag, rating, flag, rating, flag, rating, rating,
                 rating, post_id]
+    if sort_key == "released":
+        release_date, created_at = values
+        return [release_date, release_date, created_at,
+                release_date, created_at, post_id]
     return [values[0], values[0], post_id]
 
 
@@ -4404,6 +4425,11 @@ def _posts_key_values_from_row(sort_key: str, row) -> list:
         except (TypeError, ValueError):
             # CAST('abc' AS REAL) is 0.0, not NULL, in SQLite.
             return [0, 0.0]
+    if sort_key == "released":
+        # The keyset's COALESCE(p.created_at, ''): a NULL created_at
+        # mints as '' so the seek matches the step-1 SELECT's value.
+        return [str(row.get("release_date") or ""),
+                str(row.get("created_at") or "")]
     year = row.get("year")
     try:
         year_int = int(year)
@@ -4411,6 +4437,20 @@ def _posts_key_values_from_row(sort_key: str, row) -> list:
         return [0]
     current_year = time.gmtime().tm_year
     return [year_int if 1900 <= year_int <= current_year + 1 else 0]
+
+
+def _posts_step1_order(sort_key: str, order_sql: str | None) -> str:
+    """Step-1 ORDER BY for the two-step sorts: the sort's own order, or
+    the newest default when the sort has no one-query ORDER BY. The
+    released order is release_date DESC, then scrape time DESC, then
+    id DESC — the COALESCE matches the cursor keyset's, so a cursor
+    page and the offset page it replaces answer the same rows."""
+    if sort_key == "released":
+        return ("p.release_date DESC, COALESCE(p.created_at, '') DESC,"
+                " p.id DESC")
+    if order_sql is None:
+        return f"{_NEWEST_YEAR_SQL} DESC, p.id DESC"
+    return order_sql
 
 
 def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
@@ -4594,8 +4634,42 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
             # posts before sorting (~4.8s live), so the order is resolved
             # from `posts` alone first and imposed in Python.
             order_sql = None
+        elif sort_key == "released":
+            # Latest-RELEASED first (Home row 1, "New releases"): the
+            # order is release_date DESC, created_at DESC, id DESC (see
+            # `_posts_step1_order`). `None` marks the two-step path, the
+            # same reason as newest — a one-query ORDER BY over the
+            # joined, grouped page would group every dated post before
+            # sorting.
+            order_sql = None
         else:
             order_sql = "p.id DESC"
+
+        if sort_key == "released":
+            # The latest-RELEASED rail (Home row 1): only a parseable
+            # YYYY-MM-DD release_date counts — the free-text values
+            # ("Video 6 November 2015") are not dates — and only a
+            # release that already happened (<= today, UTC). The GLOB
+            # is the exact 10-char shape; `date()` rejects the
+            # shape-valid but impossible ones (2026-13-45). The
+            # work-level adult law rides along with the post-level one:
+            # a post whose work is flagged in the projection is hidden
+            # even when the post row itself is unflagged (the cross-key
+            # residual the re-key migration still owes). The NOT EXISTS
+            # is a self-contained EXISTS, so the two-step step-1 scan
+            # stays a posts-alone scan; it seeks on
+            # `idx_cat_work_sites_post` (live since the search-index
+            # migration), and it runs last — after the GLOB and the
+            # date bound — so it only fires for the dated rows.
+            where_clauses.append(
+                "p.release_date GLOB"
+                " '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'")
+            where_clauses.append("date(p.release_date) IS NOT NULL")
+            where_clauses.append("p.release_date <= date('now')")
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM cat_work_sites s"
+                " JOIN cat_works w ON w.id = s.work_id"
+                " WHERE s.post_id = p.id AND w.is_18_plus = 1)")
 
         # A cursor is bound to the sort and the filter set that minted
         # it: another sort's keys would seek the wrong order, and
@@ -4612,6 +4686,7 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
             work_ref=work_ref, region=region)
         if cursor_decoded is not None:
             expected_keys = {"newest": 1, "title": 1, "rating": 2,
+                             "released": 2,
                              "trending": 1, "most_copies": 1}.get(sort_key, 0)
             if (cursor_decoded["s"] != sort_key
                     or len(cursor_decoded["v"]) != expected_keys
@@ -4651,6 +4726,32 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
             _trending_ids, _trending_total = _trending_cached_page(
                 conn, where_sql, params, content_type, limit,
                 offset, hidden)
+        if sort_key == "released":
+            # Row 1's window: today first; if nothing released today,
+            # this week (today + the 7 days before it); if nothing
+            # this week either, the most recent releases, so the rail
+            # is never empty while dated releases exist. Two LIMIT 1
+            # probes, each a single scan that exits at the first match
+            # — the window is recomputed per request, so a release
+            # landing between page 1 and page 2 tightens or loosens
+            # the next page instead of erroring (a cursor minted under
+            # the old window still seeks correctly under the new one:
+            # the keyset is a prefix of the new window's order).
+            # `date('now')` is UTC, the same day boundary `created_at`
+            # already uses.
+            if conn.execute(
+                    f"SELECT 1 FROM posts p WHERE {where_sql}"
+                    " AND p.release_date = date('now') LIMIT 1",
+                    params).fetchone() is not None:
+                where_clauses.append("p.release_date = date('now')")
+                where_sql = " AND ".join(where_clauses)
+            elif conn.execute(
+                    f"SELECT 1 FROM posts p WHERE {where_sql}"
+                    " AND p.release_date >= date('now', '-7 days') LIMIT 1",
+                    params).fetchone() is not None:
+                where_clauses.append(
+                    "p.release_date >= date('now', '-7 days')")
+                where_sql = " AND ".join(where_clauses)
         if _trending_total is None:
             total = conn.execute(f"SELECT COUNT(*) FROM posts p WHERE {where_sql}", params).fetchone()[0]
         else:
@@ -4778,8 +4879,7 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
             # the order instead and keeps the row total — a broad query
             # never shows duplicate prints (see
             # `_dedupe_search_page_windowed`).
-            step1_order = (f"{_NEWEST_YEAR_SQL} DESC, p.id DESC"
-                           if order_sql is None else order_sql)
+            step1_order = _posts_step1_order(sort_key, order_sql)
             if total <= _SEARCH_DEDUPE_CAP:
                 page_ids, total, dedupe_has_more, last_rep = _dedupe_search_page(
                     conn, where_sql, params, step1_order, page, limit,
@@ -4813,8 +4913,7 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
                     "has_more": False,
                 }
         if two_step and page_ids is None:
-            step1_order = (f"{_NEWEST_YEAR_SQL} DESC, p.id DESC"
-                           if order_sql is None else order_sql)
+            step1_order = _posts_step1_order(sort_key, order_sql)
             # Step 1 — the page's ids, from `posts` alone. Every clause in
             # `where_sql` names only `p.*` or a self-contained EXISTS, so no
             # join is needed here; measured ~0.34s on the live catalog

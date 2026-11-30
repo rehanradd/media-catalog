@@ -182,6 +182,24 @@ class CatalogWarmWorkerTest {
     }
 
     @Test
+    fun `released rail goes straight to the v1 list without a v2 call`() = runBlocking {
+        val section = HomeSection(
+            key = "new_releases",
+            title = "New releases",
+            type = null,
+            sort = "released",
+        )
+        val result = fetchRailFirstPage(
+            section = section,
+            browseV2 = { error("must not be called") },
+            trending = { error("must not be called") },
+            list = { posts("v1", 3) },
+            related = { error("must not be called") },
+        )
+        assertEquals(3, result.size)
+    }
+
+    @Test
     fun `related rail asks its own route`() = runBlocking {
         val section = HomeSection(key = "because", title = "Because", type = null, relatedWorkId = 7)
         var relatedCalled = false

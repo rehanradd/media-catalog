@@ -36,6 +36,45 @@ class HeroSelectionTest {
         error = error,
     )
 
+    private fun newReleases(vararg years: Int?, loading: Boolean = false, error: String? = null) = HomeSection(
+        key = "new_releases",
+        title = "New releases",
+        type = null,
+        items = years.mapIndexed { index, year -> post(200 + index, year) },
+        loading = loading,
+        error = error,
+    )
+
+    @Test
+    fun `a stale panel hero falls back to New releases when it is visible`() {
+        val hero = selectHeroSection(
+            listOf(panelHero(1963, 1954, 1946), newReleases(2026), recent(2027, 2026)),
+            currentYear,
+        )
+
+        assertEquals("new_releases", hero?.key)
+    }
+
+    @Test
+    fun `a stale hero holds the skeleton while New releases is still loading`() {
+        val hero = selectHeroSection(
+            listOf(panelHero(1963), newReleases(loading = true), recent(2027)),
+            currentYear,
+        )
+
+        assertNull(hero)
+    }
+
+    @Test
+    fun `a stale panel hero falls back to Recently added when New releases failed`() {
+        val hero = selectHeroSection(
+            listOf(panelHero(1963), newReleases(error = "Couldn't reach the catalog."), recent(2027)),
+            currentYear,
+        )
+
+        assertEquals("recent", hero?.key)
+    }
+
     @Test
     fun `stale 1963 panel hero falls back to Recently added`() {
         val hero = selectHeroSection(

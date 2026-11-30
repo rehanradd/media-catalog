@@ -273,11 +273,13 @@ data class HomeSection(
      * The server sort this rail asks for (`/api/v1/posts?sort=`), or null for
      * the server default: newest release year first — v1 orders by
      * `_NEWEST_YEAR_SQL DESC, p.id DESC` (dirty years sort last, `p.id DESC`
-     * is only the tiebreak), v2 by year desc. Only "Most copies"
-     * sets one today: `sort=trending` ranks by how many prints and mirrors
-     * the catalog holds for a work — the ledger has no play-count column,
-     * so the rail is labelled for the viewer, never "Trending" (which would
-     * promise popularity data that does not exist).
+     * is only the tiebreak), v2 by year desc. Two rails set one today:
+     * `sort=released` ("New releases": the release_date, today first, then
+     * this week, then the most recent — v1 only, v2 carries no release_date
+     * to sort by) and `sort=trending` ("Most copies": by how many prints
+     * and mirrors the catalog holds for a work — the ledger has no
+     * play-count column, so the rail is labelled for the viewer, never
+     * "Trending", which would promise popularity data that does not exist).
      */
     val sort: String? = null,
     /**
@@ -340,8 +342,11 @@ data class HomeSection(
      * and a sort — the trending sort is the one Browse reproduces (its v2
      * path already sorted by trending), so a trending rail has a "See all".
      * Any other server sort still has none: Browse would silently re-sort
-     * it to freshest-first. A related rail has no Browse equivalent either
-     * — Browse cannot reproduce a seed's neighbours. A "For you" rail has
+     * it to freshest-first. A released rail has none either: Browse cannot
+     * sort by release_date — v2 carries only a year — so its "See all"
+     * would silently re-sort the new releases to freshest-first. A related
+     * rail has no Browse equivalent either — Browse cannot reproduce a
+     * seed's neighbours. A "For you" rail has
      * none either: Browse cannot reproduce a taste-ranked order, so its
      * "See all" would silently re-sort the picks to freshest-first.
      */
@@ -627,13 +632,17 @@ internal const val BECAUSE_YOU_WATCH_KEY = "because_you_watch"
 
 /**
  * The rails Home actually renders, in order. Pure, so the test can pin the
- * questions that matter without a repository: five rails, "Most copies"
- * last, and only that rail asks the server for a sort.
+ * questions that matter without a repository: six rails, "New releases"
+ * first and "Most copies" last, and only those two rails ask the server
+ * for a sort.
  *
  * Only rails v1 can honestly serve today. `type = null` == recently added
  * (the API default order is newest release year first — v1
  * `_NEWEST_YEAR_SQL DESC, p.id DESC`, v2 year desc — not bare `p.id DESC`;
- * live-verified: the newest rail walks 2027, then 2026). "Most copies" is
+ * live-verified: the newest rail walks 2027, then 2026). "New releases"
+ * is `sort=released` on the same live route — the server ranks by the
+ * release_date, today first, then this week, then the most recent, and
+ * only a parseable YYYY-MM-DD date counts. "Most copies" is
  * `sort=trending` on the same live route — the server ranks by how many
  * prints and mirrors the catalog holds for a work, because the ledger has
  * no play-count column. The raw name stays here as the order's name; the
@@ -643,6 +652,7 @@ internal const val BECAUSE_YOU_WATCH_KEY = "because_you_watch"
  * SearchViewModel's [SearchSort] follows).
  */
 internal fun initialHomeSections(): List<HomeSection> = listOf(
+    HomeSection(key = NEW_RELEASES_SECTION_KEY, title = "New releases", type = null, sort = "released", loading = true),
     HomeSection(key = "recent", title = "Recently added", type = null, loading = true),
     HomeSection(key = "movie", title = "Movies", type = "movie", loading = true),
     HomeSection(key = "series", title = "Series", type = "series", loading = true),
@@ -787,6 +797,9 @@ internal fun applyPanelRailOrder(
 /** The built-in rail the hero falls back to when the panel's hero is stale. */
 internal const val RECENT_SECTION_KEY = "recent"
 
+/** The first rail: the latest RELEASED films (`sort=released` on v1). */
+internal const val NEW_RELEASES_SECTION_KEY = "new_releases"
+
 /**
  * Pick 3 (home review, Nov 2026): how many slides the hero shows — the
  * same count as HERO_LIMIT in HomeScreen. The hero exclusion in
@@ -821,6 +834,12 @@ internal fun selectHeroSection(sections: List<HomeSection>, currentYear: Int): H
     val first = sections.firstOrNull { it.visible } ?: return null
     if (!first.panelManaged) return first
     if (!isStaleHero(first.items, currentYear)) return first
+    // A stale panel hero loses to the freshest built-in rail — "New
+    // releases" before "Recently added": the hero rides the latest
+    // released films, not the latest scraped ones.
+    val newReleases = sections.firstOrNull { it.key == NEW_RELEASES_SECTION_KEY }
+    if (newReleases?.visible == true) return newReleases
+    if (newReleases?.loading == true) return null
     val recent = sections.firstOrNull {
         it.key == RECENT_SECTION_KEY || it.key == "panel:$RECENT_SECTION_KEY"
     }
@@ -1600,12 +1619,29 @@ class HomeViewModel @Inject constructor(
                         workId = section.relatedWorkId, page = 1, limit = 18,
                     ).results
                 }
+                section.sort == "released" -> {
+                    // "New releases": v2 has no release_date to sort by
+                    // (cat_works carries only a year), so the rail goes
+                    // straight to v1's sort=released — no v2 call to fail
+                    // first (v2 answers 400 on an unknown sort, and the
+                    // null would fall back here anyway). The way "Most
+                    // copies" skips v2 for trending below.
+                    catalogRepository.getPosts(
+                        type = section.type,
+                        industry = section.industry,
+                        sort = section.sort,
+                        page = 1,
+                        limit = 18,
+                    ).results
+                }
                 else -> {
                     // Phase 7 (M1): the v2 list first — one row per work, keyset-safe —
                     // with the v1 list as the fallback. An empty v2 page falls back too:
                     // a section type the v2 side cannot serve must not read as "no titles".
-                    // A rail that asks for a server sort (only "Most copies" today) keeps
+                    // A rail that asks for a server sort ("Most copies") keeps
                     // it on both paths; the others ask for freshest-first ("newest").
+                    // "New releases" never reaches here — it goes straight to v1
+                    // above, because v2 has no release_date to sort by.
                     val page = catalogRepository.browseWorksV2(
                         type = section.type,
                         sort = section.sort ?: "newest",

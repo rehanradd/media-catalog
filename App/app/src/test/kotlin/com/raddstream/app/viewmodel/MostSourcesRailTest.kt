@@ -12,37 +12,51 @@ import org.junit.Test
 /**
  * D2.2 Shape C: the "Most copies" rail is `sort=trending` on the live
  * `/api/v1/posts` route — no new endpoint, no nginx allow, no Browse call.
- * These pin the rail itself, not the network: five rails in order, only
- * "Most copies" asks for a sort. H10 (2027 Home fix, round 2): Browse
+ * These pin the rail itself, not the network: six rails in order, "New
+ * releases" first and "Most copies" last, and only those two rails ask
+ * the server for a sort. H10 (2027 Home fix, round 2): Browse
  * takes a sort now, so the trending rail KEEPS its "See all" — the sort
  * rides through to Browse instead of silently re-sorting. The label is
  * pinned too: "Trending" would promise popularity data that does not exist
  * — the ledger has no play-count column, so the order is prints + mirrors.
+ * "New releases" (`sort=released`) has NO "See all": Browse cannot sort
+ * by release_date — v2 carries only a year — so its "See all" would
+ * silently re-sort the new releases to freshest-first.
  */
 class MostSourcesRailTest {
 
     @Test
-    fun `five rails in order with most sources last`() {
+    fun `six rails in order with new releases first and most sources last`() {
         val sections = initialHomeSections()
 
         assertEquals(
-            listOf("recent", "movie", "series", "season", "most_sources"),
+            listOf("new_releases", "recent", "movie", "series", "season", "most_sources"),
             sections.map { it.key },
         )
         assertEquals(
-            listOf("Recently added", "Movies", "Series", "Complete series", "Most copies"),
+            listOf("New releases", "Recently added", "Movies", "Series", "Complete series", "Most copies"),
             sections.map { it.title },
         )
         assertTrue(sections.all { it.loading })
     }
 
     @Test
-    fun `only most sources asks the server for a sort`() {
+    fun `new releases and most sources ask the server for a sort`() {
         val sections = initialHomeSections()
 
+        assertEquals("released", sections.first().sort)
+        assertNull(sections.first().type)
         assertEquals("trending", sections.last().sort)
         assertNull(sections.last().type)
-        assertTrue(sections.dropLast(1).all { it.sort == null })
+        assertTrue(sections.drop(1).dropLast(1).all { it.sort == null })
+    }
+
+    @Test
+    fun `the new releases rail has no see all because browse cannot sort by release date`() {
+        val rail = initialHomeSections().first()
+
+        assertEquals("released", rail.sort)
+        assertFalse(rail.browseEquivalent)
     }
 
     @Test
@@ -58,9 +72,11 @@ class MostSourcesRailTest {
         // H10: the sort used to hide "See all" (Browse took a type but no
         // sort, so it could not reproduce that order). Browse takes a sort
         // now, so the trending rail keeps its — the sort rides through.
+        // "New releases" is the one exception (its own test): Browse
+        // cannot sort by release_date.
         val sections = initialHomeSections()
 
-        assertTrue(sections.dropLast(1).all { it.browseEquivalent })
+        assertTrue(sections.drop(1).all { it.browseEquivalent })
         assertTrue(sections.last().browseEquivalent)
     }
 
@@ -85,7 +101,7 @@ class MostSourcesRailTest {
         )
 
         assertEquals(
-            listOf("panel:picks", "recent", "movie", "series", "season", "most_sources"),
+            listOf("panel:picks", "new_releases", "recent", "movie", "series", "season", "most_sources"),
             sections.map { it.key },
         )
         assertEquals("trending", sections.last().sort)
@@ -104,7 +120,7 @@ class MostSourcesRailTest {
         )
 
         assertEquals(
-            listOf("panel:most_sources", "recent", "movie", "series", "season"),
+            listOf("panel:most_sources", "new_releases", "recent", "movie", "series", "season"),
             sections.map { it.key },
         )
         assertTrue(sections.first().panelManaged)
