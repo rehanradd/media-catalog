@@ -16,6 +16,9 @@ apply idempotency on ledger + staging) and the moviesflix recurrence fix.
 They lived in a standalone retry-test module, deleted so the branch could
 be pushed without touching `.github/workflows/*`; this module is the
 already-registered home for one-off data-repair scripts' tests.
+The `DeadPosterRepairTests` class at the end covers
+`repair_dead_posters.py` (sweep 2026-11-30: jiopic 404 + keepimg 403 poster
+hosts, beyond T5's shared-URL set) against an in-memory fixture catalog.
 """
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ import fast_fetch
 import import_moviesflix as mf  # noqa: E402
 import poster_guard
 import retry_release_less as retry  # noqa: E402
+import repair_dead_posters as dead_posters
 import viewer
 
 TV_DETAIL = {
@@ -1540,6 +1544,133 @@ class Item10MoviesflixPendingMarkTests(unittest.TestCase):
         scraped, payload = self._mark(db_path, "b-2026")
         self.assertEqual(scraped, 1)
         self.assertEqual(payload["status"], "ok")
+
+
+class DeadPosterRepairTests(unittest.TestCase):
+    """repair_dead_posters.py: dead-host posters are cleared or re-attached.
+
+    Fixture is a minimal in-memory catalog (only the columns the repair
+    touches). Nothing here opens a socket: dead-ness is the measured host
+    list in the module, not a live probe — the probe evidence lives in the
+    module docstring (jiopic 6/6 404, keepimg 403, both egresses, 2026-11-30).
+    """
+
+    JIOPIC = "https://www.jiopic.com/images/2019/05/01/dead.jpg"
+    JIOPIC2 = "https://www.jiopic.com/images/2019/02/22/dead2.jpg"
+    KEEPIMG = "https://keepimg.com/images/2IH.jpg"
+    TMDB = "https://image.tmdb.org/t/p/w500/live.jpg"
+    BLOGGER = "https://blogger.googleusercontent.com/img/b/live.jpg"
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript(
+            "CREATE TABLE cat_works (id INTEGER PRIMARY KEY, poster_url TEXT);"
+            "CREATE TABLE cat_links (release_id INTEGER, work_id INTEGER);"
+            "CREATE TABLE releases (id INTEGER PRIMARY KEY, post_id INTEGER);"
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY, poster_url TEXT);"
+        )
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _work(self, work_id, poster):
+        self.conn.execute("INSERT INTO cat_works VALUES (?, ?)", (work_id, poster))
+
+    def _link(self, work_id, release_id, post_id, post_poster):
+        self.conn.execute("INSERT INTO releases VALUES (?, ?)", (release_id, post_id))
+        self.conn.execute("INSERT INTO posts VALUES (?, ?)", (post_id, post_poster))
+        self.conn.execute("INSERT INTO cat_links VALUES (?, ?)", (release_id, work_id))
+
+    def test_is_dead_poster_url_names_both_measured_hosts(self):
+        self.assertTrue(dead_posters.is_dead_poster_url(self.JIOPIC))
+        self.assertTrue(dead_posters.is_dead_poster_url(self.KEEPIMG))
+        self.assertTrue(dead_posters.is_dead_poster_url("https://jiopic.com/x.jpg"))
+
+    def test_is_dead_poster_url_leaves_live_hosts_and_blanks_alone(self):
+        self.assertFalse(dead_posters.is_dead_poster_url(self.TMDB))
+        self.assertFalse(dead_posters.is_dead_poster_url(self.BLOGGER))
+        self.assertFalse(dead_posters.is_dead_poster_url("https://i.imgur.com/x.jpg"))
+        self.assertFalse(dead_posters.is_dead_poster_url(None))
+        self.assertFalse(dead_posters.is_dead_poster_url(""))
+        # A lookalike suffix is not the dead host.
+        self.assertFalse(dead_posters.is_dead_poster_url("https://eviljiopic.com/x.jpg"))
+
+    def test_find_affected_counts_only_dead_hosts(self):
+        self._work(1, self.JIOPIC)
+        self._work(2, self.KEEPIMG)
+        self._work(3, self.TMDB)
+        self._work(4, None)
+        self._work(5, "")
+        self.assertEqual(dead_posters.find_affected(self.conn), [(1, self.JIOPIC), (2, self.KEEPIMG)])
+
+    def test_plan_reattaches_from_a_linked_post(self):
+        self._work(1, self.JIOPIC)
+        self._link(1, 10, 100, self.TMDB)
+        plan = dead_posters.plan_repair(self.conn)
+        self.assertEqual(plan, [{"work_id": 1, "old": self.JIOPIC, "new": self.TMDB,
+                                 "action": "reattach"}])
+
+    def test_plan_clears_when_no_linked_post_has_a_poster(self):
+        self._work(1, self.KEEPIMG)
+        self._link(1, 10, 100, None)
+        self._work(2, self.JIOPIC2)
+        plan = dead_posters.plan_repair(self.conn)
+        self.assertEqual([(row["work_id"], row["action"], row["new"]) for row in plan],
+                         [(1, "clear", None), (2, "clear", None)])
+
+    def test_plan_skips_a_dead_alt_poster(self):
+        # A linked post stuck on the same dead host is not a rescue.
+        self._work(1, self.JIOPIC)
+        self._link(1, 10, 100, self.JIOPIC2)
+        plan = dead_posters.plan_repair(self.conn)
+        self.assertEqual(plan, [{"work_id": 1, "old": self.JIOPIC, "new": None,
+                                 "action": "clear"}])
+
+    def test_apply_clears_and_reattaches_then_verifies_clean(self):
+        self._work(1, self.JIOPIC)
+        self._link(1, 10, 100, self.TMDB)
+        self._work(2, self.KEEPIMG)
+        plan = dead_posters.plan_repair(self.conn)
+        reattached, cleared = dead_posters.apply_plan(self.conn, plan)
+        self.assertEqual((reattached, cleared), (1, 1))
+        rows = dict(self.conn.execute("SELECT id, poster_url FROM cat_works").fetchall())
+        self.assertEqual(rows, {1: self.TMDB, 2: None})
+        self.assertEqual(dead_posters.verify_clean(self.conn), 0)
+
+    def test_dry_run_main_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "staging.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(
+                "CREATE TABLE cat_works (id INTEGER PRIMARY KEY, poster_url TEXT);"
+                "CREATE TABLE cat_links (release_id INTEGER, work_id INTEGER);"
+                "CREATE TABLE releases (id INTEGER PRIMARY KEY, post_id INTEGER);"
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY, poster_url TEXT);"
+                "INSERT INTO cat_works VALUES (1, '%s');" % self.JIOPIC
+            )
+            conn.commit()
+            conn.close()
+            self.assertEqual(dead_posters.main(["--db", str(db_path)]), 0)
+            after = sqlite3.connect(str(db_path))
+            self.assertEqual(after.execute("SELECT poster_url FROM cat_works WHERE id=1").fetchone(),
+                             (self.JIOPIC,))
+            after.close()
+
+    def test_main_refuses_the_live_catalog_path(self):
+        live = "/home/ubuntu/radd-stream-data/merged_catalog_20261025.db"
+        self.assertEqual(dead_posters.main(["--db", live]), 2)
+
+    def test_diff_csv_marks_clears_with_an_empty_new_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "diff.csv"
+            dead_posters.write_diff_csv(out, [
+                {"work_id": 1, "old": self.JIOPIC, "new": self.TMDB, "action": "reattach"},
+                {"work_id": 2, "old": self.KEEPIMG, "new": None, "action": "clear"},
+            ])
+            lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "work_id,old_poster_url,new_poster_url")
+        self.assertEqual(lines[1], "1,%s,%s" % (self.JIOPIC, self.TMDB))
+        self.assertEqual(lines[2], "2,%s," % self.KEEPIMG)
 
 
 if __name__ == "__main__":
