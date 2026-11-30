@@ -4147,3 +4147,19 @@ Rebase onto e75f2c55 (T5 poster gate) was clean — 11 commits replayed, no conf
 3. **ReleaseLayoutBuilderTest — the expectation was wrong, not the builder.** The range print covers 5..20 and the single covers 1; episodes 2..4 have no print and the builder builds episode rows only from prints' ranges, so `[1] + (5..20)` is every episode a print covers. Expectation corrected from `(1..20)`; the `ep20 prints contain releaseId 1` pin is untouched.
 
 **Local runs:** none — NOT skipped by choice. `MemAvailable` is 985 MB, below the Fleet Resource Guardrail hard floor (1500 MB), swap already 358 MB used, and `/tmp/qbuild.sh` is gone (hatch /tmp wiped in the 05:17 reboot); the owner order stands that CI is the gate. Verification is Backend + Android CI on the new tip (run IDs in the parent report). Paparazzi record for the issue-4 goldens is still the parent's dispatch (workflow 418582550), not this round.
+
+## Fix round 5 — the deadline stall, round 5: the request is never built (30 Nov 2026, ~12:05 PKT; rebased onto a3f0c81c, item-17 main)
+
+**Run 5 — 46362217384 attempt 2 (head 4cd449f6): 3,424 tests, 2 failed, 1 skipped.** Backend 46362210495 GREEN on the same head; lint green. Attempt 1 was the 45-min job-timeout hang (cancelled, no verdict); attempt 2 failed fast in 6m 32s. Exact errors, both in `CatalogImageLoadingDeadlineTest`:
+1. `stalledPosterDegradesToFallbackPastTheDeadline` — `assertDoesNotExist` failed at line 160 (the FIRST assertion, before any clock advance): found 1 node, `Text = '[MC]'`.
+2. `stallingFactoryIsConsultedBeforeTheDeadline` — `AssertionError: PROBE interceptorCalls=[] factoryCalls=[] mcNodes=1 retryNodes=0` at line 126.
+
+**Diagnosis (in writing, from the job log): SAME cause as run 3, confirmed again — the request is never built.** MC with NO retry is the null-request early return in `CatalogImage` (the error slot carries the corner retry; the early return paints the fallback card with no retry). With `allowAnyHost = true` and a non-blank URL, the only gate that can null the request is `decision.shouldLoad == false` — the metered gate firing under Robolectric while the seed permission is off. The run-3 diagnosis ruled `request == null` OUT by reading the code as "seed sizing, unmetered", which assumes the Hilt holder is null under Robolectric; the app's Application is a real `@HiltAndroidApp`, so that assumption is unproven — the probe now records the gate's own inputs to settle it. The sibling `CatalogImageLoadingTest` passes either way (MC shows on both the error path and the null-request path), so it never caught this; the error-tap test's docstring independently records that a real `CatalogImage` load under Robolectric never reaches a fake fetcher (rounds 1–4).
+
+**Fix (production + test, this round):**
+1. `CatalogImage` gains a `forceLoad: Boolean = false` test-only seam (documented like the `imageLoader` seam): when true it bypasses only the `shouldLoad` metered gate; the URL policy still applies. Production callers never pass it — a forced load on metered data would spend mobile data without the permission. The gate itself is pinned by `ImageSizingPolicyTest`.
+2. The probe test records the gate's inputs in the assertion message (`holder=… metered=… sizing=… shouldLoad=…`, read the same way `CatalogImage` reads them) so the CI log settles the holder assumption whatever the outcome; it also awaits the factory call with a bounded `waitUntil(5_000)` because the fetch runs on Coil's dispatcher, not the composition clock. Both deadline tests pass `forceLoad = true`.
+
+**Rebase:** onto a3f0c81c (item-17 main) was clean — 12 commits replayed, no conflicts; `Fast_Fetch/CONTINUITY.md` 11,213 B / 83 lines, under budget, no rotation needed.
+
+**Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).

@@ -10,6 +10,7 @@ import coil3.fetch.Fetcher
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
 import coil3.request.Options
+import com.raddstream.app.images.ImageSizingPolicy
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert
@@ -82,6 +83,23 @@ class CatalogImageLoadingDeadlineTest {
      * snapshot, so the CI log establishes the mechanism in one run —
      * no more stall variants blind. This test stays as the guard: once
      * the factory IS consulted it pins the stall premise itself.
+     *
+     * ROUND 5 (30 Nov 2026, run 46362217384 attempt 2): the same
+     * signature again — interceptorCalls=[] factoryCalls=[] mcNodes=1
+     * retryNodes=0 — so the request is never built, not merely
+     * stalled: MC with NO retry is the null-request early return, and
+     * with allowAnyHost the only gate that can null it is the metered
+     * gate (shouldLoad). The run-3 diagnosis ruled request==null OUT
+     * by reading the code as "seed sizing, unmetered" — which assumes
+     * the Hilt holder is null under Robolectric. The probe now records
+     * the gate's own inputs (holder present? metered? sizing?
+     * shouldLoad?) the same way CatalogImage reads them, so the CI log
+     * settles whether that assumption holds. The tile is also forced
+     * past the gate (forceLoad) so the probe pins the stall premise
+     * whatever the environment reports; the gate itself is pinned by
+     * ImageSizingPolicyTest. The factory call is awaited (bounded)
+     * because the fetch runs on Coil's dispatcher, not the composition
+     * clock — a bare waitForIdle only settles composition.
      */
     private class RecordingInterceptor : Interceptor {
         val calls = mutableListOf<String>()
@@ -108,6 +126,18 @@ class CatalogImageLoadingDeadlineTest {
         val probeLoader = ImageLoader.Builder(context)
             .components { add(interceptor); add(factory) }
             .build()
+        // Round 5: the load gate's own inputs, read the same way
+        // CatalogImage reads them — a null holder is the seed
+        // (unmetered, permission off); a live holder reports the
+        // environment's own metered verdict.
+        val holder = imageSizingHolderOrNull(context)
+        val metered = holder?.isMetered()
+        val sizing = holder?.sizing?.value
+        val shouldLoad = sizing?.let {
+            ImageSizingPolicy.shouldLoad(it.imagesAllowedOnMobileData, metered ?: false)
+        }
+        val gate =
+            "holder=${holder != null} metered=$metered sizing=$sizing shouldLoad=$shouldLoad"
         compose.setContent {
             RaddStreamTheme {
                 CatalogImage(
@@ -116,15 +146,21 @@ class CatalogImageLoadingDeadlineTest {
                     fallbackLabel = "MC",
                     imageLoader = probeLoader,
                     allowAnyHost = true,
+                    forceLoad = true,
                 )
             }
         }
         compose.waitForIdle()
+        // The fetch runs on Coil's dispatcher, not the composition
+        // clock, so give it a bounded moment to reach the factory —
+        // a bare waitForIdle only settles composition. The 30 s
+        // deadline cannot fire inside a 5 s wait.
+        runCatching { compose.waitUntil(5_000) { factory.calls.isNotEmpty() } }
         val mcNodes = compose.onAllNodes(hasText("MC")).fetchSemanticsNodes().size
         val retryNodes = compose.onAllNodesWithContentDescription("Retry loading image")
             .fetchSemanticsNodes().size
         Assert.assertTrue(
-            "PROBE interceptorCalls=${interceptor.calls} " +
+            "PROBE $gate interceptorCalls=${interceptor.calls} " +
                 "factoryCalls=${factory.calls} mcNodes=$mcNodes retryNodes=$retryNodes",
             factory.calls.isNotEmpty(),
         )
@@ -153,6 +189,7 @@ class CatalogImageLoadingDeadlineTest {
                     fallbackLabel = "MC",
                     imageLoader = stallingLoader,
                     allowAnyHost = true,
+                    forceLoad = true,
                 )
             }
         }

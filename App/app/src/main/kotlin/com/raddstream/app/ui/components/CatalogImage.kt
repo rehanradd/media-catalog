@@ -218,6 +218,23 @@ fun CatalogImage(
      * here instead of providing it through composition.
      */
     imageLoader: ImageLoader? = null,
+    /**
+     * Screenshot pass 2, issue 6, round 5 (30 Nov 2026): force the load
+     * past the metered-data gate. False (the default) keeps the live
+     * decision: on a metered connection without the mobile-data
+     * permission the tile shows the fallback and no request is built.
+     * Only a test passes true — under Robolectric the holder reads the
+     * connection as metered while the seed permission is off, so the
+     * deadline test's loader is never consulted (run 46362217384:
+     * interceptorCalls=[] factoryCalls=[] with the fallback already
+     * painted, which is the null-request early return, not the error
+     * slot — the error slot carries the corner retry). The gate itself
+     * is pinned by ImageSizingPolicyTest, and the URL policy still
+     * applies (allowAnyHost covers it in the test). Production callers
+     * never pass this — a forced load on metered data would spend a
+     * viewer's mobile data without the permission they did not grant.
+     */
+    forceLoad: Boolean = false,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -277,7 +294,7 @@ fun CatalogImage(
         val clean = url?.takeIf { it.isNotBlank() }
             ?.let { PosterUrlPolicy.displayUrl(it, decision.widthPx, bypassProxy = bypassResizeProxy) }
         val allowed = allowAnyHost || ArtUrlPolicy.isAllowed(clean, serverHost)
-        if (clean != null && decision.shouldLoad && allowed) {
+        if (clean != null && (forceLoad || decision.shouldLoad) && allowed) {
             ImageRequest.Builder(context)
                 .data(clean)
                 .size(decision.widthPx, decision.widthPx)
