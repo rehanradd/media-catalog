@@ -1,108 +1,125 @@
--- Soft-delete PREP for gdtot + dl.indishare.cc + dl.bdupload.in.
+-- Soft-delete PREP for gdtot + the dead XFS sibling families
+-- (indishare, bdupload, desiupload, jiocloud).
 -- DO NOT RUN without a gate: backup first, recompute counts from a fresh
 -- dump at gate time, dump the rollback CSVs BEFORE the UPDATEs, verify 0
--- live rows for the three hosts afterwards, watch the next sweep for
+-- live rows for the dead families afterwards, watch the next sweep for
 -- re-added rows. Nothing in this file has been applied.
 --
 -- Evidence: crack-xfs-gdtot-photojin-20261130.md (same directory).
--- Measured live counts 2026-11-30 (recompute at gate time):
---   gdtot DS: 4,340 active + 19 unverified + 179 expired = 4,538 target
---     (73,815 already dead — untouched). gdtot CAT: 2,798 active
---     (full CAT state split pending from /tmp/cat-host-states.txt).
---   indishare DS: 3,330 active (all). CAT: 26 active.
---   bdupload DS: 1,912 active (all). CAT: 9 active.
--- Scope is by URL domain, NEVER by bare service: service 'dl' also holds
--- ~52,834 live uploadflix rows that must survive.
+-- Scope is by URL domain, NEVER by bare service: services dl/dl1/dl9/fs
+-- also hold live uploadflix rows that must survive, and the dead families
+-- span services (indishare URLs sit under dl/dl1/dl9/indishare;
+-- bdupload URLs under bdupload/dl/fs).
+--
+-- Measured targets 2026-11-30 (recompute at gate time; DS = status IN
+-- ('active','unverified','expired'), CAT = state IN
+-- ('active','unchecked','expired')):
+--   DS: gdtot 4,538; indishare 22,251; bdupload 4,144; desiupload 1,620;
+--       jiocloud 3. DS total 32,556.
+--   CAT: gdtot 3,130 (active 2,798 + expired 332, unchecked 0);
+--       indishare 15,179 (active 84 + unchecked 15,095);
+--       bdupload 4,117 (active 43 + unchecked 4,074);
+--       desiupload 31,256 (active 81 + unchecked 13,986 + expired 17,189);
+--       jiocloud 3,842 (active 1,407 + unchecked 2,167 + expired 268).
+--       CAT total 57,524.
 
--- 1. Rollback CSVs (dump BEFORE any UPDATE; one per table per host).
--- Run with: sqlite3 -csv /home/ubuntu/radd-stream-data/merged_catalog_20261025.db < this-file-section
--- or per-query with .output. Columns: row id + prior status/state + URL.
--- download_sources (DS):
---   SELECT id, release_id, service, source_url, status FROM download_sources
---     WHERE service = 'gdtot' AND status IN ('active','unverified','expired');
---   SELECT id, release_id, service, source_url, status FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%indishare%'
---       AND status IN ('active','unverified','expired');
---   SELECT id, release_id, service, source_url, status FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%bdupload%'
---       AND status IN ('active','unverified','expired');
--- cat_links (CAT):
---   SELECT id, release_id, work_id, service, url, state FROM cat_links
---     WHERE service = 'gdtot' AND state IN ('active','unchecked');
---   SELECT id, release_id, work_id, service, url, state FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%indishare%'
---       AND state IN ('active','unchecked');
---   SELECT id, release_id, work_id, service, url, state FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%bdupload%'
---       AND state IN ('active','unchecked');
+-- 0. Shared predicates (DS uses source_url, CAT uses url):
+--   gdtot:     service = 'gdtot'
+--   indishare: source_url/url LIKE '%indishare%' OR LIKE '%indi-share%'
+--              (files.indi-share.com does NOT match '%indishare%')
+--   bdupload:  source_url/url LIKE '%bdupload%'
+--   desiupload: source_url/url LIKE '%desiupload%'
+--   jiocloud:  source_url/url LIKE '%jiocloud%'
 
--- 2. Gate-time recount (must match the rollback CSV row counts, else STOP):
---   SELECT 'gdtot-ds', COUNT(*) FROM download_sources
---     WHERE service = 'gdtot' AND status IN ('active','unverified','expired');
---   SELECT 'indishare-ds', COUNT(*) FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%indishare%'
---       AND status IN ('active','unverified','expired');
---   SELECT 'bdupload-ds', COUNT(*) FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%bdupload%'
---       AND status IN ('active','unverified','expired');
---   SELECT 'gdtot-cat', COUNT(*) FROM cat_links
---     WHERE service = 'gdtot' AND state IN ('active','unchecked');
---   SELECT 'indishare-cat', COUNT(*) FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%indishare%'
---       AND state IN ('active','unchecked');
---   SELECT 'bdupload-cat', COUNT(*) FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%bdupload%'
---       AND state IN ('active','unchecked');
+-- 1. Rollback CSVs (dump BEFORE any UPDATE; one per table per family).
+--    Columns: row id + prior status/state + URL (+ release_id/work_id).
+--    download_sources (DS):
+--      SELECT id, release_id, service, source_url, status
+--        FROM download_sources WHERE service = 'gdtot'
+--        AND status IN ('active','unverified','expired');
+--      SELECT id, release_id, service, source_url, status
+--        FROM download_sources
+--        WHERE (source_url LIKE '%indishare%' OR source_url LIKE '%indi-share%')
+--        AND status IN ('active','unverified','expired');
+--      SELECT id, release_id, service, source_url, status
+--        FROM download_sources WHERE source_url LIKE '%bdupload%'
+--        AND status IN ('active','unverified','expired');
+--      SELECT id, release_id, service, source_url, status
+--        FROM download_sources WHERE source_url LIKE '%desiupload%'
+--        AND status IN ('active','unverified','expired');
+--      SELECT id, release_id, service, source_url, status
+--        FROM download_sources WHERE source_url LIKE '%jiocloud%'
+--        AND status IN ('active','unverified','expired');
+--    cat_links (CAT):
+--      SELECT id, release_id, work_id, service, url, state FROM cat_links
+--        WHERE service = 'gdtot' AND state IN ('active','unchecked','expired');
+--      SELECT id, release_id, work_id, service, url, state FROM cat_links
+--        WHERE (url LIKE '%indishare%' OR url LIKE '%indi-share%')
+--        AND state IN ('active','unchecked','expired');
+--      SELECT id, release_id, work_id, service, url, state FROM cat_links
+--        WHERE url LIKE '%bdupload%'
+--        AND state IN ('active','unchecked','expired');
+--      SELECT id, release_id, work_id, service, url, state FROM cat_links
+--        WHERE url LIKE '%desiupload%'
+--        AND state IN ('active','unchecked','expired');
+--      SELECT id, release_id, work_id, service, url, state FROM cat_links
+--        WHERE url LIKE '%jiocloud%'
+--        AND state IN ('active','unchecked','expired');
+
+-- 2. Gate-time recount (must match the rollback CSV row counts, else STOP).
+--    Same WHERE clauses as §1 with COUNT(*) instead of the column list.
 
 -- 3. Soft-delete (single transaction per table; status/state -> 'dead',
---    stamp last_checked_at/updated_at so the sweep does not resurrect them
---    as unchecked — the sweep only re-adds rows it finds live, and these
---    hosts are proven dead, so a re-add is itself a signal to re-verify):
+--    stamp last_checked_at/updated_at on DS so the sweep does not resurrect
+--    them as unchecked — the sweep only re-adds rows it finds live, and
+--    these hosts are proven dead, so a re-add is itself a signal to re-verify):
 --   BEGIN;
 --   UPDATE download_sources SET status = 'dead',
 --     last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 --     WHERE service = 'gdtot' AND status IN ('active','unverified','expired');
 --   UPDATE download_sources SET status = 'dead',
 --     last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
---     WHERE service = 'dl' AND source_url LIKE '%indishare%'
+--     WHERE (source_url LIKE '%indishare%' OR source_url LIKE '%indi-share%')
 --       AND status IN ('active','unverified','expired');
 --   UPDATE download_sources SET status = 'dead',
 --     last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
---     WHERE service = 'dl' AND source_url LIKE '%bdupload%'
+--     WHERE source_url LIKE '%bdupload%'
+--       AND status IN ('active','unverified','expired');
+--   UPDATE download_sources SET status = 'dead',
+--     last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+--     WHERE source_url LIKE '%desiupload%'
+--       AND status IN ('active','unverified','expired');
+--   UPDATE download_sources SET status = 'dead',
+--     last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+--     WHERE source_url LIKE '%jiocloud%'
 --       AND status IN ('active','unverified','expired');
 --   COMMIT;
 --   BEGIN;
 --   UPDATE cat_links SET state = 'dead'
---     WHERE service = 'gdtot' AND state IN ('active','unchecked');
+--     WHERE service = 'gdtot' AND state IN ('active','unchecked','expired');
 --   UPDATE cat_links SET state = 'dead'
---     WHERE service = 'dl' AND url LIKE '%indishare%'
---       AND state IN ('active','unchecked');
+--     WHERE (url LIKE '%indishare%' OR url LIKE '%indi-share%')
+--       AND state IN ('active','unchecked','expired');
 --   UPDATE cat_links SET state = 'dead'
---     WHERE service = 'dl' AND url LIKE '%bdupload%'
---       AND state IN ('active','unchecked');
+--     WHERE url LIKE '%bdupload%' AND state IN ('active','unchecked','expired');
+--   UPDATE cat_links SET state = 'dead'
+--     WHERE url LIKE '%desiupload%' AND state IN ('active','unchecked','expired');
+--   UPDATE cat_links SET state = 'dead'
+--     WHERE url LIKE '%jiocloud%' AND state IN ('active','unchecked','expired');
 --   COMMIT;
 
--- 4. Post-apply verification (all must be 0):
---   SELECT 'gdtot-ds-live', COUNT(*) FROM download_sources
---     WHERE service = 'gdtot' AND status IN ('active','unverified','expired');
---   SELECT 'indishare-ds-live', COUNT(*) FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%indishare%'
---       AND status IN ('active','unverified','expired');
---   SELECT 'bdupload-ds-live', COUNT(*) FROM download_sources
---     WHERE service = 'dl' AND source_url LIKE '%bdupload%'
---       AND status IN ('active','unverified','expired');
---   SELECT 'gdtot-cat-live', COUNT(*) FROM cat_links
---     WHERE service = 'gdtot' AND state IN ('active','unchecked');
---   SELECT 'indishare-cat-live', COUNT(*) FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%indishare%'
---       AND state IN ('active','unchecked');
---   SELECT 'bdupload-cat-live', COUNT(*) FROM cat_links
---     WHERE service = 'dl' AND url LIKE '%bdupload%'
---       AND state IN ('active','unchecked');
---   -- and the uploadflix control group must be UNCHANGED (live):
---   SELECT 'uploadflix-control', COUNT(*) FROM download_sources
---     WHERE service IN ('dl','uploadflix') AND status = 'active'
---       AND (source_url LIKE '%uploadflix%');
+-- 4. Post-apply verification (all must be 0; same WHERE clauses as §1
+--    with COUNT(*)):
+--    DS + CAT live counts per family (gdtot / indishare / bdupload /
+--    desiupload / jiocloud).
+--    Control group, must be UNCHANGED (live uploadflix rows):
+--      SELECT 'uploadflix-control-ds', COUNT(*) FROM download_sources
+--        WHERE source_url LIKE '%uploadflix%' AND status = 'active';
+--      SELECT 'uploadflix-control-cat', COUNT(*) FROM cat_links
+--        WHERE url LIKE '%uploadflix%' AND state = 'active';
+--    (Measured 2026-11-30: DS active 58,089 (dl) + 3,244 (uploadflix svc);
+--     CAT active 46,805 (dl) + 779 (uploadflix svc). Recompute at gate time
+--     and compare before/after, not against these stale numbers.)
 
 -- 5. Rollback (from the CSVs: UPDATE ... SET status/state = <prior>
 --    WHERE id = <id> per row). Restore is row-by-row from the CSV, never

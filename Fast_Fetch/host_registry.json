@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "updated_at": "2026-11-21T16:00:00Z",
+  "updated_at": "2026-11-30T00:57:50Z",
   "hosts": {
     "hubcloud.ist": {
       "current_domain": "hubcloud.mov",
@@ -1015,6 +1015,28 @@
           "seen_from": "2026-11-21"
         }
       ]
+    },
+    "photojin.study": {
+      "current_domain": "photojin.garden",
+      "evidence": "audit-confirmed",
+      "status": "active",
+      "last_verified": "2026-11-30T00:57:50Z",
+      "verified_by": "audit-20261130",
+      "rows_affected": 7041,
+      "known_mirrors": [
+        "https://photojin.garden"
+      ],
+      "rotation_history": [
+        {
+          "domain": "photojin.study",
+          "seen_until": "2026-11-30"
+        },
+        {
+          "domain": "photojin.garden",
+          "seen_from": "2026-11-30"
+        }
+      ],
+      "dead_rows": 0
     }
   }
 }

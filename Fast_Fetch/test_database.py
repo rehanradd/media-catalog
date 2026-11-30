@@ -2403,6 +2403,7 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_VIDHIDE = "vidhide"
         SERVICE_VIDMOLY = "vidmoly"
         SERVICE_UPLOADFLIX = "uploadflix"
+        SERVICE_PHOTOJIN = "photojin"
         SERVICE_1XPLAYER = "1xplayer"
         SERVICE_MOVIEBOX = "moviebox"
         SERVICE_CASTLE = "castle"
@@ -2592,6 +2593,15 @@ class DatabaseSaveTests(unittest.TestCase):
                 "is_temporary": True, "expires_in": None,
                 "content_type": "application/octet-stream",
                 "http_status": 206, "size_bytes": 2000000000}
+
+        def unwrap_photojin(self, url, fetch=None, verify=True):
+            self.calls.append(("photojin", url, verify))
+            return self.verdict or {
+                "status": "active",
+                "final_url": "https://lh3.googleusercontent.com/pw/AP1GczO/Film.mkv",
+                "is_temporary": True, "expires_in": None,
+                "content_type": "video/x-matroska",
+                "http_status": 200, "size_bytes": 538146123}
 
         def unwrap_1xplayer(self, url, fetch=None, verify=True):
             self.calls.append(("1xplayer", url, verify))

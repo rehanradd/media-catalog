@@ -216,7 +216,10 @@ class TestBolly4uImport(unittest.TestCase):
             mock_resp_step2 = MagicMock()
             mock_resp_step2.__enter__.return_value = mock_resp_step2
             mock_resp_step2.read.return_value = step2_html.encode("utf-8")
-            mock_resp_step2.geturl.return_value = "https://photojin.study/download/step2"
+            # Live 2026-11-30: the landing 301s study -> garden, so the
+            # generate page lives on garden — and /action must be posted
+            # there, not to the input origin (which 301s to buzz and 404s).
+            mock_resp_step2.geturl.return_value = "https://photojin.garden/download/step2"
 
             mock_resp_api = MagicMock()
             mock_resp_api.__enter__.return_value = mock_resp_api
@@ -232,6 +235,11 @@ class TestBolly4uImport(unittest.TestCase):
                 self.assertEqual(results[0]["resource_id"], "MOCK_UID_456")
                 self.assertEqual(results[0]["final_url"], "https://lh3.googleusercontent.com/pw/MOCK_STREAM_URL=dv")
                 self.assertEqual(results[0]["is_temporary"], 1)
+                api_request = mock_open.call_args_list[1][0][0]
+                self.assertTrue(
+                    api_request.full_url.startswith(
+                        "https://photojin.garden/action"),
+                    api_request.full_url)
 
 
 

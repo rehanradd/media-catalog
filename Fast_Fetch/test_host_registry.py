@@ -76,11 +76,12 @@ class TestSeededRegistry(unittest.TestCase):
         reg = hr.load_registry()
         hosts = reg["hosts"]
         self.assertEqual(reg["version"], "2.0")
-        self.assertEqual(len(hosts), 49)  # 45 active + 4 dead hosts
+        self.assertEqual(len(hosts), 50)  # 46 active + 4 dead hosts
         # live_domains() counts MOVED pairs only (current_domain != host):
         # 6 of the 7 §2 hosts are no-move entries (current_domain == host),
         # so only thebollyflix (gen.in -> io.in) joins the moved set.
-        self.assertEqual(len(hr.live_domains()), 39)
+        # The photojin move (study -> garden, 2026-11-30) joins it too.
+        self.assertEqual(len(hr.live_domains()), 40)
         # The audit's headline said 26 pairs; the enumerated lists sum to
         # 29, and the pair row counts sum to exactly the audit's 1,010,359.
         # The vcloud move (domain-doctor 2026-11-21, 237,014 rows) and the
@@ -92,9 +93,11 @@ class TestSeededRegistry(unittest.TestCase):
         # (159,326 rows, service-column count) + 6 with 0 rows (the
         # aoneroom API host and 5 wp_family sites never merged into the
         # catalog), so the total becomes 1,415,996.
+        # The photojin move (study -> garden, 2026-11-30, 7,041
+        # unverified DS rows) brings the total to 1,423,037.
         rows = sum(h.get("rows_affected", 0) for h in hosts.values()
                    if h.get("status") == "active")
-        self.assertEqual(rows, 1415996)
+        self.assertEqual(rows, 1423037)
 
     def test_seed_evidence_states(self):
         reg = hr.load_registry()
@@ -102,7 +105,8 @@ class TestSeededRegistry(unittest.TestCase):
         by_evidence = {}
         for h in hosts.values():
             by_evidence[h["evidence"]] = by_evidence.get(h["evidence"], 0) + 1
-        self.assertEqual(by_evidence["audit-confirmed"], 15)
+        # +1 for the photojin move (study -> garden, 2026-11-30).
+        self.assertEqual(by_evidence["audit-confirmed"], 16)
         self.assertEqual(by_evidence["audit-unconfirmed"], 11)
         self.assertEqual(by_evidence["audit-dead-sample"], 3)
         self.assertEqual(by_evidence["audit-dead"], 4)

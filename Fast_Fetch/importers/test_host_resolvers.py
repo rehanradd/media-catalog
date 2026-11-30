@@ -3117,6 +3117,133 @@ class TestDispatcher(unittest.TestCase):
         self.assertNotEqual(verdict["status"], "dead")
 
 
+# ---------------------------------------------------------------------------
+# photojin — hidden /action JSON API (Phase 5 follow-up, 2026-11-30)
+# ---------------------------------------------------------------------------
+# Fixtures are reduced from the live pages fetched from the Oracle VM on
+# 2026-11-30 (WARP egress): the landing form + access_token, the
+# generate_url uid/token, and the /action JSON. The live chain 301s
+# photojin.study -> photojin.garden, so the fake landing GET returns a
+# garden final_url the way a redirect-following fetch would.
+
+PHOTOJIN_LANDING = """<html><head>
+<title>Dear.Hongrang.S01E01.[Bolly4u.pub] WEB-DL Dual Audio 720p.mkv</title>
+</head><body>
+<form method="POST" action="/download/zoDNxMTMwAjN5cTM:,,QR49VbDRUMZdkR">
+<input type="hidden" name="access_token" value="==QMxAzM2MjL3MTNvkmchZWYTBCMuAjMx8SZt9mcoNEIp82ajV2RgU2apxGIswUTUh0SoAiNz4yNzUzL0l2SiV2VlxGcwFEIpQjN4ByO0YjbpdFI7AjLwEDIU5EIzd3bk5WaXhCIw4SNvEGbslmev10MzEWO2MWMhVDN5EWZ4kjMzMWYiRjN0gzN3EDO2QmY4QGN4MGO2kDOzIGZ0U2Y5EzM1QGNiJ2M1EGN5EGNjNmY" />
+<button type="submit" id="continue_button" disabled>Continue</button>
+</form></body></html>"""
+
+PHOTOJIN_GENERATE = """<html><body>
+<a id="generate_url" data-uid="zoDNzQTMwAjN5cTM:,,QR49VbDRUMZdkR"
+data-token="==QMxAzM2MjL3MTNvkmchZWYTBCMuAjMx8SZt9mcoNEIp82ajV2RgU2apxGIswUTUh0SoAiNz4yNzUzL0l2SiV2VlxGcwFEIpQjN4ByO0YjbpdFI7AjLwEDIU5EIzd3bk5WaXhCIw4SNvEGbslmev10MzEWO2MWMhVDN5EWZ4kjMzMWYiRjN0gzN3EDO2QmY4QGN4MGO2kDOzIGZ0U2Y5EzM1QGNiJ2M1EGN5EGNjNmY">Download</a>
+</body></html>"""
+
+PHOTOJIN_ACTION_JSON = json.dumps({
+    "status": True,
+    "download_url": "https://lh3.googleusercontent.com/pw/AP1GczOZWVckpGbOavcssJWnSulkna_8Ewu60j5iOy3oNvGIRe99xi-DMWzI1kJEv3S5x0WOwj0rX3InfMXt0flkggXRuWtDsEX",
+})
+
+PHOTOJIN_GOOGLE_URL = json.loads(PHOTOJIN_ACTION_JSON)["download_url"]
+
+
+def _photojin_fetch(landing=PHOTOJIN_LANDING, generate=PHOTOJIN_GENERATE,
+                    action=PHOTOJIN_ACTION_JSON):
+    """A fetch that plays the live photojin chain, redirects included."""
+    calls = []
+
+    def fetch(url, headers=None, timeout=None, method="GET", follow=True,
+              data=None, transport_retries=None):
+        calls.append((url, method))
+        if url.startswith("https://photojin.study/download/") and method == "GET":
+            return (200, landing.encode(), {"content-type": "text/html"},
+                    "https://photojin.garden/download/zoDNxMTMwAjN5cTM:,,QR49VbDRUMZdkR")
+        if url.startswith("https://photojin.garden/download/") and method == "POST":
+            return (200, generate.encode(), {"content-type": "text/html"}, url)
+        if url == "https://photojin.garden/action" and method == "POST":
+            return (200, action.encode(),
+                    {"content-type": "application/json"}, url)
+        if url.startswith("https://lh3.googleusercontent.com/pw/"):
+            return (200, b"\x1a\x45\xdf\xa3" + b"\x00" * 508,
+                    {"content-type": "video/mkv"}, url)
+        return (404, b"", {"content-type": "text/html"}, url)
+
+    fetch.calls = calls  # type: ignore[attr-defined]
+    return fetch
+
+
+class TestUnwrapPhotojin(unittest.TestCase):
+    def test_full_chain_active(self):
+        """Landing -> form POST -> /action JSON -> Google CDN, probed 200
+        video/mkv — the exact chain measured live on 2026-11-30."""
+        verdict = hr.unwrap_photojin(
+            "https://photojin.study/download/3FGY1DCm_xE",
+            fetch=_photojin_fetch())
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["service"], "photojin")
+        self.assertEqual(verdict["final_url"], PHOTOJIN_GOOGLE_URL)
+        self.assertEqual(verdict["http_status"], 200)
+        self.assertEqual(verdict["content_type"], "video/mkv")
+
+    def test_action_goes_to_final_origin_not_input_origin(self):
+        """The regression: posting /action to the input origin 301s to
+        photojin.buzz/action and 404s. The call must land on garden."""
+        fetch = _photojin_fetch()
+        hr.unwrap_photojin("https://photojin.study/download/3FGY1DCm_xE",
+                           fetch=fetch)
+        self.assertIn(("https://photojin.garden/action", "POST"), fetch.calls)
+        self.assertFalse([u for u, _m in fetch.calls
+                          if "photojin.study" in u and u.endswith("/action")])
+        self.assertFalse([u for u, _m in fetch.calls
+                          if "photojin.buzz" in u])
+
+    def test_missing_form_is_unknown_never_dead(self):
+        fetch = _photojin_fetch(landing="<html><body>no form</body></html>")
+        verdict = hr.unwrap_photojin(
+            "https://photojin.study/download/3FGY1DCm_xE", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertNotEqual(verdict["status"], "dead")
+
+    def test_action_without_download_url_is_unknown(self):
+        fetch = _photojin_fetch(action=json.dumps({"status": True}))
+        verdict = hr.unwrap_photojin(
+            "https://photojin.study/download/3FGY1DCm_xE", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertNotEqual(verdict["status"], "dead")
+
+    def test_landing_404_is_dead(self):
+        # The fake answers 404 for a URL it does not know; use one.
+        fetch = _photojin_fetch()
+        verdict = hr.unwrap_photojin(
+            "https://photojin.study/other/gone", fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_predicate_matches_any_photojin_tld(self):
+        self.assertTrue(hr.is_photojin_url(
+            "https://photojin.study/download/abc"))
+        self.assertTrue(hr.is_photojin_url(
+            "https://photojin.garden/download/abc"))
+        self.assertTrue(hr.is_photojin_url("https://photojin.buzz/action"))
+        self.assertFalse(hr.is_photojin_url("https://example.com/x"))
+        self.assertFalse(hr.is_photojin_url("https://xphotojin.study/x"))
+        self.assertFalse(hr.is_photojin_url("https://photojin.evil.com/x"))
+
+    def test_resolver_for_service(self):
+        self.assertIs(hr.resolver_for_service("photojin"),
+                      hr.unwrap_photojin)
+
+    def test_resolve_url_routes_photojin(self):
+        fetch = _photojin_fetch()
+        with mock.patch.object(hr, "_cookie_jar_fetch",
+                               lambda: fetch), mock.patch.object(
+                                   hr, "http_request", fetch):
+            verdict = hr.resolve_url(
+                "https://photojin.study/download/3FGY1DCm_xE")
+        self.assertEqual(verdict["service"], "photojin")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], PHOTOJIN_GOOGLE_URL)
+
+
 # Session 104b: the pure helpers behind the three new unwrappers. The
 # end-to-end chains (page -> API -> probe) live in test_database.py, next
 # to the Session 103 unwrapper tests; these pin the parsing rules the

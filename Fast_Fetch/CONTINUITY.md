@@ -7,8 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 238 session files (235 dated + 3 undated) cover
-
+1. **This file is a pointer, not a history** 240 session files (237 dated + 3 undated) cover
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
    and `Fast_Fetch/test_docs_invariants.py` checks the number written here against that listing — a
@@ -71,12 +70,13 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 T3: My Penguin Friend dedupe) — verbatim in `checkpoints/20261130-continuity-rotation-item13-gate-rebase.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 FLAG 2 / T5 poster re-attach) — verbatim in `checkpoints/20261130-continuity-rotation-item13-gate-rebase.md`.
+- **2026-11-30 — rotated out:** the thirteen oldest rotation bullets plus the oldest session entry — verbatim in `checkpoints/20261130-continuity-rotation-crack-xfs-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
+## 2026-11-30 - Crack-xfs rebase onto 782f5560
+- Rebased `loop-crack-xfs-gdtot-photojin` (c05c088d) onto main 782f5560; two-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md`: union of both sides' rotated-out pointers (main's 2 + crack-xfs' 11), count claim 238→240 / 235→237 dated (verified against `ls checkpoints/*.md` minus README). The thirteen rotation bullets plus the oldest session entry rotated verbatim into `20261130-continuity-rotation-crack-xfs-rebase.md`. No workflow files touched. Fresh CI dispatched on the new tip; gate follows separately.
 ## 2026-11-30 - Seasons rebase onto 6e3f5162 (filesize landed)
 - Rebased `dataflag-phantom-seasons` (1f3ca1da) onto main 6e3f5162 after the filesize gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 2 + seasons' 13) and the count claim 235→238 / 232→235 dated (verified against `ls checkpoints/*.md` minus README; +2 seasons files from the branch commit +1 new rotation note). The thirteen oldest rotation bullets plus the oldest session entry rotated verbatim into `20261130-continuity-rotation-seasons-rebase2.md`, bringing it to 11548 bytes. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
 ## 2026-11-30 - Filesize rebase onto 3374d0f1 (second-egress landed)

@@ -11603,6 +11603,30 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     hoster_input("gdflix"), clearance=_clearance)
                 fresh_url = direct_u
                 fresh_temp = is_temp
+            elif hr and (service == hr.SERVICE_PHOTOJIN
+                         or "photojin" in source_u.lower()
+                         or "photojin" in cached_u.lower()):
+                # Phase 5 follow-up (2026-11-30): photojin cracked live —
+                # study 301s to garden, the /action JSON on the FINAL
+                # origin answers the Google CDN link, and the unwrapper's
+                # own Range probe IS the gate evidence. The 7,041
+                # unverified photojin rows (DB-08 backfill) had no branch
+                # and answered no_unwrapper; the import-time unwrap in
+                # import_bolly4u converts new links at ingest, this
+                # branch serves the stored rows on press. The unwrapper
+                # re-unwraps on every press: the uid/token rotate per
+                # page load, so nothing about the answer is banked.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_photojin(hoster_input("photojin"),
+                                             verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+                elif not _is_transport_verdict(verdict):
+                    _record_resolve_failure(src["id"], "unwrap_failed")
             elif (service == "pixeldrain" or "pixeldrain" in source_u.lower()
                   or "pixeldrain" in cached_u.lower()):
                 _unwrap_branch_taken = True

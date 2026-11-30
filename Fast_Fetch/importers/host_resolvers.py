@@ -522,6 +522,25 @@ SERVICE_VIDOUT = "vidout"
 SERVICE_DOODSTREAM = "doodstream"
 SERVICE_ARYZAP_VOD = "aryzap-vod"
 SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
+SERVICE_PHOTOJIN = "photojin"
+
+# photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
+# that rotates TLDs — the catalog rows say photojin.study, the live site
+# 301s to photojin.garden, and the /action API lives on whatever origin
+# the landing redirect lands on. The host match is therefore any TLD on
+# the photojin label, and the unwrapper always posts /action to the FINAL
+# origin, never the input one: posting to the input origin 301s to
+# photojin.buzz/action and 404s. The per-load uid/token rotate, so the
+# Google URL is a result of this call, never stored durably.
+PHOTOJIN_HOST_RE = re.compile(r"(?:^|\.)photojin\.[a-z]{2,}$", re.I)
+PHOTOJIN_FORM_RE = re.compile(
+    r"""<form\s+[^>]*action=["']([^"']*)["'][^>]*>(.*?)</form>""", re.I | re.S)
+PHOTOJIN_TOKEN_RE = re.compile(
+    r"""name=["']access_token["']\s+value=["']([^"']*)["']""", re.I)
+PHOTOJIN_UID_RE = re.compile(
+    r"""id=["']generate_url["'][^>]*data-uid=["']([^"']*)["']""", re.I)
+PHOTOJIN_GEN_TOKEN_RE = re.compile(
+    r"""id=["']generate_url["'][^>]*data-token=["']([^"']*)["']""", re.I)
 
 VIDBOLT_HOST_RE = re.compile(r"(?:^|\.)vidbolt\.(?:xyz|pro)$", re.I)
 VIDBOLT_CONTENT_RE = re.compile(
@@ -1453,6 +1472,20 @@ def absolutize(url: str) -> str:
     if text.startswith("//"):
         return "https:" + text
     return text
+
+
+def _origin_of(url: str) -> str:
+    """``scheme://host[:port]`` of a URL, or "" when it has no host."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except Exception:
+        return ""
+    if not parts.hostname:
+        return ""
+    origin = f"{parts.scheme or 'https'}://{parts.hostname}"
+    if parts.port:
+        origin += f":{parts.port}"
+    return origin
 
 
 def expiry_from_url(url: str) -> tuple[int | None, int | None]:
@@ -2804,6 +2837,15 @@ def doodstream_parse_url(url: str) -> dict | None:
 
 def is_doodstream_url(url: str) -> bool:
     return doodstream_parse_url(url) is not None
+
+
+def is_photojin_url(url: str) -> bool:
+    """True for any photojin.<TLD> URL — the label rotates TLDs."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:
+        return False
+    return bool(host and PHOTOJIN_HOST_RE.search(host))
 
 
 def unwrap_doodstream(url: str, fetch=None, verify: bool = True,
@@ -4870,6 +4912,122 @@ def unwrap_uploadflix(url: str, fetch=None, verify: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# photojin — hidden /action JSON API (Phase 5 follow-up)
+# ---------------------------------------------------------------------------
+
+def unwrap_photojin(url: str, fetch=None, verify: bool = True) -> dict:
+    """
+    photojin.<any-TLD> gateway URL -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (verified live 2026-11-30 from the Oracle VM, WARP egress):
+    GET the file page (photojin.study 301s to photojin.garden — the
+    fetch follows, and every later step uses the FINAL origin), read
+    the landing form's access_token, POST it to the form action, read
+    the per-load generate_url uid + token off the answer, POST
+    {"type": "DOWNLOAD_GENERATE", "payload": {"uid", "access_token"}}
+    as JSON to {final-origin}/action, and take its download_url — a
+    Google CDN link (lh3.googleusercontent.com/pw/...). One Range
+    probe of it is the gate evidence (live file: HTTP 200 video/mkv,
+    538,146,123 B). No countdown is ever slept: the landing button is
+    disabled in the HTML until a client-side timer fires, but the
+    endpoints answer immediately. The uid/token rotate on every page
+    load, so the link is a result, never stored durably; the resolver
+    re-unwraps on every press.
+    """
+    page_fetch = fetch or _cookie_jar_fetch()
+    result = _new_result(SERVICE_PHOTOJIN, url)
+    status, body, _headers, final_url = page_fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"file page HTTP {status}")
+        return result
+    landing = _page_text(body)
+    page_url = final_url or result["embed_url"]
+    page_origin = _origin_of(page_url)
+    form_m = PHOTOJIN_FORM_RE.search(landing)
+    if not form_m:
+        result["status"] = "unknown"
+        result["notes"].append("landing page carries no download form")
+        return result
+    action, form_body = form_m.groups()
+    token_m = PHOTOJIN_TOKEN_RE.search(form_body)
+    if not token_m:
+        result["status"] = "unknown"
+        result["notes"].append("landing form carries no access_token")
+        return result
+    post_url = urllib.parse.urljoin(page_url, action)
+    data = urllib.parse.urlencode(
+        {"access_token": token_m.group(1)}).encode("utf-8")
+    status, body, _headers, final_url2 = page_fetch(
+        post_url,
+        headers={"Origin": page_origin, "Referer": page_url,
+                 "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST", data=data)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"landing form HTTP {status}")
+        return result
+    gen_page = _page_text(body)
+    uid_m = PHOTOJIN_UID_RE.search(gen_page)
+    token2_m = PHOTOJIN_GEN_TOKEN_RE.search(gen_page)
+    if not uid_m or not token2_m:
+        result["status"] = "unknown"
+        result["notes"].append("generate page carries no generate_url token")
+        return result
+    # The API lives on the origin the landing redirect landed on — the
+    # input origin 301s to a stale host whose /action 404s.
+    api_url = final_url2 or post_url
+    api_origin = _origin_of(api_url)
+    payload = json.dumps({
+        "type": "DOWNLOAD_GENERATE",
+        "payload": {"uid": uid_m.group(1),
+                    "access_token": token2_m.group(1)},
+    }).encode("utf-8")
+    status, body, _headers, _final = page_fetch(
+        f"{api_origin}/action",
+        headers={"Content-Type": "application/json; charset=UTF-8",
+                 "X-Requested-With": "xmlhttprequest",
+                 "Referer": api_url, "Origin": api_origin,
+                 "Cache-Control": "no-cache"},
+        method="POST", data=payload)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"generate API HTTP {status}")
+        return result
+    try:
+        answer = json.loads(_page_text(body))
+    except Exception:
+        result["status"] = "unknown"
+        result["notes"].append("generate API answer is not JSON")
+        return result
+    link = (answer or {}).get("download_url") or ""
+    if not link.startswith(("http://", "https://")):
+        result["status"] = "unknown"
+        result["notes"].append("generate API answer carries no download_url")
+        return result
+    result["final_url"] = link
+    result["sources"] = [{"url": link, "mime": "", "label": ""}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    probe = probe_range(link, fetch=fetch or http_request)
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
 # ---------------------------------------------------------------------------
 
@@ -5678,6 +5836,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_ANIMAHD, is_animahd_player, unwrap_animahd),
     (SERVICE_CASTLE, is_castle_page, unwrap_castle),
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
+    (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
 
@@ -5704,6 +5863,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_1XPLAYER: unwrap_1xplayer,
     SERVICE_MOVIEBOX: unwrap_moviebox,
     SERVICE_CASTLE: unwrap_castle,
+    SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,
     SERVICE_VIBUXER: unwrap_vibuxer,

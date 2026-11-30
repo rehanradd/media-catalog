@@ -241,15 +241,22 @@ class Bolly4uClient:
                     "payload": {"uid": uid, "access_token": gen_token}
                 }).encode("utf-8")
 
+                # Phase 5 follow-up (2026-11-30): the API lives on the
+                # origin the landing redirect landed on (the input host
+                # 301s to garden). Posting /action to the INPUT origin
+                # 301s to a stale host whose /action 404s, so the origin
+                # is read off the generate page's own URL.
+                gen_parts = urllib.parse.urlparse(final_url2)
+                gen_origin = f"{gen_parts.scheme}://{gen_parts.netloc}"
                 api_headers = {
                     "User-Agent": fast_fetch.USER_AGENT,
                     "Content-Type": "application/json; charset=UTF-8",
                     "X-Requested-With": "xmlhttprequest",
                     "Referer": final_url2,
-                    "Origin": pj_origin,
+                    "Origin": gen_origin,
                     "Cache-Control": "no-cache",
                 }
-                req_api = urllib.request.Request(f"{pj_origin}/action", data=api_payload, headers=api_headers)
+                req_api = urllib.request.Request(f"{gen_origin}/action", data=api_payload, headers=api_headers)
                 with self.opener.open(req_api, timeout=10) as resp3:
                     res_json = json.loads(resp3.read().decode("utf-8"))
 
