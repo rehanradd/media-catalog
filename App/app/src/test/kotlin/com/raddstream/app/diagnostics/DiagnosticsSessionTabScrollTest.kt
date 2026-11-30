@@ -5,14 +5,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.diagnostics.debug.DiagnosticsContent
 import com.raddstream.app.diagnostics.debug.DiagnosticsSessionInfo
@@ -23,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Chunk 2.1 (2026-11-29): the Diagnostics Session tab was a plain Column
@@ -41,9 +38,10 @@ import org.robolectric.RobolectricTestRunner
  * buttons) that tapping it fires the callback. That mechanism is reliable
  * for the Session list (it passed 3 consecutive Android CI rounds).
  *
- * The Timeline test does NOT use index scrolling, and that is deliberate —
- * it is the lesson of CI rounds 2–5 on this branch, all failing the same
- * single test while the 4 Session tests passed:
+ * The Timeline test uses index scrolling, and that is deliberate —
+ * it is the lesson of CI rounds 2–9 on this branch, all failing the same
+ * single test while the 4 Session tests passed on the identical
+ * Box(weight 1f) + LazyColumn container with performScrollToIndex:
  * - Round 1 used swipeUp gestures: the nodes were composed but stayed
  *   off-screen after 10–12 swipes — the swipes moved the list only part
  *   of the way.
@@ -51,25 +49,54 @@ import org.robolectric.RobolectricTestRunner
  *   "could not find any node" — a LazyColumn only composes the items in
  *   or near its viewport, so a below-the-fold node does not exist in the
  *   semantics tree at all until the list is scrolled to it.
- * - Round 3 used `performScrollToIndex`: the last item was composed but
- *   still not displayed.
- * - Round 4 fixed the test's order assumption (the Timeline is newest
- *   first, so "event 1" is the last item, not "event 25") — and the
- *   test still failed the same way.
- * - Round 5 added `performScrollTo` after the index scroll — and the
- *   node was not even found this time.
- * The index scroll lands differently run to run for this list in the
- * Robolectric harness (round 4: composed but not displayed; round 5:
- * not composed at all), so no assertion chained to it can be trusted.
- * The Timeline test therefore proves the real user behaviour the way a
- * user does it: it states the newest-first order explicitly (the newest
- * event is on screen with no scrolling), then flicks the list up until
- * the oldest event is on screen, and flicks back down until the newest
- * is on screen again. No index arithmetic anywhere — the test does not
- * assume where an item sits, only that flicking the list brings it
- * into view. The display property for a scrolled-to last item is
- * independently proven by the 4 Session tests on the identical
- * Box(weight 1f) + LazyColumn container.
+ * - Round 3 used `performScrollToIndex` with the order backwards
+ *   ("event 25" asserted after scrolling to index 24, which holds the
+ *   oldest event) — the test's own bug, not the harness's.
+ * - Round 4 fixed the order and still failed ("event 1" composed but
+ *   not displayed after the index scroll); round 5 added
+ *   `performScrollTo` after the index scroll and the node was not even
+ *   found. The index scroll lands differently run to run for this list
+ *   in the Robolectric harness (round 4: composed but not displayed;
+ *   round 5: not composed at all) — but rounds 4–5 never settled the
+ *   layout before asserting (no waitForIdle, and the Robolectric window
+ *   was never the 360×640 the test renders in), so neither round
+ *   separates a harness-settle failure from a real one.
+ * - Round 6 flicked like a user instead — and died at the FIRST
+ *   assertion, before any flick: "event 25" composed but not displayed.
+ *   The flicks were never the problem; the first layout pass had not
+ *   settled.
+ * - Round 7 pinned order by immediate existence; round 8 showed the
+ *   newest event is not in the semantics tree at all immediately after
+ *   setContent ("could not find any node").
+ * - Round 9 added `waitUntil` (10s) for "event 25" to compose — and the
+ *   wait itself timed out (ComposeTimeoutException at the waitUntil
+ *   call, run 46256869886). waitUntil is the wrong primitive here: this
+ *   repo already proved it in ScrollingChipRowTest, whose fling test is
+ *   @Ignore'd because waitUntil times out at 10s of virtual time under
+ *   Robolectric three runs running — the fling it waits on never
+ *   settles in this harness, and neither did the first layout pass.
+ *   The flicks depend on that same unsettled fling decay, so they go
+ *   with it.
+ *
+ * Round 10 (2026-11-30) therefore drives the test through the
+ * mechanisms this harness has PROVEN: `waitForIdle()` after setContent
+ * (the documented settle — it waits for pending draw and layout
+ * passes, and ScreenSnapshotTest / ScrollingChipRowTest / HomeHeaderTest
+ * all use it green) and `performScrollToIndex` on the Timeline list —
+ * the exact mechanism the 4 Session tests use on the identical
+ * container. Two more alignments, both precedented: the test carries
+ * `@Config(qualifiers = "w360dp-h640dp")` so the Robolectric window is
+ * the 360×640 phone the Box renders (PlayerReviewFixesTest does the
+ * same for bounds assertions — without it, isDisplayed measures
+ * against a window that is not the phone under test), and a
+ * `waitForIdle()` follows every scroll before the assertion, so no
+ * assert reads a layout that has not landed. The assertions are
+ * unchanged in strength — newest displayed with no scroll, oldest
+ * displayed after scrolling to the last item, newest displayed again
+ * after scrolling back — and the zero-padded labels stay, so every
+ * label matches exactly one row. The display property for a
+ * scrolled-to last item is independently proven by the 4 Session tests
+ * on the identical Box(weight 1f) + LazyColumn container.
  *
  * The Timeline test also pins the other half of the fix: a fillMaxSize
  * child of a Column is measured at the Column's full height and
@@ -89,7 +116,9 @@ import org.robolectric.RobolectricTestRunner
  * EXISTENCE (the newest event is composed first — round 2 proved
  * below-fold items are not composed at all, so existence at index 0
  * is the order proof), and proves reachability purely by flicks plus
- * display asserts after flicks.
+ * display asserts after flicks. (Superseded in round 10: the test
+ * asserts display again, after waitForIdle settles the layout — see
+ * above.)
  * Round 7 also fixes a second, latent bug in the round-6 test: the
  * row text is "[time] INFO API: event N", and the lookups match by
  * containment (five rounds of "not displayed", never "could not
@@ -106,9 +135,11 @@ import org.robolectric.RobolectricTestRunner
  * order before the list has rendered. Round 9 therefore WAITS for
  * the newest event to exist (waitUntil, 10s — it advances the test
  * clock while polling, the same mechanism ScrollingChipRowTest uses
- * to let a fling settle) and only then asserts existence. Nothing
- * else changes: the flick logic and the zero-padded labels are
- * unchanged, and no assertion is weakened.
+ * to let a fling settle) and only then asserts existence. Round 9 ran
+ * and falsified that premise too: the wait itself timed out
+ * (ComposeTimeoutException at the waitUntil call, run 46256869886) —
+ * see the Round 10 note above. The flick logic is gone in round 10;
+ * the zero-padded labels stay, and no assertion is weakened.
  */
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsSessionTabScrollTest {
@@ -256,39 +287,8 @@ class DiagnosticsSessionTabScrollTest {
         compose.onNodeWithText("The Penguin").assertIsDisplayed()
     }
 
-    /**
-     * Flicks the Timeline list in one direction until the node with the
-     * given text is on screen (or gives up after [maxFlicks]). A flick
-     * is the user's scroll action: [up] = true flicks the list up, which
-     * moves toward older events; false flicks it down, toward newer ones.
-     * The loop checks the actual on-screen state after every flick, so it
-     * cannot stop short the way a single scroll-to-index can. Any
-     * assertion failure inside the loop just means "not there yet" — the
-     * final [assertIsDisplayed] outside the loop is the real proof, and
-     * the [assertTrue] names the failure if the flicks run out.
-     */
-    private fun flickUntilDisplayed(text: String, up: Boolean, maxFlicks: Int = 40) {
-        var displayed = false
-        for (i in 0 until maxFlicks) {
-            try {
-                compose.onNodeWithText(text).assertIsDisplayed()
-                displayed = true
-                break
-            } catch (_: AssertionError) {
-                // Not on screen yet — either not composed yet, composed
-                // but still off-screen, or (while the list is mid-scroll)
-                // briefly ambiguous. Either way the list has further to
-                // go in this direction.
-                compose.onNodeWithTag("diagnosticsEventList").performTouchInput {
-                    if (up) swipeUp() else swipeDown()
-                }
-            }
-        }
-        assertTrue("'$text' did not come on screen after $maxFlicks flicks", displayed)
-        compose.onNodeWithText(text).assertIsDisplayed()
-    }
-
     @Test
+    @Config(qualifiers = "w360dp-h640dp")
     fun timelineOldestEventIsReachableByScrolling() {
         val events = (1..25).map { i ->
             DiagnosticsEvent(
@@ -322,29 +322,31 @@ class DiagnosticsSessionTabScrollTest {
                 }
             }
         }
+        // SETTLE (round 10): the first layout pass has not run yet
+        // immediately after setContent in this harness (round 6 died on
+        // the first assertion with the node composed but not displayed;
+        // round 8 with it not composed at all). waitForIdle waits for
+        // the pending draw and layout passes; waitUntil (round 9) does
+        // not settle this and times out instead.
+        compose.waitForIdle()
         // ORDER, explicit: the Timeline renders newest first
         // (DiagnosticsContent reverses the list), so the NEWEST event is
-        // the first item. Round 9: WAIT for it to exist before pinning
-        // that order by existence. Round 8 falsified the round-7
-        // premise — the failure was "could not find any node", not "not
-        // displayed": the newest event is not in the semantics tree at
-        // all immediately after setContent, because the LazyColumn's
-        // first layout pass has not run yet in this harness. waitUntil
-        // advances the test clock while it polls, so the layout pass
-        // gets the virtual time it needs. Below-fold items are not
-        // composed at all (round 2), so the newest event existing —
-        // once rendered — proves it sits at index 0; display is proven
-        // only after flicks, below.
-        compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodesWithText("event 25").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("event 25").assertExists()
-        // REACHABILITY: the OLDEST event is the last item. A user reaches
-        // it by flicking the list up; the test flicks until it is on
-        // screen. No index is assumed.
-        flickUntilDisplayed("event 01", up = true)
-        // And flicking back down returns to the newest event — the list
+        // the first item and is on screen with no scrolling. Below-fold
+        // items are not composed at all (round 2), so the newest event
+        // being displayed pins it at index 0.
+        compose.onNodeWithText("event 25").assertIsDisplayed()
+        // REACHABILITY: the OLDEST event is the last item (index 24).
+        // performScrollToIndex is the mechanism the 4 Session tests use
+        // on the identical container — it composes the item and brings
+        // it into view. A waitForIdle follows the scroll so the assert
+        // reads the landed layout, not the pre-scroll one.
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(events.lastIndex)
+        compose.waitForIdle()
+        compose.onNodeWithText("event 01").assertIsDisplayed()
+        // And scrolling back returns to the newest event — the list
         // scrolls both ways.
-        flickUntilDisplayed("event 25", up = false)
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.onNodeWithText("event 25").assertIsDisplayed()
     }
 }
