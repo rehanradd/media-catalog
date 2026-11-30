@@ -373,5 +373,286 @@ class MergeAttributionTests(unittest.TestCase):
         self.assertEqual(self._merged_site(target, "Staging Film"), "9xmovies")
 
 
+class InfoBlockMetadataTests(unittest.TestCase):
+    """The daily crawl never captured cast / director / release date /
+    duration (2026-11-30): the shared parser returned 17 fields and the
+    per-site extractors returned none of the four, even though the pages
+    carry them in a visible info block ("<strong>Director:</strong> Name",
+    "Release Date: 13 June 2023 (India)", "Stars: A, B, C",
+    "Runtime: 01:50:09"). Fixtures below reproduce the exact shapes
+    fetched live from the Oracle VM for
+    Fast_Fetch/checkpoints/20261130-metadata-capture-evidence.md — one
+    page per top crawl site. Offline only: no release links in any
+    fixture, so no extractor fetches anything."""
+
+    # -- fixtures (exact observed shapes, minimal pages) -------------------
+    _VEGAMOVIES_HTML = """<html><head><title>WWE Survivor Series WarGames Hindi Dubbed</title>
+    </head><body>
+    <p><strong>Movie Name:</strong> WWE Survivor Series WarGames<br>
+    <strong>Release Year:</strong> November 28th \u2013 2026<br>
+    <strong>Language:</strong> Hindi ORG. Dubbed<br>
+    <strong>Genre:</strong> Action</p>
+    <p>Storyline: The 2026 Survivor Series WarGames is an upcoming
+    professional wrestling event in Houston.</p>
+    </body></html>"""
+
+    _SSR_HTML = """<html><head><title>Sanjog 2026 Punjabi (Cleaned)</title></head><body>
+    <p><strong>Director:</strong> Harish Gargi<br>
+    <strong>Stars:</strong> Karamjit Anmol, Balwinder Begowal, Sukhi Chahal<br>
+    <strong>Language:</strong> Punjabi (Cleaned)</p>
+    </body></html>"""
+
+    _SEVENSTAR_HTML = """<html><head><title>Guddu Gangster 2023 Odia Full Movie</title></head><body>
+    <p><strong>Released Date:</strong> 13 June 2023 (India)<br>
+    <strong>Director:</strong> Ashok Pati<br>
+    <strong>Stars:</strong> Choudhury Jayaprakash Das, Rakhi Das, Sambhunath Hota</p>
+    </body></html>"""
+
+    # katmoviehd is a SvelteKit page: the whole info block lives inside a
+    # __sveltekit resolve() payload, JSON-escaped twice (literal \\n and
+    # \\u003C in the file). Raw string so the escapes stay literal.
+    _KATMOVIE_HTML = r"""<html><head><title>Me Before You 2016 HC</title></head><body>
+    <script>__sveltekit_1.resolve({id:1,data:{success:true,data:{post_content:"\\u003Cp style=\\\"text-align: center;\\\"\\u003EMovie Title: Me Before You (2016)\\nDirector: Thea Sharrock\\nStars: Emilia Clarke, Sam Claflin, Janet McTeer\\nRelease Date: 3 June 2016 (UK)\\nGenres: Drama, Romance\\nFormat: MatRoska (Mkv)\\nRuntime: 01:50:09\\nLanguage: English\\u003C/p\\u003E"}}})</script>
+    </body></html>"""
+
+    _FILMYZILLA_HTML = """<html><head><title>Nigah Marda Ayi Ve 2023 Punjabi Full Movie</title></head><body>
+    <p>Release Date : 17 Mar 2023</p>
+    <p>Cast : Adi Chugh,  Sargun Mehta,  Alexander Garcia,</p>
+    <p>Language : Punjabi</p>
+    </body></html>"""
+
+    _LD_MOVIE_HTML = """<html><head><title>Hope (2013) Watch Online</title>
+    <script type="application/ld+json">{"@context": "https://schema.org",
+    "@type": "Movie", "name": "Hope", "datePublished": "2013-10-02",
+    "duration": "PT2H02M",
+    "director": {"@type": "Person", "name": "Lee Joon-ik"},
+    "actor": [{"@type": "Person", "name": "Sul Kyung-gu"},
+    {"@type": "Person", "name": "Uhm Ji-won"}]}</script>
+    </head><body></body></html>"""
+
+    _LD_WEBPAGE_HTML = """<html><head><title>Melbourne Mates (2026) RogMovies</title>
+    <script type="application/ld+json">{"@context": "https://schema.org",
+    "@type": "WebPage", "name": "Melbourne Mates",
+    "datePublished": "2026-11-30T15:26:14+05:30"}</script>
+    </head><body></body></html>"""
+
+    _GENERIC_HTML = """<html><head><title>Example Film (2024) 720p WEB-DL</title>
+    <meta property="og:image" content="https://image.tmdb.org/t/p/w500/abc.jpg">
+    </head><body>
+    <p><strong>Genre:</strong> Action, Drama</p>
+    <p>Storyline: A hero saves the city from doom in this long adventure tale.</p>
+    <p><strong>Release Year:</strong> November 28th \u2013 2026</p>
+    </body></html>"""
+
+    _GENERIC_INFO_HTML = """<html><head><title>Example Film (2024) 720p</title></head><body>
+    <p><strong>Director:</strong> Jane Example<br>
+    <strong>Stars:</strong> Ana One, Ben Two, Cy Three<br>
+    <strong>Release Date:</strong> 2 October 2024<br>
+    <strong>Duration:</strong> 2h 5m</p>
+    </body></html>"""
+
+    def test_vegamovies_release_year_normalizes(self):
+        """"November 28th – 2026" becomes a real date; a page with no
+        cast/director/duration stores None for each, never junk."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://vegamovies.latino/download-wwe-survivor-series/",
+            self._VEGAMOVIES_HTML)
+        self.assertEqual(meta["release_date"], "2026-11-28")
+        self.assertIsNone(meta["cast_names"])
+        self.assertIsNone(meta["director"])
+        self.assertIsNone(meta["duration"])
+
+    def test_ssrmovies_director_and_stars(self):
+        meta = fast_fetch.parse_post_metadata(
+            "https://site5.ssrmovies.page/sanjog-2026/", self._SSR_HTML)
+        self.assertEqual(meta["director"], "Harish Gargi")
+        self.assertEqual(
+            meta["cast_names"],
+            "Karamjit Anmol, Balwinder Begowal, Sukhi Chahal")
+        self.assertIsNone(meta["release_date"])
+        self.assertIsNone(meta["duration"])
+
+    def test_7starhd_released_date_with_country(self):
+        """"13 June 2023 (India)" — the parenthetical is stripped, the
+        day/month/year become ISO. "Released Date:" is its own label."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://7starhd.domains/guddu-gangster-2023/",
+            self._SEVENSTAR_HTML)
+        self.assertEqual(meta["release_date"], "2023-06-13")
+        self.assertEqual(meta["director"], "Ashok Pati")
+        self.assertEqual(
+            meta["cast_names"],
+            "Choudhury Jayaprakash Das, Rakhi Das, Sambhunath Hota")
+
+    def test_katmoviehd_script_blob_all_four(self):
+        """The SvelteKit payload carries all four fields; the double
+        escaping must not leak into the values ("01:50:09" -> 110 min)."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://new.katmoviehd.top/me-before-you-2016/",
+            self._KATMOVIE_HTML)
+        self.assertEqual(meta["director"], "Thea Sharrock")
+        self.assertEqual(
+            meta["cast_names"], "Emilia Clarke, Sam Claflin, Janet McTeer")
+        self.assertEqual(meta["release_date"], "2016-06-03")
+        self.assertEqual(meta["duration"], "110 min")
+
+    def test_filmyzilla_release_date_and_cast(self):
+        """"17 Mar 2023" parses; the trailing comma after the last cast
+        name is stripped."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://www.filmyzilla91.com/movie/13331/Nigah-marda-ayi-ve/",
+            self._FILMYZILLA_HTML)
+        self.assertEqual(meta["release_date"], "2023-03-17")
+        self.assertEqual(
+            meta["cast_names"], "Adi Chugh, Sargun Mehta, Alexander Garcia")
+        self.assertIsNone(meta["director"])
+
+    def test_json_ld_movie_counts(self):
+        """A Movie-type JSON-LD node supplies all four fields."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://m1.multimovies.courses/movie/hope-167522",
+            self._LD_MOVIE_HTML)
+        self.assertEqual(meta["release_date"], "2013-10-02")
+        self.assertEqual(meta["duration"], "122 min")
+        self.assertEqual(meta["director"], "Lee Joon-ik")
+        self.assertEqual(meta["cast_names"], "Sul Kyung-gu, Uhm Ji-won")
+
+    def test_json_ld_webpage_date_is_not_a_release_date(self):
+        """A WebPage block's datePublished is the PAGE publish date, not
+        the film's release — it must never become release_date."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://rogmovies.beauty/download-melbourne-mates/",
+            self._LD_WEBPAGE_HTML)
+        self.assertIsNone(meta["release_date"])
+
+    def test_year_only_release_date_is_kept_raw(self):
+        """A year-only value cannot become YYYY-MM-DD without inventing a
+        month and day, so it is kept as the raw text, never fabricated."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://rogmovies.beauty/download-melbourne-mates/",
+            "<html><head><title>Melbourne Mates (2026)</title></head><body>"
+            "<p><strong>Released Year:</strong> 2026</p></body></html>")
+        self.assertEqual(meta["release_date"], "2026")
+
+    def test_na_and_junk_values_are_dropped(self):
+        """'N/A' / 'Not specified' mean the page has none; a value that
+        is CSS or another label is junk, not a name."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://new8.hdhub4u.cl/cinderella-2014/",
+            "<html><head><title>Cinderella (2014)</title></head><body>"
+            "<p><strong>Director:</strong> Orlando Corradi<br>"
+            "<strong>Stars:</strong> N/A<br>"
+            "<strong>Duration:</strong> Not specified</p></body></html>")
+        self.assertEqual(meta["director"], "Orlando Corradi")
+        self.assertIsNone(meta["cast_names"])
+        self.assertIsNone(meta["duration"])
+
+    def test_cast_capped_at_twenty(self):
+        """The cast list keeps the first 20 names, same cap as the
+        multimovies cast grid."""
+        names = ", ".join(f"Actor {i:02d}" for i in range(1, 26))
+        meta = fast_fetch.parse_post_metadata(
+            "https://example.test/movie/",
+            f"<html><head><title>Big Cast (2024)</title></head><body>"
+            f"<p><strong>Stars:</strong> {names}</p></body></html>")
+        self.assertEqual(len(meta["cast_names"].split(", ")), 20)
+        self.assertTrue(meta["cast_names"].endswith("Actor 20"))
+
+    def test_duration_shapes(self):
+        """Display runtimes and clock forms both normalize to minutes."""
+        cases = (
+            ("2h 2m", "122 min"),
+            ("01:50:09", "110 min"),
+            ("45m", "45 min"),
+            ("2h 26m", "146 min"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                meta = fast_fetch.parse_post_metadata(
+                    "https://example.test/movie/",
+                    f"<html><head><title>Film (2024)</title></head><body>"
+                    f"<p><strong>Duration:</strong> {raw}</p></body></html>")
+                self.assertEqual(meta["duration"], expected)
+
+    def test_seventeen_existing_fields_unchanged(self):
+        """The 17 fields parse_post_metadata returned before this change
+        must come back identical on the same page — the new fields are
+        additive only."""
+        meta = fast_fetch.parse_post_metadata(
+            "https://9xmovie.cologne/movie/example-film-2024/",
+            self._GENERIC_HTML)
+        self.assertEqual(meta["title"], "Example Film (2024) 720p WEB-DL")
+        self.assertEqual(meta["clean_title"], "Example Film (2024)")
+        self.assertEqual(meta["year"], 2024)
+        self.assertEqual(meta["content_type"], "movie")
+        self.assertIsNone(meta["seasons"])
+        self.assertEqual(meta["poster_url"],
+                         "https://image.tmdb.org/t/p/w500/abc.jpg")
+        self.assertIsNone(meta["backdrop_urls"])
+        self.assertIsNone(meta["imdb_rating"])
+        self.assertEqual(meta["genres"], '["Action", "Drama"]')
+        self.assertEqual(
+            meta["synopsis"],
+            "A hero saves the city from doom in this long adventure tale.")
+        self.assertEqual(meta["is_18_plus"], 0)
+        self.assertEqual(meta["is_animated"], 0)
+        self.assertEqual(meta["source_site"], "9xmovies")
+        self.assertEqual(meta["release_date"], "2026-11-28")
+
+    def test_per_site_extractors_carry_the_four_fields(self):
+        """Every crawl-path extractor returns the four fields from the
+        same shared pass — multimovies keeps its own richer values."""
+        extractors = (
+            ("ssrmovies", fast_fetch.extract_post_data_ssrmovies),
+            ("katmoviehd", fast_fetch.extract_post_data_katmoviehd),
+            ("7starhd", fast_fetch.extract_post_data_7starhd),
+            ("10xflix", fast_fetch.extract_post_data_10xflix),
+            ("hdhub4u", fast_fetch.extract_post_data_hdhub4u),
+            ("bollyshares", fast_fetch.extract_post_data_bollyshares),
+            ("filmyzilla", fast_fetch.extract_post_data_filmyzilla),
+        )
+        for site, extractor in extractors:
+            with self.subTest(site=site):
+                html = (self._KATMOVIE_HTML if site == "katmoviehd"
+                        else self._GENERIC_INFO_HTML)
+                url = f"https://{site}.example/movie/example-film-2024/"
+                data = extractor(url, html, verbose=False)
+                self.assertIsNotNone(data, f"{site} returned None")
+                self.assertEqual(data["director"], "Thea Sharrock"
+                                 if site == "katmoviehd" else "Jane Example")
+                self.assertIn("Emilia Clarke" if site == "katmoviehd"
+                              else "Ana One", data["cast_names"])
+                self.assertEqual(data["duration"], "110 min"
+                                 if site == "katmoviehd" else "125 min")
+                self.assertEqual(data["release_date"], "2016-06-03"
+                                 if site == "katmoviehd" else "2024-10-02")
+
+    def test_save_round_trip_keeps_the_four_fields(self):
+        """The four fields survive save_scraped_data into the posts
+        columns (the save path already upserts them; this pins it)."""
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        db_path = Path(temp_dir.name) / "meta.db"
+        with patch.object(fast_fetch, "DB_PATH", db_path):
+            fast_fetch.init_db()
+            post_id = fast_fetch.save_scraped_data(
+                _payload(
+                    "https://9xmovie.cologne/movie/example-film-2024/",
+                    "Example Film",
+                    cast_names="Ana One, Ben Two",
+                    director="Jane Example",
+                    release_date="2024-10-02",
+                    duration="125 min"),
+                enrich_metadata=False, ensure_db=False)
+            with _ledger(db_path) as conn:
+                row = conn.execute(
+                    "SELECT cast_names, director, release_date, duration"
+                    " FROM posts WHERE id = ?", (post_id,)).fetchone()
+        self.assertEqual(row["cast_names"], "Ana One, Ben Two")
+        self.assertEqual(row["director"], "Jane Example")
+        self.assertEqual(row["release_date"], "2024-10-02")
+        self.assertEqual(row["duration"], "125 min")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

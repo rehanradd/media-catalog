@@ -3688,6 +3688,284 @@ def _field_label_line(text: str) -> bool:
         (text or "").strip(), re.IGNORECASE))
 
 
+# ── Info-block metadata (cast / director / release date / duration) ──────────
+# Field population (2026-11-30, evidence
+# Fast_Fetch/checkpoints/20261130-metadata-capture-evidence.md): the source
+# pages carry these four fields in a visible info block
+# ("<strong>Director:</strong> Name", "Release Date: 13 June 2023 (India)",
+# "Stars: A, B, C", "Runtime: 01:50:09") and the shared parser never read
+# them — new crawls stored NULL while the bulk import_*.py importers stored
+# the same values. The helpers below feed parse_post_metadata AND the
+# per-site extractors, so every crawl path captures them the same way.
+
+_MONTHS = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10,
+    "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+_JUNK_VALUE_RE = re.compile(r"[{}\@]|svg|\.wpd-|https?://|www\.")
+
+# Labels that end a captured info-block value when the value ran into the
+# next label (a page whose labels and values share one line).
+_INFO_LABEL_CUT_RE = re.compile(
+    r"\b(?:release\s*date|released\s*year|release\s*year|release|"
+    r"directed\s*by|directed|director|starcast|starring|stars?|cast|"
+    r"running\s*time|duration|runtime|genres?|language|quality|size|"
+    r"format)\s*[:\u2013-]",
+    re.IGNORECASE)
+
+
+def _normalize_release_date(raw: str | None) -> str | None:
+    """Normalize a scraped release date to YYYY-MM-DD when parseable.
+
+    Shapes seen on live pages: "13 June 2023 (India)", "3 June 2016 (UK)",
+    "Oct 2, 2013", "17 Mar 2023", "November 28th – 2026", ISO "2013-10-02".
+    A year-only value ("2026") cannot become a date without inventing a
+    month and day, so it is kept as the raw text, never fabricated.
+    """
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text or text.lower() in {"n/a", "na", "not specified", "unknown"}:
+        return None
+    # Parenthetical country/qualifier: "13 June 2023 (India)".
+    text = re.sub(r"\s*\([^)]*\)\s*", " ", text).strip()
+    # Ordinal day suffixes: "28th" -> "28".
+    text = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", text, flags=re.IGNORECASE)
+    # ISO first (before dash handling, which would split it).
+    iso_m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
+    if iso_m:
+        y, mo, d = (int(g) for g in iso_m.groups())
+        if 1900 <= y <= 2100 and 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    # En/em dashes are separators on vegamovies ("November 28 – 2026").
+    text = text.replace("\u2013", " ").replace("\u2014", " ")
+    text = re.sub(r"\s+", " ", text.replace(",", "")).strip()
+    if not text:
+        return None
+    parts = text.split()
+    if len(parts) == 3:
+        if parts[0].isdigit() and parts[1].lower() in _MONTHS and parts[2].isdigit():
+            # "13 June 2023" / "17 Mar 2023"
+            d, mo, y = int(parts[0]), _MONTHS[parts[1].lower()], int(parts[2])
+        elif parts[0].lower() in _MONTHS and parts[1].isdigit() and parts[2].isdigit():
+            # "November 28 2026" / "Oct 2 2013"
+            mo, d, y = _MONTHS[parts[0].lower()], int(parts[1]), int(parts[2])
+        else:
+            return text  # keep raw, never fabricate
+        if 1900 <= y <= 2100 and 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    return text
+
+
+def _parse_duration_minutes(raw: str | None) -> int | None:
+    """Minutes in a scraped duration ("2h 2m", "01:50:09", "PT2H02M")."""
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text or text.lower() in {"n/a", "na", "not specified", "unknown"}:
+        return None
+    minutes = _display_runtime_minutes(text)
+    if minutes:
+        return minutes
+    minutes = _iso8601_duration_minutes(text)
+    if minutes:
+        return minutes
+    # Clock form: "01:50:09" (katmoviehd Runtime) or "1:50" (H:MM).
+    clock_m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", text)
+    if clock_m:
+        hours = int(clock_m.group(1))
+        mins = int(clock_m.group(2))
+        secs = int(clock_m.group(3) or 0)
+        if mins < 60 and secs < 60:
+            total = hours * 60 + mins + (1 if secs >= 30 else 0)
+            return total or None
+    # Bare minutes: "146 min".
+    bare_m = re.fullmatch(r"(\d+)\s*mins?", text, re.IGNORECASE)
+    if bare_m:
+        return int(bare_m.group(1)) or None
+    return None
+
+
+def _clean_person_value(raw: str | None) -> str | None:
+    """One person (director): trimmed, or None for junk / "N/A"."""
+    if not raw:
+        return None
+    text = raw.strip().strip("\\").strip(",").strip()
+    if (not text or text.lower() in {"n/a", "na", "not specified", "unknown"}
+            or _JUNK_VALUE_RE.search(text) or _field_label_line(text)
+            or _marker_only(text)):
+        return None
+    return text
+
+
+def _clean_person_list(raw: str | None, *, cap: int = 20) -> str | None:
+    """Comma-joined cast list, up to `cap` names, junk chunks dropped."""
+    if not raw:
+        return None
+    names: list[str] = []
+    for chunk in re.split(r"[,;]", raw):
+        name = chunk.strip().strip("\\").strip(",").strip()
+        if (not name or name.lower() in {"n/a", "na", "not specified", "unknown"}
+                or len(name) > 60 or _JUNK_VALUE_RE.search(name)
+                or _field_label_line(name)):
+            continue
+        if name.lower() not in (n.lower() for n in names):
+            names.append(name)
+        if len(names) >= cap:
+            break
+    return ", ".join(names) if names else None
+
+
+def _extract_info_label(meta_text: str, labels: tuple[str, ...]) -> str | None:
+    """Value after an info-block label ("Director: Name"), or None.
+
+    Labels and values land on separate lines after tag-stripping, so the
+    whitespace after the colon may span a newline; a missing value is
+    caught because the next line is itself a label.
+    """
+    for label in labels:
+        m = re.search(
+            rf"(?m)^\s*{re.escape(label)}\b\s*[:\u2013-]?\s*([^\n]+)",
+            meta_text, re.IGNORECASE)
+        if not m:
+            continue
+        value = m.group(1).strip()
+        if not value:
+            continue
+        # The value ran into the next label: keep only the text before it.
+        cut = _INFO_LABEL_CUT_RE.search(value)
+        if cut:
+            value = value[:cut.start()].strip().rstrip(",").strip()
+        if not value or _field_label_line(value) or _marker_only(value):
+            continue
+        return value
+    return None
+
+
+def _extract_json_ld_meta(html: str) -> dict:
+    """Cast / director / release date / duration from Movie-type JSON-LD.
+
+    Only @type Movie / TVSeries / TVEpisode nodes count: the WebPage /
+    BlogPosting blocks every pirate theme ships carry a datePublished that
+    is the PAGE publish date, not the title's release date.
+    """
+    found = {"cast_names": None, "director": None,
+             "release_date": None, "duration": None}
+    for ld_m in re.finditer(
+            r'<script\s+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            html, re.DOTALL | re.IGNORECASE):
+        try:
+            ld_data = json.loads(ld_m.group(1))
+        except Exception:
+            continue
+        nodes = ld_data if isinstance(ld_data, list) else [ld_data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if "@graph" in node and isinstance(node["@graph"], list):
+                nodes.extend(n for n in node["@graph"] if isinstance(n, dict))
+                continue
+            # @type may be a list (["Movie", "Thing"]) — normalize first.
+            node_types = node.get("@type")
+            node_types = set(node_types) if isinstance(node_types, list) else {node_types}
+            if not node_types & {"Movie", "TVSeries", "TVEpisode"}:
+                continue
+            if not found["release_date"] and node.get("datePublished"):
+                found["release_date"] = _normalize_release_date(
+                    str(node["datePublished"]).strip())
+            if not found["duration"] and node.get("duration"):
+                minutes = _iso8601_duration_minutes(str(node["duration"]))
+                if minutes:
+                    found["duration"] = f"{minutes} min"
+            if not found["director"] and node.get("director"):
+                d = node["director"]
+                if isinstance(d, dict):
+                    found["director"] = _clean_person_value(d.get("name"))
+                elif isinstance(d, list) and d:
+                    first = d[0]
+                    found["director"] = _clean_person_value(
+                        first.get("name") if isinstance(first, dict) else str(first))
+                elif isinstance(d, str):
+                    found["director"] = _clean_person_value(d)
+            if not found["cast_names"] and node.get("actor"):
+                actors = node["actor"]
+                if isinstance(actors, dict):
+                    actors = [actors]
+                names = []
+                for a in actors if isinstance(actors, list) else []:
+                    if isinstance(a, dict):
+                        names.append(a.get("name") or "")
+                    elif isinstance(a, str):
+                        names.append(a)
+                found["cast_names"] = _clean_person_list(", ".join(names))
+    return found
+
+
+def _info_labels_from_text(meta_text: str) -> dict:
+    """The four info-block fields out of one visible-text pass."""
+    release_raw = _extract_info_label(
+        meta_text,
+        ("Release Date", "Released Date", "Released Year", "Release Year", "Release"))
+    director_raw = _extract_info_label(
+        meta_text, ("Directed by", "Directed", "Director"))
+    cast_raw = _extract_info_label(
+        meta_text, ("Starcast", "Starring", "Stars", "Cast"))
+    duration_raw = _extract_info_label(
+        meta_text, ("Running Time", "Duration", "Runtime"))
+    fields = {
+        "cast_names": _clean_person_list(cast_raw),
+        "director": _clean_person_value(director_raw),
+        "release_date": _normalize_release_date(release_raw),
+        "duration": None,
+    }
+    if duration_raw:
+        minutes = _parse_duration_minutes(duration_raw)
+        if minutes:
+            fields["duration"] = f"{minutes} min"
+    return fields
+
+
+def _extract_info_fields(html: str) -> dict:
+    """cast_names / director / release_date / duration from a post page.
+
+    Visible-text info block first (scripts AND styles stripped — the
+    hdhub4u rating CSS otherwise matches "Stars:" / "Duration:"), then
+    the script bodies as text (katmoviehd is a SvelteKit page whose whole
+    info block lives inside a __sveltekit resolve() payload), then JSON-LD
+    for whatever both missed; each source fills only the gaps the earlier
+    ones left, so visible text wins on conflict. The katmoviehd payload is
+    JSON-escaped twice (literal \\\\n / \\\\u003C), so the escapes are
+    un-done and a stray backslash left before a newline is dropped.
+    Returns None for every field the page lacks.
+    """
+    raw = re.sub(r"\\u([0-9a-fA-F]{4})",
+                 lambda m: chr(int(m.group(1), 16)), html)
+    raw = (raw.replace("\\n", "\n").replace("\\r", "\r")
+           .replace("\\t", "\t").replace('\\"', '"').replace("\\'", "'"))
+    raw = raw.replace("\\\n", "\n").replace("\\\r", "\r")
+    no_style = re.sub(r"<style\b[^>]*>.*?</style>", " ",
+                      raw, flags=re.IGNORECASE | re.DOTALL)
+    no_script = re.sub(r"<script\b[^>]*>.*?</script>", " ",
+                       no_style, flags=re.IGNORECASE | re.DOTALL)
+    visible_text = html_module.unescape(re.sub(r"<[^>]+>", "\n", no_script))
+    # Script bodies kept as text: tags stripped, bodies left in place.
+    script_text = html_module.unescape(re.sub(r"<[^>]+>", "\n", no_style))
+    fields = _info_labels_from_text(visible_text)
+    script_fields = _info_labels_from_text(script_text)
+    for key, value in script_fields.items():
+        if not fields[key] and value:
+            fields[key] = value
+    # JSON-LD fills only what the info block lacked.
+    ld_fields = _extract_json_ld_meta(html)
+    for key, value in ld_fields.items():
+        if not fields[key] and value:
+            fields[key] = value
+    return fields
+
+
 def parse_post_metadata(page_url: str, html: str) -> dict:
     slug = page_url.rstrip("/").split("/")[-1]
     title_match = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
@@ -3833,6 +4111,11 @@ def parse_post_metadata(page_url: str, html: str) -> dict:
     source_site = infer_source_site(page_url) or ""
     cls_meta = classify_media(source_site, raw_title, slug, html)
 
+    # 9. Cast / Director / Release date / Duration (2026-11-30) — the info
+    # block the shared parser never read. Visible text wins over JSON-LD;
+    # a field the page lacks stays None (never fabricated).
+    info_fields = _extract_info_fields(html)
+
     return {
         "url": page_url,
         "slug": slug,
@@ -3846,6 +4129,10 @@ def parse_post_metadata(page_url: str, html: str) -> dict:
         "imdb_rating": imdb_rating,
         "genres": genres,
         "synopsis": synopsis,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
         "is_18_plus": is_18_plus,
         "is_animated": is_animated,
         "source_site": source_site,
@@ -6815,6 +7102,9 @@ def extract_post_data_ssrmovies(post_url: str, html: str, verbose: bool = True) 
     """
     Extracts post metadata and LinksZilla releases from SSRMovies.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     title_m = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
     raw_title = title_m.group(1).split(" – SSRmovies")[0].split(" | ")[0].strip() if title_m else slug
@@ -6890,6 +7180,10 @@ def extract_post_data_ssrmovies(post_url: str, html: str, verbose: bool = True) 
         "imdb_rating": None,
         "genres": json.dumps(["Action", "Drama"]) if "dual" in raw_title.lower() else None,
         "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
         "is_18_plus": 0,
         "is_animated": 0,
         "source_site": "ssrmovies",
@@ -6905,6 +7199,9 @@ def extract_post_data_katmoviehd(post_url: str, html: str, verbose: bool = True)
     """
     Extracts post metadata and KMHD API releases from KatMovieHD.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     title_m = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
     raw_title = title_m.group(1).split(" | ")[0].strip() if title_m else slug
@@ -7012,6 +7309,10 @@ def extract_post_data_katmoviehd(post_url: str, html: str, verbose: bool = True)
         "imdb_rating": imdb_rating,
         "genres": json.dumps(["Action", "Adventure"]) if "action" in content_area.lower() else None,
         "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
         "is_18_plus": 0,
         "is_animated": 1 if "animation" in content_area.lower() else 0,
         "source_site": "katmoviehd",
@@ -7027,6 +7328,9 @@ def extract_post_data_7starhd(post_url: str, html: str, verbose: bool = True) ->
     """
     Extracts post metadata and MobileJSR releases from 7StarHD.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     h1_m = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.DOTALL | re.IGNORECASE)
     if h1_m:
@@ -7106,6 +7410,10 @@ def extract_post_data_7starhd(post_url: str, html: str, verbose: bool = True) ->
         "imdb_rating": None,
         "genres": None,
         "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
         "is_18_plus": 0,
         "is_animated": 0,
         "source_site": "7starhd",
@@ -7122,6 +7430,9 @@ def extract_post_data_10xflix(post_url: str, html: str, verbose: bool = True) ->
     Extracts post metadata and MobileJSR releases from 10xflix.
     Specializes in WWE weekly events, PLEs, and movies.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     h1_m = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.DOTALL | re.IGNORECASE)
     if h1_m:
@@ -7215,6 +7526,10 @@ def extract_post_data_10xflix(post_url: str, html: str, verbose: bool = True) ->
         "imdb_rating": None,
         "genres": json.dumps(["WWE", "Sports Entertainment", "Action"]) if is_wwe else None,
         "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
         "is_18_plus": 0,
         "is_animated": 0,
         "source_site": "10xflix",
@@ -7677,6 +7992,9 @@ def extract_post_data_hdhub4u(post_url: str, html: str, verbose: bool = True) ->
     Extracts post metadata and download bridge links from HDHub4u.
     HDHub4u uses greenmotors.cc/?id=<base64> as download bridges.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     h1_m = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.DOTALL | re.IGNORECASE)
     if h1_m:
@@ -7842,7 +8160,12 @@ def extract_post_data_hdhub4u(post_url: str, html: str, verbose: bool = True) ->
         "url": post_url, "slug": slug, "title": raw_title, "clean_title": clean_title,
         "year": year, "content_type": content_type, "seasons": seasons,
         "poster_url": poster_url, "backdrop_urls": None, "imdb_rating": None, "genres": None,
-        "synopsis": None, "is_18_plus": 0, "is_animated": 0,
+        "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
+        "is_18_plus": 0, "is_animated": 0,
         "source_site": "hdhub4u", "industry": cls_meta["industry"],
         "country": cls_meta["country"], "language": cls_meta["language"],
         "canonical_key": canonical_key, "releases": releases,
@@ -7854,6 +8177,9 @@ def extract_post_data_bollyshares(post_url: str, html: str, verbose: bool = True
     Extracts post metadata and download bridges from BollyShares/Bollyflix.
     BollyShares uses 10moviesz.mom/?id=<id> bridges (short encrypted IDs).
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1]
     title_m = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
     raw_title = title_m.group(1).split(" - ")[0].strip() if title_m else ""
@@ -7934,7 +8260,12 @@ def extract_post_data_bollyshares(post_url: str, html: str, verbose: bool = True
         "url": post_url, "slug": slug, "title": raw_title, "clean_title": clean_title,
         "year": year, "content_type": content_type, "seasons": seasons,
         "poster_url": poster_url, "backdrop_urls": None, "imdb_rating": None, "genres": None,
-        "synopsis": None, "is_18_plus": 0, "is_animated": 0,
+        "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
+        "is_18_plus": 0, "is_animated": 0,
         "source_site": "bollyshares", "industry": cls_meta["industry"],
         "country": cls_meta["country"], "language": cls_meta["language"],
         "canonical_key": canonical_key, "releases": releases,
@@ -7946,6 +8277,9 @@ def extract_post_data_filmyzilla(post_url: str, html: str, verbose: bool = True)
     Extracts post metadata and /server/ download links from FilmyZilla74.
     FilmyZilla uses /server/<id>/<filename>.html pages per quality — we store them as direct sources.
     """
+    # Info-block metadata (cast / director / release date / duration) —
+    # shared with parse_post_metadata; the return below carries it.
+    info_fields = _extract_info_fields(html)
     slug = post_url.rstrip("/").split("/")[-1].replace(".html", "")
     title_m = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
     raw_title = title_m.group(1).split(" Free Download")[0].strip() if title_m else ""
@@ -8013,7 +8347,12 @@ def extract_post_data_filmyzilla(post_url: str, html: str, verbose: bool = True)
         "url": post_url, "slug": slug, "title": raw_title, "clean_title": clean_title,
         "year": year, "content_type": content_type, "seasons": None,
         "poster_url": poster_url, "backdrop_urls": None, "imdb_rating": None, "genres": None,
-        "synopsis": None, "is_18_plus": 0, "is_animated": 0,
+        "synopsis": None,
+        "cast_names": info_fields["cast_names"],
+        "director": info_fields["director"],
+        "release_date": info_fields["release_date"],
+        "duration": info_fields["duration"],
+        "is_18_plus": 0, "is_animated": 0,
         "source_site": "filmyzilla", "industry": cls_meta["industry"],
         "country": cls_meta["country"], "language": cls_meta["language"],
         "canonical_key": canonical_key, "releases": releases,
