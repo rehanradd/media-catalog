@@ -190,20 +190,46 @@ internal fun RowEndFade(modifier: Modifier = Modifier, height: Dp = 36.dp) { // 
     // through — enough to say "more", not enough to read as clipped.
     // The 80%-at-30% inner ramp is unchanged, so the cut chip still
     // dims out and never reads as a clipped label.
+    //
+    // Screenshot pass 2 (30 Nov 2026): the 92% cap is reverted — the
+    // pass's device screenshots show the ghost reading as a clipped
+    // label after all ("K-DR…" on Home, "Thrill…" and "The SpongeBob
+    // Movie…" on Search: a dimmed glyph is still a legible glyph, and a
+    // half-legible chip at the screen edge reads as broken, not as a
+    // cue). The outer stops go back to fully opaque, as re-rate 8 had
+    // them. The scroll cue survives the revert: the cut chip's inner
+    // portion still shows through the ramp's inner half (0 → 80% over
+    // the first 30%), so the row visibly continues past the fade — what
+    // disappears is only the legible glyph at the edge itself. The
+    // stops live in [rowEndFadeStops] so a unit test pins the outer
+    // opacity instead of the comment alone.
     Box(
         modifier = modifier
             .width(RaddTokens.Space.Step48)
             .height(height)
             .background(
                 Brush.horizontalGradient(
-                    0f to Color.Transparent,
-                    0.3f to MaterialTheme.colorScheme.background.copy(alpha = 0.8f),
-                    0.6f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                    *rowEndFadeStops().map { (fraction, alpha) ->
+                        fraction to MaterialTheme.colorScheme.background.copy(alpha = alpha)
+                    }.toTypedArray(),
                 ),
             ),
     )
 }
+
+/**
+ * The right-edge fade's ramp as (fraction, background alpha) stops, pure
+ * so [ScrollingChipRowTest] can pin it: the outer stops must be fully
+ * opaque (1f), or a cut chip stays legible at the screen edge and reads
+ * as clipped (screenshot pass 2, 30 Nov 2026). The width (48dp) is pinned
+ * separately by `SearchAuditFixesTest.railFadeIs48dpWide`.
+ */
+internal fun rowEndFadeStops(): List<Pair<Float, Float>> = listOf(
+    0f to 0f,
+    0.3f to 0.8f,
+    0.6f to 1f,
+    1f to 1f,
+)
 
 /** The two chip styles the app actually has. */
 enum class RaddChipStyle {

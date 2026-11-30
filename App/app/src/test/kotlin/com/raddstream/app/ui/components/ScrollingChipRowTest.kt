@@ -416,4 +416,25 @@ class ScrollingChipRowTest {
             state.firstVisibleItemScrollOffset,
         )
     }
+
+    // Screenshot pass 2 (30 Nov 2026): the 92% outer cap left a cut chip
+    // legible at the screen edge ("K-DR…" on Home, "Thrill…" on Search),
+    // so the outer stops are fully opaque again. A pure test — the ramp
+    // is data, not pixels — so it runs without the compose rule.
+    @Test
+    fun endFadeOuterStopsAreFullyOpaque() {
+        val stops = rowEndFadeStops()
+        assertTrue("the ramp must start transparent", stops.first().second == 0f)
+        val outer = stops.filter { it.first >= 0.6f }
+        assertTrue("the ramp must reach full opacity by 60%", outer.isNotEmpty())
+        for ((fraction, alpha) in outer) {
+            assertEquals(
+                "outer stop at $fraction must be fully opaque, or the cut chip stays legible",
+                1f,
+                alpha,
+                0.001f,
+            )
+        }
+        assertEquals("the edge itself must be fully opaque", 1f, stops.last().second, 0.001f)
+    }
 }

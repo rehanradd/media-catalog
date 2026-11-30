@@ -842,10 +842,24 @@ internal fun HomeContent(
         // away with the feed. ALL / MOVIES / SERIES / ANIME / KPOP filter
         // the rails in place; tapping the active chip restores ALL.
         stickyHeader(key = "filter") {
-            HomeFilterRow(
-                selected = filter,
-                onSelect = { chosen -> filter = if (chosen == filter) HomeFilter.All else chosen },
-            )
+            // Screenshot pass 2 (30 Nov 2026): the pinned row had no
+            // background, so content scrolling underneath bled through —
+            // the home-scrolled shot shows a jade "S" (a "See all" link
+            // sliding under the row) between the ANIME and KPOP chips. A
+            // sticky header that floats over scrolling content must be
+            // opaque, or the row reads as broken. The background is the
+            // theme background, so the row is indistinguishable from the
+            // feed at rest and opaque while scrolling.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background),
+            ) {
+                HomeFilterRow(
+                    selected = filter,
+                    onSelect = { chosen -> filter = if (chosen == filter) HomeFilter.All else chosen },
+                )
+            }
         }
         // Screenshot-fix D8 (2026-11-16): 4dp, not 8dp — the chips row is
         // 48dp already, and the gap under it is dead space before the rails.
