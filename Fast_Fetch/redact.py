@@ -112,6 +112,13 @@ GENERIC_TOKENS = frozenset({
     "http", "https", "click", "page", "pages", "upstream", "upload", "share",
     "send", "support", "fonts", "gateway", "google", "github", "imdb", "api",
     "embed", "american",
+    # Screenshot pass 2 (2026-11-30): "castle" is a scraper site slug AND a
+    # plain English word in 133 posts' clean_title — the live API served
+    # "Doraemon the Movie 2026: New Nobita and the of the Undersea Devil"
+    # (post 54) with the word stripped at serve time because the site-text
+    # needles carried it. A word that titles films is not a provenance
+    # needle, whatever the ledger says — same bar as "american" above.
+    "castle",
 })
 
 #: Image hosts we are willing to name in public. Art that is not already on one

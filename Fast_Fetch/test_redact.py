@@ -305,6 +305,28 @@ class ProjectionTests(FixtureMixin):
             self.assertEqual(redact.scrub_text(text), text,
                              "cleaning must not eat the useful half of a title")
 
+    def test_scrub_text_keeps_castle_even_when_the_site_slug_is_a_needle(self):
+        # Screenshot pass 2 (2026-11-30): "castle" is a scraper site slug AND
+        # a plain English word in 133 posts' clean_title. The live API served
+        # post 54 as "Doraemon the Movie 2026: New Nobita and the of the
+        # Undersea Devil" — the site-text needles carried "castle" and the
+        # scrub dropped it mid-title. It is a GENERIC_TOKEN now, so even the
+        # live ledger's vocabulary leaves the word alone.
+        redact.set_needles({"vegamovies", "castle"}, {"vegamovies", "castle"})
+        self.addCleanup(redact.set_needles, redact.BASE_NEEDLES, redact.BASE_NEEDLES)
+        self.assertEqual(
+            redact.scrub_text(
+                "Doraemon the Movie 2026: New Nobita and the Castle of the "
+                "Undersea Devil"),
+            "Doraemon the Movie 2026: New Nobita and the Castle of the "
+            "Undersea Devil")
+        self.assertEqual(
+            redact.scrub_text(
+                "Doraemon Nobita and the New Castle of the Undersea Devil "
+                "enjoy the full movie"),
+            "Doraemon Nobita and the New Castle of the Undersea Devil "
+            "enjoy the full movie")
+
     def test_trailing_domain_suffix_is_dropped_even_for_an_unknown_site(self):
         redact.set_needles(redact.site_needles(), redact.site_text_needles())
         for suffix in ("somebrand.click", "a-new-mirror.fit", "unknown.site"):
