@@ -70,6 +70,14 @@ LISTING_TIMEOUT = 45
 PAGE_TIMEOUT = 60
 QUEUED_SCRAPE_STATES = (0, 2)
 MAX_SCRAPE_ATTEMPTS = 3
+#: Item-10 retry pass (2026-11-30): a page saved with links_pending=true
+#: is re-marked retryable at most this many times. The site publishes
+#: series links "within 24 hours", so two re-marks cover two operator
+#: crawl runs; after that the row parks as done-pending (scraped=1) and
+#: only a deliberate requeue (retry_release_less.py --staging-db) revives
+#: it. Without the cap a series whose links never appear would be
+#: re-fetched on every crawl forever.
+MAX_PENDING_RETRIES = 2
 FAILURE_LEDGER_LIMIT = 8
 LEGAL_MEDIA_TYPES = ("movie", "series")
 DEFAULT_SOURCE_STATUS = "unverified"
@@ -811,16 +819,38 @@ def export_staging(db_path: Path | str = DEFAULT_DB_PATH, posts=()) -> dict:
                     )
                     totals["sources_written"] += 1
 
+            # Item-10 retry pass (2026-11-30): a links_pending page is NOT
+            # done. Booking scraped=1 here is how 967 staging posts (780 of
+            # them live in the catalog with zero releases) became invisible
+            # to crawl_pending, whose PENDING_SELECT only takes scraped IN
+            # (0, 2) or parked rows under the error budget. Book retryable
+            # (2) while the pending budget lasts, so the next crawl
+            # re-fetches the page; a page that gains links books 1 again.
+            pending = bool((post.get("raw_meta") or {}).get("links_pending"))
+            prior_json = conn.execute(
+                "SELECT raw_json FROM sitemap_cache WHERE loc = ?;",
+                (post["url"],)).fetchone()
+            pending_retries = 0
+            if prior_json and prior_json[0]:
+                try:
+                    pending_retries = int(
+                        json.loads(prior_json[0]).get("pending_retries") or 0)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    pending_retries = 0
+            pending_retries = pending_retries + 1 if pending else 0
+            mark = 2 if (pending and pending_retries <= MAX_PENDING_RETRIES) else 1
             conn.execute(
                 """
                 INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, raw_json, error_count)
-                VALUES (?, NULL, ?, 1, ?, 0)
+                VALUES (?, NULL, ?, ?, ?, 0)
                 ON CONFLICT(loc) DO UPDATE SET
-                    scraped = 1, slug = excluded.slug,
+                    scraped = excluded.scraped, slug = excluded.slug,
                     raw_json = excluded.raw_json, error_count = 0;
                 """,
-                (post["url"], row["slug"],
-                 json.dumps({"slug": row["slug"], "status": "ok"},
+                (post["url"], row["slug"], mark,
+                 json.dumps({"slug": row["slug"],
+                             "status": "links_pending" if pending else "ok",
+                             "pending_retries": pending_retries},
                             ensure_ascii=False)),
             )
         conn.commit()
