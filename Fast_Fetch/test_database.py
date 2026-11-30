@@ -5184,6 +5184,68 @@ seg-00002.ts
         self.assertTrue(res_gm["refreshed"])
 
 
+class InitDbLockRetryTests(unittest.TestCase):
+    """init_db must survive a minutes-long write lock (autocrawl hardening).
+
+    The 2026-11-30 14:00 + 2026-12-01 02:00 cycles both died in init_db's
+    domains_config INSERT: the sweep holds the write lock for minutes and
+    the 3 attempts burned out in ~91 s (3 x 30 s busy_timeout + 0.5 s /
+    1.0 s sleeps). The retry delays are the gap — 30 s + 60 s between
+    attempts makes one init_db call tolerate ~2.5 min of lock, and the
+    autocrawl shell retries the whole step three more times on top.
+    The 30 s busy_timeout stays the live value (shared with the serve
+    path through get_db); only the delays change.
+    """
+
+    def test_retry_schedule_survives_a_minutes_long_lock(self):
+        self.assertEqual(fast_fetch._INIT_DB_MAX_ATTEMPTS, 3)
+        self.assertEqual(fast_fetch._INIT_DB_RETRY_DELAYS, (30.0, 60.0))
+
+    def test_init_db_retries_a_locked_database_then_succeeds(self):
+        calls = {"n": 0}
+
+        def flaky(_db_path=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise sqlite3.OperationalError("database is locked")
+
+        sleeps = []
+        with patch.object(fast_fetch, "_init_db", side_effect=flaky), \
+                patch("time.sleep", side_effect=sleeps.append):
+            fast_fetch.init_db()
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(sleeps, [30.0, 60.0])
+
+    def test_init_db_raises_after_three_locked_attempts(self):
+        calls = {"n": 0}
+
+        def always_locked(_db_path=None):
+            calls["n"] += 1
+            raise sqlite3.OperationalError("database is locked")
+
+        sleeps = []
+        with patch.object(fast_fetch, "_init_db", side_effect=always_locked), \
+                patch("time.sleep", side_effect=sleeps.append):
+            with self.assertRaises(sqlite3.OperationalError):
+                fast_fetch.init_db()
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(sleeps, [30.0, 60.0])
+
+    def test_init_db_does_not_retry_other_errors(self):
+        calls = {"n": 0}
+
+        def other_error(_db_path=None):
+            calls["n"] += 1
+            raise sqlite3.OperationalError("no such table: posts")
+
+        with patch.object(fast_fetch, "_init_db", side_effect=other_error), \
+                patch("time.sleep") as sleep_mock:
+            with self.assertRaises(sqlite3.OperationalError):
+                fast_fetch.init_db()
+        self.assertEqual(calls["n"], 1)
+        sleep_mock.assert_not_called()
+
+
 class AdultContentFilterTests(unittest.TestCase):
     """18+ rows stay in the catalog but must never surface through any presentation surface."""
 

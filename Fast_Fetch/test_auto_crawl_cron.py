@@ -17,9 +17,10 @@ What is pinned here (freshness, 2026-11-23):
   missing bridge: the sync only fills sitemap_cache and the merge only
   folds staging DBs, so without a crawl step a firing timer merges 0 new
   posts. Every sitemap site gets one bounded crawl per cycle, newest-first;
-- a step that fails with "database is locked" is retried ONCE (the
-  fast-probe sweep can hold the live DB write lock for minutes); any other
-  failure fails at once, and a second lock failure fails the cycle.
+- a step that fails with "database is locked" is retried up to THREE times
+  with increasing backoff (180s, then 300s, then 600s — the fast-probe
+  sweep can hold the live DB write lock for minutes); any other failure
+  fails at once, and a fourth lock failure fails the cycle.
 """
 
 from __future__ import annotations
@@ -93,19 +94,25 @@ case "$1" in
   *fast_fetch.py)
     case "$2" in
       sync)
-        if [ -n "${STUB_SYNC_FAIL_ONCE:-}" ] && [ ! -f "$STUB_SYNC_MARKER" ]; then
-          touch "$STUB_SYNC_MARKER"
-          printf '%s' "$STUB_SYNC_LOCKED_OUTPUT"
-          exit 1
+        if [ -n "${STUB_SYNC_FAIL_COUNT:-}" ]; then
+          n="$(cat "$STUB_SYNC_COUNTER" 2>/dev/null || echo 0)"
+          if [ "$n" -lt "$STUB_SYNC_FAIL_COUNT" ]; then
+            echo $((n + 1)) > "$STUB_SYNC_COUNTER"
+            printf '%s' "$STUB_SYNC_LOCKED_OUTPUT"
+            exit 1
+          fi
         fi
         printf '%s' "$STUB_SYNC_OUTPUT"
         exit "${STUB_SYNC_EXIT:-0}"
         ;;
       crawl)
-        if [ -n "${STUB_CRAWL_FAIL_ONCE:-}" ] && [ ! -f "$STUB_CRAWL_MARKER" ]; then
-          touch "$STUB_CRAWL_MARKER"
-          printf '%s' "$STUB_CRAWL_LOCKED_OUTPUT"
-          exit 1
+        if [ -n "${STUB_CRAWL_FAIL_COUNT:-}" ]; then
+          n="$(cat "$STUB_CRAWL_COUNTER" 2>/dev/null || echo 0)"
+          if [ "$n" -lt "$STUB_CRAWL_FAIL_COUNT" ]; then
+            echo $((n + 1)) > "$STUB_CRAWL_COUNTER"
+            printf '%s' "$STUB_CRAWL_LOCKED_OUTPUT"
+            exit 1
+          fi
         fi
         printf '%s' "$STUB_CRAWL_OUTPUT"
         exit "${STUB_CRAWL_EXIT:-0}"
@@ -147,7 +154,7 @@ class AutoCrawlCronTests(unittest.TestCase):
             "AUTOCRAWL_DATA_DIR": str(self.dir),
             "AUTOCRAWL_PYTHON_BIN": str(self.stub),
             "AUTOCRAWL_SKIP_CRAWLER_CHECK": "1",
-            "AUTOCRAWL_LOCK_RETRY_SLEEP": "0",
+            "AUTOCRAWL_LOCK_RETRY_SLEEPS": "0 0 0",
             "STUB_INVOCATIONS": str(self.invocations),
             "STUB_SYNC_OUTPUT": SYNC_OK,
             "STUB_SYNC_LOCKED_OUTPUT": SYNC_LOCKED,
@@ -157,8 +164,8 @@ class AutoCrawlCronTests(unittest.TestCase):
             "STUB_SYNC_EXIT": "0",
             "STUB_CRAWL_EXIT": "0",
             "STUB_MERGE_EXIT": "0",
-            "STUB_SYNC_MARKER": str(self.dir / "sync-failed-once"),
-            "STUB_CRAWL_MARKER": str(self.dir / "crawl-failed-once"),
+            "STUB_SYNC_COUNTER": str(self.dir / "sync-fail-count"),
+            "STUB_CRAWL_COUNTER": str(self.dir / "crawl-fail-count"),
         })
 
     def tearDown(self):
@@ -233,6 +240,8 @@ class AutoCrawlCronTests(unittest.TestCase):
         invoked = self.invoked()
         self.assertNotIn("crawl", invoked)
         self.assertNotIn("merge_fleet.py", invoked)
+        # A non-lock failure is never retried: exactly one attempt.
+        self.assertEqual(invoked.count("fast_fetch.py sync --site all"), 1)
 
     def test_crawl_failure_fails_cycle_and_skips_merge(self):
         res = self.run_cycle({"STUB_CRAWL_EXIT": "1"})
@@ -276,15 +285,38 @@ class AutoCrawlCronTests(unittest.TestCase):
         self.assertNotIn("COMPLETED SUCCESSFULLY", log)
 
     def test_sync_locked_once_retries_and_succeeds(self):
-        res = self.run_cycle({"STUB_SYNC_FAIL_ONCE": "1"})
+        res = self.run_cycle({"STUB_SYNC_FAIL_COUNT": "1"})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("COMPLETED SUCCESSFULLY", self.log())
-        self.assertIn("locked database — retrying once", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 1 of 3) after 0s", self.log())
         self.assertEqual(
             self.invoked().count("fast_fetch.py sync --site all"), 2,
         )
 
-    def test_sync_locked_twice_fails_cycle(self):
+    def test_sync_locked_twice_retries_and_succeeds(self):
+        # One retry is not enough when the sweep is mid-batch (2026-11-30
+        # 14:00 + 2026-12-01 02:00 both died on the second lock failure).
+        res = self.run_cycle({"STUB_SYNC_FAIL_COUNT": "2"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("COMPLETED SUCCESSFULLY", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 2 of 3) after 0s", self.log())
+        self.assertEqual(
+            self.invoked().count("fast_fetch.py sync --site all"), 3,
+        )
+
+    def test_sync_locked_three_times_retries_and_succeeds(self):
+        res = self.run_cycle({"STUB_SYNC_FAIL_COUNT": "3"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("COMPLETED SUCCESSFULLY", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 3 of 3) after 0s", self.log())
+        self.assertEqual(
+            self.invoked().count("fast_fetch.py sync --site all"), 4,
+        )
+
+    def test_sync_locked_four_times_fails_cycle(self):
         res = self.run_cycle({
             "STUB_SYNC_OUTPUT": SYNC_LOCKED,
             "STUB_SYNC_EXIT": "1",
@@ -293,21 +325,46 @@ class AutoCrawlCronTests(unittest.TestCase):
         log = self.log()
         self.assertIn("Step 1 FAILED", log)
         self.assertNotIn("COMPLETED SUCCESSFULLY", log)
+        # All three retries were spent, with the increasing backoff.
+        for attempt in (1, 2, 3):
+            self.assertIn(
+                "retrying (attempt %d of 3) after 0s" % attempt, log)
         self.assertEqual(
-            self.invoked().count("fast_fetch.py sync --site all"), 2,
+            self.invoked().count("fast_fetch.py sync --site all"), 4,
         )
         self.assertNotIn("merge_fleet.py", self.invoked())
 
     def test_crawl_locked_once_retries_and_succeeds(self):
-        res = self.run_cycle({"STUB_CRAWL_FAIL_ONCE": "1"})
+        res = self.run_cycle({"STUB_CRAWL_FAIL_COUNT": "1"})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("COMPLETED SUCCESSFULLY", self.log())
-        self.assertIn("locked database — retrying once", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 1 of 3) after 0s", self.log())
         self.assertEqual(
             self.invoked().count("fast_fetch.py crawl --site vegamovies"), 2,
         )
 
-    def test_crawl_locked_twice_fails_cycle(self):
+    def test_crawl_locked_twice_retries_and_succeeds(self):
+        res = self.run_cycle({"STUB_CRAWL_FAIL_COUNT": "2"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("COMPLETED SUCCESSFULLY", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 2 of 3) after 0s", self.log())
+        self.assertEqual(
+            self.invoked().count("fast_fetch.py crawl --site vegamovies"), 3,
+        )
+
+    def test_crawl_locked_three_times_retries_and_succeeds(self):
+        res = self.run_cycle({"STUB_CRAWL_FAIL_COUNT": "3"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("COMPLETED SUCCESSFULLY", self.log())
+        self.assertIn(
+            "locked database — retrying (attempt 3 of 3) after 0s", self.log())
+        self.assertEqual(
+            self.invoked().count("fast_fetch.py crawl --site vegamovies"), 4,
+        )
+
+    def test_crawl_locked_four_times_fails_cycle(self):
         res = self.run_cycle({
             "STUB_CRAWL_OUTPUT": CRAWL_LOCKED,
             "STUB_CRAWL_EXIT": "1",
@@ -316,7 +373,21 @@ class AutoCrawlCronTests(unittest.TestCase):
         log = self.log()
         self.assertIn("Step 2 FAILED", log)
         self.assertNotIn("COMPLETED SUCCESSFULLY", log)
+        for attempt in (1, 2, 3):
+            self.assertIn(
+                "retrying (attempt %d of 3) after 0s" % attempt, log)
+        self.assertEqual(
+            self.invoked().count("fast_fetch.py crawl --site vegamovies"), 4,
+        )
         self.assertNotIn("merge_fleet.py", self.invoked())
+
+    def test_default_backoff_schedule_is_180_300_600(self):
+        # The live values: three retries, 180 s, then 300 s, then 600 s —
+        # ~18 minutes of lock tolerance before the cycle fails loud.
+        self.assertIn(
+            "AUTOCRAWL_LOCK_RETRY_SLEEPS:-180 300 600",
+            SCRIPT.read_text(),
+        )
 
     def test_no_backup_step_is_ever_invoked(self):
         res = self.run_cycle()

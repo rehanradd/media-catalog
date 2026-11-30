@@ -1821,13 +1821,21 @@ def init_db_once(db_path: Path | None = None) -> None:
 _INIT_DB_DONE: set[tuple[str, int, int]] = set()
 
 #: Retries for a busy init, with the sleeps between attempts. The 30 s
-#: busy_timeout stays the live value (never weakened); this only covers
-#: the case where one statement waits it out — a transient spike from
-#: the sweep or a long writer — and the whole body is idempotent
-#: (IF NOT EXISTS / INSERT OR IGNORE / conditional ALTERs / the
-#: marker-based backfill), so re-running it is safe.
+#: busy_timeout stays the live value (never weakened, never raised here —
+#: it is shared with the serve path through get_db, so raising it would
+#: raise the API's too); this only covers the case where one statement
+#: waits it out — a transient spike from the sweep or a long writer —
+#: and the whole body is idempotent (IF NOT EXISTS / INSERT OR IGNORE /
+#: conditional ALTERs / the marker-based backfill), so re-running it is
+#: safe. The delays are the gap the busy_timeout cannot close: the
+#: fast-probe sweep can hold the write lock for MINUTES, and the 2026-11-30
+#: 14:00 + 2026-12-01 02:00 cycles both died in init_db's domains_config
+#: INSERT after the 3 attempts burned out in ~91 s (3 x 30 s busy_timeout
+#: + 0.5 s / 1.0 s sleeps). 30 s + 60 s between attempts makes one init_db
+#: call tolerate ~2.5 min of lock; the autocrawl shell retries the whole
+#: step three more times on top (180 s / 300 s / 600 s).
 _INIT_DB_MAX_ATTEMPTS = 3
-_INIT_DB_RETRY_DELAYS = (0.5, 1.0)
+_INIT_DB_RETRY_DELAYS = (30.0, 60.0)
 
 
 def _db_identity(db_path):

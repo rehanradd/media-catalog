@@ -42,9 +42,12 @@
 #
 # LOCKED DATABASE: the fast-probe sweep can hold the live DB write lock for
 # minutes, longer than init_db's own bounded retry — 2026-11-20 08:02 and
-# 2026-11-22 02:01 both aborted the cycle this way. A step that fails with
-# "database is locked" is retried ONCE after AUTOCRAWL_LOCK_RETRY_SLEEP
-# (default 180s); any other failure fails at once, and a second lock
+# 2026-11-22 02:01 both aborted the cycle this way, and 2026-11-30 14:00 +
+# 2026-12-01 02:00 died the same way on the SECOND lock failure (one 180 s
+# retry is not enough when the sweep is mid-batch). A step that fails with
+# "database is locked" is retried up to THREE times with increasing backoff
+# (AUTOCRAWL_LOCK_RETRY_SLEEPS, default "180 300 600" — ~18 minutes of
+# lock tolerance); any other failure fails at once, and a fourth lock
 # failure fails too — the failure contract is unchanged, the cycle still
 # fails loud.
 #
@@ -65,7 +68,8 @@ DATA_DIR="${AUTOCRAWL_DATA_DIR:-/home/ubuntu/radd-stream-data}"
 PYTHON_BIN="${AUTOCRAWL_PYTHON_BIN:-python3}"
 CRAWL_SITES="${AUTOCRAWL_CRAWL_SITES:-vegamovies rogmovies ssrmovies 7starhd katmoviehd multimovies 10xflix hdhub4u filmyzilla}"
 CRAWL_LIMIT="${AUTOCRAWL_CRAWL_LIMIT:-25}"
-LOCK_RETRY_SLEEP="${AUTOCRAWL_LOCK_RETRY_SLEEP:-180}"
+LOCK_RETRY_SLEEPS="${AUTOCRAWL_LOCK_RETRY_SLEEPS:-180 300 600}"
+read -ra LOCK_RETRY_SLEEP_LIST <<< "$LOCK_RETRY_SLEEPS"
 export PATH="/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 log() {
@@ -77,22 +81,34 @@ fail() {
     exit 1
 }
 
-# Runs "$@" with stdout+stderr captured to $STEP_TMP, retrying ONCE when the
-# step fails with a locked database (see the header note). Returns 0 on
-# success, 1 on failure; the caller appends $STEP_TMP to the log and fails
-# the cycle. A step that exits 0 is never retried, whatever it printed.
+# Runs "$@" with stdout+stderr captured to $STEP_TMP, retrying up to THREE
+# times when the step fails with a locked database (see the header note):
+# the Nth retry sleeps LOCK_RETRY_SLEEP_LIST[N-1] seconds (180, 300, 600
+# by default; a list shorter than the attempt reuses its last value).
+# Returns 0 on success, 1 on failure; the caller appends $STEP_TMP to the
+# log and fails the cycle. A step that exits 0 is never retried, whatever
+# it printed; a non-lock failure is never retried either.
 run_with_lock_retry() {
-    if "$@" >"$STEP_TMP" 2>&1; then
-        return 0
-    fi
-    if grep -q "database is locked" "$STEP_TMP"; then
-        log "[i] Step hit a locked database — retrying once after ${LOCK_RETRY_SLEEP}s."
-        sleep "$LOCK_RETRY_SLEEP"
+    local attempt=1 idx sleep_s
+    while true; do
         if "$@" >"$STEP_TMP" 2>&1; then
             return 0
         fi
-    fi
-    return 1
+        if ! grep -q "database is locked" "$STEP_TMP"; then
+            return 1
+        fi
+        if [ "$attempt" -gt 3 ]; then
+            return 1
+        fi
+        idx=$((attempt - 1))
+        if [ "$idx" -ge "${#LOCK_RETRY_SLEEP_LIST[@]}" ]; then
+            idx=$((${#LOCK_RETRY_SLEEP_LIST[@]} - 1))
+        fi
+        sleep_s="${LOCK_RETRY_SLEEP_LIST[$idx]}"
+        log "[i] Step hit a locked database — retrying (attempt $attempt of 3) after ${sleep_s}s."
+        sleep "$sleep_s"
+        attempt=$((attempt + 1))
+    done
 }
 
 # 1. Prevent concurrent runs
