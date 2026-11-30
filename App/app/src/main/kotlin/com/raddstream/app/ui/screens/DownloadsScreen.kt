@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.raddstream.app.data.cache.RetryPolicy
 import com.raddstream.app.data.downloads.DeviceDownload
+import com.raddstream.app.data.downloads.DeviceDownloadPauseKind
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.ui.components.CatalogImage
@@ -737,10 +738,20 @@ internal fun DeviceDownloadRow(
                         )
                     }
                     Text(
-                        deviceProgressLine(item),
+                        deviceProgressBytesLine(item),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // Screenshot pass 2 (30 Nov 2026): the speed rides its
+                    // own line — the one-string form wrapped mid-unit
+                    // ("174 KB/ s"). The speed token never splits now.
+                    deviceProgressSpeedLine(item)?.let { speed ->
+                        Text(
+                            speed,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 DeviceDownloadState.QUEUED -> {
                     // Phase 4 (Downloads #7): a queued download is waiting,
@@ -897,15 +908,24 @@ internal fun DeviceDownloadRow(
     }
 }
 
-/** One honest sentence per DownloadManager state. */
-private fun deviceStatusLine(item: DeviceDownload): String {
+/** One honest sentence per DownloadManager state. Internal so the run-9 label test can pin the pause cause. */
+internal fun deviceStatusLine(item: DeviceDownload): String {
     val percent = item.percent?.let { " $it%" } ?: ""
     return when (item.state) {
         // Phase 4 (Downloads #7): a queued row says it is waiting — never
         // "Queued 0%", which reads as downloading at 0%.
         DeviceDownloadState.QUEUED -> "Queued"
         DeviceDownloadState.DOWNLOADING -> "Downloading$percent"
-        DeviceDownloadState.PAUSED -> "Paused — resume when you are ready"
+        // Screenshot pass 2 (30 Nov 2026): a paused row names its cause —
+        // pass 2 caught one paused at 1% with no reason at all. A tap
+        // reads as a tap; a job that died on its own says so, so the
+        // viewer knows Resume is the fix, not a mystery. An old row
+        // (pauseKind null) keeps the generic line — an unknown cause is
+        // never invented.
+        DeviceDownloadState.PAUSED -> when (item.pauseKind) {
+            DeviceDownloadPauseKind.STOPPED -> "Paused — it stopped on its own, resume to continue"
+            else -> "Paused — resume when you are ready"
+        }
         // D15: a finished row says so in words, with the jade check beside it.
         // P1-13: "saved on this device" — the old "plays here or in any
         // video player" is the same engineer-facing copy the empty state
@@ -944,24 +964,36 @@ internal fun bytesSavedLine(bytesDownloaded: Long, bytesTotal: Long, percent: In
 }
 
 /**
- * The downloading line: real percent + real bytes + real speed + ETA, from
- * the same rolling rate the service reports — "calculating" until the second
- * tick, never a guessed number. Phase 4 (Downloads #1): mirrors
- * [keepProgressLine] exactly — the device row was the only one missing its
- * bytes. "Starting…" while nothing has arrived and the total is unknown;
- * bytes-alone when the total is unknown, never "X / unknown size".
+ * The downloading lines: real percent + real bytes on one line, real speed
+ * + ETA on the next, from the same rolling rate the service reports —
+ * "calculating" until the second tick, never a guessed number. Phase 4
+ * (Downloads #1): mirrors [keepProgressLine] exactly — the device row was
+ * the only one missing its bytes. "Starting…" while nothing has arrived and
+ * the total is unknown; bytes-alone when the total is unknown, never
+ * "X / unknown size".
+ *
+ * Screenshot pass 2 (30 Nov 2026): this used to be ONE string ("2% · 66 MB
+ * / 2.3 GB · 174 KB/s · 3 hr left") in one Text, and the narrow column
+ * broke it mid-token — "174 KB/ s". A speed is one unbreakable token, so
+ * the line is two lines now: the bytes line can wrap at its "·" joins and
+ * the speed line is short enough never to wrap at all.
  */
-internal fun deviceProgressLine(item: DeviceDownload): String {
+internal fun deviceProgressBytesLine(item: DeviceDownload): String {
     if (item.bytesDownloaded <= 0L && item.bytesTotal <= 0L) return "Starting…"
     val percent = item.percent?.let { "$it% · " } ?: ""
-    val bytes = if (item.bytesTotal > 0) {
-        "${formatMiB(item.bytesDownloaded)} / ${formatMiB(item.bytesTotal)}"
+    return if (item.bytesTotal > 0) {
+        "$percent${formatMiB(item.bytesDownloaded)} / ${formatMiB(item.bytesTotal)}"
     } else {
-        formatMiB(item.bytesDownloaded)
+        "$percent${formatMiB(item.bytesDownloaded)}"
     }
+}
+
+/** The speed half of the downloading line, or null while starting (the bytes line already says "Starting…"). */
+internal fun deviceProgressSpeedLine(item: DeviceDownload): String? {
+    if (item.bytesDownloaded <= 0L && item.bytesTotal <= 0L) return null
     // D11: a download at 0 B/s for longer than the stall window says so —
     // "calculating…" is only the first seconds, never minutes of no movement.
-    val speed = if (item.stalled) {
+    return if (item.stalled) {
         "Stalled — check connection"
     } else if (item.bytesPerSec > 0) {
         DownloadSpeed.formatSpeed(item.bytesPerSec) +
@@ -974,7 +1006,6 @@ internal fun deviceProgressLine(item: DeviceDownload): String {
     } else {
         "calculating…"
     }
-    return "$percent$bytes · $speed"
 }
 
 // Robo run 9: the print label is painted only when it says something the
@@ -1099,7 +1130,21 @@ internal fun KeptItemRow(
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         strokeCap = StrokeCap.Round,
                     )
-                    Text(keepProgressLine(item, includeSpeed = item.state == KeepState.DOWNLOADING), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        keepProgressBytesLine(item),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Screenshot pass 2 (30 Nov 2026): the speed rides its
+                    // own line — the one-string form wrapped mid-unit
+                    // ("174 KB/ s"). The speed token never splits now.
+                    keepProgressSpeedLine(item, includeSpeed = item.state == KeepState.DOWNLOADING)?.let { speed ->
+                        Text(
+                            speed,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     // The bar is the progress, the line is the reason: a stalled
                     // NO_SPACE row must say why, not just show a frozen bar and
                     // a button.
@@ -1428,29 +1473,43 @@ private fun statusLine(item: KeptItem): String {
 }
 
 /**
- * The keep downloading line: real percent + real bytes + real speed + ETA, from the same rolling
- * rate the device row reports — "calculating" until the second tick, never a guessed number.
+ * The keep downloading lines: real percent + real bytes on one line, real
+ * speed + ETA on the next, from the same rolling rate the device row
+ * reports — "calculating" until the second tick, never a guessed number.
  * Dev-cleanup (Nov 2026): while nothing has arrived and the total is unknown there are no
  * byte counts to show — the old "0 KB / unknown size · calculating…" read as a broken
  * counter. The line is just "Starting…" until the first bytes land.
  * P1-13: speed/ETA ride only while the row is actively downloading — a
  * NO_SPACE row is stalled, not moving, so it shows percent + bytes only
  * (no "calculating…" for a download that cannot move).
+ * Screenshot pass 2 (30 Nov 2026): two lines, not one string — the
+ * one-string form wrapped mid-unit ("174 KB/ s") in the narrow column.
  */
-internal fun keepProgressLine(item: KeptItem, includeSpeed: Boolean = true): String {
+internal fun keepProgressBytesLine(item: KeptItem): String {
     if (item.bytesDownloaded <= 0L && item.bytesTotal <= 0L) return "Starting…"
     val percent = item.percent?.let { "$it% · " } ?: ""
     // The total is unknown: the bytes-so-far stand alone, never "X / unknown
     // size" — the lowercase "unknown size" read as a broken value (B3).
-    val bytes = if (item.bytesTotal > 0) {
-        "${formatMiB(item.bytesDownloaded)} / ${formatMiB(item.bytesTotal)}"
+    return if (item.bytesTotal > 0) {
+        "$percent${formatMiB(item.bytesDownloaded)} / ${formatMiB(item.bytesTotal)}"
     } else {
-        formatMiB(item.bytesDownloaded)
+        "$percent${formatMiB(item.bytesDownloaded)}"
     }
-    if (!includeSpeed) return "$percent$bytes"
+}
+
+/**
+ * The speed half of the keep downloading line, or null while starting or
+ * when the row is not actively downloading (a NO_SPACE row shows percent +
+ * bytes only — no "calculating…" for a download that cannot move).
+ * Screenshot pass 2 (30 Nov 2026): same split as the device row — one long
+ * string broke mid-unit ("174 KB/ s") in the narrow column.
+ */
+internal fun keepProgressSpeedLine(item: KeptItem, includeSpeed: Boolean = true): String? {
+    if (!includeSpeed) return null
+    if (item.bytesDownloaded <= 0L && item.bytesTotal <= 0L) return null
     // D11: same stall rule as the device row — 0 B/s past the stall window
     // says so; "calculating…" is only the first seconds.
-    val speed = if (item.stalled) {
+    return if (item.stalled) {
         "Stalled — check connection"
     } else if (item.bytesPerSec > 0) {
         DownloadSpeed.formatSpeed(item.bytesPerSec) +
@@ -1460,7 +1519,6 @@ internal fun keepProgressLine(item: KeptItem, includeSpeed: Boolean = true): Str
     } else {
         "calculating…"
     }
-    return "$percent$bytes · $speed"
 }
 
 /** "2 h 14 m", "42 min", "less than a minute" — the countdown an EXPIRING row speaks. */
@@ -1584,6 +1642,21 @@ internal fun qualityBadgeParts(printLabel: String?): Pair<String?, String?> {
 internal fun metaRestForFontScale(rest: String, fontScale: Float): String =
     if (fontScale > 1.0f) rest.removeSuffix(" bitrate") else rest
 
+/**
+ * Screenshot pass 2 (30 Nov 2026): a bare tier word + " quality" is the
+ * whole remainder ("Standard quality") and it ellipsizes to "Standard qu…"
+ * in the narrow column — the word "quality" adds nothing the row does not
+ * already say (the badge and the size carry the quality story). A
+ * single-word tier drops the suffix at every font scale; anything longer
+ * paints unchanged. Pure string work, like qualityBadgeParts. The spoken
+ * line keeps the full label via the row's contentDescription.
+ */
+internal fun shortenQualityRest(rest: String): String {
+    if (!rest.endsWith(" quality")) return rest
+    val tier = rest.removeSuffix(" quality").trim()
+    return if (tier.isNotBlank() && ' ' !in tier) tier else rest
+}
+
 /** D12: a failed keep names its attempt — "Attempt 2 of 6" (the engine caps retries at 6). Null when the count was never recorded. */
 internal fun keepAttemptLine(attempt: Int): String? =
     if (attempt > 0) "Attempt $attempt of ${RetryPolicy.MAX_ATTEMPTS}" else null
@@ -1673,8 +1746,11 @@ private fun DownloadMetaLine(
                 // Round 5: metaRestForFontScale shortens the remainder
                 // above 1.0x ("High bitrate" → "High") — at 1.3x it cut
                 // to "Hig…" even at 11sp; the spoken line keeps the full
-                // label via the row's contentDescription.
-                metaRestForFontScale(rest, LocalDensity.current.fontScale),
+                // label via the row's contentDescription. shortenQualityRest
+                // drops a bare " quality" at every scale ("Standard
+                // quality" → "Standard") — screenshot pass 2 (30 Nov 2026)
+                // caught it ellipsizing to "Standard qu…".
+                metaRestForFontScale(shortenQualityRest(rest), LocalDensity.current.fontScale),
                 // labelSmall (11sp) — the remainder is descriptive text, and
                 // at bodySmall it needed ~80px against ~71px available, so
                 // it cut to "High bit…". 11sp is the meta line's original

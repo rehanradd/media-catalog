@@ -52,6 +52,21 @@ object DeviceDownloadErrorKind {
 }
 
 /**
+ * Screenshot pass 2 (30 Nov 2026): why a download sits PAUSED. A row that
+ * stopped at 1% with no reason reads as broken — the viewer cannot tell a
+ * tap from a death. `user` is a tap on Pause (in-app button, swipe, or the
+ * notification action); `stopped` is the job dying on its own (the service
+ * destroyed, the app killed, the coroutine cancelled for any other reason).
+ * One spelling, in one place, like [DeviceDownloadErrorKind]. Old persisted
+ * rows carry null and the row keeps the generic line — an unknown cause is
+ * never invented.
+ */
+object DeviceDownloadPauseKind {
+    const val USER = "user"
+    const val STOPPED = "stopped"
+}
+
+/**
  * D11: a download whose byte count has not moved for longer than this
  * reads as stalled, not "calculating…" — on both the device rows (tracked
  * in [DeviceDownloadsRepository.markProgress]) and the keep rows (tracked
@@ -128,6 +143,13 @@ data class DeviceDownload(
      * initials tile, never a fetched or invented poster.
      */
     val posterUrl: String? = null,
+    /**
+     * Screenshot pass 2 (30 Nov 2026): why this download is PAUSED — see
+     * [DeviceDownloadPauseKind]. Null when it is not paused, or when the
+     * pause predates the field (an old persisted row): the row keeps the
+     * generic line rather than inventing a cause.
+     */
+    val pauseKind: String? = null,
 ) {
     val progress: Float
         get() = if (bytesTotal > 0) {
@@ -227,6 +249,12 @@ data class DeviceDownloadEntity(
      * known", and the row paints the tile.
      */
     val posterUrl: String? = null,
+    /**
+     * Screenshot pass 2 (30 Nov 2026): why this row is PAUSED — see
+     * [DeviceDownloadPauseKind]. Gson tolerates the missing field on old
+     * persisted rows (null): those rows keep the generic pause line.
+     */
+    val pauseKind: String? = null,
 )
 
 /**
@@ -405,7 +433,9 @@ class DeviceDownloadsRepository @Inject constructor(
         ) {
             return
         }
-        update(id) { it.copy(state = DeviceDownloadState.PAUSED) }
+        // Screenshot pass 2 (30 Nov 2026): this is the in-app Pause tap
+        // (button or swipe) — the cause is the user, not a death.
+        update(id) { it.copy(state = DeviceDownloadState.PAUSED, pauseKind = DeviceDownloadPauseKind.USER) }
         DownloadService.pause(context, id)
     }
 
@@ -539,7 +569,17 @@ class DeviceDownloadsRepository @Inject constructor(
         lastBytesChange.remove(id)
     }
 
-    internal fun markPaused(id: String, downloaded: Long) {
+    /**
+     * Screenshot pass 2 (30 Nov 2026): a pause carries its cause. [pauseKind]
+     * names it when the caller knows it (the ACTION_PAUSE handler passes
+     * [DeviceDownloadPauseKind.USER]); null means the job died on its own —
+     * a cancellation the user never tapped — except that a row the user
+     * already paused keeps USER: the pause handler stamps USER and then
+     * cancels the job, and the cancelled job's own catch runs this same
+     * function a moment later. A catch that overwrote USER with STOPPED
+     * would lie about a tap the viewer made.
+     */
+    internal fun markPaused(id: String, downloaded: Long, pauseKind: String? = null) {
         dropLiveRate(id)
         update(id) {
             it.copy(
@@ -547,6 +587,9 @@ class DeviceDownloadsRepository @Inject constructor(
                 bytesDownloaded = downloaded,
                 error = null,
                 errorKind = null,
+                pauseKind = pauseKind
+                    ?: it.pauseKind?.takeIf { it == DeviceDownloadPauseKind.USER }
+                    ?: DeviceDownloadPauseKind.STOPPED,
             )
         }
     }
@@ -748,6 +791,9 @@ class DeviceDownloadsRepository @Inject constructor(
         // D10: the poster the enqueue site knew — null for old rows and
         // poster-less enqueues, which keep the initials tile.
         posterUrl = posterUrl,
+        // Screenshot pass 2 (30 Nov 2026): why the row is paused — null
+        // for old rows, which keep the generic pause line.
+        pauseKind = pauseKind,
     )
 
     /** Live (speed, ETA) per download, for the foreground notification. */

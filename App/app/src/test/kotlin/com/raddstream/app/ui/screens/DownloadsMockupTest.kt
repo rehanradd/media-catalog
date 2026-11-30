@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.data.downloads.DeviceDownload
+import com.raddstream.app.data.downloads.DeviceDownloadPauseKind
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.ui.components.DownloadsSkeleton
 import com.raddstream.app.ui.theme.RaddStreamTheme
@@ -55,6 +56,7 @@ class DownloadsMockupTest {
         failureReason: String? = null,
         attempts: Int = 0,
         stalled: Boolean = false,
+        pauseKind: String? = null,
     ) = DeviceDownload(
         id = id,
         title = title,
@@ -70,6 +72,7 @@ class DownloadsMockupTest {
         failureReason = failureReason,
         attempts = attempts,
         stalled = stalled,
+        pauseKind = pauseKind,
     )
 
     private fun keep(
@@ -759,6 +762,11 @@ class DownloadsMockupTest {
     @Test
     fun deviceProgressLineReadsPercentBytesSpeedEta() {
         // Phase 4 (Downloads #1): the device line mirrors the keep line.
+        // Screenshot pass 2 (30 Nov 2026): two lines, not one string —
+        // the one-string form wrapped mid-unit ("174 KB/ s") in the narrow
+        // column. The bytes line carries percent + bytes; the speed line
+        // carries the unbreakable speed token + ETA, and is null while
+        // starting.
         val moving = deviceFile(
             id = "d7",
             title = "Echoes of Silence",
@@ -769,7 +777,8 @@ class DownloadsMockupTest {
             bytesPerSec = 12_000_000L,
             etaSeconds = 60L,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · 12.0 MB/s · 1 min left", deviceProgressLine(moving))
+        assertEquals("45% · 450 MB / 1.0 GB", deviceProgressBytesLine(moving))
+        assertEquals("12.0 MB/s · 1 min left", deviceProgressSpeedLine(moving))
         val calculating = deviceFile(
             id = "d8",
             title = "Echoes of Silence",
@@ -778,7 +787,8 @@ class DownloadsMockupTest {
             bytesDownloaded = 450_000_000L,
             bytesTotal = 1_000_000_000L,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · calculating…", deviceProgressLine(calculating))
+        assertEquals("45% · 450 MB / 1.0 GB", deviceProgressBytesLine(calculating))
+        assertEquals("calculating…", deviceProgressSpeedLine(calculating))
         // D11: no movement past the stall window says so — "calculating…"
         // is only the first seconds, never minutes of no movement.
         val stalled = deviceFile(
@@ -790,14 +800,16 @@ class DownloadsMockupTest {
             bytesTotal = 1_000_000_000L,
             stalled = true,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · Stalled — check connection", deviceProgressLine(stalled))
+        assertEquals("45% · 450 MB / 1.0 GB", deviceProgressBytesLine(stalled))
+        assertEquals("Stalled — check connection", deviceProgressSpeedLine(stalled))
         val starting = deviceFile(
             id = "d9",
             title = "Echoes of Silence",
             printLabel = "1080p · High bitrate",
             state = DeviceDownloadState.DOWNLOADING,
         )
-        assertEquals("Starting…", deviceProgressLine(starting))
+        assertEquals("Starting…", deviceProgressBytesLine(starting))
+        assertEquals(null, deviceProgressSpeedLine(starting))
         val unknownTotal = deviceFile(
             id = "d10",
             title = "Echoes of Silence",
@@ -806,7 +818,45 @@ class DownloadsMockupTest {
             bytesDownloaded = 450_000_000L,
             bytesTotal = 0L,
         )
-        assertEquals("450 MB · calculating…", deviceProgressLine(unknownTotal))
+        assertEquals("450 MB", deviceProgressBytesLine(unknownTotal))
+        assertEquals("calculating…", deviceProgressSpeedLine(unknownTotal))
+    }
+
+    @Test
+    fun pausedRowNamesItsCause() {
+        // Screenshot pass 2 (30 Nov 2026): a row paused at 1% with no
+        // reason reads as broken. A tap reads as a tap; a job that died
+        // on its own says so; an old row (cause never recorded) keeps the
+        // generic line rather than inventing one.
+        val byTap = deviceFile(
+            id = "p1",
+            title = "Echoes of Silence",
+            printLabel = "1080p · High bitrate",
+            state = DeviceDownloadState.PAUSED,
+            bytesDownloaded = 42_000_000L,
+            bytesTotal = 2_300_000_000L,
+            pauseKind = DeviceDownloadPauseKind.USER,
+        )
+        assertEquals("Paused — resume when you are ready", deviceStatusLine(byTap))
+        val stopped = deviceFile(
+            id = "p2",
+            title = "Echoes of Silence",
+            printLabel = "1080p · High bitrate",
+            state = DeviceDownloadState.PAUSED,
+            bytesDownloaded = 42_000_000L,
+            bytesTotal = 2_300_000_000L,
+            pauseKind = DeviceDownloadPauseKind.STOPPED,
+        )
+        assertEquals("Paused — it stopped on its own, resume to continue", deviceStatusLine(stopped))
+        val oldRow = deviceFile(
+            id = "p3",
+            title = "Echoes of Silence",
+            printLabel = "1080p · High bitrate",
+            state = DeviceDownloadState.PAUSED,
+            bytesDownloaded = 42_000_000L,
+            bytesTotal = 2_300_000_000L,
+        )
+        assertEquals("Paused — resume when you are ready", deviceStatusLine(oldRow))
     }
 
     @Test
@@ -827,7 +877,8 @@ class DownloadsMockupTest {
             bytesTotal = 1_000_000_000L,
             bytesPerSec = 12_000_000L,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · 12.0 MB/s · 45 sec left", keepProgressLine(moving))
+        assertEquals("45% · 450 MB / 1.0 GB", keepProgressBytesLine(moving))
+        assertEquals("12.0 MB/s · 45 sec left", keepProgressSpeedLine(moving))
         val calculating = keep(
             id = "8",
             title = "Echoes of Silence",
@@ -836,7 +887,8 @@ class DownloadsMockupTest {
             bytesDownloaded = 450_000_000L,
             bytesTotal = 1_000_000_000L,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · calculating…", keepProgressLine(calculating))
+        assertEquals("45% · 450 MB / 1.0 GB", keepProgressBytesLine(calculating))
+        assertEquals("calculating…", keepProgressSpeedLine(calculating))
         // D11: the keep side follows the same stall rule as the device side.
         val stalled = keep(
             id = "8s",
@@ -847,7 +899,8 @@ class DownloadsMockupTest {
             bytesTotal = 1_000_000_000L,
             stalled = true,
         )
-        assertEquals("45% · 450 MB / 1.0 GB · Stalled — check connection", keepProgressLine(stalled))
+        assertEquals("45% · 450 MB / 1.0 GB", keepProgressBytesLine(stalled))
+        assertEquals("Stalled — check connection", keepProgressSpeedLine(stalled))
         // P1-13: a NO_SPACE row is stalled, not moving — percent + bytes
         // only, no speed/ETA segment (and never "calculating…").
         val noSpace = keep(
@@ -858,7 +911,8 @@ class DownloadsMockupTest {
             bytesDownloaded = 450_000_000L,
             bytesTotal = 1_000_000_000L,
         )
-        assertEquals("45% · 450 MB / 1.0 GB", keepProgressLine(noSpace, includeSpeed = false))
+        assertEquals("45% · 450 MB / 1.0 GB", keepProgressBytesLine(noSpace))
+        assertEquals(null, keepProgressSpeedLine(noSpace, includeSpeed = false))
     }
 
     @Test
@@ -884,7 +938,8 @@ class DownloadsMockupTest {
             bytesDownloaded = 0L,
             bytesTotal = 0L,
         )
-        assertEquals("Starting…", keepProgressLine(starting))
+        assertEquals("Starting…", keepProgressBytesLine(starting))
+        assertEquals(null, keepProgressSpeedLine(starting))
     }
 
     @Test

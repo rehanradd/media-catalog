@@ -8,6 +8,7 @@ import com.raddstream.app.ui.screens.keepActionLabel
 import com.raddstream.app.ui.screens.keepAttemptLine
 import com.raddstream.app.ui.screens.metaRestForFontScale
 import com.raddstream.app.ui.screens.qualityBadgeParts
+import com.raddstream.app.ui.screens.shortenQualityRest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -244,6 +245,21 @@ class DownloadsRulesTest {
         assertEquals("HDR", metaRestForFontScale("HDR", 1.3f))
         assertEquals("Rank #1", metaRestForFontScale("Rank #1", 1.3f))
         assertEquals("High bitrate", metaRestForFontScale("High bitrate", 0.85f))
+    }
+
+    @Test
+    fun `bare tier quality shortens at every font scale`() {
+        // Screenshot pass 2 (30 Nov 2026): "Standard quality" is the whole
+        // remainder and it ellipsized to "Standard qu…" — the word
+        // "quality" adds nothing the row does not already say. Only a
+        // single-word tier drops the suffix; anything longer paints
+        // unchanged, and " bitrate" keeps its own (font-scale) rule.
+        assertEquals("Standard", shortenQualityRest("Standard quality"))
+        assertEquals("High", shortenQualityRest("High quality"))
+        assertEquals("High bitrate", shortenQualityRest("High bitrate"))
+        assertEquals("HDR", shortenQualityRest("HDR"))
+        assertEquals("Rank #1", shortenQualityRest("Rank #1"))
+        assertEquals("High bitrate quality", shortenQualityRest("High bitrate quality"))
     }
 
     @Test

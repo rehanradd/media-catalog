@@ -121,7 +121,11 @@ class DownloadService : Service() {
                 if (activeId == id) job?.cancel()
                 val current = repo.entity(id)
                 if (current != null) {
-                    repo.markPaused(id, current.bytesDownloaded)
+                    // Screenshot pass 2 (30 Nov 2026): this is the user's
+                    // own Pause tap (notification action) — the cause is
+                    // USER. The cancelled job's catch re-marks the row a
+                    // moment later and preserves it (see markPaused).
+                    repo.markPaused(id, current.bytesDownloaded, DeviceDownloadPauseKind.USER)
                     notifyPaused(current)
                 }
                 finishIfIdle()
