@@ -85,3 +85,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 ## 2026-11-30 - Sweep (a) live service health: art redirect crash
 - Branch `sweep-live-health-art-redirect-20261130` off cb0c7f8d. FOUND: `_serve_art` UnicodeEncodeError crash (15/23 tracebacks, 215,502 rows); fix `redact.safe_location_url()` + 8 tests. Note: `checkpoints/20261130-sweep-live-health-art-redirect.md`.
+
+## 2026-11-30 - Live-health re-rebase onto 3f00da53 (watchdog gate + re-pin landed)
+- Rebased `sweep-live-health-art-redirect-20261130` (65a98a6e) onto main 3f00da53; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides; the seven oldest rotation pointers + the two oldest session entries (Penguin re-rebase; Live-health re-rebase) rotated verbatim into `20261130-continuity-rotation-live-health-rerebase2.md`; count claim 257→258 / 254→255 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
