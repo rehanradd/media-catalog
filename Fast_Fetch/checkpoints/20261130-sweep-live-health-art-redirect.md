@@ -69,6 +69,8 @@ write failure still raises.
 
 ## CI
 
-Backend workflow 398476976 + Android workflow 398476977, dispatched on the
-branch with `gh api -i` (204) after push; run IDs and verdicts to be recorded
-here once the watch completes. Gate-ready; NOT gated, NOT merged, NOT landed.
+Backend run 46353016656 + Android run 46353023767, both `success` on code
+tip 25934893 (dispatched with `gh api -i`, 204 each; the push-triggered
+backend run 46352995632 was cancelled as superseded). Gate-ready; NOT gated,
+NOT merged, NOT landed. A docs-only follow-up commit (this note's own
+recording) re-runs CI on the new tip; its run IDs are in the sweep report.
