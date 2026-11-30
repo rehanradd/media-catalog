@@ -58,7 +58,7 @@ release-less posts + 500 newest healthy posts + their releases/queue/work rows).
   `MAX_PENDING_RETRIES = 2` re-marks so a series whose links never appear
   does not spin the queue forever; the retry script can requeue it
   deliberately afterwards.
-- `Fast_Fetch/test_item10_retry.py` (new): 18 offline tests.
+- 18 offline tests, folded 2026-12-01 into `Fast_Fetch/test_backfill_tmdb.py` (`Item10*` classes) so the branch pushes without touching `.github/workflows/*`; the standalone module was deleted.
 - NOT in this branch (task rule): no `.github/workflows/*` touch, so no CI
   step was added for the new test module — it runs locally only until a
   later lane adds the step; it is recorded in

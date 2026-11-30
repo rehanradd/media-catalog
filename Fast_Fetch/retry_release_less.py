@@ -60,8 +60,8 @@ from collections import Counter
 from pathlib import Path
 
 # Mirror of fast_fetch.TRANSIENT_CRAWL_CAUSES / MAX_CRAWL_ATTEMPTS.
-# Kept local so this script runs standalone; test_item10_retry.py
-# asserts parity with fast_fetch on every run.
+# Kept local so this script runs standalone; test_backfill_tmdb.py
+# (Item10ParityTests) asserts parity with fast_fetch on every run.
 TRANSIENT_CRAWL_CAUSES = frozenset({
     "transport_error",
     "timeout",
