@@ -53,6 +53,7 @@ import sqlite3
 import struct
 import time
 import unicodedata
+import urllib.parse
 from pathlib import Path
 
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
@@ -1617,6 +1618,66 @@ def art_url_for(post_id: int, kind: str, index: int, db_path,
         if isinstance(items, list) and 0 <= index < len(items):
             return items[index] or None
     return None
+
+
+def safe_location_url(url):
+    """Percent-encode a redirect target so `send_header` can send it.
+
+    `BaseHTTPRequestHandler.send_header` encodes header values as latin-1,
+    so a `Location` carrying a raw non-ASCII character raises
+    `UnicodeEncodeError` and the request dies with no HTTP response at all —
+    live 2026-11-30: 15 of 23 tracebacks in the API log were exactly this,
+    in `_serve_art` (`viewer.py`, `send_header("Location", target)`), and
+    215,502 `posts` rows carry a non-ASCII poster or backdrop URL (an en
+    dash in a scraped image slug, e.g. rareanimes). The fix is at the
+    redirect, not the data: the stored URL is somebody else's address, and
+    percent-encoding it is what the wire wants — the upstream host receives
+    the same bytes.
+
+    Already-encoded sequences survive (`%` is safe), ASCII URLs pass
+    through unchanged, and a value that cannot be split into a URL answers
+    None so the caller can refuse instead of crashing.
+    """
+    if not url:
+        return None
+    text = str(url)
+    try:
+        parts = urllib.parse.urlsplit(text)
+    except ValueError:
+        return None
+    if not parts.scheme and not parts.path:
+        return None
+    netloc = parts.netloc
+    if netloc:
+        try:
+            netloc.encode("ascii")
+        except UnicodeEncodeError:
+            try:
+                if "@" in netloc:
+                    userinfo, hostport = netloc.rsplit("@", 1)
+                    prefix = userinfo + "@"
+                else:
+                    hostport, prefix = netloc, ""
+                if ":" in hostport and not hostport.endswith("]"):
+                    host, port = hostport.rsplit(":", 1)
+                    suffix = ":" + port
+                else:
+                    host, suffix = hostport, ""
+                netloc = prefix + host.encode("idna").decode("ascii") + suffix
+            except (UnicodeError, ValueError):
+                return None
+    try:
+        location = urllib.parse.urlunsplit((
+            parts.scheme,
+            netloc,
+            urllib.parse.quote(parts.path, safe="/%"),
+            urllib.parse.quote(parts.query, safe="=&%+;:@/?"),
+            urllib.parse.quote(parts.fragment, safe="/%"),
+        ))
+        location.encode("latin-1")
+    except (UnicodeEncodeError, ValueError):
+        return None
+    return location
 
 
 def art_is_adult(target_id: int, db_path, table: str = "posts") -> bool:

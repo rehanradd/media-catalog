@@ -1968,6 +1968,27 @@ class V2ProvenanceTests(V2WireFixture):
             ).fetchone()
         self.assertNotIn("vegadrive", (evidence[0] or "").lower())
 
+    def test_locked_report_write_is_a_503_not_a_dropped_connection(self):
+        """Sweep 2026-11-30: the report write lost a >30s lock race to the
+        sweep/merge writer (busy_timeout is already 30000) — live, 2 in
+        ~50 min — and the exception used to escape route_post, so the client
+        saw a dropped connection instead of an answer. A locked write
+        degrades to 503 with Retry-After; any other write failure still
+        raises."""
+        path = f"/api/v2/links/{self.handle(self.public_link_id)}/report"
+        with unittest.mock.patch.object(
+                api_v2, "record_link_report",
+                side_effect=sqlite3.OperationalError("database is locked")):
+            reply = self.post(path, {"event": "failed", "ms": 900})
+        self.assert_problem(reply, code="unavailable", status=503,
+                            instance=path)
+        self.assertEqual(reply.header("retry-after"), "60")
+        with unittest.mock.patch.object(
+                api_v2, "record_link_report",
+                side_effect=sqlite3.OperationalError("no such table: x")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.post(path, {"event": "failed", "ms": 900})
+
     def test_failed_report_strikes_the_resolved_cache_circuit(self):
         """§6 fix 2: POST /links/{id}/report {"event": "failed"} is the
         client-report path the MAX_FAIL_COUNT docstring promises — three

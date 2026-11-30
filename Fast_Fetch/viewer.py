@@ -8362,6 +8362,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json({"success": False, "error": "not_found"}, status=404)
             return
         target = redact.art_url_for(int(post_id), kind, index, DB_PATH, table=table)
+        # Sweep 2026-11-30: a stored art URL with a raw non-ASCII character
+        # (an en dash in a scraped image slug — 215,502 live rows) used to
+        # raise UnicodeEncodeError inside send_header, so the request died
+        # with no HTTP response at all. Percent-encode the target; a value
+        # that cannot be made header-safe is unusable, same as no art.
+        target = redact.safe_location_url(target)
         if not target:
             self.send_bytes(b"Not Found", content_type="text/plain", status=404)
             return
@@ -8871,9 +8877,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                     "error": "no_playable_source"},
                                    status=404)
                     return
-                if redirect_flag in ("1", "true", "yes"):
+                # Sweep 2026-11-30: a non-ASCII stream URL would raise
+                # UnicodeEncodeError inside send_header and drop the request
+                # with no response; encode it, and fall back to the JSON
+                # descriptor when it cannot be made header-safe.
+                location = redact.safe_location_url(channel["stream_url"])
+                if redirect_flag in ("1", "true", "yes") and location is not None:
                     self.send_response(302)
-                    self.send_header("Location", channel["stream_url"])
+                    self.send_header("Location", location)
                     self.send_header("Cache-Control", "no-store")
                     for name, value in cors_headers_for(self.headers.get("Origin", "")):
                         self.send_header(name, value)
@@ -8953,9 +8964,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     hit = None         # a cache problem must never break playback
 
             if hit:
-                if redirect_flag in ("1", "true", "yes"):
+                location = redact.safe_location_url(hit["url"])
+                if redirect_flag in ("1", "true", "yes") and location is not None:
                     self.send_response(302)
-                    self.send_header("Location", hit["url"])
+                    self.send_header("Location", location)
                     # Same rule as the resolver's 302: it points at somebody
                     # else's signed token — never cacheable, whatever the TTL.
                     self.send_header("Cache-Control", "no-store")
@@ -9060,11 +9072,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     pass
 
             if res.get("success") and res.get("url"):
-                if redirect_flag in ("1", "true", "yes"):
+                location = redact.safe_location_url(res["url"])
+                if redirect_flag in ("1", "true", "yes") and location is not None:
                     # The player follows this and gets bytes; the VM moves none of
                     # them. What the user sees is our own URL.
                     self.send_response(302)
-                    self.send_header("Location", res["url"])
+                    self.send_header("Location", location)
                     # This 302 points at somebody else's signed token. A shared
                     # proxy or browser cache that keeps it hands one user's token
                     # to the next, and serves a dead one after its window closes:
@@ -9277,7 +9290,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             redirect_flag = query_params.get("redirect", ["1"])[0]
 
             if res.get("success") and res.get("url"):
-                if redirect_flag in ("1", "true", "yes"):
+                # Sweep 2026-11-30: a non-ASCII file URL would raise
+                # UnicodeEncodeError inside send_header and drop the request
+                # with no response; encode it, and fall back to the JSON
+                # descriptor when it cannot be made header-safe.
+                location = redact.safe_location_url(res["url"])
+                if redirect_flag in ("1", "true", "yes") and location is not None:
                     # Every bridge redirect is already unwrapped by the resolver;
                     # this is the media address itself. The VM still moves no
                     # bytes, and the caller is told our host, not the hoster's.
@@ -9320,8 +9338,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             if shortened_target:
                                 target = shortened_target
                                 shortened = True
+                    # The shortener may have replaced the target: encode the
+                    # final one, falling back to the direct URL when the
+                    # shortened form cannot be made header-safe.
+                    location = redact.safe_location_url(target) or location
                     self.send_response(302)
-                    self.send_header("Location", target)
+                    self.send_header("Location", location)
                     self.send_header("Cache-Control", "no-store")
                     if not shortened:
                         # A shortened target is a landing page, not the file:

@@ -2014,11 +2014,17 @@ def route_get(handler, path: str, query: dict, *, db_path, operator: bool,
                         detail="This source could not be re-resolved right now.",
                         extra=payload)
                 return True
-            if _q(query, "redirect", "1") not in ("0", "false", "no"):
+            # Sweep 2026-11-30: a resolved URL with a raw non-ASCII character
+            # would raise UnicodeEncodeError inside send_header and drop the
+            # request with no response (the art redirector's live crash).
+            # Encode it; an unencodable URL falls through to the JSON body
+            # below instead of crashing.
+            location = redact.safe_location_url(payload["url"])
+            if location is not None and _q(query, "redirect", "1") not in ("0", "false", "no"):
                 # The 302 model: the player follows it and gets bytes, the VM
                 # moves none of them, and the URL never appears in a JSON body.
                 handler.send_response(302)
-                handler.send_header("Location", payload["url"])
+                handler.send_header("Location", location)
                 handler.send_header("Cache-Control", CACHE_NO_STORE)
                 for name, value in redact.cors_headers_for(
                         str(handler.headers.get("Origin") or "")):
@@ -2203,11 +2209,25 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
                 return True
             latency = _int_or_none(body.get("ms") if body.get("ms") is not None
                                    else body.get("latency_ms"))
-            report_id = record_link_report(
-                conn, link_id=int(row["id"]), work_id=row["work_id"], event=event,
-                latency_ms=max(0, latency) if latency is not None else None,
-                detail=str(body.get("error") or "")[:200],
-                client_ref=str(body.get("device") or "")[:64])
+            try:
+                report_id = record_link_report(
+                    conn, link_id=int(row["id"]), work_id=row["work_id"], event=event,
+                    latency_ms=max(0, latency) if latency is not None else None,
+                    detail=str(body.get("error") or "")[:200],
+                    client_ref=str(body.get("device") or "")[:64])
+            except sqlite3.OperationalError as error:
+                # Sweep 2026-11-30: the write lost a lock race to the sweep /
+                # merge writer (busy_timeout is already 30000) — live, 2 in
+                # ~50 min. The report is telemetry, and a dropped connection
+                # is worse than a lost report: answer 503 with Retry-After so
+                # the client retries instead of seeing a network error. Only
+                # the lock error degrades; any other write failure still raises.
+                if "locked" not in str(error).lower():
+                    raise
+                problem(handler, code="unavailable", rid=rid, instance=path,
+                        detail="The report could not be recorded right now.",
+                        headers=[("Retry-After", "60")])
+                return True
             if event == "failed":
                 # §6 fix 2: a client "failed" report is measured evidence —
                 # the player actually tried this link — so it strikes the

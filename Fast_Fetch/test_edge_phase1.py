@@ -20,8 +20,10 @@ Two guarantees, one per area:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -211,6 +213,107 @@ class ArtHandleStillResolvesTests(tr.FixtureMixin):
         self.assertEqual(redact.parse_token(token, secret), int(self.second_id))
         self.assertEqual(redact.art_url_for(int(self.second_id), "poster", 0,
                                             str(viewer.DB_PATH)),
+                         "https://img.hdhub4u.example/poster.jpg")
+
+
+class SafeLocationUrlTests(unittest.TestCase):
+    """`redact.safe_location_url`: a redirect target must be latin-1 safe,
+    because `send_header` encodes header values as latin-1."""
+
+    def test_ascii_url_passes_through_unchanged(self):
+        url = "https://example.com/a.jpg?x=1&y=2#frag"
+        self.assertEqual(redact.safe_location_url(url), url)
+
+    def test_en_dash_and_guillemets_are_percent_encoded(self):
+        url = ("https://www.rareanimes.mov/wp-content/uploads/2026/09/"
+               "KONOSUBA-\u2013-An-Explosion.jpg")
+        encoded = redact.safe_location_url(url)
+        self.assertIn("%E2%80%93", encoded)
+        self.assertNotIn("\u2013", encoded)
+        encoded.encode("latin-1")
+        self.assertEqual(
+            redact.safe_location_url("https://example.com/\u2039x\u203a.jpg"),
+            "https://example.com/%E2%80%B9x%E2%80%BA.jpg")
+
+    def test_space_in_path_is_encoded_and_query_survives(self):
+        self.assertEqual(
+            redact.safe_location_url("https://example.com/a b.jpg?f=a\u2013b&g=1"),
+            "https://example.com/a%20b.jpg?f=a%E2%80%93b&g=1")
+
+    def test_already_encoded_sequences_are_not_double_encoded(self):
+        url = "https://example.com/a%20b.jpg"
+        self.assertEqual(redact.safe_location_url(url), url)
+
+    def test_empty_and_unparseable_answer_none(self):
+        self.assertIsNone(redact.safe_location_url(None))
+        self.assertIsNone(redact.safe_location_url(""))
+        self.assertIsNone(redact.safe_location_url("https://[::1"))
+
+
+class ArtUnicodeRedirectTests(tr.FixtureMixin):
+    """Sweep 2026-11-30: a stored art URL with a raw non-ASCII character
+    (an en dash in a scraped image slug) used to raise UnicodeEncodeError
+    inside send_header, so the request died with no HTTP response at all —
+    live, 15 of 23 tracebacks in the API log, and 215,502 posts rows carry
+    such a URL. The redirect must percent-encode the target."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.public_server = viewer.make_server("127.0.0.1", 0, operator=False)
+        threading.Thread(target=cls.public_server.serve_forever, daemon=True).start()
+        cls.public_port = cls.public_server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.public_server.shutdown()
+        cls.public_server.server_close()
+
+    def setUp(self):
+        self.make_ledger()
+        redact.limiter._buckets.clear()
+        self.unicode_poster = (
+            "https://www.rareanimes.mov/wp-content/uploads/2026/09/"
+            "KONOSUBA-\u2013-An-Explosion-on-This-Wonderful-World.jpg")
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE posts SET poster_url = ? WHERE id = ?",
+                         (self.unicode_poster, int(self.second_id)))
+            conn.commit()
+
+    def tearDown(self):
+        super().tearDown()
+        redact.limiter._buckets.clear()
+
+    def raw_get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.public_port,
+                                          timeout=10)
+        conn.request("GET", path)
+        response = conn.getresponse()
+        body = response.read()
+        headers = {key.lower(): value for key, value in response.getheaders()}
+        conn.close()
+        return response.status, headers, body
+
+    def test_unicode_poster_redirects_with_an_encoded_location(self):
+        secret = os.environ.get("RADD_STREAM_SECRET") or SECRET
+        token = redact.mint_token(int(self.second_id), secret)
+        status, headers, _ = self.raw_get(f"/api/v1/art?id={token}")
+        self.assertEqual(status, 302)
+        location = headers["location"]
+        location.encode("latin-1")  # what send_header itself requires
+        self.assertIn("%E2%80%93", location)
+        self.assertNotIn("\u2013", location)
+
+    def test_ascii_poster_still_redirects_unchanged(self):
+        secret = os.environ.get("RADD_STREAM_SECRET") or SECRET
+        token = redact.mint_token(int(self.second_id), secret)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE posts SET poster_url = ? WHERE id = ?",
+                         ("https://img.hdhub4u.example/poster.jpg",
+                          int(self.second_id)))
+            conn.commit()
+        status, headers, _ = self.raw_get(f"/api/v1/art?id={token}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"],
                          "https://img.hdhub4u.example/poster.jpg")
 
 
