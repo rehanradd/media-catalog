@@ -138,7 +138,8 @@ class DashboardMyListTest {
         assertTrue(
             "Door $doorTag must show count $count",
             nodes.any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == count } == true
+                SemanticsProperties.Text in node.config &&
+                    node.config[SemanticsProperties.Text].any { it.text == count }
             },
         )
     }
