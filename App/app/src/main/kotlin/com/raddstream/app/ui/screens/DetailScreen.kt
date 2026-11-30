@@ -1464,6 +1464,23 @@ internal fun DetailContent(
                             )
                         }
                     }
+                    // Screenshot pass 2, issue 8 (30 Nov 2026): name the
+                    // holes instead of leaving the jump unexplained — the
+                    // rows come from the prints' ranges, so an episode no
+                    // version covers never becomes a row and the list jumps
+                    // 1 → 4. The note only ever appears when the rendered
+                    // numbers actually have a hole.
+                    selectedSeason.missingEpisodesNote?.let { note ->
+                        item(contentType = "episode-gaps") {
+                            Box(pageSides) {
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     items(
                         selectedSeason.episodes,
                         key = { "episode-${selectedSeason.number}-${it.numberWithinSeason}" },

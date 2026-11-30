@@ -716,4 +716,90 @@ class ReleaseLayoutBuilderTest {
         assertFalse(layout.isSeriesLike)
         assertTrue(layout.seasons.isEmpty())
     }
+
+    // ── Screenshot pass 2, issue 8 (30 Nov 2026): episode gaps ────────
+    // The rows come from the prints' episode ranges, so an episode no
+    // version covers never becomes a row — the list jumps 1 → 4. The
+    // holes are named under the legend instead of left unexplained.
+
+    @Test
+    fun `episode gaps name the missing numbers`() {
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "series",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Show S01 E01 1080p", season = "S01", episode = "E01"),
+                release(id = 2, releaseTitle = "Show S01 E04 1080p", season = "S01", episode = "E04"),
+            ),
+        )
+        val season = layout.seasons.single()
+        assertEquals(listOf(1, 4), season.episodes.map { it.numberWithinSeason })
+        assertEquals(listOf(2..3), season.missingEpisodeRanges)
+        assertEquals(
+            "Episodes 2–3 aren't listed — no version covers them here.",
+            season.missingEpisodesNote,
+        )
+    }
+
+    @Test
+    fun `a complete episode list has no gaps`() {
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "series",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Show S01 E01 1080p", season = "S01", episode = "E01"),
+                release(id = 2, releaseTitle = "Show S01 E02 1080p", season = "S01", episode = "E02"),
+                release(id = 3, releaseTitle = "Show S01 E03 1080p", season = "S01", episode = "E03"),
+            ),
+        )
+        val season = layout.seasons.single()
+        assertTrue(season.missingEpisodeRanges.isEmpty())
+        assertNull(season.missingEpisodesNote)
+    }
+
+    @Test
+    fun `a single missing episode reads singular`() {
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "series",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Show S01 E01 1080p", season = "S01", episode = "E01"),
+                release(id = 2, releaseTitle = "Show S01 E03 1080p", season = "S01", episode = "E03"),
+            ),
+        )
+        val season = layout.seasons.single()
+        assertEquals(listOf(2..2), season.missingEpisodeRanges)
+        assertEquals(
+            "Episode 2 isn't listed — no version covers it here.",
+            season.missingEpisodesNote,
+        )
+    }
+
+    @Test
+    fun `multiple gaps join with commas`() {
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "series",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Show S01 E01 1080p", season = "S01", episode = "E01"),
+                release(id = 2, releaseTitle = "Show S01 E04 1080p", season = "S01", episode = "E04"),
+                release(id = 3, releaseTitle = "Show S01 E07 1080p", season = "S01", episode = "E07"),
+            ),
+        )
+        val season = layout.seasons.single()
+        assertEquals(listOf(2..3, 5..6), season.missingEpisodeRanges)
+        assertEquals(
+            "Episodes 2–3, 5–6 aren't listed — no version covers them here.",
+            season.missingEpisodesNote,
+        )
+    }
+
+    @Test
+    fun `a lone episode has no gaps`() {
+        val layout = ReleaseLayoutBuilder.build(
+            contentType = "series",
+            releases = listOf(
+                release(id = 1, releaseTitle = "Show S01 E01 1080p", season = "S01", episode = "E01"),
+            ),
+        )
+        val season = layout.seasons.single()
+        assertTrue(season.missingEpisodeRanges.isEmpty())
+        assertNull(season.missingEpisodesNote)
+    }
 }

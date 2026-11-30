@@ -277,6 +277,29 @@ data class EpisodeGroup(
 }
 
 /** One season: its per-episode rows plus any whole-season pack. */
+/**
+ * Screenshot pass 2, issue 8 (30 Nov 2026): the sentence for a
+ * season's episode gaps — the holes [SeasonGroup.missingEpisodeRanges]
+ * names, in viewer words. "Episodes 2–3 aren't listed — no version
+ * covers them here": "here" bounds the claim to this detail's list
+ * (a version past the 1,000-print cap would not be listed either, and
+ * the screen must not claim it does not exist). One missing episode
+ * reads singular. Null when there is nothing missing. Pure so a test
+ * can pin the wording without a screen.
+ */
+internal fun formatMissingEpisodesNote(ranges: List<IntRange>): String? {
+    if (ranges.isEmpty()) return null
+    val total = ranges.sumOf { it.last - it.first + 1 }
+    val parts = ranges.joinToString(", ") { range ->
+        if (range.first == range.last) "${range.first}" else "${range.first}–${range.last}"
+    }
+    return if (total == 1) {
+        "Episode $parts isn't listed — no version covers it here."
+    } else {
+        "Episodes $parts aren't listed — no version covers them here."
+    }
+}
+
 data class SeasonGroup(
     val number: Int,
     val episodes: List<EpisodeGroup>,
@@ -336,6 +359,26 @@ data class SeasonGroup(
      * on screen (0) exactly as before; the header says "Full season".
      */
     val episodeCountNumber: Int get() = episodeCount
+
+    /**
+     * Screenshot pass 2, issue 8 (30 Nov 2026): the holes in the
+     * rendered episode numbers. The rows come from the prints'
+     * episode ranges, so an episode no version covers never becomes
+     * a row — the list jumps 1 → 4 and the viewer cannot tell
+     * whether 2–3 do not exist or the app lost them. The holes are
+     * the numbers inside the rendered span with no row. Empty when
+     * the list is complete (or too short to have a hole).
+     */
+    val missingEpisodeRanges: List<IntRange>
+        get() {
+            val numbers = episodes.map { it.numberWithinSeason }.distinct().sorted()
+            return numbers.zipWithNext().mapNotNull { (a, b) ->
+                if (b > a + 1) (a + 1)..(b - 1) else null
+            }
+        }
+
+    /** The gap note the screen prints under the episode legend, or null when the list is complete. */
+    val missingEpisodesNote: String? get() = formatMissingEpisodesNote(missingEpisodeRanges)
 }
 
 /** Everything the detail screen can show honestly about one title's releases. */
