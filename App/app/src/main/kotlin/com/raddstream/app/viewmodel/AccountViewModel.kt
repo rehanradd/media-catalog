@@ -3,9 +3,13 @@ package com.raddstream.app.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.raddstream.app.data.ServerSettingsRepository
+import com.raddstream.app.data.downloads.DeviceDownloadsRepository
 import com.raddstream.app.data.local.FavoritePost
+import com.raddstream.app.data.local.WatchHistoryDao
+import com.raddstream.app.data.local.WatchHistoryMerge
 import com.raddstream.app.network.models.AccountEntitlement
 import com.raddstream.app.network.models.Post
+import com.raddstream.app.repository.CacheRepository
 import com.raddstream.app.repository.FavoritesRepository
 import com.raddstream.app.sync.SyncAccountRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -50,6 +54,17 @@ data class AccountOverviewUiState(
      * renders its empty state from this, never from a second query.
      */
     val myList: List<Post> = emptyList(),
+    /**
+     * Screenshot pass 3, issue 10 (30 Nov 2026): the Library section's
+     * counts. Downloads counts both download systems — the device-file
+     * rows plus the engine keeps (the same two lists the Downloads
+     * screen renders) — so the door's number matches the screen it
+     * opens. History counts the rows the Watch History screen reads.
+     * Both default 0, so the paywall tests keep rendering a fake state
+     * without them.
+     */
+    val downloadsCount: Int = 0,
+    val historyCount: Int = 0,
 )
 
 @HiltViewModel
@@ -57,6 +72,9 @@ class AccountViewModel @Inject constructor(
     private val syncAccountRepository: SyncAccountRepository,
     private val settingsRepository: ServerSettingsRepository,
     private val favoritesRepository: FavoritesRepository,
+    private val deviceDownloadsRepository: DeviceDownloadsRepository,
+    private val cacheRepository: CacheRepository,
+    private val watchHistoryDao: WatchHistoryDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AccountOverviewUiState())
@@ -89,6 +107,25 @@ class AccountViewModel @Inject constructor(
                 ).map(::myListDisplayPost)
             }.collect { posts ->
                 _uiState.update { it.copy(myList = posts) }
+            }
+        }
+        // Screenshot pass 3, issue 10 (30 Nov 2026): the Library
+        // section's counts ride the same flows the destination screens
+        // read — the device downloads, the engine keeps (already
+        // DELETED-filtered by [CacheRepository.tasksFlow]), and the
+        // watch history (the same limit the history screen reads, so
+        // the door's number matches the screen it opens). The two
+        // download systems add: the Downloads screen renders both lists
+        // under one roof, so the count must too.
+        viewModelScope.launch {
+            combine(
+                deviceDownloadsRepository.downloads,
+                cacheRepository.tasksFlow(),
+                watchHistoryDao.observeRecent(WatchHistoryMerge.HISTORY_LIMIT * 2),
+            ) { downloads, keeps, history ->
+                downloads.size + keeps.size to history.size
+            }.collect { (downloadsCount, historyCount) ->
+                _uiState.update { it.copy(downloadsCount = downloadsCount, historyCount = historyCount) }
             }
         }
         viewModelScope.launch {

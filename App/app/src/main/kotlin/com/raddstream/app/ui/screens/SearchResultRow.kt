@@ -15,6 +15,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -148,13 +152,36 @@ internal fun SearchResultRow(
             modifier = Modifier.weight(1f).padding(top = 2.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            var displayTitle by remember(title) {
+                mutableStateOf(UserWords.breakableTitle(title))
+            }
             Text(
-                text = title,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layout ->
+                    // Screenshot pass 3 (30 Nov 2026): the same
+                    // visible-end trigger as PosterCard — the pass's
+                    // search rows cut titles mid-word, and the ellipsized
+                    // flag alone never fired for them. A last line whose
+                    // visible end sits before the string's end is a cut.
+                    val lastLine = layout.lineCount - 1
+                    if (lastLine >= 0 &&
+                        (
+                            layout.isLineEllipsized(lastLine) ||
+                                layout.getLineEnd(lastLine, visibleEnd = true) < displayTitle.length
+                        )
+                    ) {
+                        val trimmed = UserWords.trimToWordBoundary(
+                            displayTitle,
+                            layout.getLineEnd(lastLine, visibleEnd = true),
+                        )
+                        if (trimmed != displayTitle) displayTitle = trimmed
+                    }
+                },
             )
             if (metaLine.isNotBlank()) {
                 Text(
@@ -166,12 +193,34 @@ internal fun SearchResultRow(
                 )
             }
             if (detailLine.isNotBlank()) {
+                var displayDetailLine by remember(detailLine) { mutableStateOf(detailLine) }
                 Text(
-                    text = detailLine,
+                    text = displayDetailLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layout ->
+                        // Screenshot pass 3 (30 Nov 2026): the "genre
+                        // chips" the pass saw cut off ("Th…") are this
+                        // detail line (genres + language, one line, an
+                        // ellipsis) — not chips. Same visible-end trim
+                        // as the title: a cut backs off to the previous
+                        // word boundary, so a genre never reads cut
+                        // mid-word.
+                        if (layout.lineCount > 0 &&
+                            (
+                                layout.isLineEllipsized(0) ||
+                                    layout.getLineEnd(0, visibleEnd = true) < displayDetailLine.length
+                            )
+                        ) {
+                            val trimmed = UserWords.trimToWordBoundary(
+                                displayDetailLine,
+                                layout.getLineEnd(0, visibleEnd = true),
+                            )
+                            if (trimmed != displayDetailLine) displayDetailLine = trimmed
+                        }
+                    },
                 )
             }
         }

@@ -1,13 +1,17 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -22,7 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +66,11 @@ fun DashboardScreen(
     onOpenMyList: () -> Unit = {},
     onPostClick: (Post) -> Unit = {},
     onBrowseClick: () -> Unit = {},
+    // Screenshot pass 3, issue 10 (30 Nov 2026): the Library section's
+    // doors out to Downloads and Watch History. Defaulted for the same
+    // reason as the pass-2 params above.
+    onOpenDownloads: () -> Unit = {},
+    onOpenWatchHistory: () -> Unit = {},
     viewModel: AccountViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -70,6 +82,8 @@ fun DashboardScreen(
         onOpenMyList = onOpenMyList,
         onPostClick = onPostClick,
         onBrowseClick = onBrowseClick,
+        onOpenDownloads = onOpenDownloads,
+        onOpenWatchHistory = onOpenWatchHistory,
     )
 }
 
@@ -89,6 +103,8 @@ fun DashboardContent(
     onOpenMyList: () -> Unit = {},
     onPostClick: (Post) -> Unit = {},
     onBrowseClick: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
+    onOpenWatchHistory: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -164,6 +180,33 @@ fun DashboardContent(
                     }
                 }
             }
+            // Screenshot pass 3, issue 10 (30 Nov 2026): the Dashboard
+            // was a membership card plus a My List preview — no Library.
+            // The section groups the three doors to the viewer's own
+            // stuff (My List, Downloads, Watch History) with live
+            // counts, above the My List preview rail. "Library" is the
+            // section's name, not a rename: My List keeps its name
+            // everywhere (app-100 rule). A count of 0 reads as an empty
+            // library, not a broken one — the doors are always there.
+            SectionHeader(title = "Library")
+            LibraryDoorRow(
+                label = "My List",
+                count = state.myList.size,
+                iconRes = R.drawable.ic_tab_my_list,
+                onClick = onOpenMyList,
+            )
+            LibraryDoorRow(
+                label = "Downloads",
+                count = state.downloadsCount,
+                iconRes = R.drawable.ic_action_download,
+                onClick = onOpenDownloads,
+            )
+            LibraryDoorRow(
+                label = "Watch History",
+                count = state.historyCount,
+                iconRes = R.drawable.ic_action_history,
+                onClick = onOpenWatchHistory,
+            )
             // Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard was
             // a membership card and a door — no Library, no My List. The
             // saved titles live on the device already (the same rows My
@@ -214,5 +257,55 @@ fun DashboardContent(
                 )
             }
         }
+    }
+}
+
+/**
+ * One Library door: a leading icon, a label, a live count, and a
+ * chevron — 56dp, full-width tap (the Profile hub-row pattern). The
+ * test tag is the label slugified, so a test can find one door without
+ * depending on the count text.
+ */
+@Composable
+private fun LibraryDoorRow(
+    label: String,
+    count: Int,
+    iconRes: Int,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp)
+            .testTag("library-door-" + label.lowercase().replace(" ", "-")),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            count.toString(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            painter = painterResource(R.drawable.ic_action_chevron_right),
+            contentDescription = "Open $label",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }

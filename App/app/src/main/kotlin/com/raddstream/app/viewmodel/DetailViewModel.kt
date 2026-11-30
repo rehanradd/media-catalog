@@ -1991,7 +1991,7 @@ class DetailViewModel @Inject constructor(
                 }
                 val meta = runCatching { catalogRepository.resolveStream(option.streamId) }.getOrNull()
                 val targetKind = if (meta != null && meta.success) keepTargetFor(meta.mimeType) else KeepTarget.DeviceFile
-                val title = _uiState.value.post?.let { post -> post.cleanTitle ?: post.title } ?: "Stream"
+                val title = downloadWorkTitle(_uiState.value.post)
                 if (targetKind == KeepTarget.EngineHls) {
                     if (keepViaEngine(option.streamId, option.title, title, option.sizeBytes, meta?.resumable ?: false, quiet = true)) {
                         started++
@@ -2775,7 +2775,7 @@ class DetailViewModel @Inject constructor(
             }
             return
         }
-        val workTitle = _uiState.value.post?.let { it.cleanTitle ?: it.title } ?: "Stream"
+        val workTitle = downloadWorkTitle(_uiState.value.post)
         viewModelScope.launch {
             // One metadata ask decides which download system owns this copy. A failed
             // ask falls through to the device path, which refuses with the same words it
@@ -3909,6 +3909,23 @@ internal fun keepTargetFor(mimeType: String?): KeepTarget =
     } else {
         KeepTarget.DeviceFile
     }
+
+/**
+ * Screenshot pass 3 (30 Nov 2026): the work title a download row is
+ * filed under. The Detail keep paths wrote `post.cleanTitle ?: post.title`
+ * inline — a blank `cleanTitle` (an empty string, not null) passed
+ * through as `""`, and the repository then normalised a blank title to
+ * the literal "Video", which the row paints as "Untitled download" (the
+ * four untitled rows on build 2484). Blank-safe here: the cleaned title
+ * when it has content, else the raw title, else the "Stream" fallback the
+ * null-post path always used. Pure, so a unit test pins the blank case
+ * without a ViewModel. Used by both Detail keep call sites
+ * ([DetailViewModel.keep] and the batch keep).
+ */
+internal fun downloadWorkTitle(post: Post?): String =
+    post?.cleanTitle?.takeIf { it.isNotBlank() }
+        ?: post?.title?.takeIf { it.isNotBlank() }
+        ?: "Stream"
 
 /**
  * One scope's progress, as an episode row shows it. `fraction` is null when

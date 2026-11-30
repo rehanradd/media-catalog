@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -90,6 +91,62 @@ import com.raddstream.app.ui.theme.pressScale
 @OptIn(ExperimentalFoundationApi::class)
 internal val ChipRowSnapPosition = SnapPosition.Start
 
+/**
+ * Screenshot pass 3 (30 Nov 2026): the peek — how much of the next chip
+ * stays visible past the fade as the scroll cue. The fade covers the
+ * partial chip from this far past the last whole chip's end, so no
+ * glyph is ever legible at the edge ("KPO…", "A…", "Th…"). 8dp shows
+ * the chip's edge and fill only: a FilterChip's label starts ~16dp in,
+ * so the peek never reaches a letter. The old 48dp fixed strip could
+ * not do this — the chip's first glyphs sat left of the strip, fully
+ * legible, and the strip only dimmed the tail.
+ */
+internal val ChipRowEndPeek = 8.dp
+
+/**
+ * Screenshot pass 3 (30 Nov 2026): the fade never shrinks below this
+ * while the row can still scroll forward. A partial sliver narrower
+ * than the peek computes a 0dp width — hiding the fade entirely — but
+ * the row still has more to scroll to, and the pinned fade tests render
+ * overflowing rows at rest. 12dp dims only the last whole chip's tail
+ * (its label ends ~8dp before its edge, so no glyph is touched) and
+ * keeps the "more" cue on a row that overflows by a hair.
+ */
+internal val ChipRowFadeMinWidth = 12.dp
+
+/**
+ * Screenshot pass 3 (30 Nov 2026): the end fade's width in pixels, as a
+ * pure function of the laid-out row — the width that covers the partial
+ * chip at the right edge and nothing else. `visibleItems` are the laid-out
+ * items as (offset, size) pairs in the viewport's px space (from
+ * [LazyListState.layoutInfo]); `viewportStartPx`/`viewportEndPx` are the
+ * viewport's edges in the same space. The fade starts [peekPx] past the
+ * end of the last item that ends inside the viewport, so that much of
+ * the next chip peeks out as the scroll cue and the rest is hidden. No
+ * item ends inside the viewport (one item wider than the screen): the
+ * fade starts [peekPx] past the first visible item's own start. Nothing
+ * visible yet, or the partial sliver is narrower than the peek: 0, no
+ * fade. Pure, so [ScrollingChipRowTest] pins the arithmetic without a
+ * layout — Robolectric's ~1px/char metrics cannot pin a pixel width.
+ */
+internal fun endFadeWidthPx(
+    visibleItems: List<Pair<Int, Int>>,
+    viewportStartPx: Int,
+    viewportEndPx: Int,
+    peekPx: Int,
+): Int {
+    val wholeEnds = visibleItems
+        .map { (offset, size) -> offset + size }
+        .filter { it <= viewportEndPx }
+    val fadeLeft = if (wholeEnds.isNotEmpty()) {
+        wholeEnds.max() + peekPx
+    } else {
+        val firstStart = visibleItems.minOfOrNull { it.first } ?: viewportStartPx
+        firstStart + peekPx
+    }
+    return (viewportEndPx - fadeLeft).coerceIn(0, viewportEndPx - viewportStartPx)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScrollingChipRow(
@@ -116,7 +173,31 @@ fun ScrollingChipRow(
     // and Live TV. Before the first layout there is no scroll info yet,
     // so the fade stays on (a row is scrollable far more often than not,
     // and the pinned fade tests render at rest, where it must exist).
-    val showEndFade = state.layoutInfo.totalItemsCount == 0 || state.canScrollForward
+    //
+    // Screenshot pass 3 (30 Nov 2026): the fade is WIDE as well as
+    // conditional now. The fixed 48dp strip could never hide the cut:
+    // the cut chip starts left of the strip, so its first glyphs
+    // ("KPO", "A…") sat in the strip's transparent inner zone, fully
+    // legible, and the strip only dimmed the tail. The width is
+    // computed from the laid-out row ([endFadeWidthPx]): it starts a
+    // peek past the last whole chip's end and covers the partial chip
+    // to the edge, so no glyph survives at the screen edge on any
+    // screen width. Before the first layout there are no items yet,
+    // so the width falls back to the old 48dp strip.
+    val density = LocalDensity.current
+    val fadeWidth: Dp? = when {
+        state.layoutInfo.totalItemsCount == 0 -> RaddTokens.Space.Step48
+        !state.canScrollForward -> null
+        else -> {
+            val widthPx = endFadeWidthPx(
+                visibleItems = state.layoutInfo.visibleItemsInfo.map { it.offset to it.size },
+                viewportStartPx = state.layoutInfo.viewportStartOffset,
+                viewportEndPx = state.layoutInfo.viewportEndOffset,
+                peekPx = with(density) { ChipRowEndPeek.roundToPx() },
+            ).coerceAtLeast(with(density) { ChipRowFadeMinWidth.roundToPx() })
+            with(density) { widthPx.toDp() }
+        }
+    }
     Box(modifier = modifier.fillMaxWidth()) {
         var rowModifier = Modifier.fillMaxWidth()
         if (rowTestTag != null) rowModifier = rowModifier.testTag(rowTestTag)
@@ -130,10 +211,10 @@ fun ScrollingChipRow(
         ) {
             content()
         }
-        if (showEndFade) {
+        if (fadeWidth != null) {
             var fadeModifier = Modifier.align(Alignment.CenterEnd)
             if (fadeTestTag != null) fadeModifier = fadeModifier.testTag(fadeTestTag)
-            RowEndFade(fadeModifier, height = fadeHeight)
+            RowEndFade(fadeModifier, height = fadeHeight, width = fadeWidth, stops = rowEndFadeStopsDynamic())
         }
     }
 }
@@ -147,7 +228,17 @@ fun ScrollingChipRow(
  * instead of each hand-rolling its own copy.
  */
 @Composable
-internal fun RowEndFade(modifier: Modifier = Modifier, height: Dp = 36.dp) { // token-exempt: chip-row height (geometry, not spacing)
+internal fun RowEndFade(
+    modifier: Modifier = Modifier,
+    height: Dp = 36.dp,
+    // Screenshot pass 3 (30 Nov 2026): the width and the ramp are the
+    // caller's now. [ScrollingChipRow] passes the dynamic width
+    // ([endFadeWidthPx]) with the steep dynamic ramp below, so the
+    // strip covers the partial chip exactly. Defaults keep the old
+    // fixed 48dp strip with the pass-2 ramp for any other caller.
+    width: Dp = RaddTokens.Space.Step48,
+    stops: List<Pair<Float, Float>> = rowEndFadeStops(),
+) { // token-exempt: chip-row height (geometry, not spacing)
     // The fade needs an explicit height: fillMaxHeight() collapses to 0
     // here — the parent Box is wrap-content inside a scrollable column,
     // so there is no definite height to fill. The default 36dp is the
@@ -203,13 +294,22 @@ internal fun RowEndFade(modifier: Modifier = Modifier, height: Dp = 36.dp) { // 
     // disappears is only the legible glyph at the edge itself. The
     // stops live in [rowEndFadeStops] so a unit test pins the outer
     // opacity instead of the comment alone.
+    //
+    // Screenshot pass 3 (30 Nov 2026): the fixed-width strip above is
+    // no longer what [ScrollingChipRow] passes — the width is dynamic
+    // now ([endFadeWidthPx]), so the strip starts a peek past the last
+    // whole chip and the ramp below is the steep one: 75% background
+    // at the strip's own left edge, full at 25% in. A gentle ramp
+    // would leave the partial chip's first glyphs legible just past
+    // the peek (they start ~16dp into the chip); the steep ramp hides
+    // them at once, and the 8dp peek is the only cue that more exists.
     Box(
         modifier = modifier
-            .width(RaddTokens.Space.Step48)
+            .width(width)
             .height(height)
             .background(
                 Brush.horizontalGradient(
-                    *rowEndFadeStops().map { (fraction, alpha) ->
+                    *stops.map { (fraction, alpha) ->
                         fraction to MaterialTheme.colorScheme.background.copy(alpha = alpha)
                     }.toTypedArray(),
                 ),
@@ -228,6 +328,22 @@ internal fun rowEndFadeStops(): List<Pair<Float, Float>> = listOf(
     0f to 0f,
     0.3f to 0.8f,
     0.6f to 1f,
+    1f to 1f,
+)
+
+/**
+ * Screenshot pass 3 (30 Nov 2026): the dynamic fade's ramp — the steep
+ * one [ScrollingChipRow] passes with the computed width. The strip
+ * starts a peek past the last whole chip, so the partial chip's first
+ * glyphs sit right at the strip's left edge: the ramp is already 75%
+ * background there and fully opaque a quarter of the way in, so no
+ * glyph is ever legible. The outer stops are fully opaque, as the
+ * pass-2 rule requires; a unit test pins the first stop, not just the
+ * comment.
+ */
+internal fun rowEndFadeStopsDynamic(): List<Pair<Float, Float>> = listOf(
+    0f to 0.75f,
+    0.25f to 1f,
     1f to 1f,
 )
 

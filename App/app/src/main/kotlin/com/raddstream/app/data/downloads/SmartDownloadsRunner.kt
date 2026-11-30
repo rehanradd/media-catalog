@@ -214,7 +214,15 @@ class SmartDownloadsRunner @Inject constructor(
         if (!downloadsForYouFits(liveUsedBytes(kept), candidate.sizeBytes, capGb)) {
             return SeriesOutcome.OverCap
         }
-        return enqueue(candidate, postId, detail.posterUrl)
+        // Screenshot pass 3 (30 Nov 2026): the row carries the series
+        // name — [smartDownloadTitle] — never the episode title alone.
+        // The runner has the detail this pass already fetched, so the
+        // series title prefers the server's display title, then the
+        // cleaned title, then the raw title, blank-safe on each.
+        val seriesTitle = detail.displayTitleWire?.takeIf { it.isNotBlank() }
+            ?: detail.cleanTitle?.takeIf { it.isNotBlank() }
+            ?: detail.title.takeIf { it.isNotBlank() }
+        return enqueue(candidate, postId, detail.posterUrl, smartDownloadTitle(seriesTitle, candidate))
     }
 
     private suspend fun premiumAccess(): Boolean =
@@ -240,11 +248,18 @@ class SmartDownloadsRunner @Inject constructor(
      * D10: [posterUrl] is the series' own poster from the detail this pass
      * already fetched — it rides to the device-file row so Smart Downloads
      * paint real art. Null when the detail carried none.
+     *
+     * Screenshot pass 3 (30 Nov 2026): [rowTitle] is the composed
+     * "Series — Episode" title ([smartDownloadTitle]), not the
+     * candidate's bare episode title — the Downloads row must carry the
+     * series name. The ledger ([recordFetch]) still records the
+     * candidate's own title: the ledger is about the episode fetched.
      */
     private suspend fun enqueue(
         candidate: SmartDownloadCandidate,
         postId: Int,
         posterUrl: String? = null,
+        rowTitle: String,
     ): SeriesOutcome {
         val resolved = runCatching { catalogRepository.resolveStream(candidate.handle) }.getOrNull()
             ?: return SeriesOutcome.Skipped
@@ -252,7 +267,7 @@ class SmartDownloadsRunner @Inject constructor(
         return if (KeepIdentity.linkKindFor(resolved.mimeType, null) == CacheCoordinator.KIND_HLS) {
             when (val outcome = cacheRepository.keepAuto(
                 handle = candidate.handle,
-                title = candidate.title,
+                title = rowTitle,
                 sizeBytes = candidate.sizeBytes,
                 resumable = resolved.resumable ?: false,
                 printLabel = candidate.printLabel,
@@ -265,20 +280,20 @@ class SmartDownloadsRunner @Inject constructor(
                     // device (kept by hand, or an earlier pass), so the
                     // row would claim a fetch that never happened.
                     recordFetch(candidate, postId)
-                    SeriesOutcome.Enqueued(candidate.title)
+                    SeriesOutcome.Enqueued(rowTitle)
                 }
                 is KeepOutcome.AlreadyKept ->
-                    SeriesOutcome.Enqueued(candidate.title)
+                    SeriesOutcome.Enqueued(rowTitle)
                 is KeepOutcome.NoSpace -> SeriesOutcome.LowSpace
                 KeepOutcome.Unavailable -> SeriesOutcome.Skipped
             }
         } else {
             // D10: the series poster rides along, so the device-file row
             // paints real art instead of the initials tile.
-            when (deviceDownloads.enqueue(candidate.handle, candidate.title, candidate.printLabel, posterUrl)) {
+            when (deviceDownloads.enqueue(candidate.handle, rowTitle, candidate.printLabel, posterUrl)) {
                 is DeviceDownloadResult.Enqueued -> {
                     recordFetch(candidate, postId)
-                    SeriesOutcome.Enqueued(candidate.title)
+                    SeriesOutcome.Enqueued(rowTitle)
                 }
                 DeviceDownloadResult.NeedsPermission,
                 is DeviceDownloadResult.Refused -> SeriesOutcome.Skipped

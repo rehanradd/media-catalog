@@ -53,6 +53,25 @@ object UserWords {
      * sentence — is untouched.
      */
     /**
+     * Screenshot pass 3 (30 Nov 2026): a synopsis's literal escape
+     * sequences, as text. 440 catalog synopses carry the four characters
+     * `\r\n` (backslash-r-backslash-n) instead of a line break — post
+     * 61197 (One Piece: East Blue) painted "...Pirates.\r\n\r\nMonk..."
+     * on Detail — and 324 carry a real CR/LF. Both are paragraph breaks
+     * in the source, not content: the painter must never see them.
+     * Real CR/LF become a space as well, so a multi-paragraph synopsis
+     * reads as one flowing description. Pure string work.
+     */
+    internal fun normalizeSynopsisBreaks(text: String): String =
+        text
+            .replace(Regex("\\\\[rnt]"), " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace('\t', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    /**
      * Frame-audit T4 (29 Nov 2026): strip a download-site SEO prefix
      * from a synopsis and return the clean text — or null when no clean
      * synopsis survives, so the screen hides the description instead of
@@ -69,7 +88,7 @@ object UserWords {
      * Pure, so the unit test pins the two audit cases.
      */
     fun cleanSynopsis(text: String): String? {
-        val sentences = text.split(Regex("(?<=[.!?])\\s+"))
+        val sentences = normalizeSynopsisBreaks(text).split(Regex("(?<=[.!?])\\s+"))
             .map { it.trim() }
             .filter { it.isNotBlank() }
         if (sentences.isEmpty()) return null
@@ -118,7 +137,12 @@ object UserWords {
 
     fun stripSectionMarkers(text: String): String {
         val marker = Regex("""^/[A-Za-z][A-Za-z ]*$""")
-        return text.lineSequence()
+        // Screenshot pass 3 (30 Nov 2026): the literal `\r\n` sequences
+        // (see [normalizeSynopsisBreaks]) become real line breaks first —
+        // otherwise a "/Story" marker glued to the synopsis by a literal
+        // escape is one line with the text, and the filter below cannot
+        // see it as a line of its own.
+        return text.replace(Regex("\\\\[rnt]"), "\n").lineSequence()
             .filterNot { marker.matches(it.trim()) }
             .joinToString("\n")
             .trim()
@@ -177,13 +201,21 @@ object UserWords {
     fun trimToWordBoundary(text: String, cutIndex: Int, stubGuard: Boolean = true): String {
         if (cutIndex <= 0 || cutIndex >= text.length) return text
         if (text[cutIndex].isWhitespace() || text[cutIndex - 1].isWhitespace()) return text
-        val boundary = text.lastIndexOf(' ', cutIndex - 1)
+        // Screenshot pass 3 (30 Nov 2026): a non-breaking space is a word
+        // boundary too. Scraped titles carry U+00A0 separators (and
+        // Character.isWhitespace does NOT count U+00A0), so a title whose
+        // only separator is one read as having no boundary at all and the
+        // trim returned the mid-word cut unchanged.
+        val boundary = maxOf(
+            text.lastIndexOf(' ', cutIndex - 1),
+            text.lastIndexOf('\u00A0', cutIndex - 1),
+        )
         if (boundary <= 0) return text
         val kept = text.substring(0, boundary)
         // A stub is a lone short word: "The", "A", "It" — the cut backed
         // off past the only word that fit. Keep the layout's own cut
         // instead; the mid-word ellipsis shows strictly more of the title.
-        if (stubGuard && !kept.contains(' ') && kept.length < 8) return text
+        if (stubGuard && !kept.contains(' ') && !kept.contains('\u00A0') && kept.length < 8) return text
         return "$kept…"
     }
 

@@ -249,9 +249,21 @@ class SearchAuditFixesTest {
     // legible at rest, so the ramp was steepened (80% background at 30%,
     // full at 60%) WITHIN the pinned 48dp width — the width itself must
     // not move (a 64dp strip was tried and reverted).
+    //
+    // Screenshot pass 3 (30 Nov 2026): the fixed width is gone. The
+    // pass's screenshots show the 48dp strip only dimming the cut chip's
+    // tail while its first glyphs ("KPO", "A…") sat left of the strip,
+    // fully legible. The fade is dynamic now ([endFadeWidthPx]): it
+    // starts a peek past the last whole chip and covers the partial chip
+    // to the edge, so its width is whatever the partial chip needs —
+    // never the old fixed 48dp. This test pins the new rule on the real
+    // rail: the fade exists, it is narrower than the old strip (the last
+    // chip here is short, so the dynamic width stays under 48dp), and it
+    // covers to the row's right edge. The arithmetic itself is pinned by
+    // the pure [endFadeWidthPx] tests in ScrollingChipRowTest.
 
     @Test
-    fun railFadeIs48dpWide() {
+    fun railFadeIsDynamicNotFixed48dpWide() {
         compose.setContent {
             RaddStreamTheme {
                 Box(Modifier.size(width = 360.dp, height = 120.dp)) {
@@ -262,7 +274,15 @@ class SearchAuditFixesTest {
         val fade = compose.onNodeWithTag(FilterRailFadeTag)
             .fetchSemanticsNode().boundsInRoot
         with(compose.density) {
-            assertEquals("Fade must be 48dp wide to dim the cut chip", 48.dp, fade.width.toDp())
+            val width = fade.width.toDp()
+            assertTrue(
+                "Fade must be present and narrower than the old fixed 48dp strip, was $width",
+                width in 1.dp..48.dp,
+            )
+            assertTrue(
+                "Fade must cover to the row's right edge",
+                kotlin.math.abs(fade.right - 360.dp.toPx()) < 2f,
+            )
         }
     }
 

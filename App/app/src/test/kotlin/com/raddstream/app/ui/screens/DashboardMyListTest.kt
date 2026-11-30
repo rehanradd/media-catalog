@@ -1,8 +1,13 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import com.raddstream.app.network.models.Post
@@ -55,7 +60,10 @@ class DashboardMyListTest {
                 ),
             ),
         )
-        compose.onNodeWithText("My List").performScrollTo().assertIsDisplayed()
+        // Screenshot pass 3 (30 Nov 2026): "My List" now reads twice —
+        // the Library door and the section header — so the header is
+        // pinned by count, not by a single node.
+        compose.onAllNodesWithText("My List").assertCountEquals(2)
         // Pin the MERGED tile by its contentDescription sentence
         // (the PosterCardTitleCleanupTest pattern): PosterCard merges
         // the title into the tile's semantics and clears the painted
@@ -75,9 +83,46 @@ class DashboardMyListTest {
     @Test
     fun emptyMyListShowsTheBrowseWayOut() {
         content(AccountOverviewUiState(signedIn = true, myList = emptyList()))
-        compose.onNodeWithText("My List").performScrollTo().assertIsDisplayed()
+        // Screenshot pass 3 (30 Nov 2026): "My List" now reads twice —
+        // the Library door and the section header — so the header is
+        // pinned by count, not by a single node.
+        compose.onAllNodesWithText("My List").assertCountEquals(2)
         compose.onNodeWithText("Tap the heart on any title to save it here.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Browse Titles").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("See all My List").assertDoesNotExist()
+    }
+
+    @Test
+    fun librarySectionShowsThreeDoorsWithCounts() {
+        // Screenshot pass 3, issue 10 (30 Nov 2026): the Dashboard was
+        // a membership card plus a My List preview — no Library. The
+        // section groups the three doors to the viewer's own stuff with
+        // live counts: 1 saved title, 2 downloads, 5 history entries.
+        content(
+            AccountOverviewUiState(
+                signedIn = true,
+                myList = listOf(savedPost(id = 1, title = "Jawan")),
+                downloadsCount = 2,
+                historyCount = 5,
+            ),
+        )
+        compose.onNodeWithText("Library").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("library-door-my-list").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("library-door-my-list").onChildren().assertAny(hasText("1"))
+        compose.onNodeWithTag("library-door-downloads").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("library-door-downloads").onChildren().assertAny(hasText("2"))
+        compose.onNodeWithTag("library-door-watch-history").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("library-door-watch-history").onChildren().assertAny(hasText("5"))
+    }
+
+    @Test
+    fun librarySectionShowsZeroCountsWhenNothingIsSaved() {
+        // A count of 0 reads as an empty library, not a broken one —
+        // the doors are always there, even with nothing behind them.
+        content(AccountOverviewUiState(signedIn = true))
+        compose.onNodeWithText("Library").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("library-door-my-list").onChildren().assertAny(hasText("0"))
+        compose.onNodeWithTag("library-door-downloads").onChildren().assertAny(hasText("0"))
+        compose.onNodeWithTag("library-door-watch-history").onChildren().assertAny(hasText("0"))
     }
 }

@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * The start budget (research rule 4.1): under two seconds the picture is the narration, past
- * two the viewer deserves a hint, past eight something to press, past thirty the attempt
+ * two the viewer deserves a hint, past eight something to press, past sixty the attempt
  * itself is the problem. These are the policy's own boundaries, proved here with a fake
  * clock — no player, no surface, no device.
  */
@@ -30,12 +30,12 @@ class StartDeadlineTest {
     @Test
     fun `eight seconds earns the actions`() {
         assertEquals(StartDeadlineStage.ACTIONS, StartDeadline.stage(8_000, firstFrame = false))
-        assertEquals(StartDeadlineStage.ACTIONS, StartDeadline.stage(29_999, firstFrame = false))
+        assertEquals(StartDeadlineStage.ACTIONS, StartDeadline.stage(59_999, firstFrame = false))
     }
 
     @Test
-    fun `thirty seconds with no frame gives up`() {
-        assertEquals(StartDeadlineStage.GIVE_UP, StartDeadline.stage(30_000, firstFrame = false))
+    fun `sixty seconds with no frame gives up`() {
+        assertEquals(StartDeadlineStage.GIVE_UP, StartDeadline.stage(60_000, firstFrame = false))
         assertEquals(StartDeadlineStage.GIVE_UP, StartDeadline.stage(120_000, firstFrame = false))
     }
 
@@ -66,13 +66,13 @@ class StartDeadlineTest {
         val acting = PlayerUiState(connected = true, startElapsedMs = 10_000)
         assertEquals(StartDeadlineStage.ACTIONS, acting.startDeadlineStage)
 
-        val late = PlayerUiState(connected = true, startElapsedMs = 45_000)
+        val late = PlayerUiState(connected = true, startElapsedMs = 65_000)
         assertEquals(StartDeadlineStage.GIVE_UP, late.startDeadlineStage)
 
-        val playing = PlayerUiState(connected = true, isPlaying = true, startElapsedMs = 45_000)
+        val playing = PlayerUiState(connected = true, isPlaying = true, startElapsedMs = 65_000)
         assertEquals(StartDeadlineStage.SILENT, playing.startDeadlineStage)
 
-        val givenUp = PlayerUiState(connected = true, deadlineGiveUp = true, startElapsedMs = 45_000)
+        val givenUp = PlayerUiState(connected = true, deadlineGiveUp = true, startElapsedMs = 65_000)
         assertEquals(StartDeadlineStage.GIVE_UP, givenUp.startDeadlineStage)
     }
 
@@ -124,14 +124,13 @@ class StartDeadlineTest {
     }
 
     @Test
-    fun `the stall watchdog fires before the thirty second give-up`() {
-        // 2026-11-12 rework, raised 2026-11-13: a load that never errors and
-        // never renders fails over on its own at twenty seconds — the
-        // automatic failover — while the thirty-second card stays the last
-        // resort. Twenty is the resolve ceiling the live diagnostics
-        // measured (Salaar's free print resolves in 5.7–10.4 s cold), so a
-        // slow resolve survives it and a truly hung one still fails over.
-        assertEquals(20_000L, StartDeadline.START_WATCHDOG_MS)
+    fun `the stall watchdog fires before the sixty second give-up`() {
+        // Screenshot pass 3 (30 Nov 2026): a cold /api/v1/stream resolve
+        // took 47.16 s live, so the twenty-second watchdog fired on a load
+        // that would have played. Fifty seconds is the automatic failover
+        // now — a slow resolve survives it and a truly hung one still
+        // fails over before the sixty-second card, the last resort.
+        assertEquals(50_000L, StartDeadline.START_WATCHDOG_MS)
         assertTrue(StartDeadline.START_WATCHDOG_MS < StartDeadline.GIVE_UP_AFTER_MS)
         assertEquals(StartDeadlineStage.ACTIONS, StartDeadline.stage(StartDeadline.START_WATCHDOG_MS, firstFrame = false))
     }
