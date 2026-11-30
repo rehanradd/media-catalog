@@ -568,8 +568,13 @@ class WorkflowSuiteCoverageTests(unittest.TestCase):
     # INF-04 (2026-11-24) paid 39 of the 40 names that were here: each was
     # measured offline-green solo (1,300 tests) and registered as a real CI
     # step in backend-ci.yml. Only the live-network audit remains.
+    # Item-10 retry pass (2026-11-30): test_item10_retry.py is offline-green
+    # (18 tests) but its branch is barred from touching .github/workflows/*
+    # by the task, so the CI step is owed by a later lane — register it
+    # there and delete this line.
     UNREGISTERED = frozenset({
         "test_all_sites.py", "test_wp_rest.py",
+        "test_item10_retry.py",
     })
 
     def _steps(self):
