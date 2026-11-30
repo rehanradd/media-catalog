@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -111,6 +111,23 @@ import org.robolectric.annotation.Config
  * the same layout-invalidating interaction every passing assert in
  * this class already goes through. No assertion changes; nothing is
  * weakened.
+ *
+ * Round 11 ran and falsified the scroll half too: Android 46331759884
+ * ended FAILURE (not cancelled — the earlier "cancelled / hang flake"
+ * reading was wrong; job "assembleDebug + testDebugUnitTest" failed,
+ * lintDebug passed), same test, same line 367, same message, 3411
+ * tests with 1 failed, 1 skipped. The scroll-to-1-and-back drive
+ * changed nothing: the scrolls run without error yet the first assert
+ * still finds the node composed but not displayed. Round 12 therefore
+ * changes the harness, not the assertions: (a) the rule migrates to
+ * the v2 createComposeRule (androidx.compose.ui.test.junit4.v2) the
+ * job log itself flags as the replacement — StandardTestDispatcher
+ * instead of UnconfinedTestDispatcher — and (b) the test clicks away
+ * to the Session tab and back to Timeline before asserting, the one
+ * interaction type no Timeline round has tried before the first assert
+ * and the exact sequence every passing assert in this class already
+ * goes through (tab click, then scroll). No assertion changes;
+ * nothing is weakened.
  *
  * The Timeline test also pins the other half of the fix: a fillMaxSize
  * child of a Column is measured at the Column's full height and
@@ -343,17 +360,22 @@ class DiagnosticsSessionTabScrollTest {
         // the pending draw and layout passes; waitUntil (round 9) does
         // not settle this and times out instead.
         //
-        // DRIVE (round 11): round 10 proved waitForIdle alone changes
-        // nothing — same failure, same line as round 6, because the
-        // framework is already idle after setContent; the items are
-        // composed but the LazyColumn's item placement has not run and
-        // no clock advance will run it. What DOES place them is a
-        // layout-invalidating interaction: every display assert that
-        // passes in this class follows one (the Session tests click a
-        // tab, then scroll). So the test scrolls the Timeline list one
-        // item down and back before asserting anything — a real scroll
-        // through the real list, not a wait. Index 1 first (a definite
-        // state change — scrolling to 0 from 0 may be a no-op), then 0.
+        // DRIVE (round 12): round 11 proved the scroll drive alone
+        // changes nothing — same failure, same line 367, because a
+        // scroll only moves LazyListState; it never forced the first
+        // layout pass that places the items. What every passing assert
+        // in this class actually goes through first is a TAB CLICK:
+        // the Session tests click a tab (a real state change, 0 -> 2),
+        // then scroll. The Timeline test never clicked anything before
+        // its first assert — Timeline is the default tab. So this round
+        // clicks away to Session and back to Timeline ("Timeline"
+        // substring-matches the "Timeline (25)" tab label) before the
+        // round-11 scroll drive, each click followed by waitForIdle.
+        // The rule itself is also v2 now (see the class KDoc).
+        compose.waitForIdle()
+        compose.onNodeWithText("Session").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Timeline").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(1)
         compose.waitForIdle()
