@@ -2,6 +2,7 @@ package com.raddstream.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,11 +24,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.runtime.collectAsState
 import com.raddstream.app.R
+import com.raddstream.app.network.models.Post
+import com.raddstream.app.ui.components.MediaRail
+import com.raddstream.app.ui.components.PosterCard
+import com.raddstream.app.ui.components.SectionHeader
+import com.raddstream.app.ui.components.SeeAllButton
 import com.raddstream.app.viewmodel.AccountOverviewUiState
 import com.raddstream.app.viewmodel.AccountViewModel
 
@@ -45,6 +52,13 @@ fun DashboardScreen(
     onBackClick: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenVipUpgrade: () -> Unit,
+    // Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard's My List
+    // section needs out to the full list, into a saved title, and — when
+    // the list is empty — to the catalog. Defaulted so the paywall tests
+    // keep rendering DashboardContent without them.
+    onOpenMyList: () -> Unit = {},
+    onPostClick: (Post) -> Unit = {},
+    onBrowseClick: () -> Unit = {},
     viewModel: AccountViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -53,6 +67,9 @@ fun DashboardScreen(
         onBackClick = onBackClick,
         onOpenProfile = onOpenProfile,
         onOpenVipUpgrade = onOpenVipUpgrade,
+        onOpenMyList = onOpenMyList,
+        onPostClick = onPostClick,
+        onBrowseClick = onBrowseClick,
     )
 }
 
@@ -69,6 +86,9 @@ fun DashboardContent(
     onBackClick: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenVipUpgrade: () -> Unit,
+    onOpenMyList: () -> Unit = {},
+    onPostClick: (Post) -> Unit = {},
+    onBrowseClick: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -142,6 +162,45 @@ fun DashboardContent(
                             }
                         }
                     }
+                }
+            }
+            // Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard was
+            // a membership card and a door — no Library, no My List. The
+            // saved titles live on the device already (the same rows My
+            // List reads), so the section previews them here: a poster rail
+            // with a See all into the full list, and — when nothing is
+            // saved yet — the same empty copy and Browse way out My List
+            // itself shows, not a bare sentence.
+            SectionHeader(
+                title = "My List",
+                action = {
+                    if (state.myList.isNotEmpty()) {
+                        SeeAllButton(
+                            onClick = onOpenMyList,
+                            contentDescription = "See all My List",
+                        )
+                    }
+                },
+            )
+            if (state.myList.isEmpty()) {
+                Text(
+                    stringResource(R.string.mylist_empty_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(onClick = onBrowseClick, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.mylist_browse_titles))
+                }
+            } else {
+                // The column already pads 16dp: the rail starts at 0 and
+                // keeps no end padding of its own, so the last card never
+                // sits flush against the screen edge when fully scrolled.
+                MediaRail(
+                    items = state.myList,
+                    key = { it.id },
+                    contentPadding = PaddingValues(0.dp),
+                ) { post ->
+                    PosterCard(post = post, onClick = { onPostClick(post) })
                 }
             }
             OutlinedButton(onClick = onOpenProfile, modifier = Modifier.fillMaxWidth()) {

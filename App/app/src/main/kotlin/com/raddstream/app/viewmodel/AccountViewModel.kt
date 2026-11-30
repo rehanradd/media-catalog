@@ -3,12 +3,16 @@ package com.raddstream.app.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.raddstream.app.data.ServerSettingsRepository
+import com.raddstream.app.data.local.FavoritePost
 import com.raddstream.app.network.models.AccountEntitlement
+import com.raddstream.app.network.models.Post
+import com.raddstream.app.repository.FavoritesRepository
 import com.raddstream.app.sync.SyncAccountRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -38,12 +42,21 @@ data class AccountOverviewUiState(
      * build that has not heard from the panel yet behaves exactly as today.
      */
     val paywallVisible: Boolean = true,
+    /**
+     * Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard's My
+     * List preview — the viewer's saved titles, newest first, as the
+     * My List screen shows them ([myListDisplayPost]: suffix-stripped
+     * titles). Empty until the first favorite lands; the Dashboard
+     * renders its empty state from this, never from a second query.
+     */
+    val myList: List<Post> = emptyList(),
 )
 
 @HiltViewModel
 class AccountViewModel @Inject constructor(
     private val syncAccountRepository: SyncAccountRepository,
     private val settingsRepository: ServerSettingsRepository,
+    private val favoritesRepository: FavoritesRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AccountOverviewUiState())
@@ -55,6 +68,27 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.qualityGateEnabled.collect { enabled ->
                 _uiState.update { it.copy(paywallVisible = enabled) }
+            }
+        }
+        // Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard's My
+        // List preview rides the same flows My List itself reads — the
+        // saved rows plus the refused-ids ledger — through the same
+        // listing rule ([AdultPolicy.listableRows]), so a row the list
+        // hides never surfaces on the Dashboard either. The rows are
+        // display-mapped exactly as My List maps them, so a title reads
+        // the same in both places.
+        viewModelScope.launch {
+            combine(
+                favoritesRepository.getAllFavorites(),
+                favoritesRepository.observeRefusedIds(),
+            ) { favorites, refused ->
+                AdultPolicy.listableRows(
+                    rows = favorites,
+                    flagOf = FavoritePost::is18Plus,
+                    refusedOf = { it.id in refused },
+                ).map(::myListDisplayPost)
+            }.collect { posts ->
+                _uiState.update { it.copy(myList = posts) }
             }
         }
         viewModelScope.launch {

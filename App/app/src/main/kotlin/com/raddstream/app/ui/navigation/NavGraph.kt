@@ -1101,6 +1101,22 @@ fun RaddStreamNavGraph(
                     onBackClick = { navController.popBackStack() },
                     onOpenProfile = { navController.navigate(Screen.Profile.route) },
                     onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) },
+                    // Screenshot pass 2, issue 10 (30 Nov 2026): the
+                    // Dashboard's My List section needs out to the full
+                    // list, into a saved title, and — when the list is
+                    // empty — to the catalog. Browse goes to Home, the
+                    // same pop-up block My List's own empty state uses.
+                    onOpenMyList = { navController.navigate(Screen.MyList.route) },
+                    onPostClick = { post -> navController.navigateToPost(post) },
+                    onBrowseClick = {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(Screen.Home.route) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                 )
             }
 
