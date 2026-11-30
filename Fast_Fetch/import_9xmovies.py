@@ -321,8 +321,55 @@ class NineXMoviesClient:
 ADULT_KEYWORDS = {
     "erotic", "hotshots", "ullu", "kooku", "primeplay",
     "flizmovies", "boommovies", "neonx", "besharams", "gupchup",
-    "sex", "sexy", "porn", "adult", "sensual", "lust"
+    "sex", "sexy", "porn", "adult", "sensual", "lust",
+    # 2026-11-30 home leak (build 2493 pass): adult-short studio brands the
+    # keyword list missed — "Personal Checkup OopsFamily" and "Ex Darlings"
+    # reached Home unflagged. Measured on the live ledger 2026-11-30, all
+    # sampled titles adult: oopsfamily 2/2, teflix 29/29, hulchul 39/39,
+    # bullapp 6/6, mojflix 2/2. `niks`/`fliz` are NOT here: they glue
+    # ("NiksIndian", "Fliztv"), so the strict \b...\b keyword loop would miss
+    # them — they live in ADULT_PATTERNS below as prefix patterns.
+    "oopsfamily", "teflix", "hulchul", "bullapp", "mojflix",
 }
+
+
+#: Adult-short studio brands that glue onto the next word, plus the adult-short
+#: format itself. `niks`/`fliz` need a leading boundary only ("NiksIndian",
+#: "Fliztv" — no real word starts with either). `hot` alone stays OUT (ordinary
+#: English); only "hot short video/film" together is the adult-short label these
+#: catalogs print ("Hindi Hot Short Film", "...-hot-short-video-..."), measured
+#: 1,736 + 552 rows on the live ledger 2026-11-30, all sampled adult.
+ADULT_PATTERNS = (
+    r"\bniks", r"\bfliz",
+    r"\bhot\W+short\W+(video|film)\b",
+)
+
+
+def is_adult_post(title: str, slug: str | None = None, genres_json: str | None = None) -> bool:
+    """One adult verdict for a 9xmovies post: title + slug + genres.
+
+    The title/slug check alone leaked two Home titles on 2026-11-30: the genre
+    evidence ("Erotic" on "Personal Checkup OopsFamily", post 462059) was
+    extracted but never consulted, because the flag was decided before the
+    metadata parse. Genres arrive as the JSON list `extract_wp_post_metadata`
+    returns; "erotic" as a discrete genre value is adult evidence — genre
+    "adult"/"xxx" is NOT (it tags "Sausage Party", "The Boys", "Foe").
+    """
+    if is_adult_content(title) or is_adult_content(slug or ""):
+        return True
+    joined = " ".join(t for t in (title, slug) if t)
+    if joined and any(re.search(p, joined, re.IGNORECASE) for p in ADULT_PATTERNS):
+        return True
+    if genres_json:
+        try:
+            genres = json.loads(genres_json)
+        except (ValueError, TypeError):
+            genres = None
+        if isinstance(genres, list) and any(
+            isinstance(g, str) and g.strip().lower() == "erotic" for g in genres
+        ):
+            return True
+    return False
 
 
 def is_adult_content(text: str) -> bool:
@@ -857,7 +904,7 @@ def scrape_post_item(
         if not raw_title or not content_html:
             return None
 
-        is_adult = 1 if (is_adult_content(raw_title) or is_adult_content(slug)) else 0
+        is_adult = 1 if is_adult_post(raw_title, slug) else 0
 
         # Clean title & detect year
         clean_title, year, season_num, media_type, canonical_key = clean_9xmovies_title(
@@ -909,6 +956,11 @@ def scrape_post_item(
             _cat_genres = wp_rest.genres_from_post(p_data)
             if _cat_genres:
                 genres = json.dumps(_cat_genres)
+        # The flag was decided from title/slug above, before genres existed.
+        # The genre evidence arrives here — consult it now, or an "Erotic"
+        # genre (post 462059, "Personal Checkup OopsFamily") leaks again.
+        if not is_adult and is_adult_post("", "", genres):
+            is_adult = 1
         if not poster_url:
             poster_url = wp_rest.poster_from_post(p_data)
 
@@ -1016,7 +1068,7 @@ def sync_api_catalog(
                 total_existing += 1
                 continue
 
-            is_adult = is_adult_content(raw_title) or is_adult_content(slug or "")
+            is_adult = is_adult_post(raw_title, slug or "")
             scraped_val = 0
             if is_adult:
                 total_adult += 1

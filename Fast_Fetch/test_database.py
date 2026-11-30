@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import current_hosts
 import fast_fetch
+import import_9xmovies
 import repair_implausible_sizes
 import resolved_cache
 import viewer
@@ -5308,6 +5309,63 @@ class AdultPatternSplitDecisionTests(unittest.TestCase):
     def test_naughty_and_adult_still_flag(self):
         self.assertEqual(fast_fetch.is_adult_title("Naughty Office (2019)"), 1)
         self.assertEqual(fast_fetch.is_adult_title("TeamSkeet Adult Short Film"), 1)
+
+    def test_home_leak_titles_flag_and_near_misses_do_not(self):
+        # 2026-11-30 home leak (build 2493 pass): "Personal Checkup
+        # OopsFamily" (post 462059) and "Ex Darlings" (post 462063) reached
+        # Home unflagged. The brand tokens and the hot-short format are what
+        # the old list missed; each new token must catch a case the others
+        # miss (Fast_Fetch/AGENTS.md §6b).
+        for title in (
+            "Personal Checkup OopsFamily",
+            "Cute Girl (2025) Hindi Hot Short Film",
+            "Bengali Girl Licked Bengali Hot Short Video",
+            "Resort TeFlix",
+            "Gharwali HulChul",
+            "Maria Disturbed Niks",
+            "Chadar Badli BullApp",
+            "Dosti MojFlix Original Hindi Hot Short Film",
+            "Teacher BDSM Fliztv",
+            "Spicy Show With Milky Tits OopsFamily",
+        ):
+            self.assertEqual(fast_fetch.is_adult_title(title), 1, title)
+        # "Ex Darlings" carries no evidence in the bare title — the slug does.
+        self.assertEqual(fast_fetch.is_adult_title("Ex Darlings"), 0)
+        self.assertEqual(
+            fast_fetch.is_adult_title(
+                "Ex Darlings",
+                "ex-darlings-2026-neha-hindi-hot-short-video-720p-hdrip-600mb-download",
+            ),
+            1,
+        )
+        # Near misses the new patterns must NOT hide: substring traps
+        # ("Phullu", "Gullu Dada", "Aatagullu", "Dudullu" contain "ullu" with
+        # no word boundary) and the "adult" genre's mainstream carriers.
+        for title in (
+            "Phullu (2017)", "Gullu Dada 4",
+            "Hum Hain Players (Aatagullu) 2019", "Dudullu Post",
+            "Sausage Party (2016)", "The Boys", "Foe", "Soul Mate",
+            "Hot Fuzz",
+        ):
+            self.assertEqual(fast_fetch.is_adult_title(title), 0, title)
+
+    def test_9xmovies_genre_evidence_flags_post_462059(self):
+        # The second half of the home leak: post 462059's genres said
+        # "Erotic", but the flag was decided before the metadata parse, so
+        # the genre evidence was never consulted. The one-verdict helper must
+        # flag it on the genre alone, and must NOT flag on genre "adult"
+        # ("Sausage Party" carries it and is mainstream).
+        self.assertTrue(import_9xmovies.is_adult_post(
+            "Personal Checkup OopsFamily",
+            "personal-checkup-2026-oopsfamily-english-short-film-720p-hdrip-450mb-download",
+            '["Drama", "Romance", "Erotic"]',
+        ))
+        self.assertTrue(import_9xmovies.is_adult_post(
+            "Plain Title", "plain-title", '["Drama", "Erotic"]'))
+        self.assertFalse(import_9xmovies.is_adult_post(
+            "Sausage Party", "sausage-party-2016", '["Comedy", "Adult"]'))
+        self.assertFalse(import_9xmovies.is_adult_post(
+            "Dune Part Two", "dune-part-two-2024", '["Sci-Fi"]'))
 
     def test_suggestion_token_alone_does_not_hide_a_mainstream_work(self):
         self.assertEqual(fast_fetch.is_adult_title("Vixen (2017)"), 0)

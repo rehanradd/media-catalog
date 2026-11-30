@@ -349,6 +349,38 @@ class ProjectionTests(FixtureMixin):
         self.assertEqual(redact.adult_clause("posts"),
                          "(posts.is_18_plus IS NULL OR posts.is_18_plus = 0)")
 
+    def test_feed_sql_hides_a_flagged_row_and_keeps_a_workless_one(self):
+        # 2026-11-30 home leak: the Home feed reads posts directly
+        # (viewer.api_v1_get_posts), so the posts flag alone guards it —
+        # including for work-less rows, which no cat_works roll-up can see
+        # (514 work-less posts on the live ledger, 101 of them adult-pattern).
+        # This temp DB has no cat_works table at all: the predicate needs no
+        # work row to hide a flagged post, and flagging the row is the fix.
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            conn = sqlite3.connect(path)
+            conn.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                         "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+            conn.execute("INSERT INTO posts VALUES "
+                         "(462059, 'Personal Checkup OopsFamily', 0)")
+            conn.execute("INSERT INTO posts VALUES "
+                         "(10341, 'The Devil Inside ULLU', 1)")
+            conn.execute("INSERT INTO posts VALUES (462063, 'Ex Darlings', 0)")
+            conn.commit()
+            shown = [r[0] for r in conn.execute(
+                f"SELECT id FROM posts WHERE {redact.adult_clause('posts')} "
+                f"ORDER BY id")]
+            self.assertEqual(shown, [462059, 462063])
+            conn.execute("UPDATE posts SET is_18_plus = 1 WHERE id = 462059")
+            shown = [r[0] for r in conn.execute(
+                f"SELECT id FROM posts WHERE {redact.adult_clause('posts')} "
+                f"ORDER BY id")]
+            self.assertEqual(shown, [462063])
+            conn.close()
+        finally:
+            os.unlink(path)
+
 
 class DisplayTextTests(unittest.TestCase):
     """The rules that clean a *sentence*, not a word.

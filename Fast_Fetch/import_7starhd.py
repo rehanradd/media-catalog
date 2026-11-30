@@ -537,6 +537,16 @@ def extract_post_data_7starhd(
     # 18+: the source says so itself — an "18+ Adult" category, "[18+]"
     # in the title, or an Erotic/Adult genre label.
     _adult_genres = {"erotic", "adult", "xxx", "porn", "pornographic"}
+    # 2026-11-30 home leak: the title carries no "[18+]" and no erotic genre on
+    # the adult-short rows ("... Hindi Hot Short Film", "Resort TeFlix") — the
+    # studio brands and the hot-short format are the only evidence. Measured on
+    # the live ledger 2026-11-30, all sampled titles adult. See
+    # fast_fetch.ADULT_TITLE_PATTERNS for the evidence table.
+    _adult_title_patterns = (
+        r"\boopsfamily\b", r"\bteflix\b", r"\bniks", r"\bhulchul\b",
+        r"\bbullapp\b", r"\bmojflix\b", r"\bfliz",
+        r"\bhot\W+short\W+(video|film)\b",
+    )
     _cat_names: list[str] = []
     if rest_post is not None:
         for _group in (rest_post.get("_embedded") or {}).get("wp:term") or []:
@@ -546,6 +556,7 @@ def extract_post_data_7starhd(
         "[18+]" in raw_title
         or any("18+" in c for c in _cat_names)
         or any(g.lower() in _adult_genres for g in (genres_list or []))
+        or any(re.search(p, raw_title, re.IGNORECASE) for p in _adult_title_patterns)
     ) else 0
 
     # 4. Extract MobileJSR releases

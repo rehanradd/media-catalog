@@ -603,6 +603,20 @@ ADULT_TITLE_PATTERNS = [
     r"\bkooku\b", r"\bprimeplay\b", r"\bnsfw\b", r"\bporn\b", r"\bboldscene\b",
     r"\brealitykings\b", r"\btushy\b", r"\bwankz\b",
     r"\blustery\b", r"\bnaughty\b", r"\biuliian\b", r"\bmoodyz\b",
+    # 2026-11-30 home leak (build 2493 pass): two unflagged adult titles reached
+    # the Home feed — "Personal Checkup OopsFamily" (post 462059) and "Ex Darlings"
+    # (post 462063, whose slug carries "...-hot-short-video-..."). Measured on the
+    # live ledger 2026-11-30, sampled titles per token, all adult: oopsfamily 2/2,
+    # teflix 29/29, niks 56/56, hulchul 39/39, bullapp 6/6, mojflix 2/2, fliz
+    # 18/18, and the "hot short video/film" format 1,736 + 552 rows. `niks` and
+    # `fliz` are prefix-only on purpose: the brands glue ("NiksIndian", "Fliztv")
+    # and no real word starts with either. `hot` alone stays OUT — ordinary English
+    # ("Hot Fuzz"); only "hot short video/film" together is the adult-short format.
+    # Genre "adult"/"xxx" also stays out: "Sausage Party", "The Boys", "Foe" carry
+    # it and are mainstream. See Fast_Fetch/checkpoints/20261130-adult-home-leak.md.
+    r"\boopsfamily\b", r"\bteflix\b", r"\bniks", r"\bhulchul\b",
+    r"\bbullapp\b", r"\bmojflix\b", r"\bfliz",
+    r"\bhot\W+short\W+(video|film)\b",
 ]
 
 #: Tokens that are adult branding *usually* and a mainstream title *sometimes*: *Vixen*

@@ -8,7 +8,7 @@
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
 
-1. **This file is a pointer, not a history** 247 session files (244 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 249 session files (246 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -73,12 +73,14 @@
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
 - **2026-11-30 — rotated out:** the ten oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-t5tmdb-rebase.md`.
+- **2026-11-30 — rotated out:** the seventeen oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-pixeldrain-rebase.md`.
+- **2026-11-30 — rotated out:** the four oldest session entries (Embedpk, Crack-xfs, Pixeldrain rebases, Adult content on Home) — verbatim in `checkpoints/20261130-continuity-rotation-adult-home-leak.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-30 - T5-TMDb-fallback transience: write the TMDb repair back to posts
-- A TMDb-sourced repair reverted to NULL at the next rebuild (projection re-votes from posts only; guard has no TMDb fallback by design). Fix on branch dataflag-t5-tmdb-fallback from 811f8f0f: repair --apply stamps the TMDb poster onto the work's earliest post (direct + post_sources paths, tmdb/imdb fallback; --no-write-back opts out). catalog_v2 untouched. Tests: 6 new in test_backfill_tmdb (56/56), rebuild-survival test in test_catalog_v2 (126/126), docs 22. NOT gated, NOT landed; stacks on T5, lands only after T5.
+## 2026-11-30 - Adult-home-leak rebase onto a6c32205 (t5-fallback landed)
+- Rebased `dataflag-adult-home-leak` (51dde492) onto main a6c32205; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides' rotated-out pointers (main's 1 + adult's 2); the Pixeldrain rebase entry stays rotated out (verbatim in `20261130-continuity-rotation-adult-home-leak.md`); count claim 247→249 / 244→246 dated (verified against `ls checkpoints/*.md` minus README). No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
 
-## 2026-11-30 - Pixeldrain rebase onto 16bce784 (embedpk landed)
-- Rebased `loop-item15-pixeldrain-media-url` (eeba3bc1) onto main 16bce784; single-commit replay, no code changes. Two conflicts: `Fast_Fetch/test_database.py` import hunk (main's `repair_implausible_sizes` vs the branch's `resolved_cache` — both kept, the branch's tests use `resolved_cache`, main's use `repair_implausible_sizes`) and `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 3 + pixeldrain's 14) and the count claim verified against `ls checkpoints/*.md` minus README. The seventeen oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261130-continuity-rotation-pixeldrain-rebase.md`. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
+## 2026-11-30 - T5-TMDb-fallback transience: write the TMDb repair back to posts
+- A TMDb-sourced repair reverted to NULL at the next rebuild (projection re-votes from posts only; guard has no TMDb fallback by design). Fix on branch dataflag-t5-tmdb-fallback from 811f8f0f: repair --apply stamps the TMDb poster onto the work's earliest post (direct + post_sources paths, tmdb/imdb fallback; --no-write-back opts out). catalog_v2 untouched. Tests: 6 new in test_backfill_tmdb (56/56), rebuild-survival test in test_catalog_v2 (126/126), docs 22. LANDED 21:05 @ b65036de (main a6c32205).

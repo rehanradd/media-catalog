@@ -68,6 +68,15 @@ _ADULT_TITLE_PATTERNS = [
     r"\b18\+", r"\b18\s*\+", r"\badult\b", r"\berotic\b", r"\bhotshots\b",
     r"\bullu\b", r"\bkooku\b", r"\bprimeplay\b",
     r"\bnsfw\b", r"\bporn\b", r"\bboldscene\b",
+    # 2026-11-30 home leak (build 2493 pass): adult-short studio brands + the
+    # adult-short format. Measured on the live ledger 2026-11-30, all sampled
+    # titles adult: oopsfamily 2/2, teflix 29/29, niks 56/56, hulchul 39/39,
+    # bullapp 6/6, mojflix 2/2, fliz 18/18, "hot short video/film" 1,736 + 552
+    # rows. `niks`/`fliz` are prefix-only: the brands glue ("NiksIndian",
+    # "Fliztv"). `hot` alone stays out. See fast_fetch.ADULT_TITLE_PATTERNS.
+    r"\boopsfamily\b", r"\bteflix\b", r"\bniks", r"\bhulchul\b",
+    r"\bbullapp\b", r"\bmojflix\b", r"\bfliz",
+    r"\bhot\W+short\W+(video|film)\b",
 ]
 
 
