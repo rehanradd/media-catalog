@@ -21,11 +21,12 @@ Source DB: `/home/ubuntu/radd-stream-data/merged_catalog_20261025.db`
 
 | table | total rows `service='embedpk.net'` | live (not dead) | already dead |
 |---|---|---|---|
-| `download_sources` | TBD | TBD | TBD |
-| `cat_links` | TBD | TBD | TBD |
+| `download_sources` | 16,338 | 16,338 | 0 |
+| `cat_links` | 16,329 | 16,292 | 37 |
 
 Phase-5 prep (2026-11-29) for comparison: 16,338 `download_sources`
-(all `status='active'`) + 16,329 `cat_links`.
+(all `status='active'`) + 16,329 `cat_links` — **identical: the prep is
+still exact, zero drift in 24 h.**
 
 ## Rollback CSVs
 
@@ -34,11 +35,13 @@ Phase-5 prep (2026-11-29) for comparison: 16,338 `download_sources`
   (16,339 lines = header + 16,338 rows),
   `Fast_Fetch/checkpoints/20261129-embedpk-rollback-cat_links.csv`
   (16,330 lines = header + 16,329 rows).
-- Refresh (2026-11-30, read-only dry-run on the VM):
-  `/tmp/embedpk-refresh-20261130/` — TBD: whether the fresh export matches
-  the committed CSVs row-for-row (id sets + prior values) or supersedes them.
-  If the live counts moved, the gate MUST use the refreshed CSVs, regenerated
-  at gate time from the gate backup's DB, not the 29 Nov files.
+- Refresh (2026-11-30, read-only dry-run on the VM, job PID 1780750,
+  `/tmp/embedpk-refresh-20261130/`): fresh export is **md5-identical** to
+  the committed CSVs (`cat_links` 922f64de7aed8b9c5bfc02b4692fd75e,
+  `download_sources` 81fdadf18c586100d4d046e7a44a2033) — the 29 Nov files
+  are still exact, no refreshed copies needed. The gate still regenerates
+  rollback CSVs fresh at gate time from the gate backup's DB; the committed
+  files are the verified baseline, not the gate's source.
 
 ## Soft-delete statements (what the gate runs)
 
