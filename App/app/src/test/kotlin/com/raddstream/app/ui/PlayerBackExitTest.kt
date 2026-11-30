@@ -138,6 +138,12 @@ class PlayerBackExitTest {
      * details" and "Keep waiting" off the bottom edge, where a tap hits
      * the scrim and does nothing. The stack must scroll inside a cap, so
      * every action stays reachable on a short screen.
+     *
+     * Screenshot pass 3 (30 Nov 2026): the cap is screen-height-aware
+     * now, not the fixed 216dp — on a ~411dp landscape screen the fixed
+     * cap still overflowed (the pass's screenshot proves "Keep waiting"
+     * clipped), so the cap is computed from the screen height and
+     * clamped to [120dp, 216dp]. The scroll still has a bound.
      */
     @Test
     fun `give-up card actions scroll on a short screen`() {
@@ -149,7 +155,12 @@ class PlayerBackExitTest {
         assertTrue(
             "GiveUpCard actions must be capped (heightIn max) so the scroll has " +
                 "a bound on a short screen",
-            giveUpCardBody.contains("heightIn(max = GiveUpActionsMaxHeight)"),
+            giveUpCardBody.contains("heightIn(max = actionsCap)"),
+        )
+        assertTrue(
+            "The dynamic cap must be bounded above by GiveUpActionsMaxHeight — " +
+                "the number the landscape math was done against",
+            giveUpCardBody.contains("coerceIn(GiveUpActionsMinHeight, GiveUpActionsMaxHeight)"),
         )
         assertTrue(
             "GiveUpActionsMaxHeight must be defined — the cap is the number " +

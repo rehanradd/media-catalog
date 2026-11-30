@@ -5,7 +5,6 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -72,11 +71,19 @@ class DashboardMyListTest {
         // fold but never displayed — scrolling to it cannot land it.
         // A bare Post carries no year/type/rating/badges, so the tile's
         // sentence is exactly the title.
-        compose.onNodeWithContentDescription("Jawan").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Money Heist").performScrollTo().assertIsDisplayed()
+        //
+        // The tiles sit inside the rail's horizontal LazyRow, so
+        // scrolling to a tile only drives that row — it never scrolls
+        // the Dashboard's vertical column, and the Library section
+        // (pass 3) pushed the rail below the fold. Scroll the column
+        // by its own child first: "See all My List" is a direct child
+        // of the column, so scrolling to it lands the rail in view.
+        compose.onNodeWithContentDescription("See all My List").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Jawan").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Money Heist").assertIsDisplayed()
         // The See all speaks its section, so a screen reader can tell it
         // from any other See all on the way here.
-        compose.onNodeWithContentDescription("See all My List").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("See all My List").assertIsDisplayed()
         // The empty state's way out must not show beside real posters.
         compose.onNodeWithText("Browse Titles").assertDoesNotExist()
     }
@@ -128,19 +135,23 @@ class DashboardMyListTest {
     }
 
     /**
-     * One door's count, read from its children: the count is a Text
-     * child of the door row (the `fetchSemanticsNodes` pattern, as
-     * ScreenSnapshotTest uses it — there is no `assertAny` on the
-     * collection in this Compose version).
+     * One door's count, read from the door row itself: the row is
+     * clickable, so it merges its descendants' semantics — the label
+     * and the count live as Text on the merged door node, and
+     * `onChildren()` finds nothing there (CI 46403577601). The count
+     * is matched as a whole word, so a joined "My List 1" and separate
+     * ["My List", "1"] entries both read the same.
      */
     private fun doorShowsCount(doorTag: String, count: String) {
-        val nodes = compose.onNodeWithTag(doorTag).onChildren().fetchSemanticsNodes()
+        val node = compose.onNodeWithTag(doorTag).fetchSemanticsNode()
+        val texts = if (SemanticsProperties.Text in node.config) {
+            node.config[SemanticsProperties.Text]
+        } else {
+            emptyList()
+        }
         assertTrue(
             "Door $doorTag must show count $count",
-            nodes.any { node ->
-                SemanticsProperties.Text in node.config &&
-                    node.config[SemanticsProperties.Text].any { it.text == count }
-            },
+            texts.flatMap { it.text.split(Regex("\\s+")) }.any { it == count },
         )
     }
 }
