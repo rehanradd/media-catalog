@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 258 session files (255 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 262 session files (259 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,7 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-30 — rotated out:** the seven oldest rotation pointers plus the two oldest session entries (Penguin re-rebase onto 15977be4; Live-health re-rebase onto 7cc143bd) — verbatim in `checkpoints/20261130-continuity-rotation-live-health-rerebase2.md`.
+- **2026-11-30 — rotated out:** the seven oldest rotation pointers plus the two oldest session entries (Penguin re-rebase onto 15977be4; Latest-released rows re-rebase2 onto 7cc143bd) — verbatim in `checkpoints/20261130-continuity-rotation-latest-released-rows-rebase3.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
@@ -80,11 +80,8 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 ## 2026-11-30 - Watchdog A1 re-rebase onto 7cc143bd (penguin gate landed)
 - Rebased `sweep/watchdog-a1-false-crit-20261130` (eb9bf180) onto main 7cc143bd; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides' rotated-out pointers; the fourteen oldest rotation pointers (branch side) + the two oldest session entries (Adult-home-leak rebase; Penguin re-rebase) rotated verbatim into `20261130-continuity-rotation-watchdog-rerebase.md`; count claim 252→255 / 249→252 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
 
-## 2026-11-30 - Sweep (c): watchdog A1 false-CRIT fix
-- Branch sweep/watchdog-a1-false-crit-20261130: A1 falls back to pgrep nohup serve (unit dead by design); was crit every run since ≥27 Nov. Tests 4 new, 20/20 local. Full log: checkpoints/20261130-sweep-jobs-health.md.
-
-## 2026-11-30 - Sweep (a) live service health: art redirect crash
-- Branch `sweep-live-health-art-redirect-20261130` off cb0c7f8d. FOUND: `_serve_art` UnicodeEncodeError crash (15/23 tracebacks, 215,502 rows); fix `redact.safe_location_url()` + 8 tests. Note: `checkpoints/20261130-sweep-live-health-art-redirect.md`.
-
 ## 2026-11-30 - Live-health re-rebase onto 3f00da53 (watchdog gate + re-pin landed)
 - Rebased `sweep-live-health-art-redirect-20261130` (65a98a6e) onto main 3f00da53; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides; the seven oldest rotation pointers + the two oldest session entries (Penguin re-rebase; Live-health re-rebase) rotated verbatim into `20261130-continuity-rotation-live-health-rerebase2.md`; count claim 257→258 / 254→255 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
+
+## 2026-11-30 - Latest-released rows re-rebase3 onto 317fa455 (live-health gate landed)
+- Rebased `app-latest-released-rows` (37933b1b) onto main 317fa455; only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): union of both sides; the seven oldest rotation pointers plus the two oldest session entries (Penguin re-rebase; Latest-released rows re-rebase2) rotated verbatim into `20261130-continuity-rotation-latest-released-rows-rebase3.md`; count claim 258→262 / 255→259 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
