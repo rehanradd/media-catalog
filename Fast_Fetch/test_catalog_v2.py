@@ -25,6 +25,7 @@ import catalog_v2
 import dedup_fold
 import fast_fetch
 import link_health
+import poster_guard
 import redact
 import release_descriptor
 import validate_catalog_full
@@ -2479,6 +2480,41 @@ class SharedPosterGuardTests(ProjectionTestCase):
             rows = self.works(f"Small Film {n}", 2000 + n)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["poster_url"], self.GOOD_POSTER)
+
+    def test_tmdb_repaired_poster_survives_a_rebuild(self):
+        """T5-TMDb-fallback transience: a repair that came from TMDb (no
+        usable own-page alternate) used to revert to NULL at the next
+        rebuild, because the projection re-votes from the posts only and
+        the guard has no TMDb fallback. The repair writes the TMDb poster
+        back to the work's earliest post, so the rebuild re-votes it."""
+        tmdb_poster = "https://image.tmdb.org/t/p/w500/fixed-poster.jpg"
+        self.add_post("site-a", "https://a.example/tmdb-film/",
+                      clean_title="Tmdb Film", year=2024, tmdb_id=123,
+                      imdb_id="tt0000001", poster_url=self.BAD_POSTER)
+        for n in range(10):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Filler Film {n}", year=2000 + n,
+                          poster_url=self.BAD_POSTER)
+        self.project()
+        # Live pre-T5 state: the bad stamp still sits on cat_works (the
+        # fresh projection above only cleared it in memory of this run).
+        # Re-stamp it, repair with the TMDb fallback, then rebuild.
+        self.conn.execute(
+            "UPDATE cat_works SET poster_url = ?", (self.BAD_POSTER,))
+        self.conn.commit()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False,
+            tmdb_resolver=lambda tid, iid: tmdb_poster if tid == 123 else None)
+        self.assertEqual(counters["fixed_from_tmdb"], 1)
+        self.assertEqual(counters["written_back_to_posts"], 1)
+        self.project()
+        rows = self.works("Tmdb Film", 2024)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["poster_url"], tmdb_poster)
+        for n in range(10):
+            filler = self.works(f"Filler Film {n}", 2000 + n)
+            self.assertEqual(len(filler), 1)
+            self.assertIsNone(filler[0]["poster_url"])
 
 
 if __name__ == "__main__":

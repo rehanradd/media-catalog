@@ -806,6 +806,92 @@ class PosterGuardTests(unittest.TestCase):
             poster_guard.shared_poster_counts(self.conn),
             [(WRONG_POSTER, 11)])
 
+    def _tmdb_writeback_fixture(self):
+        """11 works on the shared URL; one TMDb-id work has two bad pages
+        (so a write-back has a target) and the rest have one bad page."""
+        self.tmdb_pages_id = self._add_work(
+            "tmdb-pages", WRONG_POSTER, tmdb_id=123, imdb_id="tt0000001",
+            page_posters=[WRONG_POSTER, WRONG_POSTER])
+        self.bare_ids = [self._add_work(f"bare-{n}", WRONG_POSTER,
+                                         page_posters=[WRONG_POSTER])
+                         for n in range(10)]
+        return self.tmdb_pages_id
+
+    def _posters_of_work(self, work_id):
+        return [row[0] for row in self.conn.execute(
+            "SELECT p.poster_url FROM cat_releases r "
+            "JOIN posts p ON p.url = r.origin_url "
+            "WHERE r.work_id = ? ORDER BY p.id", (work_id,)).fetchall()]
+
+    def test_tmdb_repair_writes_back_to_the_works_earliest_post(self):
+        tmdb_work = self._tmdb_writeback_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False,
+            tmdb_resolver=lambda tid, iid: TMDB_POSTER if tid == 123 else None)
+        self.assertEqual(counters["fixed_from_tmdb"], 1)
+        self.assertEqual(counters["written_back_to_posts"], 1)
+        self.assertEqual(self._poster(tmdb_work), TMDB_POSTER)
+        # Only the earliest post moves; the sibling keeps what the site filed.
+        self.assertEqual(self._posters_of_work(tmdb_work),
+                         [TMDB_POSTER, WRONG_POSTER])
+
+    def test_tmdb_repair_without_a_post_writes_back_nothing(self):
+        self._shared_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False,
+            tmdb_resolver=lambda tid, iid: TMDB_POSTER if tid == 123 else None)
+        self.assertEqual(counters["fixed_from_tmdb"], 1)
+        self.assertEqual(counters["written_back_to_posts"], 0)
+        # The cat_works fix still lands; it just cannot survive a rebuild.
+        self.assertEqual(self._poster(self.tmdb_id), TMDB_POSTER)
+
+    def test_no_write_back_keeps_posts_untouched(self):
+        tmdb_work = self._tmdb_writeback_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=False, write_back=False,
+            tmdb_resolver=lambda tid, iid: TMDB_POSTER if tid == 123 else None)
+        self.assertEqual(counters["fixed_from_tmdb"], 1)
+        self.assertEqual(counters["written_back_to_posts"], 0)
+        self.assertEqual(self._poster(tmdb_work), TMDB_POSTER)
+        self.assertEqual(self._posters_of_work(tmdb_work),
+                         [WRONG_POSTER, WRONG_POSTER])
+
+    def test_repair_dry_run_writes_nothing_to_posts(self):
+        tmdb_work = self._tmdb_writeback_fixture()
+        counters = poster_guard.repair_shared_posters(
+            self.conn, dry_run=True,
+            tmdb_resolver=lambda tid, iid: TMDB_POSTER if tid == 123 else None)
+        self.assertEqual(counters["written_back_to_posts"], 0)
+        self.assertEqual(self._posters_of_work(tmdb_work),
+                         [WRONG_POSTER, WRONG_POSTER])
+
+    def test_work_post_ids_resolve_merged_pages_via_post_sources(self):
+        work_id = self._add_work("merged", WRONG_POSTER)
+        post_id = self.conn.execute(
+            "INSERT INTO posts (url, poster_url) VALUES (?, ?)",
+            ("https://site.example/merged-post/", WRONG_POSTER)).lastrowid
+        self.conn.execute(
+            "INSERT INTO post_sources (post_id, source_site, url)"
+            " VALUES (?, 'site-x', 'https://site.example/merged-page/')",
+            (post_id,))
+        self.conn.execute(
+            "INSERT INTO cat_releases (work_id, origin_url) VALUES (?, ?)",
+            (work_id, "https://site.example/merged-page/"))
+        self.conn.commit()
+        self.assertEqual(
+            poster_guard.work_post_ids(self.conn, work_id), [post_id])
+
+    def test_work_post_ids_fall_back_to_stored_tmdb_identity(self):
+        post_id = self.conn.execute(
+            "INSERT INTO posts (url, poster_url, tmdb_id)"
+            " VALUES (?, ?, ?)",
+            ("https://site.example/lonely/", WRONG_POSTER, 123)).lastrowid
+        self.conn.commit()
+        work_id = self._add_work("lonely", WRONG_POSTER, tmdb_id=123)
+        self.assertEqual(
+            poster_guard.work_post_ids(self.conn, work_id, tmdb_id=123),
+            [post_id])
+
     def test_repair_dry_run_writes_nothing_and_counts(self):
         flagged = self._shared_fixture()
         counters = poster_guard.repair_shared_posters(self.conn, dry_run=True)
@@ -828,6 +914,8 @@ class PosterGuardTests(unittest.TestCase):
         self.assertEqual(counters["fixed_from_tmdb"], 1)
         self.assertEqual(counters["cleared"], 9)
         self.assertEqual(counters["updated"], 11)
+        # The TMDb work has no pages, so there is no post to write back to.
+        self.assertEqual(counters["written_back_to_posts"], 0)
         self.assertEqual(self._poster(self.good_id), GOOD_POSTER)
         self.assertEqual(self._poster(self.tmdb_id), TMDB_POSTER)
         for work_id in self.bare_ids:

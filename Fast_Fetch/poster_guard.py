@@ -34,10 +34,22 @@ this module covers the served layer:
   ``cat_works`` table with dry-run by default and exact counts, and this
   file is runnable as a CLI so the gate can run it against a backup first.
 
-The ledger is never rewritten: ``posts.poster_url`` stays exactly as the
-site/importer filed it. Only ``cat_works.poster_url`` — the served layer —
-moves, and the projection guard in ``catalog_v2`` stops the next rebuild
-from re-stamping the same URLs.
+A TMDb-sourced repair is transient on its own: the next ``catalog_v2``
+rebuild re-votes each work's poster from its own posts' ``poster_votes``
+and the guard has no TMDb fallback (the projection stays offline and
+deterministic — it never calls TMDb), so a work whose pages name no
+usable poster reverts to NULL. The repair therefore **writes the
+TMDb poster back into the work's own posts** — the earliest post
+belonging to the work, in apply mode only — so the rebuild re-votes it
+and the repair survives. Only that one post row moves, and only when it
+does not already carry the URL; every other post keeps exactly what the
+site/importer filed, and ``--no-write-back`` opts out (the
+``cat_works`` fix still lands, but will not survive a rebuild). A
+TMDb poster is authoritative art for the work (resolved by its stored
+identity), so a later genuine own-page poster does not displace it —
+the written-back URL wins the vote tie as the earliest-seen TMDb art.
+The projection itself is untouched: it re-votes the written-back
+poster through the guard it already has.
 
 Stdlib only. No network in this module: the TMDb fallback is an injected
 callable, so every path is testable offline. The CLI wires a real one from
@@ -203,18 +215,101 @@ def pick_work_poster(conn: sqlite3.Connection, work_id: int, *,
 
 # ── repair ───────────────────────────────────────────────────────────────────
 
+def work_post_ids(conn: sqlite3.Connection, work_id: int, *,
+                  tmdb_id=None, imdb_id=None) -> list[int]:
+    """Post ids belonging to this work, earliest first.
+
+    Same two paths as ``work_poster_candidates`` (direct
+    ``posts.url = origin_url`` plus the ``post_sources`` path for merged-away
+    pages), so a write-back lands on a post the projection actually files
+    under this work. When the work has no release rows at all — a repair
+    run against a database that was never projected — fall back to posts
+    carrying the work's own stored TMDb/IMDb identity."""
+    ids: set[int] = set()
+    for row in conn.execute(
+            "SELECT p.id FROM cat_releases r "
+            "JOIN posts p ON p.url = r.origin_url WHERE r.work_id = ?",
+            (int(work_id),)).fetchall():
+        ids.add(int(row[0]))
+    has_sources = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+        " AND name = 'post_sources'").fetchone() is not None
+    if has_sources:
+        for row in conn.execute(
+                "SELECT p.id FROM cat_releases r "
+                "JOIN post_sources ps ON ps.url = r.origin_url "
+                "JOIN posts p ON p.id = ps.post_id "
+                "WHERE r.work_id = ? AND r.origin_url NOT IN "
+                "  (SELECT url FROM posts)",
+                (int(work_id),)).fetchall():
+            ids.add(int(row[0]))
+    if not ids:
+        stored_tmdb = None
+        try:
+            stored_tmdb = (int(tmdb_id)
+                           if tmdb_id not in (None, "", 0) else None)
+        except (TypeError, ValueError):
+            stored_tmdb = None
+        clauses = []
+        params: list = []
+        if stored_tmdb is not None:
+            clauses.append("tmdb_id = ?")
+            params.append(stored_tmdb)
+        if imdb_id:
+            clauses.append("imdb_id = ?")
+            params.append(str(imdb_id).strip())
+        if clauses:
+            for row in conn.execute(
+                    "SELECT id FROM posts WHERE " + " OR ".join(clauses)
+                    + " ORDER BY id",
+                    params).fetchall():
+                ids.add(int(row[0]))
+    return sorted(ids)
+
+
+def write_back_tmdb_poster(conn: sqlite3.Connection, work_id: int,
+                           poster_url: str, *, tmdb_id=None,
+                           imdb_id=None) -> int | None:
+    """Stamp a TMDb-repaired poster onto the work's earliest post.
+
+    Returns the post id written, or None when the work has no post to
+    stamp (then the ``cat_works`` fix stands alone and will not survive
+    a rebuild) or the earliest post already carries the URL. Only the
+    earliest post moves: one vote is enough — a TMDb-sourced work has,
+    by construction, no other usable unblocked candidate — and every
+    other post keeps what the site filed."""
+    if not is_usable_poster(poster_url):
+        return None
+    post_ids = work_post_ids(conn, work_id, tmdb_id=tmdb_id, imdb_id=imdb_id)
+    if not post_ids:
+        return None
+    target = post_ids[0]
+    current = conn.execute(
+        "SELECT poster_url FROM posts WHERE id = ?", (target,)).fetchone()
+    if current is not None and current[0] == poster_url:
+        return None
+    conn.execute(
+        "UPDATE posts SET poster_url = ? WHERE id = ?",
+        (poster_url, target))
+    return target
+
+
 def repair_shared_posters(conn: sqlite3.Connection, *,
                           threshold: int = SHARED_POSTER_THRESHOLD,
                           dry_run: bool = True,
                           tmdb_resolver=None,
-                          limit: int = 0) -> dict:
+                          limit: int = 0,
+                          write_back: bool = True) -> dict:
     """Re-attach every work stuck on a shared poster. Returns exact counts.
 
     `limit` caps how many flagged works are processed (0 = all) so a first
     gate-time run can prove the yield on a slice. In dry-run mode nothing
     is written; in apply mode each changed row gets its new poster (or NULL
-    when nothing could name one) and a fresh ``updated_at``. The underlying
-    posts are untouched — the ledger keeps what the sites filed."""
+    when nothing could name one) and a fresh ``updated_at``. A TMDb-sourced
+    repair is additionally written back to the work's earliest post (see
+    ``write_back_tmdb_poster``) so the next rebuild re-votes it instead of
+    clearing it — unless `write_back` is False. The underlying posts are
+    otherwise untouched — the ledger keeps what the sites filed."""
     flagged = shared_poster_counts(conn, table="cat_works", threshold=threshold)
     blocked = {url for url, _count in flagged}
     counters: dict = {
@@ -226,6 +321,7 @@ def repair_shared_posters(conn: sqlite3.Connection, *,
         "fixed_from_tmdb": 0,
         "cleared": 0,
         "updated": 0,
+        "written_back_to_posts": 0,
     }
     if not flagged:
         return counters
@@ -260,6 +356,12 @@ def repair_shared_posters(conn: sqlite3.Connection, *,
                         "WHERE id = ?",
                         (replacement, now, work_id))
                     counters["updated"] += 1
+                    if source == "tmdb" and write_back:
+                        target = write_back_tmdb_poster(
+                            conn, work_id, replacement,
+                            tmdb_id=row[1], imdb_id=row[2])
+                        if target is not None:
+                            counters["written_back_to_posts"] += 1
             if limit and processed >= limit:
                 break
     return counters
@@ -324,6 +426,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Fall back to TMDb by stored tmdb_id/imdb_id when a "
                              "work's own pages name no poster (needs "
                              "TMDB_BEARER_TOKEN or TMDB_API_KEY)")
+    parser.add_argument("--no-write-back", dest="write_back",
+                        action="store_false", default=True,
+                        help="Do not stamp a TMDb-repaired poster back onto the "
+                             "work's earliest post (the cat_works fix still "
+                             "lands, but will not survive the next rebuild)")
     return parser
 
 
@@ -361,7 +468,8 @@ def main(argv=None) -> int:
     try:
         counters = repair_shared_posters(
             conn, threshold=args.threshold, dry_run=not args.apply,
-            tmdb_resolver=resolver, limit=args.limit)
+            tmdb_resolver=resolver, limit=args.limit,
+            write_back=args.write_back)
     finally:
         conn.close()
     if not counters["flagged_urls"]:
@@ -373,7 +481,8 @@ def main(argv=None) -> int:
     print(f"[·] works flagged: {counters['works_flagged']} · "
           f"fixed from pages: {counters['fixed_from_posts']} · "
           f"fixed from TMDb: {counters['fixed_from_tmdb']} · "
-          f"cleared to no poster: {counters['cleared']}"
+          f"cleared to no poster: {counters['cleared']} · "
+          f"written back to posts: {counters['written_back_to_posts']}"
           + (" (dry run — nothing was written)" if counters["dry_run"]
              else f" · updated: {counters['updated']}"))
     return 0
