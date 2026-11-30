@@ -326,6 +326,26 @@ fun CatalogImage(
         attempt++
     }
 
+    // Screenshot pass 2, issue 6 (30 Nov 2026): the loading deadline.
+    // A fetch that neither succeeds nor fails — the server trickling
+    // bytes while it struggles — never reaches the retries above, so
+    // without this the tile shimmers until the fetch settles, however
+    // long that takes (1+ min on the Search "For you" grid in the pass).
+    // Past [IMAGE_LOADING_DEADLINE_MS] with no bitmap the tile is marked
+    // failed — which arms the delayed retry above — and the loading slot
+    // below paints the error slot instead of the shimmer. A late success
+    // still paints (onSuccess flips loaded and the slot swaps to the
+    // image); a late failure takes the ordinary error path. Keyed on the
+    // request, so a retry restarts the deadline with the fetch.
+    var loadingTimedOut by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(request) {
+        delay(IMAGE_LOADING_DEADLINE_MS)
+        if (!loaded) {
+            loadingTimedOut = true
+            failed = true
+        }
+    }
+
     // Video audit issue 27, reconciled with frame-audit H1: whether
     // the decoded bitmap is the wrong shape for this slot, and the
     // bitmap itself for the blurred fill. Set on success from the
@@ -388,7 +408,24 @@ fun CatalogImage(
         // card — the title already sits in the text row below the poster,
         // so the slot carries no card here, just the tint and the band.
         loading = {
-            loadingContent?.invoke() ?: Box(Modifier.fillMaxSize()) {
+            // Screenshot pass 2, issue 6 (30 Nov 2026): past the loading
+            // deadline the slot stops shimmering and paints the error
+            // slot instead — same fallback card, same corner retry — so
+            // a stalled fetch reads as a failed tile, not a spinner that
+            // never lands. The slot only composes while the request is
+            // still loading, so a late success or failure swaps it away
+            // on its own; a retry tap restarts the fetch and the
+            // deadline with it (attempt is part of the request key).
+            if (loadingTimedOut) {
+                CatalogImageErrorSlot(
+                    fallbackLabel = fallbackLabel,
+                    monogram = monogram,
+                    tone = fallbackTone,
+                    large = fallbackLarge,
+                    bottomClearance = fallbackBottomClearance,
+                    onRetry = if (fallbackLarge) null else ({ attempt++ }),
+                )
+            } else loadingContent?.invoke() ?: Box(Modifier.fillMaxSize()) {
                 if (accentTint != null) {
                     Box(
                         Modifier.fillMaxSize()
@@ -553,6 +590,22 @@ internal const val MAX_DELAYED_IMAGE_RETRIES = 1
 
 internal fun shouldDelayedRetryImage(delayedAttempts: Int): Boolean =
     delayedAttempts < MAX_DELAYED_IMAGE_RETRIES
+
+/**
+ * Screenshot pass 2, issue 6 (30 Nov 2026): the loading deadline — a
+ * tile that cannot load in this long is a failed tile, not a loading
+ * tile. A fetch that neither succeeds nor fails (the server trickling
+ * bytes — the read timeout resets on every byte) shimmered for 1+ min
+ * on the Search "For you" grid in the same pass that 503'd
+ * /api/v1/facets and timed out a search, because the retries above only
+ * run on failure and a stalled fetch never reaches them. Past the
+ * deadline the loading slot paints the error slot instead, and the tile
+ * is marked failed so the delayed retry gives the fetch a second chance
+ * 20 s later. 30 s is generous for a healthy poster on the pass
+ * device's connection (the same screenshots show other posters landing
+ * in seconds) and cuts the stuck state by two thirds.
+ */
+internal const val IMAGE_LOADING_DEADLINE_MS: Long = 30_000L
 
 /**
  * Video audit issue 27 (Nov 2026): how far a decoded bitmap's aspect may
