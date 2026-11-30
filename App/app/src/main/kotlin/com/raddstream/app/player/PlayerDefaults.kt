@@ -23,20 +23,26 @@ const val AUTOPLAY_COUNTDOWN_SECONDS = 10
 /**
  * Session 153 — the HTTP timeouts on the player's own data source.
  *
- * The redirector's live resolve takes 6–12 s measured (Salaar's 720p
- * handle: 6.1–12.0 s per press, and the press is not cached — a repeat
- * press of the same handle costs the same again), so the old 10 s read
- * timeout fired while the 302 was still being minted, before Media3 ever
- * touched the file. Five 302s in the device log and no frame is that
- * timeout, not a dead link. The read timeout is now above the measured
- * resolve ceiling; the 20 s start watchdog still bounds each handle and
- * fails it over, and the 30 s give-up still bounds the attempt — these
- * timeouts are the backstop that turns a hung socket into a player error,
- * not the wait itself. Connect stays short: a host that will not connect
- * at all is not worth the start budget.
+ * Screenshot pass 3 (30 Nov 2026): the budgets above are the measured
+ * resolve ceiling, not the plan's 6–12 s. A cold /api/v1/stream resolve
+ * took 47.16 s live (One Piece S1E1, release 3545588 — Google usercontent
+ * URL; the file itself is fine, Range 200 in 2.63 s), and the same call
+ * minutes later took 0.01 s — a resolved_cache hit, so the old "a repeat
+ * press costs the same again" (Session 153) is stale. The 25 s read
+ * timeout fired while the 302 was still being minted, the 20 s watchdog
+ * failed the attempt over, and the 30 s card gave up — all three below
+ * the measured ceiling, so a playable link read as "Nothing playable".
+ * The budgets are raised to the ceiling: read 60 s, watchdog 50 s,
+ * give-up 60 s. The trade-off is real — a truly dead link now waits up
+ * to 50 s before failover and 60 s before the give-up card — but the
+ * alternative fails links that play. A 404 still fails over at once
+ * (RedirectorLoadErrorPolicy: terminal), and the watchdog still bounds
+ * a hung socket; only a slow-but-playing resolve gets the extra room.
+ * Connect stays short: a host that will not connect at all is not worth
+ * the start budget.
  */
 const val MEDIA_CONNECT_TIMEOUT_MS: Int = 15_000
-const val MEDIA_READ_TIMEOUT_MS: Int = 25_000
+const val MEDIA_READ_TIMEOUT_MS: Int = 60_000
 
 /**
  * One autoplay-next countdown, as pure state: the seconds left, and the tick

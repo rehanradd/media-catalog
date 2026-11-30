@@ -422,19 +422,96 @@ class ScrollingChipRowTest {
     // so the outer stops are fully opaque again. A pure test — the ramp
     // is data, not pixels — so it runs without the compose rule.
     @Test
-    fun endFadeOuterStopsAreFullyOpaque() {
-        val stops = rowEndFadeStops()
-        assertTrue("the ramp must start transparent", stops.first().second == 0f)
-        val outer = stops.filter { it.first >= 0.6f }
-        assertTrue("the ramp must reach full opacity by 60%", outer.isNotEmpty())
-        for ((fraction, alpha) in outer) {
-            assertEquals(
-                "outer stop at $fraction must be fully opaque, or the cut chip stays legible",
-                1f,
-                alpha,
-                0.001f,
-            )
-        }
+    fun endFadeWidthCoversThePartialChip() {
+        // Screenshot pass 3 (30 Nov 2026): the fade's left edge sits a
+        // peek past the last whole chip's end, and its width covers the
+        // partial chip to the viewport's edge — so no glyph of the cut
+        // chip is legible. Three 100px chips at 8px gaps in a 300px
+        // viewport: the third chip ends at 316, past the edge, so the
+        // fade runs from 208 + 8 to 300 = 84px wide.
+        assertEquals(
+            84,
+            endFadeWidthPx(
+                visibleItems = listOf(0 to 100, 108 to 100, 216 to 100),
+                viewportStartPx = 0,
+                viewportEndPx = 300,
+                peekPx = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun endFadeWidthHidesWhenThePartialSliverIsNarrowerThanThePeek() {
+        // The partial chip shows only 8px — exactly the peek — so there
+        // is nothing left to hide and the fade is 0 wide (the composable
+        // still shows its 12dp minimum while the row can scroll, so the
+        // cue survives; the pure width is 0).
+        assertEquals(
+            0,
+            endFadeWidthPx(
+                visibleItems = listOf(0 to 100, 108 to 100, 216 to 100),
+                viewportStartPx = 0,
+                viewportEndPx = 216,
+                peekPx = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun endFadeWidthIsZeroWhenTheRowFitsExactly() {
+        // Every item ends inside the viewport: no partial chip, no fade.
+        assertEquals(
+            0,
+            endFadeWidthPx(
+                visibleItems = listOf(0 to 100, 108 to 100),
+                viewportStartPx = 0,
+                viewportEndPx = 208,
+                peekPx = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun endFadeWidthFallsBackToTheFirstItemWhenNoneEndsInside() {
+        // One item wider than the screen: no item ends inside the
+        // viewport, so the fade starts a peek past the first visible
+        // item's own start (16px of start padding + 8px of peek).
+        assertEquals(
+            336,
+            endFadeWidthPx(
+                visibleItems = listOf(16 to 500),
+                viewportStartPx = 0,
+                viewportEndPx = 360,
+                peekPx = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun endFadeWidthNeverExceedsTheViewport() {
+        // A scrolled huge item starts off-screen to the left: the
+        // computed width would run past the viewport's left edge, so it
+        // clamps to the viewport width (the fade is end-aligned; wider
+        // would paint outside the row).
+        assertEquals(
+            360,
+            endFadeWidthPx(
+                visibleItems = listOf(-400 to 900),
+                viewportStartPx = 0,
+                viewportEndPx = 360,
+                peekPx = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun dynamicFadeRampStartsMostlyOpaque() {
+        // Screenshot pass 3 (30 Nov 2026): the dynamic fade starts a
+        // peek past the last whole chip, so the partial chip's first
+        // glyphs sit right at the strip's left edge — the ramp is
+        // already 75% background there, fully opaque a quarter in.
+        val stops = rowEndFadeStopsDynamic()
+        assertEquals(0.75f, stops.first().second, 0.001f)
         assertEquals("the edge itself must be fully opaque", 1f, stops.last().second, 0.001f)
     }
 }

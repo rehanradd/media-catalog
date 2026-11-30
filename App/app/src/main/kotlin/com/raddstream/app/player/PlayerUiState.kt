@@ -386,7 +386,7 @@ data class PlayerUiState(
     val giveUp: Pair<String, HandoffWhy>? = null,
     // start deadline (§5 P5): milliseconds since the start clock armed (Media3 holds a URL),
     // published by the ticker — the deadline stage reads this one; the last measured
-    // route-open → first-frame time, for the print sheet; and the latched 30 s give-up,
+    // route-open → first-frame time, for the print sheet; and the latched 60 s give-up,
     // cleared by a retry, a dismiss, or a first frame.
     val startElapsedMs: Long = 0,
     // P-3: milliseconds since the current load was requested (Play press), published by
@@ -514,7 +514,7 @@ data class PlayerUiState(
      * Which moment of the start budget the screen is in. The phase decides whether a start
      * is happening at all; the elapsed time decides what the viewer is owed while it does.
      * A latched deadline outranks both, so the give-up card — not the notice — owns the
-     * screen at thirty seconds.
+     * screen at sixty seconds.
      */
     val startDeadlineStage: StartDeadlineStage
         get() = when {

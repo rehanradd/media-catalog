@@ -47,6 +47,26 @@ internal fun downloadsForYouFits(
 }
 
 /**
+ * Screenshot pass 3 (30 Nov 2026): the Downloads row title for a Smart
+ * Downloads episode. The runner used to file the episode's own title
+ * alone — "Episode 3", or a bare episode name with no series — so a row
+ * read as an untitled download, and a blank episode title filed as ""
+ * became the literal "Video", which the row paints as "Untitled
+ * download" (the four untitled rows on build 2484). The series name
+ * always leads: "One Piece — Episode 3" when the episode has no own
+ * title, "One Piece — The First Voyage" when it does. Blank-safe on
+ * both halves; a blank series name falls back to the episode title
+ * alone, and a blank episode title falls back to "Episode N". Pure, so
+ * [SmartDownloadsPlannerTest] pins the composition without a runner.
+ */
+internal fun smartDownloadTitle(seriesTitle: String?, candidate: SmartDownloadCandidate): String {
+    val series = seriesTitle?.takeIf { it.isNotBlank() }
+    val episode = candidate.title.takeIf { it.isNotBlank() }
+        ?: "Episode ${candidate.episode}"
+    return if (series != null) "$series — $episode" else episode
+}
+
+/**
  * Smart Downloads, plan E2 (feature-gap audit #1): the pure choice of
  * which episode comes next for one series — no network, no storage, no
  * settings here, so the rule is testable on its own. The runner owns

@@ -100,6 +100,12 @@ object MediaDownloadCache {
         return Holder(cache, downloadManager)
     }
 
+    // Screenshot pass 3 (30 Nov 2026): 60 s, not 30 s. The keep engine
+    // fetches through the same /api/v1/download redirector resolve as
+    // the player, and a cold resolve took 47.16 s live (One Piece S1E1)
+    // — the old 30 s read timeout fired while the 302 was still being
+    // minted, so a keep failed its first fetch and sat paused/failed.
+    // Same measured ceiling as the player's MEDIA_READ_TIMEOUT_MS.
     private const val MEDIA_CONNECT_TIMEOUT_MS = 15_000
-    private const val MEDIA_READ_TIMEOUT_MS = 30_000
+    private const val MEDIA_READ_TIMEOUT_MS = 60_000
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -246,6 +247,19 @@ internal fun StartNoticeCard(
  */
 private val GiveUpActionsMaxHeight = 216.dp
 
+/**
+ * Screenshot pass 3 (30 Nov 2026): the give-up dialog's header reserve —
+ * icon + title + one text line + the dialog's own chrome, worst case
+ * (two-line title, two-line message). The actions cap is the screen
+ * height minus this reserve, so the dialog can never outgrow a short
+ * landscape screen. 248dp: 32 icon + ~16 gaps + ~56 title + ~40 text +
+ * ~48 dialog padding + ~56 dialog margins and breathing room.
+ */
+private val GiveUpDialogHeaderReserve = 248.dp
+
+/** The actions cap never shrinks below two actions and a peek. */
+private val GiveUpActionsMinHeight = 120.dp
+
 @Composable
 internal fun GiveUpCard(
     message: String,
@@ -335,11 +349,25 @@ internal fun GiveUpCard(
         // The stack scrolls inside a cap, so every action stays reachable
         // on a short screen; on a tall one the cap never binds and the
         // list shows whole, exactly as before.
+        //
+        // Screenshot pass 3 (30 Nov 2026): the cap above was fixed at
+        // 216dp, so on a ~411dp landscape screen the dialog still
+        // overflowed — "Keep waiting" was clipped in the pass screenshot.
+        // The cap is screen-height-aware now: the header (icon + title +
+        // text + dialog chrome, ~248dp worst case) is reserved first and
+        // the actions take the rest, never below 120dp (two actions +
+        // a peek) and never above the old 216dp. On a tall portrait
+        // screen the cap never binds; on a short landscape screen the
+        // stack scrolls inside a cap the dialog can actually fit.
         confirmButton = {
+            val actionsCap = (
+                LocalConfiguration.current.screenHeightDp.dp -
+                    GiveUpDialogHeaderReserve
+                ).coerceIn(GiveUpActionsMinHeight, GiveUpActionsMaxHeight)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = GiveUpActionsMaxHeight)
+                    .heightIn(max = actionsCap)
                     .verticalScroll(rememberScrollState()),
             ) {
                 // Session 121 (P-33): five green buttons shout at once, so the two
@@ -366,6 +394,16 @@ internal fun GiveUpCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+                // Screenshot pass 3 (30 Nov 2026): "Back to details" is
+                // second now, not fifth. The pass showed the viewer
+                // stranded on the card: the way out sat below the fold
+                // on a short landscape screen, after three alternates
+                // the viewer does not need first. Retry (try again here)
+                // and Back to details (leave for the title) are the two
+                // recoveries that end the failure; the alternates follow.
+                TextButton(onClick = onBackToDetails, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.player_back_to_details), color = RaddCurrent500)
+                }
                 onTryAnother?.let {
                     TextButton(onClick = it, modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -391,9 +429,6 @@ internal fun GiveUpCard(
                         stringResource(R.string.player_open_external),
                         color = Color.White.copy(alpha = 0.85f),
                     )
-                }
-                TextButton(onClick = onBackToDetails, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.player_back_to_details), color = RaddCurrent500)
                 }
                 // NAV-4: the expired card's way home — a shared link that died
                 // should not strand the viewer on a dead card.

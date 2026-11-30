@@ -288,12 +288,12 @@ class PlaybackService : MediaSessionService() {
         // Cleartext: debug builds allow http (app/src/debug/AndroidManifest.xml); the release
         // HTTP-only gap is documented in PLAYER_SPEC.md §3.4 + HANDOFF_appplayer.md.
         // Explicit timeouts on the fallback 302 path (2026-11-12 rework, raised
-        // Session 153): the client-ladder fallback plays through the same slow
+        // Session 153, raised again in screenshot pass 3, 30 Nov 2026): the client-ladder fallback plays through the same slow
         // resolve, so the HTTP layer itself must bound the wait — 15 s to
-        // connect, 25 s between bytes — instead of leaving it to Media3's
-        // defaults and the 30 s start card. The redirector's live resolve is
-        // 6–12 s measured, so a 10 s read timeout fired while the 302 was
-        // still being minted. The 20 s stall watchdog fires first on a
+        // connect, 60 s between bytes — instead of leaving it to Media3's
+        // defaults and the 60 s start card. The redirector's live resolve is
+        // 47 s cold measured (One Piece S1E1, 47.16 s), so a 25 s read timeout fired while the 302 was
+        // still being minted. The 50 s stall watchdog fires first on a
         // silent stall; these timeouts are the backstop that turns a hung
         // socket into a player error the failover machine can act on.
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -916,8 +916,8 @@ class PlaybackService : MediaSessionService() {
         // redirector's, so the ask falls through to nothing.
         seedPreviewFor(rendition)
         // The stall watchdog: a load that never errors and never renders
-        // must fail over on its own at twenty seconds, not sit on the
-        // "Warming the link" notice until the thirty-second card.
+        // must fail over on its own at fifty seconds, not sit on the
+        // "Warming the link" notice until the sixty-second card.
         armStartWatchdog(bundle, rendition)
     }
 
@@ -925,7 +925,7 @@ class PlaybackService : MediaSessionService() {
      * The stall watchdog (2026-11-12 rework, audit #1): a load that never
      * errors and never renders — a hung resolve, a stalled CDN, a playlist
      * that never arrives — used to sit on the "Warming the link" notice
-     * until the thirty-second card, and nothing ever advanced it. After
+     * until the sixty-second card, and nothing ever advanced it. After
      * [StartDeadline.START_WATCHDOG_MS] with no first frame, the attempt
      * is failed over exactly as a player error before the first frame
      * would be: a silent hop to a backup, then the next rank, then the

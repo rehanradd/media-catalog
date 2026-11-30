@@ -1117,6 +1117,21 @@ fun RaddStreamNavGraph(
                             restoreState = true
                         }
                     },
+                    // Screenshot pass 3, issue 10 (30 Nov 2026): the
+                    // Library section's doors. Downloads is a tab — the
+                    // same pop-up block as a bottom-bar tap, so the tab
+                    // is selected and no second Downloads stacks.
+                    // Watch History is a push, as everywhere else.
+                    onOpenDownloads = {
+                        navController.navigate(Screen.Downloads.route) {
+                            popUpTo(Screen.Home.route) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
                 )
             }
 

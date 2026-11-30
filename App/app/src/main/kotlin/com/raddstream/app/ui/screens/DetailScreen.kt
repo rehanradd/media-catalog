@@ -88,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,6 +130,7 @@ import com.raddstream.app.network.models.parseCastNames
 import com.raddstream.app.ui.components.CapabilityChip
 import com.raddstream.app.ui.components.CastRow
 import com.raddstream.app.ui.components.CatalogImage
+import com.raddstream.app.ui.components.FallbackTone
 import com.raddstream.app.ui.components.DetailBodySkeleton
 import com.raddstream.app.ui.components.DetailSkeleton
 import com.raddstream.app.ui.components.ErrorState
@@ -229,7 +231,18 @@ fun DetailScreen(
     // just sees the detail, with no spurious message. The latch keeps it
     // to one fire: a recomposition, or a later layout refresh, must never
     // start playback a second time.
-    var autoplayFired by remember { mutableStateOf(false) }
+    //
+    // Screenshot pass 3 (30 Nov 2026): the latch is rememberSaveable,
+    // not remember. `autoplay` is a navigation argument — it survives
+    // the trip to the player and back — but a plain remember does not:
+    // popping back from the player recomposes Detail fresh, the latch
+    // resets to false, and the effect fires again, re-pushing the
+    // player. That is exactly what "Back to details does nothing" read
+    // as on the pass: the pop ran, Detail re-pushed the player at once.
+    // rememberSaveable rides the back-stack entry's saved state, so the
+    // latch survives the return — and a genuinely new Detail entry (a
+    // fresh navigation) still gets a fresh latch, as it should.
+    var autoplayFired by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(autoplay, state.layout, state.playEnabled) {
         if (autoplay && !autoplayFired && state.layout != null && state.playEnabled) {
             autoplayFired = true
@@ -1757,6 +1770,19 @@ private fun DetailHeroSection(
     // (16dp) + a margin — so the block's top can never enter the bar's
     // zone, whatever the backdrop's aspect gives. The backdrop still
     // bleeds edge-to-edge at the top; only the box below it grows.
+    // Screenshot pass 3 (30 Nov 2026): the hero reads as a black void
+    // with a spinner while the backdrop loads — not because the load
+    // fails, but because the scrim below paints OVER the loading slot
+    // (WelcomePoster + shimmer), darkening it to near-black, and the
+    // 30 s loading deadline lets it sit there. Two changes: the scrim
+    // is gated on the backdrop actually having landed (onBitmap — only
+    // a real success fires it), so while loading the branded slot
+    // shows through a lighter scrim; and the hero's loading deadline
+    // is 8 s, so a stalled backdrop falls back to the Hero-tone
+    // branded surface instead of spinning. The failed-backdrop tone
+    // is Hero now (it was the Tile default — the comment in
+    // CatalogImage already promised the hero gradient).
+    var backdropLoaded by remember(backdropUrl) { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth().heightIn(min = 296.dp)) {
         Box(
             modifier = Modifier
@@ -1777,16 +1803,24 @@ private fun DetailHeroSection(
                 // carries the title, so the fallback paints the mark
                 // only, never the title twice.
                 fallbackLabel = null,
+                fallbackTone = FallbackTone.Hero,
+                loadingDeadlineMs = 8_000L,
+                onBitmap = { backdropLoaded = true },
             )
+            // The scrim is the title block's contrast, not a lid on the
+            // loading slot: full strength over a landed backdrop, half
+            // strength while it loads, so the branded loading slot reads
+            // as brand instead of a black void.
+            val scrimScale = if (backdropLoaded) 1f else 0.55f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
-                            0.75f to MaterialTheme.colorScheme.background.copy(alpha = 0.75f),
-                            1f to MaterialTheme.colorScheme.background,
+                            0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.35f * scrimScale),
+                            0.75f to MaterialTheme.colorScheme.background.copy(alpha = 0.75f * scrimScale),
+                            1f to MaterialTheme.colorScheme.background.copy(alpha = 1f * scrimScale),
                         ),
                     ),
             )
@@ -3373,6 +3407,11 @@ internal fun EpisodeListRow(
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     fallbackLabel = "E${episode.numberWithinSeason}",
+                    // Screenshot pass 3 (30 Nov 2026): episode stills
+                    // are focal art like the hero — an 8 s loading
+                    // deadline, not 30 s, so a stalled still falls back
+                    // to the "E1" tile while the viewer is still looking.
+                    loadingDeadlineMs = 8_000L,
                 )
             } else {
                 ImageFallbackCard(

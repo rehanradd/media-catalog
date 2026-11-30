@@ -179,6 +179,18 @@ fun CatalogImage(
      */
     fallbackBottomClearance: Dp = 0.dp,
     /**
+     * Screenshot pass 3 (30 Nov 2026): the loading deadline for THIS
+     * slot, in milliseconds. The 30 s default ([IMAGE_LOADING_DEADLINE_MS])
+     * is right for a poster tile — but the Detail hero and the episode
+     * stills are the screen's focal art, and 30 s of shimmer reads as
+     * broken (the pass: the One Piece hero stayed black with a spinner,
+     * episode thumbs stayed on spinners). Those callers pass 8 s, so a
+     * stalled backdrop falls back to the branded surface while the
+     * viewer is still looking. Defaults to the shared deadline, so
+     * every other caller is unchanged.
+     */
+    loadingDeadlineMs: Long = IMAGE_LOADING_DEADLINE_MS,
+    /**
      * Video audit issue 10 (Nov 2026): skip the wsrv.nl resize proxy
      * for this load and fetch the sized direct URL instead. Live-TV
      * channel logos pass true — imgur rate-limits wsrv's fetcher (429),
@@ -366,8 +378,8 @@ fun CatalogImage(
     // image); a late failure takes the ordinary error path. Keyed on the
     // request, so a retry restarts the deadline with the fetch.
     var loadingTimedOut by remember(request) { mutableStateOf(false) }
-    LaunchedEffect(request) {
-        delay(IMAGE_LOADING_DEADLINE_MS)
+    LaunchedEffect(request, loadingDeadlineMs) {
+        delay(loadingDeadlineMs)
         if (!loaded) {
             loadingTimedOut = true
             failed = true

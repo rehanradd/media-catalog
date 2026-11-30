@@ -1,5 +1,6 @@
 package com.raddstream.app.viewmodel
 
+import com.raddstream.app.network.models.Post
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -31,5 +32,40 @@ class DetailKeepRoutingTest {
         assertEquals(KeepTarget.DeviceFile, keepTargetFor(null))
         assertEquals(KeepTarget.DeviceFile, keepTargetFor(""))
         assertEquals(KeepTarget.DeviceFile, keepTargetFor("text/html"))
+    }
+
+    @Test
+    fun `download work title prefers the cleaned title`() {
+        assertEquals(
+            "Doraemon",
+            downloadWorkTitle(Post(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "Doraemon")),
+        )
+    }
+
+    @Test
+    fun `download work title falls back to the raw title when the cleaned title is blank`() {
+        // Screenshot pass 3 (30 Nov 2026): `cleanTitle ?: title` passed
+        // an empty cleanTitle through as "", and the repository then
+        // normalised the blank title to the literal "Video" — the
+        // "Untitled download" rows on build 2484. A blank cleaned title
+        // falls back to the raw title now, never to "".
+        assertEquals(
+            "Doraemon (2023) 720p",
+            downloadWorkTitle(Post(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "")),
+        )
+        assertEquals(
+            "Doraemon (2023) 720p",
+            downloadWorkTitle(Post(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "   ")),
+        )
+        assertEquals(
+            "Doraemon (2023) 720p",
+            downloadWorkTitle(Post(id = 1, title = "Doraemon (2023) 720p", cleanTitle = null)),
+        )
+    }
+
+    @Test
+    fun `download work title falls back to Stream when there is no post`() {
+        assertEquals("Stream", downloadWorkTitle(null))
+        assertEquals("Stream", downloadWorkTitle(Post(id = 1, title = "", cleanTitle = "")))
     }
 }

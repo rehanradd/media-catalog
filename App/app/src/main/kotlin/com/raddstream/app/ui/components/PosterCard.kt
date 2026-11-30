@@ -641,6 +641,13 @@ fun PosterCard(
                 // Screen audit #7: with two lines the cut lands on the
                 // LAST line, not line 0 — the check reads the last
                 // laid-out line, so a two-line title trims the same way.
+                // Screenshot pass 3 (30 Nov 2026): the trigger is the
+                // visible end, not the ellipsized flag alone. Build
+                // 2484 painted "My Studio / FamilyStro…" — a mid-word
+                // cut on the last line — while the flag path never
+                // fired for it. A last line whose visible end sits
+                // before the string's end IS a cut, whatever the flag
+                // says, so the trim runs on either signal.
                 var displayTitle by remember(title) {
                     mutableStateOf(UserWords.breakableTitle(title))
                 }
@@ -653,7 +660,12 @@ fun PosterCard(
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { result ->
                         val lastLine = result.lineCount - 1
-                        if (lastLine >= 0 && result.isLineEllipsized(lastLine)) {
+                        if (lastLine >= 0 &&
+                            (
+                                result.isLineEllipsized(lastLine) ||
+                                    result.getLineEnd(lastLine, visibleEnd = true) < displayTitle.length
+                            )
+                        ) {
                             val trimmed = UserWords.trimToWordBoundary(
                                 displayTitle,
                                 result.getLineEnd(lastLine, visibleEnd = true),
@@ -689,7 +701,17 @@ fun PosterCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         onTextLayout = { result ->
-                            if (result.lineCount > 0 && result.isLineEllipsized(0)) {
+                            // Screenshot pass 3 (30 Nov 2026): the same
+                            // visible-end trigger as the title above — a
+                            // meta line whose visible end sits before the
+                            // string's end is a cut, whatever the
+                            // ellipsized flag says.
+                            if (result.lineCount > 0 &&
+                                (
+                                    result.isLineEllipsized(0) ||
+                                        result.getLineEnd(0, visibleEnd = true) < displayDetails.length
+                                )
+                            ) {
                                 val trimmed = trimMetaLineToWordBoundary(
                                     displayDetails,
                                     result.getLineEnd(0, visibleEnd = true),

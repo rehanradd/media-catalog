@@ -278,6 +278,52 @@ class SmartDownloadsPlannerTest {
         assertFalse(downloadsForYouFits(usedBytes = 2_000_000_001L, candidateSizeBytes = null, capGb = 2))
     }
 
+    // Screenshot pass 3 (30 Nov 2026) — Downloads identity: the row
+    // title is "Series — Episode", never the episode title alone.
+
+    private fun candidate(title: String, episode: Int = 3) = SmartDownloadCandidate(
+        handle = "h-1",
+        printLabel = "720p",
+        title = title,
+        sizeBytes = null,
+        season = 1,
+        episode = episode,
+    )
+
+    @Test
+    fun `smart download title leads with the series name`() {
+        assertEquals(
+            "One Piece — The First Voyage",
+            smartDownloadTitle("One Piece", candidate("The First Voyage")),
+        )
+    }
+
+    @Test
+    fun `smart download title falls back to Episode N when the episode has no title`() {
+        assertEquals(
+            "One Piece — Episode 3",
+            smartDownloadTitle("One Piece", candidate("Episode 3")),
+        )
+    }
+
+    @Test
+    fun `smart download title falls back to Episode N when the episode title is blank`() {
+        // A blank episode title filed as "" became the literal "Video",
+        // which the row paints as "Untitled download" — it reads as
+        // "Episode N" now, under the series name.
+        assertEquals(
+            "One Piece — Episode 3",
+            smartDownloadTitle("One Piece", candidate("")),
+        )
+    }
+
+    @Test
+    fun `smart download title without a series name is the episode title alone`() {
+        assertEquals("The First Voyage", smartDownloadTitle(null, candidate("The First Voyage")))
+        assertEquals("The First Voyage", smartDownloadTitle("   ", candidate("The First Voyage")))
+        assertEquals("Episode 3", smartDownloadTitle(null, candidate("")))
+    }
+
     @Test
     fun `an unstated size never refuses on its own`() {
         // The budget counts what it can see: an episode the server never

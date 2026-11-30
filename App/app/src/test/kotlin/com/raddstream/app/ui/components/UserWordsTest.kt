@@ -87,6 +87,44 @@ class UserWordsTest {
     }
 
     @Test
+    fun cleanSynopsisRemovesLiteralEscapedNewlines() {
+        // Screenshot pass 3 (30 Nov 2026): post 61197 (One Piece: East
+        // Blue) carries the four characters `\r\n` in its synopsis, and
+        // the Detail screen painted them literally — "...Pirates.\r\n\r\n
+        // Monk...". The escape sequences are paragraph breaks in the
+        // source, not content: they read as spaces.
+        val text = "Years ago, the fearsome Pirate King, Gol D. Roger was executed." +
+            "\\r\\n\\r\\nMonk D. Luffy sets sail."
+        assertEquals(
+            "Years ago, the fearsome Pirate King, Gol D. Roger was executed. " +
+                "Monk D. Luffy sets sail.",
+            UserWords.cleanSynopsis(text),
+        )
+    }
+
+    @Test
+    fun cleanSynopsisRemovesRealCarriageReturns() {
+        // Screenshot pass 3 (30 Nov 2026): 324 catalog synopses carry a
+        // real CR/LF — the same paragraph break, stored as bytes instead
+        // of escapes. It reads as a space too.
+        val text = "First sentence.\r\n\r\nSecond sentence."
+        assertEquals("First sentence. Second sentence.", UserWords.cleanSynopsis(text))
+    }
+
+    @Test
+    fun synopsisDropsAMarkerGluedByLiteralEscapes() {
+        // Screenshot pass 3 (30 Nov 2026): a "/PLOT" marker glued to the
+        // synopsis by literal `\r\n` escapes is one line with the text,
+        // so the line filter cannot see it until the escapes become real
+        // line breaks.
+        val text = "A thief steals a dream.\\r\\n/PLOT\\r\\nHe wakes up changed."
+        assertEquals(
+            "A thief steals a dream.\nHe wakes up changed.",
+            UserWords.stripSectionMarkers(text),
+        )
+    }
+
+    @Test
     fun sharedPosterUrlsFlagsOnePosterOnTwoWorks() {
         // Frame-audit T5: the MASTERPLAN poster sat on unrelated titles.
         val posts = listOf(
@@ -239,6 +277,25 @@ class UserWordsTest {
         assertEquals(
             "Accident Man: Hitman's…",
             UserWords.trimToWordBoundary("Accident Man: Hitman's Holiday", 24),
+        )
+    }
+
+    @Test
+    fun trimToWordBoundaryTreatsNonBreakingSpaceAsABoundary() {
+        // Screenshot pass 3 (30 Nov 2026): scraped titles carry U+00A0
+        // separators, and Character.isWhitespace does not count U+00A0 —
+        // so a title whose only separator is one read as having no
+        // boundary at all, and the trim returned the mid-word cut
+        // unchanged ("My Studio / FamilyStro…").
+        assertEquals(
+            "My\u00A0Studio\u2026",
+            UserWords.trimToWordBoundary("My\u00A0Studio\u00A0FamilyStory", 14),
+        )
+        // A lone NBSP separator, long first word: the old space-only
+        // search found no boundary and returned the text unchanged.
+        assertEquals(
+            "FamilyStory\u2026",
+            UserWords.trimToWordBoundary("FamilyStory\u00A0Chronicles", 15),
         )
     }
 
