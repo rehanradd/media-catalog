@@ -3841,5 +3841,249 @@ class TestMegaVerify(unittest.TestCase):
                          {"ok": False, "reason": "network"})
 
 
+# ---------------------------------------------------------------------------
+# dropgalaxy / vikingfile — cracked 2026-11-30
+#
+# Fixtures are the hosts' own answers as measured live from the Oracle VM
+# egress on 2026-11-30: dropgalaxy.com's "File Not Found" page for
+# /disk/11-2026/<id>, vikingfile.com/api/check-file's exist:true/false
+# rows, and the mint's 400 {"error":"bad captcha"} for a fake token.
+# ---------------------------------------------------------------------------
+
+class TestDropgalaxyRecognition(unittest.TestCase):
+    def test_parse_all_catalog_hosts(self):
+        for url in (
+            "https://dropgalaxy.vip/ikoet7z6vwb6",
+            "https://dropgalaxy.com/ikoet7z6vwb6",
+            "https://dropgalaxy.biz/ikoet7z6vwb6",
+            "https://dgdrive.site/ub6zvmyopat7",
+            "https://dgdrive.xyz/bc4u4n1xls6f",
+            "https://dropgalaxy.com/disk/11-2026/ikoet7z6vwb6",
+        ):
+            parsed = hr.dropgalaxy_parse_url(url)
+            self.assertIsNotNone(parsed, url)
+            self.assertEqual(parsed["file_id"], url.rsplit("/", 1)[-1])
+            self.assertTrue(hr.is_dropgalaxy_url(url))
+
+    def test_parse_rejects_non_dropgalaxy(self):
+        for url in (
+            "https://dropgalaxy.com/",
+            "https://dropgalaxy.com/ikoet7z6vwb",  # 11 chars, not 12
+            "https://dropgalaxy.com/ikoet7z6vwb6x",  # 13 chars
+            "https://example.com/ikoet7z6vwb6",
+            "not a url",
+            "",
+        ):
+            self.assertIsNone(hr.dropgalaxy_parse_url(url), url)
+            self.assertFalse(hr.is_dropgalaxy_url(url))
+
+
+class TestUnwrapDropgalaxy(unittest.TestCase):
+    NOT_FOUND_PAGE = (
+        b"<html><head><title>Download - DropGalaxy</title></head>"
+        b"<body>File Not Found<p>The file you were looking for "
+        b"could not be found</p></body></html>")
+
+    def test_file_not_found_page_is_dead_and_probes_the_live_host(self):
+        fetch = scripted_fetch({
+            "dropgalaxy.com/ikoet7z6vwb6": (200, self.NOT_FOUND_PAGE, {}),
+        })
+        verdict = hr.unwrap_dropgalaxy(
+            "https://dropgalaxy.vip/ikoet7z6vwb6", fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+        self.assertEqual(verdict["service"], "dropgalaxy")
+        self.assertEqual(verdict["final_url"], "")
+        # The parked .vip catalog URL is rewritten onto the live .com host.
+        self.assertEqual(fetch.calls[0][0],
+                         "https://dropgalaxy.com/ikoet7z6vwb6")
+
+    def test_http_404_is_dead(self):
+        fetch = scripted_fetch({
+            "dropgalaxy.com/": (404, b"", {}),
+        })
+        verdict = hr.unwrap_dropgalaxy(
+            "https://dropgalaxy.com/j8yrq7y5yy9m", fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_http_429_is_blocked_never_dead(self):
+        # The dgdrive.site mirror answers 429 while its challenge stands;
+        # a throttle is not a death verdict.
+        fetch = scripted_fetch({
+            "dropgalaxy.com/": (429, b"Too many requests", {}),
+        })
+        verdict = hr.unwrap_dropgalaxy(
+            "https://dgdrive.site/ub6zvmyopat7", fetch=fetch)
+        self.assertEqual(verdict["status"], "blocked")
+
+    def test_transport_failure_is_unknown(self):
+        def failing(url, **kwargs):
+            raise ConnectionError("reset")
+        verdict = hr.unwrap_dropgalaxy(
+            "https://dropgalaxy.vip/ikoet7z6vwb6", fetch=failing)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_live_page_without_a_verdict_is_unknown(self):
+        fetch = scripted_fetch({
+            "dropgalaxy.com/": (200, b"<html><body>hello</body></html>", {}),
+        })
+        verdict = hr.unwrap_dropgalaxy(
+            "https://dropgalaxy.com/ikoet7z6vwb6", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_unparseable_url_is_unknown(self):
+        verdict = hr.unwrap_dropgalaxy("https://example.com/x", fetch=scripted_fetch({}))
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no dropgalaxy file id", verdict["notes"][0])
+
+
+class TestVikingfileRecognition(unittest.TestCase):
+    def test_parse_both_page_hosts(self):
+        for url in ("https://vikingfile.com/f/6v8n45bcJK",
+                    "https://vik1ngf1le.online/f/6v8n45bcJK"):
+            parsed = hr.vikingfile_parse_url(url)
+            self.assertEqual(parsed, {"file_hash": "6v8n45bcJK"}, url)
+            self.assertTrue(hr.is_vikingfile_page(url))
+
+    def test_parse_rejects_non_pages(self):
+        for url in (
+            "https://vikingfile.com/f/6v8n45bcJ",  # 9 chars
+            "https://vikingfile.com/f/6v8n45bcJK/extra",
+            "https://vikingfile.com/api/check-file",
+            "https://example.com/f/6v8n45bcJK",
+            "",
+        ):
+            self.assertIsNone(hr.vikingfile_parse_url(url), url)
+            self.assertFalse(hr.is_vikingfile_page(url))
+
+
+class TestVikingfileCheckFile(unittest.TestCase):
+    PAGE = "https://vikingfile.com/f/6v8n45bcJK"
+    LIVE_ROW = (b'[{"exist":true,"hash":"6v8n45bcJK","name":'
+                b'"Har Maidan Fateh (2026) 480p.mkv","size":441600578}]')
+    DEAD_ROW = b'[{"exist":false,"hash":"iLzzHFxlMl"}]'
+
+    def _check_fetch(self, body, status=200):
+        return scripted_fetch({"api/check-file": (status, body, {})})
+
+    def test_live_hash_returns_name_and_size(self):
+        rows = hr.vikingfile_check_file(
+            ["6v8n45bcJK"], fetch=self._check_fetch(self.LIVE_ROW))
+        self.assertEqual(rows, [{"hash": "6v8n45bcJK", "exist": True,
+                                 "name": "Har Maidan Fateh (2026) 480p.mkv",
+                                 "size": 441600578}])
+
+    def test_dead_hash_returns_exist_false(self):
+        rows = hr.vikingfile_check_file(
+            ["iLzzHFxlMl"], fetch=self._check_fetch(self.DEAD_ROW))
+        self.assertEqual(rows, [{"hash": "iLzzHFxlMl", "exist": False,
+                                 "name": None, "size": None}])
+
+    def test_api_failure_is_empty_not_dead(self):
+        self.assertEqual(hr.vikingfile_check_file(
+            ["6v8n45bcJK"],
+            fetch=self._check_fetch(b"oops", status=500)), [])
+        self.assertEqual(hr.vikingfile_check_file(
+            ["6v8n45bcJK"],
+            fetch=self._check_fetch(b"not json")), [])
+        self.assertEqual(hr.vikingfile_check_file([]), [])
+
+    def test_check_posts_to_the_check_file_url(self):
+        fetch = self._check_fetch(self.LIVE_ROW)
+        hr.vikingfile_check_file(["6v8n45bcJK"], fetch=fetch)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertEqual(fetch.calls[0][0],
+                         "https://vikingfile.com/api/check-file")
+        self.assertEqual(fetch.calls[0][2], "POST")
+
+
+class TestVerifyVikingfileLive(unittest.TestCase):
+    def test_live(self):
+        fetch = scripted_fetch({"api/check-file": (200, (
+            b'[{"exist":true,"hash":"6v8n45bcJK","name":"f.mkv",'
+            b'"size":441600578}]'), {})})
+        self.assertEqual(hr.verify_vikingfile_live("6v8n45bcJK", fetch=fetch),
+                         {"exist": True, "name": "f.mkv",
+                          "size_bytes": 441600578, "error": None})
+
+    def test_dead(self):
+        fetch = scripted_fetch({"api/check-file": (200, (
+            b'[{"exist":false,"hash":"iLzzHFxlMl"}]'), {})})
+        result = hr.verify_vikingfile_live("iLzzHFxlMl", fetch=fetch)
+        self.assertEqual(result["exist"], False)
+        self.assertIsNone(result["error"])
+
+    def test_no_answer_is_an_error_not_a_death(self):
+        fetch = scripted_fetch({"api/check-file": (500, b"oops", {})})
+        result = hr.verify_vikingfile_live("6v8n45bcJK", fetch=fetch)
+        self.assertEqual(result["exist"], False)
+        self.assertIsNotNone(result["error"])
+
+
+class TestUnwrapVikingfile(unittest.TestCase):
+    PAGE = "https://vikingfile.com/f/6v8n45bcJK"
+    LIVE = (b'[{"exist":true,"hash":"6v8n45bcJK","name":'
+            b'"Har Maidan Fateh (2026) 480p.mkv","size":441600578}]')
+    DEAD = b'[{"exist":false,"hash":"6v8n45bcJK"}]'
+    MINT = b'{"link": "https://cdn.example.com/f.mkv"}'
+    RANGE_206 = (206, b"\x1a\x45\xdf\xa3" + b"\x00" * 60,
+                 {"content-type": "video/x-matroska",
+                  "content-range": "bytes 0-511/441600578"})
+
+    def test_dead_hash_is_dead_and_never_posts_the_page(self):
+        fetch = scripted_fetch({"api/check-file": (200, self.DEAD, {})})
+        verdict = hr.unwrap_vikingfile(self.PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+        self.assertEqual(verdict["final_url"], "")
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_live_hash_without_a_token_is_blocked(self):
+        fetch = scripted_fetch({"api/check-file": (200, self.LIVE, {})})
+        verdict = hr.unwrap_vikingfile(self.PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "blocked")
+        self.assertEqual(verdict["final_url"], "")
+        self.assertIn("challenge_required", " ".join(verdict["notes"]))
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_fake_token_is_blocked_on_bad_captcha(self):
+        fetch = scripted_fetch({
+            "api/check-file": (200, self.LIVE, {}),
+            "vikingfile.com/f/6v8n45bcJK": (
+                400, b'{"error":"bad captcha"}', {}),
+        })
+        verdict = hr.unwrap_vikingfile(
+            self.PAGE, fetch=fetch, turnstile_token="0x4AAAAAAAfake")
+        self.assertEqual(verdict["status"], "blocked")
+        self.assertIn("bad captcha", " ".join(verdict["notes"]))
+        self.assertEqual(verdict["final_url"], "")
+
+    def test_real_token_mints_and_range_probes_active(self):
+        fetch = scripted_fetch({
+            "api/check-file": (200, self.LIVE, {}),
+            "vikingfile.com/f/6v8n45bcJK": (200, self.MINT, {}),
+            ".mkv": self.RANGE_206,
+        })
+        verdict = hr.unwrap_vikingfile(
+            self.PAGE, fetch=fetch, turnstile_token="0x4AAAAAAAreal")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example.com/f.mkv")
+        self.assertEqual(verdict["size_bytes"], 441600578)
+
+    def test_mint_without_a_link_is_unknown(self):
+        fetch = scripted_fetch({
+            "api/check-file": (200, self.LIVE, {}),
+            "vikingfile.com/f/6v8n45bcJK": (200, b'{"error":"x"}', {}),
+        })
+        verdict = hr.unwrap_vikingfile(
+            self.PAGE, fetch=fetch, turnstile_token="0x4AAAAAAAreal")
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(verdict["final_url"], "")
+
+    def test_unparseable_url_is_unknown(self):
+        verdict = hr.unwrap_vikingfile(
+            "https://example.com/f/6v8n45bcJK", fetch=scripted_fetch({}))
+        self.assertEqual(verdict["status"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

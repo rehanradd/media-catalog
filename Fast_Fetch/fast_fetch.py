@@ -11748,6 +11748,52 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_DROPGALAXY
+                         or "dropgalaxy" in source_u.lower()
+                         or "dropgalaxy" in cached_u.lower()
+                         or "dgdrive" in source_u.lower()
+                         or "dgdrive" in cached_u.lower()):
+                # DropGalaxy (2026-11-30, host_resolvers): PROVEN DEAD —
+                # .vip parked, .com "File Not Found" on 15/15 sampled ids,
+                # .biz 404, .xyz TLS-reset, dgdrive.site JS-challenge ->
+                # 401. unwrap_dropgalaxy probes the live .com host and
+                # reports dead/blocked/unknown; it never mints a URL, so
+                # embed_from_verdict stays None and nothing is served.
+                # The verdict is the evidence the sweep records; the
+                # soft-delete of the 42,346 rows is prepped in the
+                # 20261130 checkpoint, not applied here.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_dropgalaxy(
+                    hoster_input("dropgalaxy"), verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_VIKINGFILE
+                         or "vikingfile" in source_u.lower()
+                         or "vikingfile" in cached_u.lower()
+                         or "vik1ngf1le" in source_u.lower()
+                         or "vik1ngf1le" in cached_u.lower()):
+                # VikingFile (2026-11-30, host_resolvers): TURNSTILE-GATED
+                # — files are alive (check-file: newest 5/5 exist) but the
+                # mint needs a browser-solved Turnstile token, which the
+                # server validates (fake token: 400 bad captcha). With no
+                # token the unwrapper answers "blocked" (challenge
+                # required, never attempted); a dead hash answers "dead"
+                # from check-file. Either way embed_from_verdict stays
+                # None until a token-bearing call mints a Range-proven
+                # link, so nothing unproven is served.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_vikingfile(
+                    hoster_input("vikingfile"), verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
             elif hr and (service == hr.SERVICE_STREAMTAPE
                          or "streamtape" in source_u.lower()
                          or "streamtape" in cached_u.lower()):

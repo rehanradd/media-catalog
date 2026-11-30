@@ -501,6 +501,8 @@ SERVICE_GDRIVE = "gdrive"
 SERVICE_ANIMAHD = "animahd-player"
 SERVICE_GOFILE = "gofile"
 SERVICE_FILEPRESS = "filepress"
+SERVICE_DROPGALAXY = "dropgalaxy"
+SERVICE_VIKINGFILE = "vikingfile"
 SERVICE_STREAMTAPE = "streamtape"
 SERVICE_STREAM = "stream"
 SERVICE_STREAMWISH = "streamwish"
@@ -4144,6 +4146,346 @@ def _filepress_attempts_chain(fetch, file_id: str, result: dict,
         result["expires_in"] = float(seconds)
     result["status"] = "active"
     result["notes"].append("minted via FileBee attempts prepare/download")
+    return _finish_media(result, fetch, verify)
+
+
+# ---------------------------------------------------------------------------
+# dropgalaxy / vikingfile — cracked 2026-11-30, one dead, one gated
+# ---------------------------------------------------------------------------
+#
+# DROPGALAXY — PROVEN DEAD. Probed live from the Oracle VM egress on
+# 2026-11-30 (full notes: Fast_Fetch/checkpoints/
+# 20261130-crack-dropgalaxy-vikingfile.md). The catalog holds 42,346
+# `service='dropgalaxy'` rows (42,029 claimed active) across four hosts:
+# dropgalaxy.vip 33,186 / dgdrive.site 9,043 / dgdrive.xyz 109 /
+# dropgalaxy.com 8. Every route to the files is gone:
+#
+#     dropgalaxy.vip/<id>   PARKED — AboveDomains for-sale page, both
+#                           Oracle and WARP egress (curl got the parked
+#                           page from hatch egress too; the VM's TCP 443
+#                           to .vip times out outright)
+#     dropgalaxy.com/<id>   LIVE SITE, DEAD FILES — 301 to
+#                           /disk/11-2026/<id>, then 200 "File Not Found"
+#                           on 15/15 sampled ids (newest 5, oldest 5,
+#                           mid-range 5, incl. the 2 .com-native ids);
+#                           other ids 404 outright
+#     dropgalaxy.biz/<id>   404
+#     dgdrive.xyz/<id>      TLS handshake reset by peer, direct and WARP
+#     dgdrive.site/<id>     JS challenge ("Joklen" JWT, ?ch=1&js=...) ->
+#                           302 to http://ww547.dgdrive.site/?tkn=<static>
+#                           -> 401 Forbidden, every time, both egresses;
+#                           direct egress answers 429 instead. No file
+#                           page is reachable by any stdlib chain.
+#
+# `unwrap_dropgalaxy` is therefore a probe, not a mint: it asks the live
+# .com host (the catalog's .vip/.biz/dgdrive ids are rewritten onto it)
+# and reports what the host itself says. "File Not Found" or 404/410 is
+# "dead" — the host's own word, on the file. 429/401/403 is "blocked",
+# never dead: the dgdrive.site mirror answers exactly that while the
+# files may or may not still exist behind its challenge. A page that is
+# neither is "unknown". Nothing here ever returns a playable URL for a
+# file the host says is gone. The soft-delete of the 42,346 rows is
+# prepped (statements + rollback plan) in the checkpoint above; it is
+# NOT applied by this code.
+#
+# VIKINGFILE — TURNSTILE-GATED, FILES ALIVE. Probed live from the Oracle
+# VM egress on 2026-11-30 (same checkpoint). The catalog holds 26,466
+# `service='vikingfile'` rows, all vikingfile.com/f/<10-char hash>.
+# vikingfile.com 302s file pages to vik1ngf1le.online, which serves a
+# real file page (200, title + size, e.g. "Har Maidan Fateh (2026) ...
+# 480p HDTC x264.mkv", 421.14 MB). The download is minted by one POST
+# (custom-9XDwrIR.js `cloudflareCallback`): POST the file page itself
+# with `cf-turnstile-response=<token>`, response JSON `{"link": <direct
+# URL>}` — .mkv/.mp4/.ogg/.webm links are also set as the <video> src.
+# The token is validated server-side: a fake token answers 400
+# {"error":"bad captcha"}, an empty/missing token re-serves the HTML
+# page. A stdlib client cannot mint a Turnstile token, so no server-side
+# chain reaches the file — exactly the filepress CHALLENGE_PENDING
+# shape, and the same answer: "blocked" with a challenge_required note,
+# never attempted, never served as a guess. The unblock is a browser
+# lane (or the app's WebView) that solves Turnstile, POSTs the real
+# token, and banks the minted link.
+#
+# What IS provable server-side is liveness: POST
+# https://vikingfile.com/api/check-file with `hash[]=<hash>` (up to 100
+# per call) answers `[{"exist": true, "name": ..., "size": ...}]`.
+# Measured 2026-11-30 on 10 catalog hashes: newest 5 all exist (real
+# names/sizes), oldest 5 all exist:false — the host lives, old files
+# rot. `unwrap_vikingfile` therefore asks check-file FIRST: exist:false
+# is "dead" (the host's own word), exist:true with no token is
+# "blocked" (challenge_required), and a caller-supplied token runs the
+# real mint + Range probe. `verify_vikingfile_live` is the Mega-style
+# liveness oracle for callers that only need to know the file is there:
+# it returns name/size and never a URL.
+
+DROPGALAXY_FILE_ID_RE = re.compile(r"""^[A-Za-z0-9]{12}$""")
+DROPGALAXY_LIVE_BASE = "https://dropgalaxy.com"
+DROPGALAXY_NOT_FOUND_RE = re.compile(r"""File Not Found""", re.I)
+VIKINGFILE_CHECK_FILE_URL = "https://vikingfile.com/api/check-file"
+VIKINGFILE_PAGE_HOSTS = ("vikingfile.com", "vik1ngf1le.online")
+VIKINGFILE_HASH_RE = re.compile(r"""^[A-Za-z0-9]{10}$""")
+
+
+def dropgalaxy_parse_url(url: str) -> dict | None:
+    """The file id out of any DropGalaxy-family URL, or None.
+
+    Accepts the catalog's four hosts (dropgalaxy.vip/.com/.biz,
+    dgdrive.site/.xyz), the bare /<id> shape and the live site's
+    /disk/<MM-YYYY>/<id> redirect target. The id is 12 alphanumerics.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if not any(host == h or host.endswith("." + h) for h in
+               ("dropgalaxy.vip", "dropgalaxy.com", "dropgalaxy.biz",
+                "dgdrive.site", "dgdrive.xyz")):
+        return None
+    segments = [s for s in (parts.path or "").split("/") if s]
+    if not segments:
+        return None
+    file_id = segments[-1]
+    if not DROPGALAXY_FILE_ID_RE.match(file_id):
+        return None
+    return {"file_id": file_id}
+
+
+def is_dropgalaxy_url(url: str) -> bool:
+    """True when the URL is a DropGalaxy-family file URL."""
+    return dropgalaxy_parse_url(url) is not None
+
+
+def vikingfile_parse_url(url: str) -> dict | None:
+    """The file hash out of a VikingFile page URL, or None.
+
+    Accepts vikingfile.com/f/<hash> and vik1ngf1le.online/f/<hash>;
+    the hash is 10 alphanumerics.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if host not in VIKINGFILE_PAGE_HOSTS:
+        return None
+    segments = [s for s in (parts.path or "").split("/") if s]
+    if len(segments) != 2 or segments[0] != "f":
+        return None
+    if not VIKINGFILE_HASH_RE.match(segments[1]):
+        return None
+    return {"file_hash": segments[1]}
+
+
+def is_vikingfile_page(url: str) -> bool:
+    """True when the URL is a VikingFile file page."""
+    return vikingfile_parse_url(url) is not None
+
+
+def vikingfile_check_file(hashes, fetch=None) -> list[dict]:
+    """Ask the host's own check-file API which hashes still exist.
+
+    POSTs ``hash[]=<hash>`` (up to 100 per call, per the API docs) and
+    returns one dict per hash the host answers for: ``{"hash": ...,
+    "exist": bool, "name": str|None, "size": int|None}``. An empty list
+    means the API did not answer usefully — never "all dead". Raises
+    nothing: transport/JSON failures also come back as [].
+    """
+    fetch = fetch or http_request
+    wanted = [str(h or "").strip() for h in (hashes or [])]
+    wanted = [h for h in wanted if h][:100]
+    if not wanted:
+        return []
+    body = urllib.parse.urlencode(
+        [("hash[]", h) for h in wanted]).encode("utf-8")
+    headers = {"Content-Type": "application/x-www-form-urlencoded",
+               "User-Agent": USER_AGENT}
+    try:
+        status, raw, _hdrs, _url = fetch(
+            VIKINGFILE_CHECK_FILE_URL, headers=headers,
+            timeout=DEFAULT_TIMEOUT, method="POST", follow=False,
+            data=body)
+    except Exception:
+        return []
+    if status != 200:
+        return []
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out = []
+    for row in parsed:
+        if not isinstance(row, dict):
+            continue
+        file_hash = str(row.get("hash") or "")
+        if not file_hash:
+            continue
+        size = row.get("size")
+        out.append({"hash": file_hash,
+                    "exist": bool(row.get("exist")),
+                    "name": (str(row.get("name"))
+                             if row.get("name") else None),
+                    "size": (int(size) if isinstance(size, int)
+                             else None)})
+    return out
+
+
+def verify_vikingfile_live(file_hash: str, fetch=None) -> dict:
+    """Liveness oracle for one VikingFile hash — Mega-style.
+
+    Returns ``{"exist": bool, "name": str|None, "size_bytes": int|None,
+    "error": str|None}``. It never returns a URL: the file's bytes sit
+    behind Turnstile, so liveness is all a server-side caller can
+    honestly claim. ``exist`` False means the host itself says the
+    file is gone; ``error`` set means the API did not answer, which is
+    unknown, not dead.
+    """
+    rows = vikingfile_check_file([file_hash], fetch=fetch)
+    if not rows:
+        return {"exist": False, "name": None, "size_bytes": None,
+                "error": "check-file did not answer"}
+    row = rows[0]
+    return {"exist": bool(row["exist"]), "name": row["name"],
+            "size_bytes": row["size"], "error": None}
+
+
+def unwrap_dropgalaxy(url, fetch=None, verify: bool = True) -> dict:
+    """Probe a DropGalaxy file on the live host; never mints a URL.
+
+    Rewrites any catalog host onto https://dropgalaxy.com/<id> (the
+    only host that still serves file pages) and reports the host's own
+    answer: "File Not Found" / 404 / 410 is "dead"; 429 / 401 / 403 is
+    "blocked" (the dgdrive.site mirror answers exactly that while its
+    challenge stands — a throttle, not a death); anything else is
+    "unknown". `verify` is accepted for the shared unwrap shape and
+    ignored: there is no byte endpoint to probe once the host says the
+    file is gone, and no download form exists on a live page today.
+    """
+    fetch = fetch or keepalive_fetch
+    result = _new_result(SERVICE_DROPGALAXY, url)
+    parsed = dropgalaxy_parse_url(url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("no dropgalaxy file id in url")
+        return result
+    live_url = "%s/%s" % (DROPGALAXY_LIVE_BASE, parsed["file_id"])
+    try:
+        status, raw, _hdrs, _final = fetch(
+            live_url, headers={"User-Agent": USER_AGENT},
+            timeout=DEFAULT_TIMEOUT)
+    except Exception as exc:
+        result["status"] = "unknown"
+        result["notes"].append("fetch_error:%s" % type(exc).__name__)
+        return result
+    if status in (404, 410):
+        result["status"] = "dead"
+        result["notes"].append("live host HTTP %d" % status)
+        return result
+    if status in (401, 403, 429):
+        result["status"] = "blocked"
+        result["notes"].append("live host HTTP %d (throttle/challenge)" % status)
+        return result
+    if status != 200:
+        result["status"] = "unknown"
+        result["notes"].append("live host HTTP %d" % status)
+        return result
+    page = raw if isinstance(raw, str) else (raw or b"").decode(
+        "utf-8", "replace")
+    if DROPGALAXY_NOT_FOUND_RE.search(page):
+        result["status"] = "dead"
+        result["notes"].append(
+            "live host says 'File Not Found' for this id")
+        return result
+    result["status"] = "unknown"
+    result["notes"].append(
+        "live page is neither a file nor a not-found page; "
+        "no download form to parse")
+    return result
+
+
+def unwrap_vikingfile(url, fetch=None, verify: bool = True,
+                      turnstile_token: str | None = None) -> dict:
+    """Resolve a VikingFile page URL to a direct file link — when possible.
+
+    check-file first: the host's own "exist:false" is "dead". A live
+    file with no Turnstile token is "blocked" with a challenge_required
+    note — the mint needs a browser-solved token, which stdlib cannot
+    produce and this function never fakes (a fake token answers 400
+    {"error":"bad captcha"}). With a caller-supplied token the real
+    chain runs: POST the file page with
+    ``cf-turnstile-response=<token>``, read ``{"link": ...}`` from the
+    JSON, and Range-probe it with verify=True — only a 206 with real
+    video bytes is "active".
+    """
+    fetch = fetch or keepalive_fetch
+    result = _new_result(SERVICE_VIKINGFILE, url)
+    parsed = vikingfile_parse_url(url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("no vikingfile file hash in url")
+        return result
+    file_hash = parsed["file_hash"]
+    rows = vikingfile_check_file([file_hash], fetch=fetch)
+    if rows and not rows[0]["exist"]:
+        result["status"] = "dead"
+        result["notes"].append("check-file says this hash no longer exists")
+        return result
+    if rows and rows[0]["name"]:
+        result["notes"].append("check-file: %s (%s bytes)"
+                               % (rows[0]["name"], rows[0]["size"]))
+    if not turnstile_token:
+        result["status"] = "blocked"
+        result["notes"].append(
+            "challenge_required: the download mint needs a "
+            "browser-solved Cloudflare Turnstile token (POST "
+            "cf-turnstile-response to the file page); no token was "
+            "supplied and none is attempted")
+        return result
+    body = urllib.parse.urlencode(
+        {"cf-turnstile-response": turnstile_token}).encode("utf-8")
+    headers = {"Content-Type": "application/x-www-form-urlencoded",
+               "Referer": url, "User-Agent": USER_AGENT}
+    try:
+        status, raw, _hdrs, _final = fetch(
+            url, headers=headers, timeout=DEFAULT_TIMEOUT,
+            method="POST", follow=False, data=body)
+    except Exception as exc:
+        result["status"] = "unknown"
+        result["notes"].append("fetch_error:%s" % type(exc).__name__)
+        return result
+    if status in (401, 403, 429):
+        result["status"] = "blocked"
+        result["notes"].append("mint HTTP %d" % status)
+        return result
+    if status == 400:
+        result["status"] = "blocked"
+        result["notes"].append(
+            "mint answered 400 (bad captcha): the supplied token was "
+            "rejected; a fresh browser-solved token is needed")
+        return result
+    if status != 200:
+        result["status"] = "unknown"
+        result["notes"].append("mint HTTP %d" % status)
+        return result
+    try:
+        minted = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        result["status"] = "unknown"
+        result["notes"].append("mint answered non-JSON")
+        return result
+    link = (minted.get("link") or "").strip() if isinstance(minted, dict) else ""
+    if not link:
+        result["status"] = "unknown"
+        err = minted.get("error") if isinstance(minted, dict) else None
+        result["notes"].append(
+            "mint answered without a link%s"
+            % (" (error: %s)" % err if err else ""))
+        return result
+    result["final_url"] = link
+    result["status"] = "active"
+    result["notes"].append("minted via Turnstile-token POST to the file page")
     return _finish_media(result, fetch, verify)
 
 
