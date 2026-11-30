@@ -10,10 +10,12 @@ correct and fast before any of this is scheduled.
 
 Two steps, deliberately separated because they are not the same kind of change:
 
-1. **`idx_cat_work_sites_post`** — `cat_work_sites.post_id` is the v1↔v2 bridge and has
-   no index (`catalog_v2.DDL` indexes `cat_releases.work_id` but not the bridge), so
-   every by-media request scans 275 488 rows twice. A read-side index on a column
-   nothing writes differently: no staleness risk, no trigger, no behaviour change.
+1. **`idx_cat_work_sites_post`** — `cat_work_sites.post_id` is the v1↔v2 bridge. The
+   schema (`catalog_v2.DDL`) creates this index now, so a DB projected from current
+   code already has it and this step is a no-op (`IF NOT EXISTS` — skipped); the step
+   stays as the backstop for DBs projected before the DDL change. Before the DDL
+   change every by-media request scanned 275 488 rows twice. A read-side index on a
+   column nothing writes differently: no staleness risk, no trigger, no behaviour change.
 2. **`posts_fts` (FTS5, external content) + its three sync triggers** — turns the
    `SCAN p` that walks 150 799 rows into an index lookup. This is the step with a cost
    outside itself: the triggers run on every `posts` write, so the ingest path pays for

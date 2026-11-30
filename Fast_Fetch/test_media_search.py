@@ -729,25 +729,30 @@ class TextIsText(Fixture):
         self.assertEqual(item["source_count"], 12)
 
 
-class PopulationCost(_Scaled):
-    """The one scan left in the path, measured so the migration can price it.
+class EvidenceBridgeIndex(_Scaled):
+    """The bridge is an index probe now, not the scan this class used to pin.
 
-    `_work_evidence` reaches the v2 ledger through `cat_work_sites.post_id`, and that
-    column has no index (`catalog_v2.DDL` indexes `cat_releases.work_id` but not the
-    site bridge), so both evidence statements are `SCAN cs` — over 275 488 rows in
-    production, once per request. This test does not assert a fix; it asserts the
-    cost is *known*, and it is the number `migrations/` is written against.
+    `_work_evidence` reaches the v2 ledger through `cat_work_sites.post_id`, and
+    that column is now indexed in the schema (`catalog_v2.DDL` creates
+    `idx_cat_work_sites_post`, added for the released feed's work-level 18+
+    seek) — so both evidence statements are `SEARCH cs USING INDEX
+    idx_cat_work_sites_post`, not the `SCAN cs` over 275 488 rows in production
+    this test used to pin. The old scan assertion is retired per its own
+    message; this test pins the probe instead, so dropping the index is
+    caught. The migration's step 1 (`migrate_search_indexes.py`) stays as the
+    backstop for DBs projected before the DDL change — it is `IF NOT EXISTS`
+    and skips when the index is already present.
     """
 
-    def test_the_evidence_bridge_is_the_unindexed_scan_it_is_reported_as(self):
+    def test_the_evidence_bridge_is_the_index_probe_it_is_reported_as(self):
         _, spy = self.search(title="on", limit=10)
         evidence = [call for call in spy.calls if "cat_work_sites" in call[0]]
         self.assertEqual(len(evidence), 2, "both evidence statements, no more")
         for sql, params in evidence:
             details = _plan(self.conn, sql, params)
-            self.assertIn("SCAN cs", details,
-                          "expected the unindexed bridge scan; if this is now an"
-                          " index probe, retire this test and the migration entry")
+            self.assertIn("SEARCH cs USING INDEX idx_cat_work_sites_post", details,
+                          "expected the indexed bridge probe; a SCAN here means the"
+                          " schema lost idx_cat_work_sites_post")
 
 
 

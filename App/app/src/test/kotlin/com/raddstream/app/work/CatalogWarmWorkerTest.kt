@@ -56,6 +56,7 @@ class CatalogWarmWorkerTest {
     fun `warm fetches every warmable rail and prefetches four posters per rail`() = runBlocking {
         val catalog = FakeCatalog(
             railPages = mapOf(
+                "new_releases" to posts("new", 18),
                 "recent" to posts("recent", 18),
                 "movie" to posts("movie", 18),
                 "series" to posts("series", 18),
@@ -67,13 +68,14 @@ class CatalogWarmWorkerTest {
         )
         val prefetched = mutableListOf<List<String>>()
         val warmed = warmCatalog(catalog) { urls -> prefetched += urls }
-        assertEquals(7 * 18, warmed)
-        assertEquals(7, catalog.railCalls.size)
+        assertEquals(8 * 18, warmed)
+        assertEquals(8, catalog.railCalls.size)
         assertEquals(1, prefetched.size)
         // Video audit issue 5 (Nov 2026): first four posters per rail — a
         // rail shows ~3 across, so first-two under-covered the visible
-        // row — 7 rails → 28 urls, under the 32 cap.
-        assertEquals(28, prefetched.single().size)
+        // row — 8 rails → 32 urls, exactly at the 32 cap: the next rail
+        // added will start truncating the prefetch.
+        assertEquals(32, prefetched.single().size)
         assertTrue(prefetched.single().all { it.startsWith("https://example.com/") })
     }
 

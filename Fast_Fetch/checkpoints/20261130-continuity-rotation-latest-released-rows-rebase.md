@@ -15,3 +15,8 @@ Rotated out of `Fast_Fetch/CONTINUITY.md` verbatim during the re-rebase of app-l
 
 ## 2026-11-30 - T5-TMDb-fallback transience: write the TMDb repair back to posts
 - A TMDb-sourced repair reverted to NULL at the next rebuild (projection re-votes from posts only; guard has no TMDb fallback by design). Fix on branch dataflag-t5-tmdb-fallback from 811f8f0f: repair --apply stamps the TMDb poster onto the work's earliest post (direct + post_sources paths, tmdb/imdb fallback; --no-write-back opts out). catalog_v2 untouched. Tests: 6 new in test_backfill_tmdb (56/56), rebuild-survival test in test_catalog_v2 (126/126), docs 22. LANDED 21:05 @ b65036de (main a6c32205).
+
+## Rotated-out pointers (verbatim, second rotation — the file went over budget again when the CI-fix entry landed)
+
+- **2026-11-30 — rotated out:** the one rotation bullet plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-latest-released-rows.md`.
+- **2026-11-30 — rotated out:** the three oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-latest-released-rows-rebase.md`.

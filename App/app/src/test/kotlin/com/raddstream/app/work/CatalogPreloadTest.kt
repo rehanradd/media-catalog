@@ -2,6 +2,7 @@ package com.raddstream.app.work
 
 import androidx.work.NetworkType
 import com.raddstream.app.viewmodel.HomeSection
+import com.raddstream.app.viewmodel.NEW_RELEASES_SECTION_KEY
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,8 +39,9 @@ class CatalogPreloadTest {
     @Test
     fun `warmable sections are Home's own rails`() {
         val sections = warmableSections()
-        assertEquals(7, sections.size)
+        assertEquals(8, sections.size)
         assertTrue(sections.all { !it.panelManaged && it.relatedWorkId == null })
+        assertTrue(sections.any { it.key == NEW_RELEASES_SECTION_KEY })
     }
 
     @Test
