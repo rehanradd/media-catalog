@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 215 session files (212 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 216 session files (213 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,32 +71,16 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-t3-rebase.md`.
-- **2026-11-29 — rotated out:** (Item 9 P2) — verbatim in `checkpoints/20261129-continuity-rotation-t3.md`.
-- **2026-11-29 — rotated out:** the Phase 5 fix round 4 entry — verbatim in `checkpoints/20261129-continuity-rotation-t3-rebase2.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 10: catalog drought + /related 503) — verbatim in `checkpoints/20261129-continuity-rotation-t3-rebase3.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 Item 9 P2 interleaved crawl order) — verbatim in `checkpoints/20261129-continuity-rotation-t5.md`., together with the seven oldest index bullets below.
-- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-t5-rebase.md`.
-- **2026-11-29 — rotated out:** the Phase 5 fix round 4 session entry — verbatim in `checkpoints/20261129-continuity-rotation-t5-rebase2.md`.
-- **2026-11-30 — rotated out:** the oldest session entry (2026-11-29 FLAG 2 / T5 poster re-attach) — verbatim in `checkpoints/20261130-continuity-rotation-t5-rebase4.md`, together with the nine oldest index bullets below.
-- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 sweep-load hardening) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
-- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 dead-host re-verification) — verbatim in `checkpoints/20261128-continuity-rotation-phase2-host-verdicts.md`.
-- **2026-11-28 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261128-continuity-rotation-dropgalaxy-remap.md`.
-- **2026-11-29 — rotated out:** the oldest session entry (item 9 P2: interleaved crawl order) — verbatim in `checkpoints/20261129-continuity-rotation-item14-rebase2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (item 9 triage) — verbatim in `checkpoints/20261129-continuity-rotation-item9-p2.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (dropgalaxy remap build) — verbatim in `checkpoints/20261129-continuity-rotation-item9-rebase.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (2026-11-28 Phase 2 item 8 host verdicts) — verbatim in `checkpoints/20261129-continuity-rotation-item13.md`.
 - **2026-11-29 — rotated out:** (2026-11-28 Dropgalaxy remap build) — verbatim in `checkpoints/20261129-continuity-rotation-item13-dropgalaxy.md`.
 - **2026-11-29 — rotated out:** the oldest session entry (backend-loop item 14: link-scoring flaws) — verbatim in `checkpoints/20261129-continuity-rotation-item13-rebase.md`.
+- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 T3: My Penguin Friend dedupe) — verbatim in `checkpoints/20261130-continuity-rotation-item13-gate-rebase.md`.
+- **2026-11-29 — rotated out:** the oldest session entry (2026-11-29 FLAG 2 / T5 poster re-attach) — verbatim in `checkpoints/20261130-continuity-rotation-item13-gate-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-11-29 - T3: My Penguin Friend dedupe
-- Live: 6863 imdb:tt8609660/2024 + 72556 :2024 + 193102 :2026 (URL says 2024; only year_conflict reviews). dataflag-t3-dedupe: misfile fold + remap guard. Tests 48/48 + 119/119. NOT gated; gate applies plan JSON to staging + rollback CSV.
-
-## 2026-11-29 - FLAG 2 / T5 CI fix: a cleared poster still carries a poster dict
-- Backend CI 46272059039 failed 2 BrowseTests: the guard cleared no-alternate posters to NULL and `catalog_api._images` emitted `poster: None` against the documented grid shape. Fix: `_images` now falls back to the work's own art handle (`_missing_art_src`, minted as `public_art_value` mints one; the art route 404s it until real art exists) — never a fabricated URL, never a null poster. Backdrops unchanged (a missing backdrop stays absent). New tests in BrowseTests (NULL poster + absolute-handle form). Tests: catalog_api 185, catalog_v2 122, backfill_tmdb 50, redact 127, docs 22, ci_manifest 10. Rebased onto c78072a0; CI re-dispatched.
-
 ## 2026-11-30 - Item 13 gate rebase onto e75f2c55 (T5 landed)
-- Rebased `loop-item13-selfheal-residuals` (ac684af4) onto main e75f2c55 after the T5 gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (T5's 4 + item13's 9; both copies of the two overlapping entries exist verbatim in their target files) and the count claim 206→215 / 203→212 dated (verified against `ls checkpoints/*.md` minus README). No workflow files touched on either side. Fresh Backend + Android CI dispatched on the new tip; gate follows separately. (CONTINUITY.md 14,272 bytes after this rebase merge — over the 12,000-byte budget; the union of two lanes' rotation pointers, same as the T5 rebase4 precedent at 13,798 bytes.)
+- Rebased `loop-item13-selfheal-residuals` (ac684af4) onto main e75f2c55 after the T5 gate landed; single-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (T5's 4 + item13's 9; both copies of the two overlapping entries exist verbatim in their target files) and the count claim 206→215 / 203→212 dated (verified against `ls checkpoints/*.md` minus README). No workflow files touched on either side. Fresh Backend + Android CI dispatched on the new tip; gate follows separately. (CONTINUITY.md 14,272 bytes after this rebase merge — over the 12,000-byte budget; Backend CI 46355669272 failed the byte-budget test on it, so the two oldest session entries + twelve oldest rotation bullets were rotated verbatim into `20261130-continuity-rotation-item13-gate-rebase.md`, bringing it to 11656 bytes.)
