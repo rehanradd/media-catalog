@@ -218,7 +218,13 @@ class ReleaseLayoutBuilderTest {
         )
         assertTrue(layout.isSeriesLike)
         val s1 = layout.seasons.first { it.number == 1 }
-        assertEquals((1..20).toList(), s1.episodes.map { it.numberWithinSeason })
+        // The range print covers 5..20 and the single print covers 1;
+        // episodes 2..4 have no print, so the builder (which builds
+        // episode rows only from prints' episodeFrom..episodeTo) has no
+        // row for them. listOf(1) + (5..20) is every episode a print covers —
+        // (1..20) was the test's error, not the builder's: it demanded
+        // rows for episodes no print covers.
+        assertEquals(listOf(1) + (5..20), s1.episodes.map { it.numberWithinSeason })
         val ep20 = s1.episodes.first { it.numberWithinSeason == 20 }
         assertTrue(ep20.prints.any { it.releaseId == 1 })
     }

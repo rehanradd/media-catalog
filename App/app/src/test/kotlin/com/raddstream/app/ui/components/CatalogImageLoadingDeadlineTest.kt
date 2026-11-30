@@ -3,12 +3,16 @@ package com.raddstream.app.ui.components
 import android.content.Context
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
 import coil3.fetch.Fetcher
+import coil3.intercept.Interceptor
+import coil3.request.ImageResult
 import coil3.request.Options
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,6 +62,72 @@ class CatalogImageLoadingDeadlineTest {
     private class StallForeverFetcherFactory : Fetcher.Factory<Any> {
         override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher? =
             Fetcher { awaitCancellation() }
+    }
+
+    /**
+     * PROBE (30 Nov 2026, run 46347896483 diagnosis): the stalling
+     * factory is never consulted — the tile reaches the fallback before
+     * the first assertion, i.e. the fetch errors at once and the 2
+     * immediate auto-retries are spent. Coil 3.4.0's own source
+     * (RealImageLoader: the user's registry is the base, service-loader
+     * and platform components are appended after it; EngineInterceptor
+     * consults fetcher factories in order, first non-null win) says a
+     * user Factory<Any> is consulted FIRST for any data — so if a fetch
+     * runs at all, this factory is called. The probe records, in order,
+     * whether the chain runs at all (interceptor), whether the factory
+     * is consulted (factory), and which slot is actually showing: the
+     * error slot carries the corner retry ("Retry loading image"), the
+     * null-request early return in CatalogImage paints the fallback
+     * card with NO retry. The assertion message carries the whole
+     * snapshot, so the CI log establishes the mechanism in one run —
+     * no more stall variants blind. This test stays as the guard: once
+     * the factory IS consulted it pins the stall premise itself.
+     */
+    private class RecordingInterceptor : Interceptor {
+        val calls = mutableListOf<String>()
+        override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+            calls += "data=${chain.request.data}"
+            return chain.proceed()
+        }
+    }
+
+    private class RecordingStallFactory : Fetcher.Factory<Any> {
+        val calls = mutableListOf<Any>()
+        override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher? {
+            calls += data
+            return Fetcher { awaitCancellation() }
+        }
+    }
+
+    @Test
+    fun stallingFactoryIsConsultedBeforeTheDeadline() {
+        compose.mainClock.autoAdvance = false
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val interceptor = RecordingInterceptor()
+        val factory = RecordingStallFactory()
+        val probeLoader = ImageLoader.Builder(context)
+            .components { add(interceptor); add(factory) }
+            .build()
+        compose.setContent {
+            RaddStreamTheme {
+                CatalogImage(
+                    url = "https://example.test/poster.jpg",
+                    contentDescription = "Stalled poster",
+                    fallbackLabel = "MC",
+                    imageLoader = probeLoader,
+                    allowAnyHost = true,
+                )
+            }
+        }
+        compose.waitForIdle()
+        val mcNodes = compose.onAllNodes(hasText("MC")).fetchSemanticsNodes().size
+        val retryNodes = compose.onAllNodesWithContentDescription("Retry loading image")
+            .fetchSemanticsNodes().size
+        Assert.assertTrue(
+            "PROBE interceptorCalls=${interceptor.calls} " +
+                "factoryCalls=${factory.calls} mcNodes=$mcNodes retryNodes=$retryNodes",
+            factory.calls.isNotEmpty(),
+        )
     }
 
     @Test
