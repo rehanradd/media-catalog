@@ -98,6 +98,20 @@ import org.robolectric.annotation.Config
  * scrolled-to last item is independently proven by the 4 Session tests
  * on the identical Box(weight 1f) + LazyColumn container.
  *
+ * Round 10 (2026-11-30) ran and falsified the wait half: Android
+ * 46330360553 FAILED on the same test, same line, same message as
+ * round 6 — `onNodeWithText("event 25").assertIsDisplayed()`,
+ * "is not displayed", 1.6s in. waitForIdle changed nothing, because
+ * the framework is already idle after setContent; the items are
+ * composed but their placement has not run, and no clock advance runs
+ * it. (Backend 46330232828 SUCCESS — the rebase fixed the
+ * test_ci_manifest failure, as expected.) Round 11 therefore keeps
+ * waitForIdle + @Config and ADDS the missing piece: a real scroll
+ * interaction before the first assert (to index 1, then back to 0),
+ * the same layout-invalidating interaction every passing assert in
+ * this class already goes through. No assertion changes; nothing is
+ * weakened.
+ *
  * The Timeline test also pins the other half of the fix: a fillMaxSize
  * child of a Column is measured at the Column's full height and
  * overflows the bottom by the header, so the oldest events were
@@ -328,6 +342,22 @@ class DiagnosticsSessionTabScrollTest {
         // round 8 with it not composed at all). waitForIdle waits for
         // the pending draw and layout passes; waitUntil (round 9) does
         // not settle this and times out instead.
+        //
+        // DRIVE (round 11): round 10 proved waitForIdle alone changes
+        // nothing — same failure, same line as round 6, because the
+        // framework is already idle after setContent; the items are
+        // composed but the LazyColumn's item placement has not run and
+        // no clock advance will run it. What DOES place them is a
+        // layout-invalidating interaction: every display assert that
+        // passes in this class follows one (the Session tests click a
+        // tab, then scroll). So the test scrolls the Timeline list one
+        // item down and back before asserting anything — a real scroll
+        // through the real list, not a wait. Index 1 first (a definite
+        // state change — scrolling to 0 from 0 may be a no-op), then 0.
+        compose.waitForIdle()
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(1)
+        compose.waitForIdle()
+        compose.onNodeWithTag("diagnosticsEventList").performScrollToIndex(0)
         compose.waitForIdle()
         // ORDER, explicit: the Timeline renders newest first
         // (DiagnosticsContent reverses the list), so the NEWEST event is
