@@ -19,11 +19,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlparse
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 import backfill_tmdb as tmdb
+import fix_bundled_posters as fix_bp
 import fast_fetch
 import poster_guard
 import viewer
@@ -955,6 +957,161 @@ class PosterGuardTests(unittest.TestCase):
         plan = tmdb.plan_post(row, None, fallback=LogoFallback())
         self.assertNotIn("poster_url", plan.updates)
         self.assertEqual(plan.updates.get("genres"), '["Action"]')
+
+
+# --- Bundled-posters catalog fix (folded in, 2026-12-01) -----------------
+# Repairs 4 dead/blocked poster srcs (works 7752/7644 dead Amazon;
+# 107752/107795 goojara-blocked) to TMDb w500 posters. The tests pin:
+# the fix touches exactly the four named works; every new poster is a
+# TMDb image.tmdb.org URL (an ArtUrlPolicy-allowed host); an UPDATE is
+# pre-conditioned on the current poster being the known-bad value; the
+# live catalog file is refused outright. Folded here from the deleted
+# test_fix_bundled_posters.py so the suite stays covered by the already
+# registered test_backfill_tmdb.py step (no new workflow step).
+
+OLD = {r["work_id"]: r["old"] for r in fix_bp.REPAIRS}
+NEW = {r["work_id"]: r["new"] for r in fix_bp.REPAIRS}
+
+# Control rows the fix must leave alone: a live Amazon poster (the
+# sampled Amazon rows answer 200) and a goojara row outside the four.
+CONTROL_ROWS = (
+    (8001, "Control Amazon", 2024,
+     "https://m.media-amazon.com/images/M/MV5BMTcxOTU4NzIxMV5BMl5BanBnXkFtZTcwNzE3NjAxNQ@@._SX300.jpg"),
+    (107750, "Gangs of London", 2020, "https://md.goojara.to/20195905.jpg"),
+)
+
+
+def make_db(path: Path, current: dict[int, str]) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE cat_works ("
+        "id INTEGER PRIMARY KEY, title TEXT, year INTEGER, poster_url TEXT)"
+    )
+    for r in fix_bp.REPAIRS:
+        conn.execute(
+            "INSERT INTO cat_works VALUES (?, ?, ?, ?)",
+            (r["work_id"], r["title"], r["year"], current[r["work_id"]]),
+        )
+    for work_id, title, year, poster in CONTROL_ROWS:
+        conn.execute(
+            "INSERT INTO cat_works VALUES (?, ?, ?, ?)",
+            (work_id, title, year, poster),
+        )
+    conn.commit()
+    return conn
+
+
+class FixBundledPostersTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "staging.db"
+        self.conn = make_db(self.db_path, OLD)
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_plan_covers_exactly_the_four_works(self) -> None:
+        self.assertEqual(len(fix_bp.REPAIRS), 4)
+        self.assertEqual(
+            sorted(r["work_id"] for r in fix_bp.REPAIRS),
+            [7644, 7752, 107752, 107795],
+        )
+
+    def test_new_posters_all_on_allowed_tmdb_host(self) -> None:
+        for r in fix_bp.REPAIRS:
+            parsed = urlparse(r["new"])
+            self.assertEqual(parsed.hostname, "image.tmdb.org")
+            self.assertTrue(parsed.path.startswith("/t/p/w500/"))
+            self.assertTrue(parsed.path.endswith(".jpg"))
+            self.assertNotEqual(r["new"], r["old"])
+
+    def test_dry_run_writes_nothing(self) -> None:
+        self.assertEqual(fix_bp.main([]), 0)
+        current = fix_bp.current_posters(self.conn)
+        self.assertEqual(current, OLD)
+
+    def test_apply_updates_exactly_the_four_rows(self) -> None:
+        report = fix_bp.apply(self.conn)
+        self.assertEqual(len(report), 4)
+        self.assertEqual(fix_bp.current_posters(self.conn), NEW)
+        self.assertEqual(fix_bp.verify(self.conn), [])
+        for work_id, _, _, poster in CONTROL_ROWS:
+            row = self.conn.execute(
+                "SELECT poster_url FROM cat_works WHERE id = ?", (work_id,)
+            ).fetchone()
+            self.assertEqual(row[0], poster)
+
+    def test_apply_refuses_when_current_poster_differs(self) -> None:
+        self.conn.execute(
+            "UPDATE cat_works SET poster_url = ? WHERE id = 7752",
+            ("https://image.tmdb.org/t/p/w500/pjnD08FlMAIXsfOLKQbvmO0f0MD.jpg",),
+        )
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            fix_bp.apply(self.conn)
+        # The refusal happens before any write for the mismatched row, and
+        # the caller rolls back, so no other row moved either.
+        self.conn.rollback()
+        current = fix_bp.current_posters(self.conn)
+        self.assertEqual(current[7644], OLD[7644])
+        self.assertEqual(current[107752], OLD[107752])
+        self.assertEqual(current[107795], OLD[107795])
+
+    def test_apply_is_not_silently_idempotent(self) -> None:
+        fix_bp.apply(self.conn)
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            fix_bp.apply(self.conn)
+
+    def test_verify_reports_a_wrong_row(self) -> None:
+        fix_bp.apply(self.conn)
+        self.conn.execute(
+            "UPDATE cat_works SET poster_url = NULL WHERE id = 107795"
+        )
+        failures = fix_bp.verify(self.conn)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("107795", failures[0])
+
+    def test_rollback_sql_restores_the_old_srcs(self) -> None:
+        fix_bp.apply(self.conn)
+        self.conn.commit()
+        rollback = fix_bp.rollback_sql()
+        for r in fix_bp.REPAIRS:
+            self.assertIn(r["old"], rollback)
+            self.assertIn(str(r["work_id"]), rollback)
+        self.conn.executescript(rollback)
+        self.assertEqual(fix_bp.current_posters(self.conn), OLD)
+
+    def test_live_catalog_filename_is_refused(self) -> None:
+        error = fix_bp.check_db_path(Path("/tmp/merged_catalog_20261025.db"))
+        self.assertIsNotNone(error)
+        self.assertIn("live", error)
+        self.assertIsNone(fix_bp.check_db_path(Path("/tmp/staging.db")))
+
+    def test_cli_apply_and_verify_on_staging_db(self) -> None:
+        self.conn.close()
+        self.assertEqual(
+            fix_bp.main(["--db", str(self.db_path), "--apply"]), 0
+        )
+        self.assertEqual(
+            fix_bp.main(["--db", str(self.db_path), "--verify"]), 0
+        )
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(fix_bp.current_posters(conn), NEW)
+        finally:
+            conn.close()
+
+    def test_cli_apply_refuses_live_catalog_name(self) -> None:
+        live = Path(self.tmp.name) / "merged_catalog_20261025.db"
+        live.write_bytes(b"")
+        self.assertEqual(
+            fix_bp.main(["--db", str(live), "--apply"]), 2
+        )
+
+    def test_cli_apply_needs_db(self) -> None:
+        self.assertEqual(fix_bp.main(["--apply"]), 2)
 
 
 if __name__ == "__main__":
