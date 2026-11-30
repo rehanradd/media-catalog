@@ -1335,7 +1335,12 @@ def _unwrap_pixeldrain(saved_url: str, fetch) -> tuple:
     match = re.search(r"/(?:u|d|api/file)/([A-Za-z0-9_-]+)", saved_url)
     if not match:
         return "pixeldrain", [], "unverified"
-    direct = f"https://pixeldrain.com/api/file/{match.group(1)}"
+    # The media URL carries ``?download``: the bare /api/file/ form is
+    # served for inline rendering and the resolved-cache bank's media-bytes
+    # probe refuses it (item-15 pool re-run: 9 rows resolved, stored:false).
+    # Same form as fast_fetch.unwrap_pixeldrain and the CloudStream
+    # HubCloud.kt PixelServer rule.
+    direct = f"https://pixeldrain.com/api/file/{match.group(1)}?download"
     return "pixeldrain", [{"url": direct, "referer": None,
                            "kind_hint": "file"}], None
 

@@ -729,8 +729,10 @@ def prepare_request(url: str, headers: Optional[Dict[str, str]] = None,
     proven requirement in the host-knowledge docs):
 
     * **PixelDrain** — ``/u/<id>`` and ``/d/<id>`` page links are rewritten to
-      the ``/api/file/<id>`` direct-stream endpoint (same unwrap as
-      ``fast_fetch.unwrap_pixeldrain``), and a foreign ``Referer``/``Origin``
+      the ``/api/file/<id>?download`` direct-stream endpoint (same unwrap as
+      ``fast_fetch.unwrap_pixeldrain``; ``?download`` is the media URL — the
+      bare form is served for inline rendering and the bank's media-bytes
+      probe refuses it), and a foreign ``Referer``/``Origin``
       is stripped: a non-pixeldrain Referer is exactly what triggers the
       ``hotlink_detected`` answer. A Referer already pointing at
       pixeldrain.com is kept, since PixelDrain serves its own pages.
@@ -744,7 +746,7 @@ def prepare_request(url: str, headers: Optional[Dict[str, str]] = None,
     if result.backend == "pixeldrain":
         file_id = pixeldrain_file_id(url)
         if file_id:
-            url = f"https://pixeldrain.com/api/file/{file_id}"
+            url = f"https://pixeldrain.com/api/file/{file_id}?download"
         referer = _pop_case_insensitive(out, "Referer")
         _pop_case_insensitive(out, "Origin")
         if referer and "pixeldrain" in _hostname(referer):

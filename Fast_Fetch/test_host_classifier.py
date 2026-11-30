@@ -292,7 +292,7 @@ class TestPixelDrainHeaderFix(unittest.TestCase):
                 {"Referer": "https://multimovies.example/watch/x",
                  "Origin": "https://multimovies.example"})
             with self.subTest(shape=shape):
-                self.assertEqual(url, "https://pixeldrain.com/api/file/AbC123")
+                self.assertEqual(url, "https://pixeldrain.com/api/file/AbC123?download")
                 self.assertNotIn("Referer", headers)
                 self.assertNotIn("Origin", headers)
                 self.assertTrue(all(k.lower() not in ("referer", "origin")

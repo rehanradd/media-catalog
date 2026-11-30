@@ -4882,12 +4882,21 @@ def unwrap_pixeldrain(pixeldrain_url: str) -> tuple[str, str, int]:
     """
     Unwraps a PixelDrain viewing URL into a high-speed direct CDN streaming URL.
     Input : https://pixeldrain.com/u/<FILE_ID>
-    Output: https://pixeldrain.com/api/file/<FILE_ID>, <FILE_ID>, 0
+    Output: https://pixeldrain.com/api/file/<FILE_ID>?download, <FILE_ID>, 0
+
+    The ``?download`` is the media URL, not decoration. PixelDrain's API
+    doc (GET /api/file/{id}) serves the bare URL for inline rendering and
+    only sends the attachment (octet-stream byte transfer) with
+    ``?download``; the bare form is what the resolved-cache bank's
+    media-bytes probe refused on the item-15 pool re-run (9 rows resolved,
+    stored:false, "bank refused non-media url"). Same form CloudStream's
+    HubCloud.kt rule uses for the PixelServer button
+    (``importers/host_resolvers.py::_hubcloud_pixel_url``).
     """
     m = re.search(r"/(?:u|d|api/file)/([A-Za-z0-9_-]+)", pixeldrain_url)
     if m:
         file_id = m.group(1)
-        direct_url = f"https://pixeldrain.com/api/file/{file_id}"
+        direct_url = f"https://pixeldrain.com/api/file/{file_id}?download"
         return direct_url, file_id, 0
     return pixeldrain_url, pixeldrain_url.rstrip("/").split("/")[-1], 0
 

@@ -50,7 +50,7 @@ PIXEL_HREF = "https://pixeldrain.dev/u/negn6f"
 PIXEL_URL = "https://pixeldrain.dev/api/file/negn6f?download"
 #: What fast_fetch.unwrap_pixeldrain returns for the same href (the
 #: pixeldrain-branch control test presses that path, not the verdict's).
-PIXEL_DIRECT_URL = "https://pixeldrain.com/api/file/negn6f"
+PIXEL_DIRECT_URL = "https://pixeldrain.com/api/file/negn6f?download"
 GBPS_URL = "https://pixel.hubcloud.pw/?id=deadbeef::cafef00d"
 ZIPDISK_URL = ("https://storage.googleapis.com/"
                "photos-web-downloads-anonymous/20261122T154917.734Z/"

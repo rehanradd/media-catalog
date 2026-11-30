@@ -247,12 +247,17 @@ class UnwrapTests(unittest.TestCase):
 
     def test_pixeldrain_is_a_resumable_file(self):
         probe = FakeProbe({
-            "https://pixeldrain.com/api/file/abc": file_pass(resumable=True)})
+            "https://pixeldrain.com/api/file/abc?download":
+                file_pass(resumable=True)})
         result = ch.resolve_copy("https://pixeldrain.com/u/abc",
                                  fetch=FakeFetch({}), probe=probe)
         self.assertTrue(result["ok"])
         self.assertTrue(result["resumable"])
         self.assertFalse(result["temporary"])
+        # The stage-1 unwrapper returns the ?download media URL, not the
+        # bare API URL the bank's media-bytes probe refuses (item-15).
+        self.assertEqual(
+            result["url"], "https://pixeldrain.com/api/file/abc?download")
 
     def test_fastdl_probes_the_decoded_file_not_the_page(self):
         fetch = FakeFetch({

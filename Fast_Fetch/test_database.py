@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import current_hosts
 import fast_fetch
 import repair_implausible_sizes
+import resolved_cache
 import viewer
 
 
@@ -971,7 +972,7 @@ class DatabaseSaveTests(unittest.TestCase):
 
         warm = fast_fetch.resolve_live_source(source["id"], background=True)
         self.assertTrue(warm["success"], warm)
-        self.assertEqual(warm["url"], "https://pixeldrain.com/api/file/AbCdEf12")
+        self.assertEqual(warm["url"], "https://pixeldrain.com/api/file/AbCdEf12?download")
         with fast_fetch.get_db() as conn:
             row = conn.execute(
                 "SELECT final_url FROM download_sources WHERE id = ?",
@@ -981,13 +982,51 @@ class DatabaseSaveTests(unittest.TestCase):
 
         press = fast_fetch.resolve_live_source(source["id"])
         self.assertTrue(press["success"], press)
-        self.assertEqual(press["url"], "https://pixeldrain.com/api/file/AbCdEf12")
+        self.assertEqual(press["url"], "https://pixeldrain.com/api/file/AbCdEf12?download")
         with fast_fetch.get_db() as conn:
             row = conn.execute(
                 "SELECT final_url FROM download_sources WHERE id = ?",
                 (source["id"],)).fetchone()
-        self.assertEqual(row["final_url"], "https://pixeldrain.com/api/file/AbCdEf12",
+        self.assertEqual(row["final_url"], "https://pixeldrain.com/api/file/AbCdEf12?download",
                          "a press rewrites the stored URL to the direct form")
+
+    def test_pixeldrain_resolve_banks_the_media_url(self):
+        """Item-15 follow-up: a pixeldrain resolve returns the ``?download``
+        media URL, and the pool's bank step stores it (stored:true) — the
+        bare ``/api/file/`` form is what the bank's media-bytes probe
+        refused on the item-15 pool re-run (9 rows resolved, stored:false,
+        "bank refused non-media url")."""
+        media_data = self.media("site_a", "https://site-a.example/example-film/")
+        media_data["releases"][0]["sources"] = [{
+            "source_name": "PixelDrain [Direct CDN]",
+            "service": "pixeldrain",
+            "resource_id": "site_a-id",
+            "source_url": "https://site-a.example/source",
+            "final_url": "https://pixeldrain.com/u/AbCdEf12",
+            "is_temporary": 0,
+        }]
+        fast_fetch.save_scraped_data(media_data)
+        with fast_fetch.get_db() as conn:
+            source = conn.execute("SELECT id FROM download_sources LIMIT 1").fetchone()
+
+        res = fast_fetch.resolve_live_source(source["id"], background=True)
+        media_url = "https://pixeldrain.com/api/file/AbCdEf12?download"
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"], media_url, res)
+        self.assertTrue(fast_fetch.is_direct_media_url(media_url))
+        self.assertFalse(fast_fetch.is_bridge_url(media_url))
+        # The pool's bank step, with the media probe answering media-ok:
+        # the answer banks (a stored row dict) instead of refusing False.
+        with patch.object(resolved_cache, "_media_probe",
+                          return_value=(True, 12345)):
+            with fast_fetch.get_db() as conn:
+                resolved_cache.init_resolved_cache(conn)
+                stored = resolved_cache.record_resolved_cache(
+                    conn, source["id"], res, source="pool")
+                conn.commit()
+        self.assertIsNot(stored, False, res)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["url"], media_url)
 
     def test_stage2_gate_refuses_an_unprobed_cached_page(self):
         """The strict gate: a cached address that fails its probe is never
@@ -2018,7 +2057,7 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertIn("r2.cloudflarestorage.com",
                       by_service["fsl_r2"])
         self.assertEqual(by_service.get("pixeldrain"),
-                         "https://pixeldrain.com/api/file/AbCdEfGh")
+                         "https://pixeldrain.com/api/file/AbCdEfGh?download")
         self.assertEqual(by_service.get("google_cdn"),
                          "https://video-downloads.googleusercontent.com/x")
 
@@ -2215,6 +2254,7 @@ class DatabaseSaveTests(unittest.TestCase):
             "https://video-downloads.googleusercontent.com/abc/file",
             "https://drive.usercontent.google.com/download?id=abc&export=download",
             "https://pixeldrain.com/api/file/abc123",
+            "https://pixeldrain.com/api/file/abc123?download",
             "https://bucket.r2.cloudflarestorage.com/a/b/token",
             "https://pub-1a2b.r2.dev/a/b",
         )

@@ -368,5 +368,47 @@ class TestWinnerExpiry(unittest.TestCase):
         self.assertIsNone(out["expires_in"])
 
 
+class UnwrapPixeldrainTests(unittest.TestCase):
+    """Item-15 follow-up: the pixeldrain resolver returns the ``?download``
+    media URL. The bare ``/api/file/<id>`` form is served for inline
+    rendering and the resolved-cache bank's media-bytes probe refuses it
+    (item-15 pool re-run: 9 rows resolved, stored:false); ``?download``
+    forces the attachment byte transfer — the same form CloudStream's
+    HubCloud.kt rule uses for the PixelServer button."""
+
+    def test_viewing_url_becomes_media_url(self):
+        url, file_id, is_temp = ff.unwrap_pixeldrain(
+            "https://pixeldrain.com/u/AbCdEf12")
+        self.assertEqual(url, "https://pixeldrain.com/api/file/AbCdEf12?download")
+        self.assertEqual(file_id, "AbCdEf12")
+        self.assertEqual(is_temp, 0)
+
+    def test_download_and_direct_forms_become_media_url(self):
+        for shape in ("https://pixeldrain.com/d/AbCdEf12",
+                      "https://pixeldrain.com/api/file/AbCdEf12",
+                      "https://pixeldrain.dev/u/AbCdEf12"):
+            with self.subTest(shape=shape):
+                url, file_id, _ = ff.unwrap_pixeldrain(shape)
+                self.assertEqual(
+                    url, "https://pixeldrain.com/api/file/AbCdEf12?download")
+                self.assertEqual(file_id, "AbCdEf12")
+
+    def test_media_url_is_idempotent(self):
+        url, file_id, _ = ff.unwrap_pixeldrain(
+            "https://pixeldrain.com/api/file/AbCdEf12?download")
+        self.assertEqual(url, "https://pixeldrain.com/api/file/AbCdEf12?download")
+        self.assertEqual(file_id, "AbCdEf12")
+
+    def test_media_url_classifies_direct_not_bridge(self):
+        media_url = "https://pixeldrain.com/api/file/AbCdEf12?download"
+        self.assertTrue(ff.is_direct_media_url(media_url))
+        self.assertFalse(ff.is_bridge_url(media_url))
+
+    def test_unmatched_url_passes_through(self):
+        url, _file_id, _ = ff.unwrap_pixeldrain(
+            "https://pixeldrain.com/l/someSharedList")
+        self.assertEqual(url, "https://pixeldrain.com/l/someSharedList")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

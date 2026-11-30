@@ -49,7 +49,7 @@ DRIVE_URL = f"https://hubcloud.pw/drive/{DRIVE_ID}"
 GX_URL = ("https://gamerxyt.com/hubcloud.php?host=hubcloud"
           f"&id={DRIVE_ID}&token=" + "A" * 60)
 PIXEL_HREF = "https://pixeldrain.dev/u/negn6f"
-PIXEL_DIRECT_URL = "https://pixeldrain.com/api/file/negn6f"
+PIXEL_DIRECT_URL = "https://pixeldrain.com/api/file/negn6f?download"
 GBPS_URL = "https://pixel.hubcloud.pw/?id=deadbeef::cafef00d"
 
 

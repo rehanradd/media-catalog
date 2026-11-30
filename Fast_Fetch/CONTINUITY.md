@@ -7,7 +7,9 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 243 session files (240 dated + 3 undated) cover
+
+1. **This file is a pointer, not a history** 245 session files (242 dated + 3 undated) cover
+
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
    and `Fast_Fetch/test_docs_invariants.py` checks the number written here against that listing — a
@@ -70,9 +72,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-11-30 — rotated out:** the thirteen oldest rotation bullets plus the oldest session entry — verbatim in `checkpoints/20261130-continuity-rotation-crack-xfs-rebase.md`.
-- **2026-11-30 — rotated out:** the T3 dedupe entry — verbatim in `checkpoints/20261130-continuity-rotation-embedpk.md`.
-- **2026-11-30 — rotated out:** the thirteen oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-embedpk-rebase.md`.
+- **2026-11-30 — rotated out:** the seventeen oldest rotation bullets plus the two oldest session entries — verbatim in `checkpoints/20261130-continuity-rotation-pixeldrain-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
@@ -81,5 +81,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - Rebased `dataflag-embedpk-softdelete` (069afef1) onto main e8499be6; two-commit replay, prep-only, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md` (log rotation): count claim 240→243 / 237→240 dated (verified against `ls checkpoints/*.md` minus README; +2 embedpk files from the branch commit +1 new rotation note). The thirteen oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261130-continuity-rotation-embedpk-rebase.md`. No workflow files touched. Fresh CI dispatched on the new tip; gate follows separately.
 ## 2026-11-30 - Crack-xfs rebase onto 782f5560
 - Rebased `loop-crack-xfs-gdtot-photojin` (c05c088d) onto main 782f5560; two-commit replay, no code changes. Only conflict was `Fast_Fetch/CONTINUITY.md`: union of both sides' rotated-out pointers (main's 2 + crack-xfs' 11), count claim 238→240 / 235→237 dated (verified against `ls checkpoints/*.md` minus README). The thirteen rotation bullets plus the oldest session entry rotated verbatim into `20261130-continuity-rotation-crack-xfs-rebase.md`. No workflow files touched. Fresh CI dispatched on the new tip; gate follows separately.
-## 2026-11-30 - EMBEDPK soft-delete prep refresh
-- Branch dataflag-embedpk-softdelete from cb0c7f8d. Live re-count: 16338 ds (16338 live) + 16329 cl (16292 live) — identical to 29 Nov prep; fresh CSVs md5-identical to committed CSVs, no refresh. Plan: checkpoints/20261130-embedpk-prep.md. NOT applied, NOT gated.
+
+## 2026-11-30 - Pixeldrain rebase onto 16bce784 (embedpk landed)
+- Rebased `loop-item15-pixeldrain-media-url` (eeba3bc1) onto main 16bce784; single-commit replay, no code changes. Two conflicts: `Fast_Fetch/test_database.py` import hunk (main's `repair_implausible_sizes` vs the branch's `resolved_cache` — both kept, the branch's tests use `resolved_cache`, main's use `repair_implausible_sizes`) and `Fast_Fetch/CONTINUITY.md` (log rotation): resolved as the union of both sides' rotated-out pointers (main's 3 + pixeldrain's 14) and the count claim verified against `ls checkpoints/*.md` minus README. The seventeen oldest rotation bullets plus the two oldest session entries rotated verbatim into `20261130-continuity-rotation-pixeldrain-rebase.md`. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
