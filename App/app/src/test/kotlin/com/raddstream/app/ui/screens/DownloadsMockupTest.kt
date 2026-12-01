@@ -241,7 +241,7 @@ class DownloadsMockupTest {
         // Phase 4 (Downloads #2): a paused row keeps its progress in words
         // as well as in the dimmed bar.
         compose.onNodeWithText("Paused — resume when you are ready").assertIsDisplayed()
-        compose.onNodeWithText("300 MB of 1.3 GB saved · 23%").assertIsDisplayed()
+        compose.onNodeWithText("300 MB of 1.3 GB · 23%").assertIsDisplayed()
     }
 
     @Test
@@ -266,7 +266,7 @@ class DownloadsMockupTest {
             }
         }
         compose.onNodeWithText("Download failed — resume, or cancel and try again").assertIsDisplayed()
-        compose.onNodeWithText("100 MB of 1.0 GB saved · 10%").assertIsDisplayed()
+        compose.onNodeWithText("100 MB of 1.0 GB · 10%").assertIsDisplayed()
         compose.onNodeWithText("The download stopped before it finished.").assertIsDisplayed()
     }
 
@@ -538,7 +538,7 @@ class DownloadsMockupTest {
         }
         // Phase 4 (Downloads #2): a paused keep keeps its progress too.
         compose.onNodeWithText("Paused").assertIsDisplayed()
-        compose.onNodeWithText("450 MB of 1.0 GB saved · 45%").assertIsDisplayed()
+        compose.onNodeWithText("450 MB of 1.0 GB · 45%").assertIsDisplayed()
     }
 
     @Test
@@ -637,7 +637,7 @@ class DownloadsMockupTest {
             }
         }
         compose.onNodeWithText("Queued for download").assertIsDisplayed()
-        compose.onNodeWithText("300 MB of 1.3 GB saved · 23%").assertIsDisplayed()
+        compose.onNodeWithText("300 MB of 1.3 GB · 23%").assertIsDisplayed()
         compose.onAllNodes(hasText("23%", substring = true)).assertCountEquals(1)
     }
 
@@ -664,7 +664,7 @@ class DownloadsMockupTest {
             }
         }
         compose.onNodeWithText("Partially saved — retry to finish the missing parts").assertIsDisplayed()
-        compose.onNodeWithText("450 MB of 1.0 GB saved · 45%").assertIsDisplayed()
+        compose.onNodeWithText("450 MB of 1.0 GB · 45%").assertIsDisplayed()
         compose.onAllNodes(hasText("45%", substring = true)).assertCountEquals(1)
     }
 
@@ -871,8 +871,8 @@ class DownloadsMockupTest {
 
     @Test
     fun bytesSavedLineReadsSavedShare() {
-        assertEquals("300 MB of 1.3 GB saved · 23%", bytesSavedLine(300_000_000L, 1_300_000_000L, 23))
-        assertEquals("450 MB saved", bytesSavedLine(450_000_000L, 0L, null))
+        assertEquals("300 MB of 1.3 GB · 23%", bytesSavedLine(300_000_000L, 1_300_000_000L, 23))
+        assertEquals("450 MB", bytesSavedLine(450_000_000L, 0L, null))
         assertEquals(null, bytesSavedLine(0L, 1_000_000_000L, 0))
     }
 

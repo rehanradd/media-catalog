@@ -949,16 +949,18 @@ internal fun deviceStatusLine(item: DeviceDownload): String {
 
 /**
  * Phase 4 (Downloads #2): the bytes a stalled row has already saved —
- * "300 MB of 1.3 GB saved · 23%" — so a paused or failed row keeps its
+ * "300 MB of 1.3 GB · 23%" — so a paused or failed row keeps its
  * progress in words as well as in the dimmed bar. Null while nothing has
- * arrived yet.
+ * arrived yet. Audit Q1 (1 Dec 2026): the "saved" word made the line long
+ * enough to wrap in the narrow row column — the short form fits one line,
+ * and the percent (the part that matters) stays visible.
  */
 internal fun bytesSavedLine(bytesDownloaded: Long, bytesTotal: Long, percent: Int?): String? {
     if (bytesDownloaded <= 0L) return null
     val bytes = if (bytesTotal > 0) {
-        "${formatMiB(bytesDownloaded)} of ${formatMiB(bytesTotal)} saved"
+        "${formatMiB(bytesDownloaded)} of ${formatMiB(bytesTotal)}"
     } else {
-        "${formatMiB(bytesDownloaded)} saved"
+        formatMiB(bytesDownloaded)
     }
     return if (percent != null) "$bytes · $percent%" else bytes
 }
