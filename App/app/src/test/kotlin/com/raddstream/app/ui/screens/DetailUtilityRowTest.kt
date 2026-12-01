@@ -29,19 +29,19 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * P1-7 (Nov 2026): the utility row is four visible icon-only actions
+ * P1-7 (Nov 2026): the utility row is four visible actions
  * — Save · Rate (thumbs) · Share · Download — plus a More overflow
- * [Follow, Report, Similar]. P2-iconfirst (Nov 2026): the visible
- * labels are gone — they shrank to an 8sp floor to fit — so these tests
- * pin what the page itself can pin: only the four are visible with the
- * menu closed, the overflow carries the rest and fires each one,
- * Download mirrors the primary Download (same tap, same enabled state,
- * same spoken name), every target is 48dp, and the row holds at 200%
- * font scale with no label text anywhere. The visible verbs are gone,
- * so the actions are found by their spoken names (contentDescription),
- * and the one "Download" text left on the page is the hero pill's —
- * the utility mirror carries no text of its own. The two Download
- * actions share the spoken name (P2, Nov 2026 — the hero pill shows the
+ * [Follow, Report, Similar]. Audit Q6 (Dec 2026) put the visible
+ * captions back — the P2-iconfirst label-less design left a sighted
+ * user unable to tell the icons apart — so these tests pin what the
+ * page itself can pin: only the four are visible with the menu closed,
+ * the overflow carries the rest and fires each one, Download mirrors
+ * the primary Download (same tap, same enabled state, same spoken
+ * name), every target is 48dp, and the row holds at 200% font scale.
+ * The actions are found by their spoken names (contentDescription),
+ * and the "Download" text now appears twice on the page — the hero
+ * pill's and the utility mirror's caption. The two Download actions
+ * share the spoken name (P2, Nov 2026 — the hero pill shows the
  * short verb only, the full cost label as its TalkBack name), so the
  * Download queries scope to one action by tag (UtilityDownloadTag /
  * PrimaryDownloadPillTag) instead of by text or spoken name. The scroll to
@@ -134,9 +134,10 @@ class DetailUtilityRowTest {
     @Test
     fun fourVisibleActionsOnly() {
         content()
-        // Icon-only (P2-iconfirst): the actions are found by their
-        // spoken names, and no visible label text exists for them —
-        // the one "Download" text on the page is the hero pill's.
+        // Audit Q6 (Dec 2026): the captions are back — each action shows
+        // its short verb under the icon, and the spoken names still find
+        // them. The two "Download" texts on the page are the hero pill's
+        // and the utility mirror's caption.
         compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Like this title").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Dislike this title").performScrollTo().assertIsDisplayed()
@@ -144,11 +145,11 @@ class DetailUtilityRowTest {
         compose.onNodeWithTag(UtilityDownloadTag).performScrollTo().assertIsDisplayed()
             .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
         compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Save").assertDoesNotExist()
-        compose.onNodeWithText("Rate").assertDoesNotExist()
-        compose.onNodeWithText("Share").assertDoesNotExist()
-        compose.onNodeWithText("More").assertDoesNotExist()
-        compose.onAllNodesWithText("Download").assertCountEquals(1)
+        compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Rate").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Download").assertCountEquals(2)
         // The overflow's actions are not on the page while the menu is
         // closed — Report never at icon parity with Save, Similar never
         // a visible icon at all, Follow never a sixth identical icon.

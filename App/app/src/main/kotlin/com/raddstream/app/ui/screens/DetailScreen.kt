@@ -2925,6 +2925,7 @@ private fun DetailUtilityRow(
     ) {
         UtilityAction(
             icon = if (isFavorite) painterResource(R.drawable.ic_action_favorite_filled) else painterResource(R.drawable.ic_action_favorite_border),
+            label = if (isFavorite) "Saved" else "Save",
             contentDescription = favoriteActionLabel(isFavorite),
             tint = if (isFavorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
             onClick = onToggleFavorite,
@@ -2944,12 +2945,14 @@ private fun DetailUtilityRow(
         }
         UtilityAction(
             icon = painterResource(R.drawable.ic_action_share),
+            label = "Share",
             contentDescription = "Share",
             onClick = onShare,
             modifier = Modifier.weight(1f),
         )
         UtilityAction(
             icon = painterResource(R.drawable.ic_action_download),
+            label = "Download",
             contentDescription = downloadLabel,
             onClick = onDownloadPrimary,
             enabled = downloadEnabled,
@@ -2963,6 +2966,7 @@ private fun DetailUtilityRow(
         ) {
             UtilityAction(
                 icon = painterResource(R.drawable.ic_player_more),
+                label = "More",
                 contentDescription = "More actions",
                 onClick = { showOverflow = true },
                 modifier = Modifier.fillMaxWidth(),
@@ -3082,18 +3086,31 @@ private fun UtilityRateAction(
                 )
             }
         }
+        // Audit Q6 (Dec 2026): the pair is one "Rate" group, so the
+        // caption sits under both thumbs — the short verb, like the
+        // other actions; the thumbs' spoken names stay the full phrase.
+        Text(
+            text = "Rate",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 
-/** One borderless icon-only action in the utility row (P2-iconfirst,
- * Nov 2026): the visible label is gone — the labels shrank to an 8sp
- * floor to fit their slots, so they were the tiniest text in the app.
- * The spoken name carries the meaning: every call site passes the full
- * contentDescription ("Save to My List", "Download · 720p · 1.3 GB"),
- * so TalkBack hears exactly what the tap does. */
+/** One borderless action in the utility row: an icon with a small caption
+ * under it. Audit Q6 (Dec 2026) put the captions back — the P2-iconfirst
+ * label-less design left a sighted user unable to tell the icons apart,
+ * so the short verb is visible now. The caption is the short verb (Save /
+ * Rate / Share / Download / More); the spoken name stays the full phrase:
+ * every call site passes the full contentDescription ("Save to My List",
+ * "Download · 720p · 1.3 GB"), so TalkBack hears exactly what the tap does. */
 @Composable
 private fun UtilityAction(
     icon: Painter,
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String,
@@ -3111,8 +3128,8 @@ private fun UtilityAction(
             .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else 0.38f)
             .clickable(enabled = enabled, onClick = onClick, role = Role.Button)
-            // No visible label — the full phrase is the spoken name, so
-            // TalkBack still hears what the tap does.
+            // The caption is visible; the full phrase stays the spoken
+            // name, so TalkBack still hears what the tap does.
             .semantics { this.contentDescription = contentDescription },
     ) {
         Icon(
@@ -3120,6 +3137,16 @@ private fun UtilityAction(
             contentDescription = null,
             modifier = Modifier.size(24.dp),
             tint = tint,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            // The caption rides the action's tint — muted by default, the
+            // accent colour when the action is selected (Saved, Liked).
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
