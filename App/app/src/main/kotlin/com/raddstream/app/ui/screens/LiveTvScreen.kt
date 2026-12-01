@@ -42,15 +42,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.raddstream.app.R
 import com.raddstream.app.network.models.LiveTvChannel
@@ -777,6 +780,19 @@ internal fun LiveTvChannelCard(
         "starred".takeIf { isFavorite },
         metaLine.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
+    // Audit Q5 (2 Dec 2026): the name slot is a uniform 2-line floor, so
+    // every card in a row is the same height whether its name wraps to
+    // one line or two. The same floor-not-cap pattern as PosterCard's
+    // title slot (round 5): an exact height() of two line heights is a
+    // hair short of two laid-out lines at 1.3x (font padding), so the
+    // layout collapsed to one ellipsized line. heightIn(min) keeps the
+    // rows uniform; the lines measure their natural height above it.
+    val nameLineHeight = MaterialTheme.typography.bodySmall.lineHeight
+    val nameSlotHeight = with(LocalDensity.current) {
+        // TextUnit has no isSpecified in this Compose version — Unspecified
+        // is the sentinel to compare against.
+        if (nameLineHeight != TextUnit.Unspecified) nameLineHeight.value.sp.toDp() else 16.dp // token-exempt: typography fallback (a line height), not spacing
+    }
     Card(
         onClick = onClick,
         // Mockup (Stitch, Nov 2026): 16dp corners, no elevation — the card
@@ -897,7 +913,8 @@ internal fun LiveTvChannelCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = nameSlotHeight * 2)
+                    .padding(horizontal = 10.dp)
                     .padding(top = 6.dp, bottom = 2.dp).clearAndSetSemantics { },
             )
             Text(
