@@ -1467,6 +1467,23 @@ class V2StaticUrlProbeTests(V2WireFixture):
         self.assertTrue(payload["cached"])
         self.assertFalse(payload["refreshed"])
 
+    def test_resolve_answer_carries_the_work_title_and_poster(self):
+        # The player shows title + poster behind the resolving shutter
+        # (2542 Q7), so /resolve answers them from the link's own work —
+        # no second round-trip to the detail route.
+        work = self.conn.execute(
+            "SELECT title, poster_url FROM cat_works"
+            " WHERE id = (SELECT work_id FROM cat_links"
+            " WHERE id = ?)", (self.public_link_id,)).fetchone()
+        with unittest.mock.patch.object(
+                api_v2, "_probe_static_url",
+                return_value=api_v2._STATIC_PROBE_ALIVE):
+            kind, payload = api_v2.resolve_target(
+                self.conn, link_id=self.public_link_id, operator=False)
+        self.assertEqual(kind, "url")
+        self.assertEqual(payload["title"], work["title"])
+        self.assertEqual(payload["poster_url"], work["poster_url"])
+
     def test_dead_static_url_falls_through_and_records_the_failure(self):
         resolver = unittest.mock.Mock(return_value=self._live_resolve())
         with unittest.mock.patch.object(

@@ -64,6 +64,17 @@ def embed(tag="vidsrc"):
             "is_temporary": 0, "status": "active"}
 
 
+def embed_resolve(tag="vidrift-embed"):
+    # A server-resolvable embed: the projection files it as kind `embed`
+    # with playability `resolve_required` (group 1) — the Doraemon 2026
+    # shape live 2026-12-01 (cat_links 517306, service vidrift). The group
+    # says "resolvable", the kind says "not a stream the player can open".
+    url = f"https://vidrift.test/embed/movie?tmdb={tag}"
+    return {"source_name": "VidRift", "service": "vidrift", "resource_id": tag,
+            "source_url": url, "final_url": url, "playback_type": "embed",
+            "is_temporary": 0, "status": "active"}
+
+
 def bridge(tag="abc"):
     url = f"https://gpdl.hubcloud.ist/?id={tag}"
     return {"source_name": "Bridge", "service": "hubcloud", "resource_id": tag,
@@ -2591,7 +2602,7 @@ class OnePieceIdentityUnitTests(unittest.TestCase):
         self.conn.execute(
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, release_id INTEGER, state TEXT,"
-            " playability TEXT)")
+            " playability TEXT, kind TEXT, ledger_link_id INTEGER)")
         # (id, title, year, work_type, sites, prints, bqs, eps)
         # A = work 7344, B = work 7345, C = the Lego prefix match,
         # D = a One Piece film. Trending: C 245 > B 233 > A 161.5 > D 130.
@@ -2932,6 +2943,95 @@ class MegaLinkViewTests(CatalogApiTestCase):
                          flagged["tiers"][0]["band"])
 
 
+class EmbedOnlyPlayableTests(CatalogApiTestCase):
+    """Playable-unify (Doraemon 2026, 2026-12-01): an embed with playability
+    `resolve_required` used to answer yes to v1 and no to the tiers, so
+    /api/v2/play returned top-level `playable: true` with every tier
+    `download_only` and the app showed a Play button for a title with
+    nothing playable. The verdict is one rule now, read everywhere.
+    """
+
+    def _add_embed_only_print(self):
+        self.add_post("site-dora", "https://dora.test/doraemon-2026/",
+                      clean_title="Doraemon", year=2026,
+                      releases=[{"release_title": "Doraemon (2026) 1080p",
+                                 "quality": "1080p",
+                                 "sources": [embed_resolve("DORA-EMBED")]}])
+        self.project(rev=2)
+        return self.print_by_fragment("Doraemon", "1080p")
+
+    def test_embed_only_print_is_not_playable(self):
+        release = self._add_embed_only_print()
+        bundle = catalog_api.play_bundle(self.conn, release_id=release["id"])
+        self.assertEqual(len(bundle["candidates"]), 1)
+        link = bundle["candidates"][0]
+        self.assertEqual(link["kind"], "embed")
+        self.assertEqual(link["playability"], "resolve_required")
+        self.assertEqual(link["group"], 1)
+        self.assertFalse(link["playable"],
+                         "the link view must agree with the tiers")
+        self.assertFalse(bundle["playable"])
+        self.assertEqual(bundle["reason"], "no_playable_source")
+        self.assertIsNone(bundle["recommended_link_id"])
+        self.assertIsNone(bundle["auto"])
+        self.assertEqual(len(bundle["tiers"]), 1)
+        tier = bundle["tiers"][0]
+        self.assertEqual(tier["mode"], "download_only")
+        self.assertFalse(tier["playable"])
+
+    def test_embed_only_work_claims_no_availability_and_leaves_the_facet(self):
+        self._add_embed_only_print()
+        page = catalog_api.browse(self.conn, available=True, limit=100)
+        titles = {item["title"] for item in page["items"]}
+        self.assertNotIn("Doraemon", titles)
+        every = catalog_api.browse(self.conn, limit=100)
+        dora = [item for item in every["items"] if item["title"] == "Doraemon"][0]
+        self.assertFalse(dora["available"]["any"])
+        self.assertEqual(dora["available"]["state"], "unavailable")
+        self.assertIn("no_playable_source", dora["flags"])
+
+    def test_a_resolvable_cloud_page_still_plays(self):
+        # The guard against over-correction: `cloud_page` + `resolve_required`
+        # is a page the resolver turns into a stream, so it stays playable.
+        bundle = self.bundle("1080p WEB-DL")
+        page_link = [c for c in bundle["candidates"] if c["kind"] == "cloud_page"][0]
+        self.assertEqual(page_link["playability"], "resolve_required")
+        self.assertTrue(page_link["playable"])
+        self.assertTrue(bundle["playable"])
+
+
+class LinkPlayableTests(unittest.TestCase):
+    """`catalog_api._link_playable` on bare rows: the one verdict, pinned."""
+
+    def _row(self, **over):
+        row = {"kind": "direct", "playability": "stream", "state": "active",
+               "ledger_link_id": 7, "final_url": "https://x.test/f.mkv",
+               "url": "https://x.test/f.mkv"}
+        row.update(over)
+        return row
+
+    def test_direct_stream_link_is_playable(self):
+        self.assertTrue(catalog_api._link_playable(self._row()))
+
+    def test_embed_with_resolve_required_is_not_playable(self):
+        self.assertFalse(catalog_api._link_playable(
+            self._row(kind="embed", playability="resolve_required")))
+
+    def test_iframe_and_download_kinds_are_not_playable(self):
+        self.assertFalse(catalog_api._link_playable(
+            self._row(kind="iframe", playability="resolve_required")))
+        self.assertFalse(catalog_api._link_playable(
+            self._row(kind="download", playability="download")))
+
+    def test_expired_and_dead_states_are_not_playable(self):
+        self.assertFalse(catalog_api._link_playable(self._row(state="expired")))
+        self.assertFalse(catalog_api._link_playable(self._row(state="dead")))
+
+    def test_no_ledger_id_means_no_pressable_handle(self):
+        self.assertFalse(catalog_api._link_playable(
+            self._row(ledger_link_id=None)))
+
+
 class SearchTimeoutTests(unittest.TestCase):
     """The v2 listing deadline (Lane E, 2026-11-23).
 
@@ -2979,7 +3079,7 @@ class SearchTimeoutTests(unittest.TestCase):
         self.conn.execute(
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, release_id INTEGER, state TEXT,"
-            " playability TEXT)")
+            " playability TEXT, kind TEXT, ledger_link_id INTEGER)")
         self.conn.execute(
             "CREATE VIRTUAL TABLE cat_works_fts USING fts5(title)")
         for i in range(300):
