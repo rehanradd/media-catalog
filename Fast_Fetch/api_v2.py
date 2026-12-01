@@ -1393,7 +1393,8 @@ def link_row(conn, link_id: int, *, operator: bool):
     where = "l.id = :id" if operator else f"l.id = :id AND {adult_scope('w')}"
     return conn.execute(
         f"""
-        SELECT l.*, w.is_18_plus FROM cat_links l
+        SELECT l.*, w.is_18_plus, w.title AS work_title,
+               w.poster_url AS work_poster_url FROM cat_links l
         JOIN cat_works w ON w.id = l.work_id WHERE {where}
         """, {"id": int(link_id)}).fetchone()
 
@@ -1619,7 +1620,9 @@ def resolve_target(conn, *, link_id: int, operator: bool):
         if source_id is None or not _ledger_known_dead(conn, source_id):
             verdict = _probe_static_url(direct)
             if verdict == _STATIC_PROBE_ALIVE:
-                return "url", {"url": direct, "refreshed": False, "cached": True}
+                return "url", {"url": direct, "refreshed": False, "cached": True,
+                               "title": row["work_title"],
+                               "poster_url": row["work_poster_url"]}
             if verdict == _STATIC_PROBE_DEAD and source_id is not None:
                 # Measured evidence: this press proved the stored URL
                 # dead, so the bank records it (the same write the
@@ -1645,6 +1648,8 @@ def resolve_target(conn, *, link_id: int, operator: bool):
         return "failed", {"link_id": int(link_id), "reason": "resolver_error"}
     if result.get("success") and result.get("url"):
         return "url", {"url": result["url"],
+                       "title": row["work_title"],
+                       "poster_url": row["work_poster_url"],
                        "refreshed": bool(result.get("refreshed")),
                        "cached": bool(result.get("cached")),
                        "mime_type": result.get("mime_type"),
@@ -2049,6 +2054,8 @@ def route_get(handler, path: str, query: dict, *, db_path, operator: bool,
                 "link_ref": issued,
                 "stream_id": stream_handle,
                 "kind": "url",
+                "title": payload.get("title"),
+                "poster_url": payload.get("poster_url"),
                 "mime_type": payload.get("mime_type"),
                 "file_size_bytes": payload.get("file_size_bytes"),
                 "resumable": bool(payload.get("resumable")),
@@ -2480,7 +2487,11 @@ def _release_has_unfailed_candidate(conn, release_id, mega_decrypt: bool = False
             # Session 111: no ledger id, no pressable handle — not
             # playable from this bundle, whatever its group claims.
             continue
-        if catalog_api._link_group(row) > catalog_api._GROUP_RESOLVE:
+        # Playable-unify (Doraemon 2026, 2026-12-01): the one verdict —
+        # an embed with playability `resolve_required` used to count here
+        # as an unfailed candidate, so the sibling walk never ran for a
+        # print with nothing playable.
+        if not catalog_api._link_playable(row):
             # A mega copy is download-only by group, but it plays through
             # the app's decrypting proxy for a client that declared it
             # can decrypt — so it counts as an unfailed candidate for
@@ -2545,7 +2556,7 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
     for row in rows:
         if row["ledger_link_id"] is None:
             continue
-        if catalog_api._link_group(row) > catalog_api._GROUP_RESOLVE:
+        if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
             continue
         if str(row["state"]) in tiers.UNPLAYABLE_STATES:
             continue
@@ -2598,7 +2609,7 @@ def _release_has_servable_banked_candidate(conn, release_id) -> bool:
     for row in rows:
         if row["ledger_link_id"] is None:
             continue
-        if catalog_api._link_group(row) > catalog_api._GROUP_RESOLVE:
+        if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
             continue
         if str(row["state"]) in tiers.UNPLAYABLE_STATES:
             continue
@@ -2732,8 +2743,7 @@ def _print_host_ranks(conn, release_ids):
     host_health read per distinct host (indexed by host PK). A print's
     rank is the MAX decayed host rank among its playable copies —
     playable by the same rule the views use
-    (`catalog_api._link_group(row) <= _GROUP_RESOLVE`, state not in
-    `tiers.UNPLAYABLE_STATES`, ledger id not None); an unmeasured host
+    (`catalog_api._link_playable`); an unmeasured host
     ranks 0.5, a print with no playable copies ranks 0.5 too, so it
     sorts by score exactly as before. Fail-open everywhere: a missing
     table, an unreadable row or a host_health miss returns 0.5, never
@@ -2764,12 +2774,12 @@ def _print_host_ranks(conn, release_ids):
         return ranks
 
     def _playable(row) -> bool:
+        # Playable-unify (Doraemon 2026, 2026-12-01): the same rule the
+        # views use — `catalog_api._link_playable`, not the group restated.
         try:
             if int(row["ledger_link_id"] or 0) == 0:
                 return False
-            if catalog_api._link_group(row) > catalog_api._GROUP_RESOLVE:
-                return False
-            return str(row["state"] or "") not in tiers.UNPLAYABLE_STATES
+            return catalog_api._link_playable(row)
         except (TypeError, ValueError, KeyError, IndexError):
             return False
 

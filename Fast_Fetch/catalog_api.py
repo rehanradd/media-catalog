@@ -663,12 +663,14 @@ def _facet_clauses(content_type, genres, languages, qualities, available,
             f" WHERE qr.work_id = w.id AND qr.resolution IN ({', '.join(placeholders)}))")
     if available in (True, "stream", "download"):
         # Same live-link definition as `_AVAIL_COLS`, so the facet and the availability
-        # block of the items it returns can never disagree.
+        # block of the items it returns can never disagree. The play facets use the
+        # unified playable rule (`_AVAIL_PLAY_EXISTS_TEMPLATE`); the download facet
+        # keeps the plain template, matching `live_download_links`.
         if available is True:
-            clauses.append(_AVAIL_EXISTS_TEMPLATE.format(
-                alias="av", playability="av.playability NOT IN ('none')"))
+            clauses.append(_AVAIL_PLAY_EXISTS_TEMPLATE.format(
+                alias="av", playability="av.playability IN ('stream', 'both', 'resolve_required')"))
         elif available == "stream":
-            clauses.append(_AVAIL_EXISTS_TEMPLATE.format(
+            clauses.append(_AVAIL_PLAY_EXISTS_TEMPLATE.format(
                 alias="av", playability="av.playability IN ('stream', 'both')"))
         else:
             clauses.append(_AVAIL_EXISTS_TEMPLATE.format(
@@ -802,22 +804,46 @@ def _images(work: dict, *, base_url: str | None = None, secret: str | None = Non
 # a player will discover on the first tap, so the read model recomputes availability
 # from the links that are actually alive. A dead link is still *listed* everywhere —
 # only the availability claim changes (zero data loss, no false promise).
+#
+# Playable-unify (Doraemon 2026, 2026-12-01): the play/stream counts are `_link_playable`
+# in SQL — group streamable-or-resolve (playability stream/both/resolve_required),
+# state alive, a kind the player can start, a ledger id behind the handle. The old
+# spelling counted every non-`none` playability with state merely <> 'dead', so an
+# embed with playability `resolve_required` lit the "Available to watch" chip for a
+# title whose every tier is download_only; measured live, 30,796 works claimed
+# availability on zero playable links. The download count keeps its own rule
+# (a download is a file to save, and an embed the resolver unwraps still downloads).
 _AVAIL_COLS = """
         (SELECT COUNT(*) FROM cat_links la WHERE la.work_id = w.id
-          AND COALESCE(la.state, 'active') <> 'dead'
+          AND COALESCE(la.state, 'active') NOT IN ('dead', 'broken', 'gone', 'expired', 'unreachable')
+          AND la.kind NOT IN ('iframe', 'embed', 'external', 'download')
+          AND la.ledger_link_id IS NOT NULL
           AND la.playability IN ('stream', 'both')) AS live_stream_links,
         (SELECT COUNT(*) FROM cat_links ld WHERE ld.work_id = w.id
           AND COALESCE(ld.state, 'active') <> 'dead'
           AND ld.playability IN ('download', 'both')) AS live_download_links,
         (SELECT COUNT(*) FROM cat_links lp WHERE lp.work_id = w.id
-          AND COALESCE(lp.state, 'active') <> 'dead'
-          AND lp.playability NOT IN ('none')) AS live_play_links
+          AND COALESCE(lp.state, 'active') NOT IN ('dead', 'broken', 'gone', 'expired', 'unreachable')
+          AND lp.kind NOT IN ('iframe', 'embed', 'external', 'download')
+          AND lp.ledger_link_id IS NOT NULL
+          AND lp.playability IN ('stream', 'both', 'resolve_required')) AS live_play_links
 """
 
 
 _AVAIL_EXISTS_TEMPLATE = (
     "EXISTS (SELECT 1 FROM cat_links {alias} WHERE {alias}.work_id = w.id"
     " AND COALESCE({alias}.state, 'active') <> 'dead' AND {playability})")
+
+
+# The play/stream browse facets share the unified playable rule with `_AVAIL_COLS`
+# (same state/kind/ledger conditions), so the facet and the availability block of
+# the items it returns can never disagree. The download facet keeps the plain
+# template above — a download is a file to save, not a play.
+_AVAIL_PLAY_EXISTS_TEMPLATE = (
+    "EXISTS (SELECT 1 FROM cat_links {alias} WHERE {alias}.work_id = w.id"
+    " AND COALESCE({alias}.state, 'active') NOT IN ('dead', 'broken', 'gone', 'expired', 'unreachable')"
+    " AND {alias}.kind NOT IN ('iframe', 'embed', 'external', 'download')"
+    " AND {alias}.ledger_link_id IS NOT NULL AND {playability})")
 
 
 def _available_view(work: dict) -> dict:
@@ -1027,6 +1053,46 @@ def _is_static_file(url) -> bool:
     return path.endswith(_STATIC_EXTS)
 
 
+# Kinds our one player can never start, whatever the scraper labelled the
+# link's playability: an embed/iframe hands the user to another app's page
+# (the surface the owner asked to remove), `external` is the same shape
+# under another name, and a `download` kind is a file to save, not a
+# stream. `tiers.playable()` already refuses all four — this is the v1
+# half of that same rule, so the two halves can no longer disagree.
+_UNPLAYABLE_KINDS = ("iframe", "embed", "external", "download")
+
+
+def _link_playable(row) -> bool:
+    """The one playable verdict v1 and v2 serve (Doraemon 2026, 2026-12-01).
+
+    Before this, v1 and v2 asked two different questions: v1 asked the
+    group (playability stream/both/resolve_required, state alive, ledger
+    id present) while `tiers.playable()` also asked the kind — and an
+    embed with playability `resolve_required` answered yes to v1 and no
+    to v2. Live: Doraemon 2026's only candidate is a hubdrive embed
+    (cat_links 517306, kind embed, playability resolve_required, state
+    active, service vidrift) whose handle 302s to a .zip, so /api/v2/play
+    returned top-level `playable: true` with every tier `download_only`
+    and the app showed a Play button for a title with nothing playable.
+    The verdict is now one rule, applied here and read everywhere: group
+    streamable-or-resolve AND state alive (dead/broken/gone/expired/
+    unreachable/quarantined all refuse) AND a ledger id (a pressable
+    handle) AND a kind the player can start. `_AVAIL_COLS` and
+    `_AVAIL_PLAY_EXISTS_TEMPLATE` below are this rule in SQL; a link the
+    two spellings disagree on is a bug, not a judgement call.
+    """
+    row = row if isinstance(row, dict) else _as_dict(row)
+    if _link_group(row) > _GROUP_RESOLVE:
+        return False
+    state = str(row.get("state") or row.get("status") or "").lower()
+    if state in tiers.UNPLAYABLE_STATES or state in tiers.QUARANTINED_STATES:
+        return False
+    if row.get("ledger_link_id") is None:
+        return False
+    kind = str(row.get("kind") or row.get("playback_type") or "").lower()
+    return kind not in _UNPLAYABLE_KINDS
+
+
 def _link_view(row, evidence: dict | None, secret: str = "") -> dict:
     """One `cat_links` row as the public may see it.
 
@@ -1086,9 +1152,10 @@ def _link_view(row, evidence: dict | None, secret: str = "") -> dict:
         # Session 111: a row with no ledger id has no stream handle, so the
         # player cannot start it from this bundle at all — it is not
         # playable here, whatever its group and state claim.
-        "playable": (_link_group(row) <= _GROUP_RESOLVE
-                     and state not in tiers.UNPLAYABLE_STATES
-                     and ledger_id is not None),
+        # Playable-unify (Doraemon 2026, 2026-12-01): this is `_link_playable`,
+        # the one verdict v1 and v2 serve — an embed with playability
+        # `resolve_required` used to answer yes here and no in the tiers.
+        "playable": _link_playable(row),
         "group": _link_group(row),
         "state": state,
         "dead": state not in ("active", "unknown", "unchecked"),
@@ -2255,7 +2322,7 @@ def _annotate_print_verification(conn, prints, *, now: float | None = None) -> N
     walk's fallback, exactly as before.
 
     Two batched reads: cat_links for the print ids (filtered in Python
-    with `_link_group`, the same rule the link view's `playable`
+    with `_link_playable`, the same rule the link view's `playable`
     uses), then resolved_cache for those ledger ids with
     `lookup_cache(want="watch")` acceptance (kind file/playlist,
     fail_count < 3, not ip_bound, reverify_after > now) plus the 600 s
@@ -2282,9 +2349,10 @@ def _annotate_print_verification(conn, prints, *, now: float | None = None) -> N
             ledger_id = row["ledger_link_id"]
             if ledger_id is None:
                 continue
-            if _link_group(row) > _GROUP_RESOLVE:
-                continue
-            if str(row["state"] or "") in tiers.UNPLAYABLE_STATES:
+            # Playable-unify (Doraemon 2026, 2026-12-01): the same one rule
+            # the link view's `playable` uses — an embed must not earn a
+            # verified stamp for a rung it can never play.
+            if not _link_playable(row):
                 continue
         except (TypeError, ValueError, KeyError, IndexError):
             continue
@@ -3256,8 +3324,11 @@ def episode_manifest(conn, *, work_id=None, work_key=None, slug=None, season=Non
             **_merge_print(entry, view),
             "rank": len(served) + 1,
             "best_link_id": best_link["link_id"] if best_link else None,
-            "playable": bool(best_link and best_link["group"] in
-                             (_GROUP_STREAMABLE, _GROUP_RESOLVE) and not best_link["dead"]),
+            # Playable-unify (Doraemon 2026, 2026-12-01): the per-print verdict is
+            # the link view's verdict (`_link_playable`), not the group restated —
+            # an embed with playability `resolve_required` used to count here
+            # while every tier said download_only.
+            "playable": bool(best_link and best_link["playable"]),
             "streamable_count": view["counts"]["streamable"],
             "downloadable_count": view["counts"]["downloadable"],
             "dead_links": sum(1 for link in view["links"] if link["dead"]),
@@ -3470,10 +3541,6 @@ def play_bundle(conn, *, release_id, episode_id=None, include_adult=False,
     alternates = [l for l in candidates if l["group"] in (_GROUP_RESOLVE, _GROUP_WEBVIEW)]
     download_options = [l for l in candidates
                         if l["group"] == _GROUP_DOWNLOAD or l["playability"] == "download"]
-    playable = [l for l in candidates
-                if not l["dead"] and (l["group"] <= _GROUP_RESOLVE
-                                      or (mega_decrypt
-                                          and str(l.get("decrypt") or "").strip().lower() == "aes-ctr"))]
     protocol = None
     if stream_candidates:
         protocol = stream_candidates[0]["protocol"]
@@ -3484,6 +3551,17 @@ def play_bundle(conn, *, release_id, episode_id=None, include_adult=False,
         {"quality": print_view.get("resolution") or print_view.get("quality_label"),
          "codec": print_view.get("codec"), "size": print_view.get("size_bytes")},
         candidates, mega_decrypt=mega_decrypt)
+    # Playable-unify (Doraemon 2026, 2026-12-01): the top-level verdict IS the
+    # tiers' verdict, not a second rule restated from the group. A print whose
+    # every tier is download_only has no playable link, even when a candidate's
+    # group claims otherwise — Doraemon 2026's only candidate is an embed with
+    # playability `resolve_required`, which the old group rule counted as
+    # playable while every tier said download_only, so /api/v2/play answered
+    # `playable: true` for a title with nothing playable. The ladder already
+    # applies the mega_decrypt rule, so a mega-only print still plays for a
+    # client that declared it can decrypt.
+    playable = [tier["link"] for tier in ladder["tiers"]
+                if tier.get("playable") and tier.get("link") is not None]
     for tier in ladder["tiers"]:
         # Same rule as the v1 ladder: the runner-ups leave as handles only, so a
         # silent failover never widens what one response discloses.
