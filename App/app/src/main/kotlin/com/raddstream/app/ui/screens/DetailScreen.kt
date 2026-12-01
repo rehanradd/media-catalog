@@ -2355,6 +2355,14 @@ private fun PrimaryActions(
                     .testTag(PrimaryDownloadPillTag)
                     .semantics { contentDescription = downloadLabel },
                 shape = CircleShape,
+                // Audit Q3 (1 Dec 2026): explicit colors — the default tonal
+                // colors resolve to the coral secondaryContainer, which reads
+                // as an error. A neutral dark container with jade content
+                // keeps Download a quiet secondary next to the jade Play.
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ),
                 // P2 (Nov 2026): the default button padding (24dp a side)
                 // leaves no room for the label in this narrow pill — the
                 // tighter padding plus the short verb is what fits.

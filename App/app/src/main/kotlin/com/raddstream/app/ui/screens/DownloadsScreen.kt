@@ -1697,10 +1697,13 @@ private fun DoneCheck(modifier: Modifier = Modifier) {
  * would read as a filter. */
 @Composable
 private fun QualityBadge(quality: String) {
+    // Audit Q3 (1 Dec 2026): the same neutral treatment as the Detail
+    // Download button — the tonal secondaryContainer is coral, which reads
+    // as an error on a quality label. Neutral dark pill, jade text.
     Box(
         modifier = Modifier
             .clip(RaddTokens.Shape.Pill)
-            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(
                 horizontal = RaddTokens.Space.Xs,
                 vertical = RaddTokens.Space.Micro,
@@ -1710,7 +1713,7 @@ private fun QualityBadge(quality: String) {
         Text(
             text = quality,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
         )
     }
