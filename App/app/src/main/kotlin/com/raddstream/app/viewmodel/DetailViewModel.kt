@@ -347,6 +347,17 @@ data class DetailUiState(
      * retry for it. Set only from [loadSimilarTitles]'s failure path.
      */
     val similarLoadCause: String? = null,
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the art-less hero's fallback — a
+     * sibling post of the same work (same work_ref) from rows this
+     * process already cached, when the detail's own post carries no
+     * poster and no backdrop. Null when the post has its own art, or
+     * when no cached sibling carries art: the hero keeps its branded
+     * fallback, and the live fill may still patch the post's own art in
+     * later. Only ever read by the hero, never written back onto the
+     * post — the detail's own fields stay its own.
+     */
+    val siblingArtPost: Post? = null,
 )
 
 /**
@@ -2406,6 +2417,11 @@ class DetailViewModel @Inject constructor(
                     // MX #7: a reload after the mode turned off clears the
                     // block — the title is loading again, not still refused.
                     kidsBlocked = false,
+                    // Screenshot pass 5 (1 Dec 2026): a reload starts
+                    // with no sibling art — the lookup below re-runs for
+                    // the new title, and a stale sibling's poster must
+                    // never flash on it.
+                    siblingArtPost = null,
                 )
             }
             try {
@@ -2490,6 +2506,20 @@ class DetailViewModel @Inject constructor(
                     // already left. After the Kids Lock gate above, so a
                     // blocked title never asks for a fill.
                     maybeLiveFill(detail)
+                    // Screenshot pass 5 (1 Dec 2026): the art-less hero
+                    // borrows a sibling's art — same work_ref, from rows
+                    // already cached — instead of a black hero. Only when
+                    // this post has no art of its own; the post's own art
+                    // (including a later live fill) always wins in the
+                    // hero, so this is never stored onto the post. A null
+                    // here is honest: no cached sibling carries art, and
+                    // the hero keeps its branded fallback.
+                    if (detail.posterUrl.isNullOrBlank() && detail.backdropList.isEmpty()) {
+                        siblingArtPost(detail, catalogRepository.cachedPostsSnapshot())
+                            ?.let { sibling ->
+                                _uiState.update { it.copy(siblingArtPost = sibling) }
+                            }
+                    }
                     // A row saved before this app had a handle becomes syncable the moment the
                     // catalog finally names its work. Nothing here fabricates a handle: an absent
                     // key is a no-op, and a present one is the server's own. On the v2 path the
@@ -4065,4 +4095,31 @@ internal fun filterSimilarTitles(candidates: List<Post>, current: PostDetail): L
         out.add(post)
     }
     return out
+}
+
+/**
+ * Screenshot pass 5 (1 Dec 2026): the empty-art hero fallback — a detail
+ * whose own post carries no poster and no backdrop borrows the art of a
+ * sibling post of the SAME work, from rows this process already holds
+ * (the in-memory list cache — no new call, no invented art). The match
+ * is the server-minted [workRef]: the same work mints the same ref
+ * (post 159084 "ONE PIECE (2026) Season 2" and its siblings 2046/8522/
+ * 1505 all carry gQAPsqIZYTeW_R8-9M1kisABmtZv6g, verified live), so a
+ * match is the same work — never a same-named different title, and
+ * never a TMDb-id collision across the movie/TV namespaces, which is
+ * why the match is NOT on tmdb_id. A sibling with backdrops wins over
+ * a poster-only sibling (the hero wants wide art first); the current
+ * post itself never matches; a blank ref never matches. Pure so the
+ * rule is testable without a repository.
+ */
+internal fun siblingArtPost(current: PostDetail, candidates: Collection<Post>): Post? {
+    val ref = current.workRef?.takeIf { it.isNotBlank() } ?: return null
+    var posterOnly: Post? = null
+    for (post in candidates) {
+        if (post.id == current.id) continue
+        if (post.workRef != ref) continue
+        if (post.backdropList.isNotEmpty()) return post
+        if (posterOnly == null && !post.posterUrl.isNullOrBlank()) posterOnly = post
+    }
+    return posterOnly
 }

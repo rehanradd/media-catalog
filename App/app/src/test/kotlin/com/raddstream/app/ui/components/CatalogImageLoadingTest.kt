@@ -3,7 +3,7 @@ package com.raddstream.app.ui.components
 import android.content.Context
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
 import coil3.fetch.Fetcher
@@ -102,29 +102,38 @@ class CatalogImageLoadingTest {
         // (without them the tile can fall back before any fetch runs, and
         // the hook — correctly — never fires on a request never made).
         //
-        // CI run 46571632053 diagnosis (this test as first written):
-        // the fetch went to the real network (example.test DNS
-        // failure, three sequential attempts) inside a waitUntil(5 s)
-        // — and waitUntil can never settle that chain here at all.
-        // AndroidX's AndroidComposeTestRule.waitUntil advances the main
-        // clock by a frame ONLY when autoAdvance is true; this test
-        // freezes the clock (the shimmer's infinite transition), so no
-        // frame ever runs during the wait, no recomposition ever
-        // re-issues the next attempt after onError bumps `attempt`,
-        // and the terminal branch — the hook — never runs. The fetch
-        // itself is Coil-dispatcher work, so the wait is a bounded
-        // wall-clock loop that runs one frame per iteration — a frame
-        // is what lets the attempt bump recompose and re-issue the
-        // next attempt — and sleeps between frames so Coil's
-        // dispatcher can error; the failing fetcher makes each
-        // attempt settle at once instead of on DNS timing. The first
-        // version of this loop pumped waitForIdle() instead of
-        // advancing the clock — CI run 46574004710 failed it the same
-        // way (hook calls=0): with a frozen clock waitForIdle does
-        // not produce a frame either, so the chain still stalled
-        // after the first error. The sibling loading test never proved
-        // the chain settles: its fallback shows after the FIRST
-        // error, no retry needed.
+        // CI runs 46571632053 / 46574004710 / 46575169655 diagnosis
+        // (this test as first written, v1 createComposeRule): the fetch
+        // went to the real network (example.test DNS failure, three
+        // sequential attempts) inside a waitUntil(5 s) — and waitUntil
+        // can never settle that chain here at all. AndroidX's
+        // AndroidComposeTestRule.waitUntil advances the main clock by a
+        // frame ONLY when autoAdvance is true; this test freezes the
+        // clock (the shimmer's infinite transition), so no frame ever
+        // runs during the wait, no recomposition ever re-issues the
+        // next attempt after onError bumps `attempt`, and the terminal
+        // branch — the hook — never runs. The v1 and v2 timing-loop
+        // fixes (waitForIdle loop, then advanceTimeByFrame loop) failed
+        // identically — hook calls=0 on both — because with a frozen
+        // clock waitForIdle produces no frame either, so the chain
+        // still stalled after the first error.
+        //
+        // Third approach (this version): migrate to the v2
+        // createComposeRule API, whose StandardTestDispatcher — unlike
+        // v1's UnconfinedTestDispatcher — queues main-dispatcher work
+        // instead of running it at once, so the test drives it
+        // EXPLICITLY and never polls a wall clock: runCurrent() runs
+        // the queued initial composition, then bounded advanceTimeBy
+        // steps run the frames that let each onError bump recompose
+        // and re-issue the next attempt, while the failing fetcher
+        // settles each attempt at once on Coil's own dispatcher
+        // (real threads, not the test clock). No Thread.sleep, no
+        // waitUntil, no wall-clock loop — the clock is virtual
+        // throughout. Production hook behaviour was verified correct
+        // in code; the harness was the suspect, and the v2 rule is the
+        // harness the run log itself flags. The sibling loading test
+        // never proved the chain settles: its fallback shows after the
+        // FIRST error, no retry needed.
         compose.mainClock.autoAdvance = false
         val context = ApplicationProvider.getApplicationContext<Context>()
         val failingLoader = ImageLoader.Builder(context)
@@ -145,17 +154,30 @@ class CatalogImageLoadingTest {
                 )
             }
         }
-        val deadlineMs = System.currentTimeMillis() + 10_000
-        while (failedCalls == 0 && System.currentTimeMillis() < deadlineMs) {
-            compose.mainClock.advanceTimeByFrame()
-            Thread.sleep(10)
+        // Drive the chain explicitly: the initial composition is
+        // queued under v2, so run it first, then advance the virtual
+        // clock in bounded steps until the hook fires or the bound is
+        // spent. Each step runs the frames that let the attempt bump
+        // recompose and re-issue the next attempt; the frames take
+        // real milliseconds to execute, which is the time Coil's
+        // dispatcher needs to error each attempt. 40 steps of 500 ms
+        // is 20 s of virtual time at most — under the 30 s deadline
+        // the guard below pins, so a hook that fired only on the
+        // deadline still fails this test.
+        compose.mainClock.runCurrent()
+        for (step in 1..40) {
+            if (failedCalls > 0) break
+            compose.mainClock.advanceTimeBy(500)
         }
+        // The fallback card is the settled state: it shows after the
+        // FIRST error, so if it is showing but the hook is still 0,
+        // the failure is localised to the hook path, not the retry
+        // chain — the diagnostic split the earlier versions lacked.
+        compose.onNode(hasText("MC")).assertExists()
         Assert.assertEquals("hook calls=$failedCalls", 1, failedCalls)
         // The hook must have fired on the error path, not on the
         // loading deadline: the deadline is 30 s of virtual time, and
-        // the loop above advances one frame (16 ms) per iteration and
-        // exits as soon as the hook fires — a few iterations for a
-        // failing fetcher, nowhere near 30 s.
+        // the loop above advances at most 20 s of it.
         Assert.assertTrue(
             "hook fired past the deadline (virtual elapsed " +
                 "${compose.mainClock.currentTime - startMs} ms)",

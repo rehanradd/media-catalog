@@ -124,6 +124,18 @@ class CatalogRepository @Inject constructor(
     fun cachedPost(postId: Int, workId: Long = -1L): Post? =
         postCache[postId] ?: workId.takeIf { it > 0 }?.let { workCache[it] }
 
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the rows this process already holds
+     * from list pages (search, rails, related) — the pool the art-less
+     * hero's sibling lookup ([siblingArtPost]) matches against. A
+     * snapshot: the caller matches on it at once, never holds it. Empty
+     * when no list has loaded yet (a deep link straight to detail) — the
+     * hero then keeps its branded fallback and the live fill is the only
+     * remaining source.
+     */
+    fun cachedPostsSnapshot(): List<Post> =
+        postCache.values.toList() + workCache.values.toList()
+
     suspend fun testAndSaveServer(serverUrl: String): StatsResponse {
         val normalizedUrl = com.raddstream.app.network.normalizeServerUrl(serverUrl)
         val stats = apiProvider.forServer(normalizedUrl).getStats()

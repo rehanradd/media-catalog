@@ -1245,6 +1245,12 @@ internal fun DetailContent(
                     pageSides = pageSides,
                     matchPercent = matchPercent,
                     quality = videoQualityText,
+                    // Screenshot pass 5 (1 Dec 2026): the art-less hero's
+                    // fallback — a sibling post of the same work (same
+                    // work_ref) from rows already cached. The optimistic
+                    // hero above takes none: the lookup runs after the
+                    // detail fetch, and the optimistic hero is transient.
+                    siblingArt = state.siblingArtPost,
                     sharedElementKey = sharedElementKey,
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
@@ -1722,6 +1728,16 @@ private fun DetailHeroSection(
     matchPercent: Int? = null,
     /** S2 (round 2): the picked quality band for the meta line, null when the title has no quality options. */
     quality: String? = null,
+    /**
+     * Screenshot pass 5 (1 Dec 2026): a sibling post of the same work
+     * (same work_ref) whose art the hero borrows when this post has no
+     * poster and no backdrop of its own — post 159084 "ONE PIECE (2026)
+     * Season 2" carries neither, while its cached siblings do. Null when
+     * the post has its own art, or when no cached sibling carries art:
+     * the hero then keeps its branded fallback. The post's own art always
+     * wins, including art a later live fill patches in.
+     */
+    siblingArt: Post? = null,
     /** Round-6 motion: the shared-element key + scopes for the hero image. Null until the infra lands. */
     sharedElementKey: String? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1739,10 +1755,16 @@ private fun DetailHeroSection(
     // loads fine. Each definitive failure (auto-retries spent, or the 8 s
     // deadline) advances one backdrop; when the list is exhausted the
     // poster fallback below takes over. The index resets with the post.
-    val backdrops = remember(post.backdropList) {
-        post.backdropList.filter { it.isNotBlank() }
+    // The empty-art case rides the same list: a post with no backdrop of
+    // its own borrows its sibling's (same work_ref — see [siblingArt]),
+    // so post 159084 shows its sibling's art instead of a black hero;
+    // a post with no sibling art keeps the poster fallback below.
+    val backdrops = remember(post.backdropList, siblingArt) {
+        post.backdropList.filter { it.isNotBlank() }.ifEmpty {
+            siblingArt?.backdropList?.filter { it.isNotBlank() }.orEmpty()
+        }
     }
-    var backdropIndex by remember(post.backdropList) { mutableIntStateOf(0) }
+    var backdropIndex by remember(backdrops) { mutableIntStateOf(0) }
     val backdropUrl = backdrops.getOrNull(backdropIndex)
     if (backdropUrl == null) {
         // Detail review (Nov 2026, P1): the no-backdrop fallback is
@@ -1760,6 +1782,11 @@ private fun DetailHeroSection(
                 includedPill = includedPill,
                 matchPercent = matchPercent,
                 quality = quality,
+                // Screenshot pass 5 (1 Dec 2026): the no-backdrop hero
+                // borrows the sibling's poster when this post has none —
+                // the same fallback as the backdrop list above, for the
+                // poster branch. Null keeps the branded fallback card.
+                fallbackPosterUrl = siblingArt?.posterUrl?.takeIf { it.isNotBlank() },
                 sharedElementKey = sharedElementKey,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
@@ -1986,6 +2013,13 @@ private fun PosterHeader(
     matchPercent: Int? = null,
     /** S2 (round 2): the picked quality band for the meta line, null when the title has no quality options. */
     quality: String? = null,
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the poster the hero borrows from a
+     * sibling post of the same work when this post has no poster of its
+     * own. Null keeps the branded fallback card. Never a guess: the
+     * caller passes a sibling's own poster URL, or nothing.
+     */
+    fallbackPosterUrl: String? = null,
     /** Round-6 motion: the shared-element key + scopes for the poster. Null until the infra lands. */
     sharedElementKey: String? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -2001,6 +2035,9 @@ private fun PosterHeader(
         // poster's image contrast, 1.33). A neutral frame is not a fake
         // accent sample: it claims no colour from the artwork.
         var posterBitmap by remember(post.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        // Screenshot pass 5 (1 Dec 2026): the post's own poster wins;
+        // the sibling's is only the fallback for a post with none.
+        val posterUrl = post.posterUrl?.takeIf { it.isNotBlank() } ?: fallbackPosterUrl
         // Frame-audit H2 (29 Nov 2026): white-background logo art never
         // renders as a poster — sampled on arrival, falls back to the
         // dark branded placeholder instead of a blank white tile.
@@ -2029,9 +2066,9 @@ private fun PosterHeader(
                 .then(posterSharedElement),
             contentAlignment = Alignment.Center,
         ) {
-            if (!post.posterUrl.isNullOrBlank() && !whiteLogoArt) {
+            if (!posterUrl.isNullOrBlank() && !whiteLogoArt) {
                 CatalogImage(
-                    url = post.posterUrl,
+                    url = posterUrl,
                     contentDescription = "${detailDisplayTitle(post)} poster",
                     modifier = Modifier.fillMaxSize(),
                     // Video-audit #32 class (Nov 2026, same fix as
