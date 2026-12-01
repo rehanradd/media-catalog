@@ -606,6 +606,12 @@ fun DetailScreen(
                 resume = state.resume.takeIf { state.resumePlayable },
                 includedPill = state.includedPill,
                 deadEndReason = state.deadEndReason,
+                // Screenshot pass 5 (1 Dec 2026): the art-less hero's
+                // fallback — a sibling post of the same work (same
+                // work_ref) from rows already cached. The optimistic
+                // hero above takes none: the lookup runs after the
+                // detail fetch, and the optimistic hero is transient.
+                siblingArt = state.siblingArtPost,
                 // 2-button detail (Nov 2026): exactly two buttons — Play
                 // and Download — and the labels, the enabled state and the
                 // hints all come from the ViewModel, computed from the same
@@ -1012,6 +1018,14 @@ internal fun DetailContent(
     /** Why this title cannot be played, in the viewer's words — null when it can. */
     deadEndReason: String? = null,
     /**
+     * Screenshot pass 5 (1 Dec 2026): a sibling post of the same work
+     * (same work_ref) whose art the hero borrows when this title has no
+     * poster and no backdrop of its own. Null when the title has its own
+     * art, or when no cached sibling carries art. Defaults null so
+     * tests and previews that call DetailContent directly keep working.
+     */
+    siblingArt: Post? = null,
+    /**
      * 2-button detail (Nov 2026): the two buttons, computed by the
      * ViewModel from the same state the tap decision reads — the label
      * is plain Play / Resume (the quality lives in the Video row
@@ -1247,10 +1261,9 @@ internal fun DetailContent(
                     quality = videoQualityText,
                     // Screenshot pass 5 (1 Dec 2026): the art-less hero's
                     // fallback — a sibling post of the same work (same
-                    // work_ref) from rows already cached. The optimistic
-                    // hero above takes none: the lookup runs after the
-                    // detail fetch, and the optimistic hero is transient.
-                    siblingArt = state.siblingArtPost,
+                    // work_ref) from rows already cached, threaded in
+                    // from the screen's state by the caller.
+                    siblingArt = siblingArt,
                     sharedElementKey = sharedElementKey,
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
