@@ -1010,6 +1010,10 @@ def make_db(path: Path, current: dict[int, str]) -> sqlite3.Connection:
             "INSERT INTO cat_works VALUES (?, ?, ?, ?)",
             (work_id, title, year, poster),
         )
+    conn.commit()
+    return conn
+
+
 # ---------------------------------------------------------------------------
 # Item-10 retry pass (folded in 2026-12-01 from a standalone test module).
 # Fixture shapes mirror the live classes measured 30 Nov 2026
