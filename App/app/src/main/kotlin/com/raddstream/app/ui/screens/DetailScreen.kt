@@ -600,7 +600,6 @@ fun DetailScreen(
                 post = post,
                 seasons = state.layout?.seasons ?: emptyList(),
                 workPrints = state.layout?.workPrints ?: emptyList(),
-                capabilities = state.layout?.capabilities ?: emptyList(),
                 isSeries = state.layout?.isSeriesLike ?: false,
                 resume = state.resume.takeIf { state.resumePlayable },
                 includedPill = state.includedPill,
@@ -1000,7 +999,6 @@ internal fun DetailContent(
     post: PostDetail,
     seasons: List<SeasonGroup>,
     workPrints: List<RankedPrint>,
-    capabilities: List<String>,
     isSeries: Boolean,
     /** The latest scope this device stopped in, if it has a print to play — else null.
      * Retained for API compatibility (tests + previews pass it): Play itself reads
@@ -1543,7 +1541,7 @@ internal fun DetailContent(
         val originalLanguages =
             WireText.listOf(post.language).map { it.trim() }.filter(::isKnownLanguage)
         val detailsAudioLine = audioSubtitleLine(allPrints, originalLanguages)
-        if (post.genreList.isNotEmpty() || capabilities.isNotEmpty() ||
+        if (post.genreList.isNotEmpty() ||
             detailsAudioLine != null || matchPercent != null
         ) {
             item(contentType = "details") {
@@ -1568,7 +1566,6 @@ internal fun DetailContent(
                         Box(pageSides) {
                             DetailsSection(
                                 genres = post.genreList,
-                                capabilities = capabilities,
                                 audioLine = detailsAudioLine,
                                 matchPercent = matchPercent,
                                 onOpenLanguages = onOpenLanguages,
@@ -3516,7 +3513,6 @@ internal fun EpisodeListRow(
 @Composable
 private fun DetailsSection(
     genres: List<String>,
-    capabilities: List<String>,
     audioLine: String?,
     matchPercent: Int?,
     onOpenLanguages: () -> Unit,
@@ -3527,13 +3523,15 @@ private fun DetailsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val chips = genres + capabilities
-        if (chips.isNotEmpty()) {
+        // Audit Q4 (2 Dec 2026): genres only — the capability chips
+        // ("Available to watch", "Downloadable", "1080p", ...) left this
+        // block; capabilities live in the Play/Download area now.
+        if (genres.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                chips.forEach { CapabilityChip(it) }
+                genres.forEach { CapabilityChip(it) }
             }
         }
         audioLine?.let { line ->
