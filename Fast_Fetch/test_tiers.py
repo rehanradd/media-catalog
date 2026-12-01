@@ -269,6 +269,35 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(merged["auto"]["band"], "720p")
         self.assertEqual(merged["download_only_bands"], ["1080p"])
 
+    def test_merge_prefers_a_playable_tier_over_a_higher_scored_download(self):
+        # Merge-fix (Doraemon 2026, 2026-12-01): promotion was score only,
+        # so a probed download_only sibling tier outscored the named
+        # print's unprobed playable tier and displaced it from its own
+        # band (live: the sibling's active cloud_page outscored the named
+        # print's unchecked cdn_direct on the +40 active-state bonus). A
+        # playable tier always wins its band; score breaks ties within a
+        # class. Order-independent: whichever print folds first, the
+        # playable copy still wins.
+        playable = tiers.for_release(
+            {"quality": "720p"},
+            [link(id=11, kind="cdn_direct", status="unchecked",
+                  playable=True)])
+        download = tiers.for_release(
+            {"quality": "720p"},
+            [link(id=12, kind="embed", status="active", playable=False,
+                  http_status=200, is_resumable=1, rank_score=800)])
+        self.assertEqual(tiers.score(playable["tiers"][0]["link"], "720p"),
+                         40)
+        self.assertEqual(tiers.score(download["tiers"][0]["link"], "720p"),
+                         120)
+        for first, second in ((playable, download), (download, playable)):
+            merged = tiers.merge([first, second])
+            self.assertEqual(len(merged["tiers"]), 1)
+            self.assertTrue(merged["tiers"][0]["playable"])
+            self.assertEqual(merged["tiers"][0]["link"]["id"], 11)
+            self.assertEqual(merged["tiers"][0]["copies"], 2)
+            self.assertEqual(merged["auto"]["band"], "720p")
+
     def test_mixed_type_season_and_episode_keys_sort_without_raising(self):
         # Scrapers write these columns as text as often as numbers, and a tuple
         # sort of ("1", 1) is how this crashed against the real catalog.

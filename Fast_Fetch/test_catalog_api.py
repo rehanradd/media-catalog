@@ -3031,6 +3031,35 @@ class LinkPlayableTests(unittest.TestCase):
         self.assertFalse(catalog_api._link_playable(
             self._row(ledger_link_id=None)))
 
+    def test_unchecked_and_unknown_cdn_direct_count_playable(self):
+        # Merge-fix (Doraemon 2026, 2026-12-01): fail-open, pinned —
+        # unchecked/unknown mean "never probed", not "probed and failed",
+        # so an unprobed cdn_direct still counts until a press or the
+        # sweep measures it dead.
+        self.assertTrue(catalog_api._link_playable(
+            self._row(kind="cdn_direct", state="unchecked")))
+        self.assertTrue(catalog_api._link_playable(
+            self._row(kind="cdn_direct", state="unknown")))
+
+    def test_cdn_direct_agrees_on_both_paths(self):
+        # The merged ladder reads the tier verdict off the link view's
+        # boolean while play_bundle reads _link_playable — the same link
+        # must answer the same on both paths, playable and not.
+        import tiers
+        for kind, playability, state, expected in (
+                ("cdn_direct", "stream", "unchecked", True),
+                ("cdn_direct", "stream", "unknown", True),
+                ("download", "download", "active", False),
+                ("cdn_direct", "stream", "dead", False)):
+            view = catalog_api._link_view(
+                self._row(id=7, release_id=9, work_id=3, kind=kind,
+                          playability=playability, state=state), None)
+            self.assertIs(catalog_api._link_playable(
+                self._row(kind=kind, playability=playability, state=state)),
+                expected, kind)
+            self.assertIs(view["playable"], expected, kind)
+            self.assertIs(tiers.playable(view, "720p"), expected, kind)
+
 
 class SearchTimeoutTests(unittest.TestCase):
     """The v2 listing deadline (Lane E, 2026-11-23).

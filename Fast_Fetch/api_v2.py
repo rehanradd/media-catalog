@@ -3399,6 +3399,26 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
     apply_prefer(bundle, prefer)
     bundle["prefer"] = prefer
     bundle["device"] = str(body.get("device") or "")[:64] or None
+    if merged is not None:
+        # Merge-fix (Doraemon 2026, 2026-12-01): the merge replaced the
+        # bundle's tiers with the whole target's ladder, but `playable`,
+        # `recommended_link_id` and `ladder_exhausted` still describe the
+        # NAMED print's own ladder — a print whose only playable copy was
+        # displaced by a download_only sibling tier answered top-level
+        # playable True with no tier that plays (live release 3604499).
+        # The top-level verdict is the FINAL tiers' verdict, never the
+        # named print's. When nothing plays, the recommended link and the
+        # exhaustion flag go with it; the check below then sets reason
+        # download_only (download options present) or 409s, exactly as
+        # before. This never runs on a refused mint: the premium path
+        # skips the merge (merged is None), so a gated mint stays gated.
+        final_playable = any(
+            tier.get("playable") and tier.get("link")
+            for tier in (bundle.get("tiers") or []))
+        bundle["playable"] = final_playable
+        if not final_playable:
+            bundle.pop("recommended_link_id", None)
+            bundle["ladder_exhausted"] = True
     if not bundle.get("playable"):
         if bundle.get("reason") == "premium_quality_requires_vip":
             # Session 123: the mint refused this print for a free caller —

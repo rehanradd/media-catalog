@@ -111,6 +111,17 @@ def hoster_page(tag, *, status="active", temporary=1):
             "is_temporary": temporary, "status": status}
 
 
+def embed_resolve(tag="vidrift-embed"):
+    # A server-resolvable embed: the projection files it as kind `embed`
+    # with playability `resolve_required` (group 1) — the Doraemon 2026
+    # shape live 2026-12-01 (cat_links 517306, service vidrift). The group
+    # says "resolvable", the kind says "not a stream the player can open".
+    url = f"https://vidrift.test/embed/movie?tmdb={tag}"
+    return {"source_name": "VidRift", "service": "vidrift", "resource_id": tag,
+            "source_url": url, "final_url": url, "playback_type": "embed",
+            "is_temporary": 0, "status": "active"}
+
+
 def bridge(tag):
     url = f"https://gpdl.hubcloud.ist/?id={tag}"
     return {"source_name": "HubCloud", "service": "hubcloud", "resource_id": tag,
@@ -519,6 +530,20 @@ class V2WireFixture(unittest.TestCase):
                            "sources": [cdn("GT-CDN")]},
                           {"release_title": "Gated Twins (2024) 720p WEBRip",
                            "quality": "720p", "sources": [cdn("GT-SIBLING")]}])
+        # Merge-fix (Doraemon 2026, 2026-12-01): TWO prints in ONE band — the
+        # named print holds the only playable copy (an unprobed cdn_direct),
+        # the sibling's copy is a probed download the merge must not let
+        # displace it. Live: named print 178041 (link 517276, cdn_direct,
+        # unchecked) vs sibling 178045 (links 517306 embed + 517313
+        # cloud_page, both download_only).
+        self.add_post("vegamovies", "https://new1.vegamovies.lease/merge-twins-2024/",
+                      clean_title="Merge Twins", year=2024, releases=[
+                          {"release_title": "Merge Twins (2024) 720p WEBRip",
+                           "quality": "720p", "sources": [cdn("MT-CDN"),
+                                                         mirror_download("MT-DL")]},
+                          {"release_title": "Merge Twins (2024) 720p HDTV",
+                           "quality": "720p",
+                           "sources": [embed_resolve("MT-EMBED")]}])
         self.mark_probe_on_ledger("DUNE-CDN")
         self.mark_probe_on_ledger("ADULT-CDN")
         self.mark_probe_on_ledger("QV-CDN")
@@ -531,7 +556,20 @@ class V2WireFixture(unittest.TestCase):
         self.mark_probe_on_ledger("CT-SIBLING")
         self.mark_probe_on_ledger("GT-CDN")
         self.mark_probe_on_ledger("GT-SIBLING")
+        self.mark_probe_on_ledger("MT-EMBED")
         self.project(rev=1)
+        # Merge-fix: the live sibling print 178045 carries streamable_count > 0
+        # (it qualified as a merge candidate) while every one of its band
+        # tiers is download_only. The projector's streamable SUM only counts
+        # playability stream/both links, and no fixture source produces a
+        # stream-group link that is also unplayable, so the count is set
+        # directly — the merge/route behaviour under test is what happens
+        # GIVEN a qualifying sibling, not how the projector counts one.
+        self.conn.execute(
+            "UPDATE cat_releases SET streamable_count = 1 WHERE id IN"
+            " (SELECT r.id FROM cat_releases r JOIN cat_links l"
+            " ON l.release_id = r.id WHERE l.resource_id = 'MT-EMBED')")
+        self.conn.commit()
         # Out-of-band evidence, including the sentence a probe really writes: this
         # is the one field that reaches a public body carrying a hoster's name.
         # `DUNE-PAGE` is a candidate of the public print, so its error string is
@@ -545,6 +583,11 @@ class V2WireFixture(unittest.TestCase):
         self.record_evidence("SR-CDN", ok=0, status=0, latency=None,
                              error="hubcloud refused the range request",
                              probed_at=1730000002.0)
+        # Merge-fix: the sibling embed is a PROBED-active copy (http 200 on
+        # record), so it outscores the unprobed cdn_direct exactly as live
+        # 517313 (active) outscored 517276 (unchecked).
+        self.record_evidence("MT-EMBED", ok=1, speed=30.0, latency=200,
+                             probed_at=1730000003.0)
         self.work_ids = {row["title"]: row["id"] for row in
                          self.conn.execute("SELECT id, title FROM cat_works")}
         self.adult_work_id = self.work_ids["Adult Diary"]
@@ -1180,6 +1223,56 @@ class V2PlayMergedTiersTests(V2WireFixture):
             self.assertFalse(tier["gated"], "the gate is off in this fixture")
         self.assertTrue(reply.json["tiers"][1]["download_url"].startswith(
             "/api/v1/download?id="))
+
+    def test_merged_tiers_keep_the_named_prints_playable_copy(self):
+        # Merge-fix (Doraemon 2026, 2026-12-01): the named print holds the
+        # only playable copy (an unprobed cdn_direct); the sibling's probed
+        # download outscores it, so the old score-only merge displaced the
+        # playable tier and the route still answered top-level playable
+        # True — live release 3604499: top True, every tier download_only,
+        # auto None. The top-level verdict must be the final tiers'
+        # verdict, and a playable tier always wins its band.
+        best, _sibling = self._twin_prints("Merge Twins")
+        reply = self.post("/api/v2/play", {"release_id": best,
+                                           "legacy_release_id": False})
+        self.assertEqual(reply.status, 200, reply.json)
+        tiers = reply.json["tiers"]
+        self.assertEqual([t["band"] for t in tiers], ["720p"])
+        self.assertTrue(tiers[0]["playable"])
+        self.assertEqual(tiers[0]["mode"], "play")
+        self.assertEqual(tiers[0]["link"]["kind"], "cdn_direct")
+        self.assertEqual(tiers[0]["link"]["link_id"], self._one(
+            "SELECT id FROM cat_links WHERE resource_id = 'MT-CDN'"))
+        self.assertTrue(reply.json["playable"])
+        self.assertEqual(reply.json["auto"]["band"], "720p")
+        self.assertEqual(reply.json["playable"],
+                         any(t["playable"] for t in tiers),
+                         "top-level playable IS the tiers' verdict")
+
+    def test_nothing_playing_after_the_merge_answers_download_only(self):
+        # The other half of the Doraemon shape: when the merge leaves no
+        # playable tier, the top-level verdict flips with it — 200 with
+        # reason download_only (the named print still offers a download),
+        # no recommended link, ladder exhausted. The named print's only
+        # playable copy loses its ledger id here, so nothing in either
+        # print can win a play tier.
+        best, _sibling = self._twin_prints("Merge Twins")
+        self.conn.execute(
+            "UPDATE cat_links SET ledger_link_id = NULL"
+            " WHERE resource_id = 'MT-CDN'")
+        self.conn.commit()
+        reply = self.post("/api/v2/play", {"release_id": best,
+                                           "legacy_release_id": False})
+        self.assertEqual(reply.status, 200, reply.json)
+        tiers = reply.json["tiers"]
+        self.assertEqual([t["band"] for t in tiers], ["720p"])
+        self.assertFalse(any(t["playable"] for t in tiers))
+        self.assertFalse(reply.json["playable"],
+                         "top-level playable IS the tiers' verdict")
+        self.assertEqual(reply.json["reason"], "download_only")
+        self.assertNotIn("recommended_link_id", reply.json)
+        self.assertTrue(reply.json["ladder_exhausted"])
+        self.assertIsNone(reply.json["auto"])
 
     def test_gated_work_play_marks_the_gated_tier_and_keeps_it(self):
         self.enable_gate()
@@ -3224,21 +3317,23 @@ class V2StatsHonestyTests(V2WireFixture):
                          health["by_playability"].get("download", 0)
                          + health["by_playability"].get("both", 0))
         self.assertLessEqual(health["probes"]["ok"], health["probes"]["total"])
-        # The corpus writes exactly three probe results: `DUNE-PAGE` (503, failed),
-        # `DUNE-CDN` (200, ok, ranges) and `SR-CDN` (no answer, failed). One of the
-        # three succeeded, one accepted ranges, and only the ok probe has a speed.
-        self.assertEqual(health["probes"]["total"], 3, "the fixture's three probes")
-        self.assertEqual(health["probes"]["ok"], 1)
+        # The corpus writes exactly four probe results: `DUNE-PAGE` (503, failed),
+        # `DUNE-CDN` (200, ok, ranges) and `SR-CDN` (no answer, failed), plus
+        # the merge-fix's `MT-EMBED` (200, ok). Two of the four succeeded, one
+        # accepted ranges, and only the ok probes have a speed (42.0 + 30.0).
+        self.assertEqual(health["probes"]["total"], 4, "the fixture's four probes")
+        self.assertEqual(health["probes"]["ok"], 2)
         self.assertEqual(health["probes"]["resumable"], 1)
-        self.assertEqual(health["probes"]["avg_speed_mbps"], 42.0)
-        # Twelve posts, two of them hidden works: ten works, fifteen prints
-        # and 24 − 4 = 20 links are what a public caller may be told about
-        # (§13). Session 113 added the eleventh post ("Cache Twins": 1 work,
-        # 2 prints, 3 links); Session 123 added the twelfth ("Gated Twins":
-        # 1 work, 2 prints, 2 links).
-        self.assertEqual(counts["works"], 10)
-        self.assertEqual(counts["links"], 20)
-        self.assertEqual(counts["prints"], 15)
+        self.assertEqual(health["probes"]["avg_speed_mbps"], 36.0)
+        # Thirteen posts, two of them hidden works: eleven works, seventeen
+        # prints and 27 − 4 = 23 links are what a public caller may be told
+        # about (§13). Session 113 added the eleventh post ("Cache Twins":
+        # 1 work, 2 prints, 3 links); Session 123 added the twelfth
+        # ("Gated Twins": 1 work, 2 prints, 2 links); the merge-fix added
+        # the thirteenth ("Merge Twins": 1 work, 2 prints, 3 links).
+        self.assertEqual(counts["works"], 11)
+        self.assertEqual(counts["links"], 23)
+        self.assertEqual(counts["prints"], 17)
         self.assertGreater(self.conn.execute(
             "SELECT COUNT(*) FROM cat_works").fetchone()[0], counts["works"])
 
@@ -3326,10 +3421,11 @@ class V2SurfaceTests(V2WireFixture):
                          stats["counts"]["works"])
         self.assertEqual(payload["catalog"]["counts"]["links"],
                          stats["counts"]["links"])
-        # Ten public works: Session 113 added the eleventh post
-        # ("Cache Twins"); Session 123 added the twelfth ("Gated Twins").
+        # Eleven public works: Session 113 added the eleventh post
+        # ("Cache Twins"); Session 123 added the twelfth ("Gated Twins");
+        # the merge-fix added the thirteenth ("Merge Twins").
         # The census must move with the corpus.
-        self.assertEqual(payload["catalog"]["counts"]["works"], 10)
+        self.assertEqual(payload["catalog"]["counts"]["works"], 11)
         self.assertLess(payload["catalog"]["counts"]["works"],
                         self.conn.execute("SELECT COUNT(*) FROM cat_works").fetchone()[0],
                         "the manifest advertised hidden rows")

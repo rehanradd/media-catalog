@@ -712,8 +712,20 @@ def merge(ladders, mega_decrypt: bool = False) -> dict:
                 link = tier.get("link")
                 return score(link, key) if link is not None else -1
 
+            # Merge-fix (Doraemon 2026, 2026-12-01): promotion was score
+            # only, so a probed download_only sibling tier outscored the
+            # named print's unprobed playable tier and displaced it from
+            # its own band (live: cloud_page 517313 active outscored
+            # cdn_direct 517276 unchecked on the +40 active-state bonus).
+            # A playable tier always wins its band over a download_only
+            # one; score breaks ties within a class, and a tie keeps the
+            # earlier print (stable). A linkless tier still ranks below
+            # every real copy: (not playable, -1).
+            def _tier_rank(tier):
+                return (1 if tier.get("playable") else 0, _link_score(tier))
+
             promoted = current if (current is not None
-                                   and _link_score(current) >= _link_score(tier)) \
+                                   and _tier_rank(current) >= _tier_rank(tier)) \
                 else dict(tier)
             promoted["copies"] = (current["copies"] if current else 0) + tier["copies"]
             by_band[key] = promoted

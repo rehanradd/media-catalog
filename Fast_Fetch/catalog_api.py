@@ -1080,6 +1080,15 @@ def _link_playable(row) -> bool:
     handle) AND a kind the player can start. `_AVAIL_COLS` and
     `_AVAIL_PLAY_EXISTS_TEMPLATE` below are this rule in SQL; a link the
     two spellings disagree on is a bug, not a judgement call.
+
+    `unchecked`/`unknown` still count as playable — deliberately
+    fail-open: they mean "never probed", not "probed and failed". The
+    sweep exists to measure unprobed links, and fail-closed would hide
+    playable titles until the sweep reaches them (5,000 rows/batch over
+    a 4.7M-row catalog). A press that fails leaves its evidence in the
+    negative cache, and the Session 113 walk then stops counting the
+    copy — that measured verdict, not this classifier, is what turns a
+    dead link's answer to False. (Merge-fix, 2026-12-01.)
     """
     row = row if isinstance(row, dict) else _as_dict(row)
     if _link_group(row) > _GROUP_RESOLVE:
