@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 284 session files (281 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 285 session files (282 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-01 — rotated out:** the oldest session entry (Autocrawl lock hardening) — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase3.md`.
 - **2026-12-01 — rotated out:** the five oldest rotation pointers plus the oldest session entry — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase2.md`.
 - **2026-12-01 — rotated out:** the four rotation pointers plus the three oldest session entries (Bundled-posters re-rebase onto 0bfc617b; Bundled-posters re-rebase onto 956f7ccf; Autocrawl lock hardening re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-autocrawl-lock-hardening-rebase2.md`.
 - **2026-12-01 — rotated out:** the five oldest session entries (2026-11-30 Item-10 retry pass; Autocrawl lock hardening re-rebase onto 822856fc; Metadata-capture re-rebase onto e96387a6; Item-10 retry rewrite; Item-10 retry re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-item10-rebase2.md`.
@@ -79,9 +80,8 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-01 - Autocrawl lock hardening (sweep-autocrawl-lock-hardening)
-
-- The 2026-11-30 14:00 + 2026-12-01 02:00 cycles both died in `init_db`'s domains_config INSERT: the sweep holds the write lock for minutes and the 3 init attempts burned out in ~91 s (3 x 30 s busy_timeout + 0.5/1.0 s sleeps). Two layers: (1) `auto_crawl_cron.sh` retries a locked step up to 3 times with backoff 180/300/600 s (was once after 180 s); (2) `_INIT_DB_RETRY_DELAYS` (0.5, 1.0) → (30.0, 60.0) so one init_db call tolerates ~2.5 min of lock. The 30 s busy_timeout stays the live value (shared with serve via get_db). Non-lock failures never retry; a 4th lock failure fails the cycle loud. Tests: 9 new/rewritten in test_auto_crawl_cron.py (25 total) + 4 new InitDbLockRetryTests in test_database.py (258 total); local cron 25 OK, database 258 OK (skipped=1), invariants OK, manifest 10 OK. No workflow files touched. CI dispatched on the new tip; gate follows separately.
+## 2026-12-01 - HDTVB remap re-rebase onto 2b7a3c9d (item-10 gate landed)
+- Rebased `loop-hdtvb-remap` (6bb6c56d) onto main 2b7a3c9d; one conflict, CONTINUITY.md only (union, no code changes); the five oldest rotation pointers plus the oldest session entry (2026-11-30 HDTVB registry remap) rotated verbatim into `20261201-continuity-rotation-hdtvb-rebase2.md`, then the oldest remaining entry rotated into `20261201-continuity-rotation-hdtvb-rebase3.md` while logging; count claim 280→285 / 277→282 dated (verified against `ls checkpoints/*.md` minus README). Local: resolver 97 OK, hdtvb-import 15 OK, current-hosts 91 OK, manifest 10 OK, invariants OK. No workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately (data remap NOT run — gated operation).
 
 ## 2026-12-01 - Item-10 retry re-rebase onto 48a336c8 (crawl-hardening gate landed)
 - Rebased `dataflag-item10-retry` (c1908a10) onto main 48a336c8; two conflicts, both unions: `Fast_Fetch/CONTINUITY.md` (log rotation) and `Fast_Fetch/test_backfill_tmdb.py` (bundled-posters' 12 tests + item-10's 18 tests both kept, no name collisions); the five oldest session entries rotated verbatim into `20261201-continuity-rotation-item10-rebase2.md`; count claim 275→280 / 272→277 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched. Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
