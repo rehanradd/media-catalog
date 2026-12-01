@@ -122,7 +122,7 @@ class CatalogImageLoadingTest {
         // createComposeRule API, whose StandardTestDispatcher — unlike
         // v1's UnconfinedTestDispatcher — queues main-dispatcher work
         // instead of running it at once, so the test drives it
-        // EXPLICITLY and never polls a wall clock: runCurrent() runs
+        // EXPLICITLY and never polls a wall clock: advanceTimeBy(0) runs
         // the queued initial composition, then bounded advanceTimeBy
         // steps run the frames that let each onError bump recompose
         // and re-issue the next attempt, while the failing fetcher
@@ -155,16 +155,16 @@ class CatalogImageLoadingTest {
             }
         }
         // Drive the chain explicitly: the initial composition is
-        // queued under v2, so run it first, then advance the virtual
-        // clock in bounded steps until the hook fires or the bound is
-        // spent. Each step runs the frames that let the attempt bump
-        // recompose and re-issue the next attempt; the frames take
-        // real milliseconds to execute, which is the time Coil's
-        // dispatcher needs to error each attempt. 40 steps of 500 ms
-        // is 20 s of virtual time at most — under the 30 s deadline
+        // queued under v2, so advance the clock by 0 ms first to run it,
+        // then advance the virtual clock in bounded steps until the hook
+        // fires or the bound is spent. Each step runs the frames that let
+        // the attempt bump recompose and re-issue the next attempt; the
+        // frames take real milliseconds to execute, which is the time
+        // Coil's dispatcher needs to error each attempt. 40 steps of
+        // 500 ms is 20 s of virtual time at most — under the 30 s deadline
         // the guard below pins, so a hook that fired only on the
         // deadline still fails this test.
-        compose.mainClock.runCurrent()
+        compose.mainClock.advanceTimeBy(0)
         for (step in 1..40) {
             if (failedCalls > 0) break
             compose.mainClock.advanceTimeBy(500)
