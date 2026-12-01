@@ -73,7 +73,6 @@ class DetailHeroPlayTest {
                     post = post,
                     seasons = emptyList(),
                     workPrints = emptyList(),
-                    capabilities = emptyList(),
                     isSeries = false,
                     resume = null,
                     includedPill = null,

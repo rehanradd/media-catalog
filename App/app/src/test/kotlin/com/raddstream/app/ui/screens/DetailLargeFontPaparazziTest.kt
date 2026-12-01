@@ -157,7 +157,6 @@ class DetailLargeFontPaparazziTest {
                         post = seriesDetail,
                         seasons = seriesSeasons,
                         workPrints = emptyList(),
-                        capabilities = listOf("Hindi audio"),
                         isSeries = true,
                         resume = ResumePoint(season = 1, episode = 2, positionMs = 1_200_000L, durationMs = 3_000_000L),
                         includedPill = "Free · up to 720p",

@@ -113,7 +113,6 @@ class DetailRedesignTest {
                     post = postDetail,
                     seasons = seasons,
                     workPrints = emptyList(),
-                    capabilities = emptyList(),
                     isSeries = isSeries,
                     resume = null,
                     includedPill = null,

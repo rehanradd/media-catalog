@@ -98,7 +98,6 @@ class DetailUtilityRowTest {
                         post = postDetail,
                         seasons = emptyList(),
                         workPrints = emptyList(),
-                        capabilities = emptyList(),
                         isSeries = isSeries,
                         resume = null,
                         includedPill = null,

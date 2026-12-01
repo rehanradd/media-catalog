@@ -350,7 +350,6 @@ class NestedScrollCrashTest {
                     post = detailPost,
                     seasons = seasons,
                     workPrints = detailPrints,
-                    capabilities = emptyList(),
                     isSeries = isSeries,
                     resume = null,
                     includedPill = null,

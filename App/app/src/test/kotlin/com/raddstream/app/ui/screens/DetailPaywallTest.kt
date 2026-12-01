@@ -68,7 +68,6 @@ class DetailPaywallTest {
                     post = post,
                     seasons = emptyList(),
                     workPrints = emptyList(),
-                    capabilities = emptyList(),
                     isSeries = false,
                     resume = ResumePoint(season = 1, episode = 3, positionMs = 1_000_000L, durationMs = 5_000_000L),
                     includedPill = includedPill,

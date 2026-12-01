@@ -70,7 +70,6 @@ class DetailCamWarningTest {
                     post = post,
                     seasons = emptyList(),
                     workPrints = workPrints,
-                    capabilities = emptyList(),
                     isSeries = false,
                     resume = null,
                     includedPill = null,
