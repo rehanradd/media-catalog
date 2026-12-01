@@ -113,6 +113,7 @@ import com.raddstream.app.ui.components.CenteredMockupDialog
 import com.raddstream.app.ui.components.EmptyState
 import com.raddstream.app.ui.components.ErrorState
 import com.raddstream.app.ui.components.HeroCarousel
+import com.raddstream.app.ui.components.HERO_PREFETCH_GRACE_MS
 import com.raddstream.app.ui.components.HeroSkeleton
 import com.raddstream.app.ui.components.ImageFallbackCard
 import com.raddstream.app.ui.components.InlineLoadFailure
@@ -140,6 +141,8 @@ import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.update.InAppUpdate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.raddstream.app.viewmodel.HomeFilter
@@ -569,6 +572,10 @@ internal fun HomeContent(
     // known, so first paint has art, not placeholders. The helper is a
     // no-op for art-less items and never throws.
     val prefetchContext = LocalContext.current
+    // Screenshot pass 5 (1 Dec 2026): the rails wait for the hero. Set
+    // by the carousel the moment its first art lands (onArtLoaded) —
+    // the rail prefetch below holds until then, or the grace below.
+    var heroArtLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(heroItems) {
         if (heroItems.isNotEmpty()) prefetchHeroArt(prefetchContext, heroItems)
     }
@@ -576,7 +583,19 @@ internal fun HomeContent(
     // so scrolling into a rail finds posters, not shimmer — first two
     // posters per visible rail, capped. The helper dedupes, and never
     // runs on metered data the viewer never granted.
+    // Screenshot pass 5 (1 Dec 2026): the rails wait for the hero. The
+    // landing prefetch used to fire 32 rail URLs in the same frame as
+    // the hero art, and on a slow connection the first hero took ~60 s
+    // to land while the rails drank the connection. The rails warm the
+    // moment the first hero art lands — or after the grace, so a dead
+    // hero never starves them. The scroll-ahead prefetch below is
+    // untouched: it only fires once the viewer is already scrolling.
     LaunchedEffect(state.visibleSections) {
+        if (!heroArtLoaded) {
+            withTimeoutOrNull(HERO_PREFETCH_GRACE_MS) {
+                snapshotFlow { heroArtLoaded }.first { it }
+            }
+        }
         val urls = homeRailPrefetchUrls(state.visibleSections)
         if (urls.isNotEmpty()) prefetchPosterArt(prefetchContext, urls)
     }
@@ -814,6 +833,9 @@ internal fun HomeContent(
                         intervalMs = heroIntervalMs,
                         sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = animatedVisibilityScope,
+                        // Screenshot pass 5 (1 Dec 2026): the rails wait
+                        // for the first hero art before warming.
+                        onArtLoaded = { heroArtLoaded = true },
                     )
                 }
                 // Screenshot-fix D7 (2026-11-16): 6dp, not 12dp — the

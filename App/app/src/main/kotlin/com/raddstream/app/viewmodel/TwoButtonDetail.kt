@@ -374,11 +374,19 @@ fun firstTapOption(ladder: LadderForScope): QualityOption? {
 
 /**
  * APP-02: the rung an explicit band pick means on this ladder — the
- * picked rung when it plays here, else null. Auto falls through to
- * [firstTapOption]; a stale pick (the scope changed) or a pick that
- * cannot play here never strands the tap.
+ * picked rung when it plays here, else null. Auto (or no pick) returns
+ * null, never the Auto pointer's rung: the button label reads the return
+ * value, and an Auto tap must read plain "Play" — the Auto pointer's rung
+ * (1080p) is a ceiling the resolver may never reach, so naming it on the
+ * button is a promise the player cannot keep (screenshot pass 5: the
+ * pass-4 label fix was a no-op because this fell through to autoOption).
+ * The play paths are unaffected: both callers fall back to
+ * [firstTapOption] on null, which IS Auto's rung when it plays here.
+ * A stale pick (the scope changed) or a pick that cannot play here never
+ * strands the tap.
  */
 fun selectedRungFor(ladder: LadderForScope, band: String?): QualityOption? {
+    if (band == null || band == LadderForScope.AUTO) return null
     val option = ladder.optionFor(band) ?: return null
     return option.takeIf { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
 }

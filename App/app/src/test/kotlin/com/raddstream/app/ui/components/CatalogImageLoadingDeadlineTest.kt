@@ -205,4 +205,40 @@ class CatalogImageLoadingDeadlineTest {
         compose.mainClock.advanceTimeBy(IMAGE_LOADING_DEADLINE_MS + 1)
         compose.onNode(hasText("MC"), useUnmergedTree = true).assertExists()
     }
+
+    @Test
+    fun loadFailedHookFiresOncePastTheDeadline() {
+        // Screenshot pass 5 (1 Dec 2026): the Detail hero falls through
+        // its backdrop list on definitive failure — the hook is what
+        // advances it. A stalled fetch fires it once past the deadline,
+        // and only once: the error path and the deadline path share the
+        // failure, and one failure must advance one backdrop, not two.
+        compose.mainClock.autoAdvance = false
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val stallingLoader = ImageLoader.Builder(context)
+            .components { add(StallForeverFetcherFactory()) }
+            .build()
+        var failedCalls = 0
+        compose.setContent {
+            RaddStreamTheme {
+                CatalogImage(
+                    url = "https://example.test/poster.jpg",
+                    contentDescription = "Stalled poster",
+                    fallbackLabel = "MC",
+                    imageLoader = stallingLoader,
+                    allowAnyHost = true,
+                    forceLoad = true,
+                    onLoadFailed = { failedCalls++ },
+                )
+            }
+        }
+        // Before the deadline nothing has failed yet.
+        compose.mainClock.advanceTimeBy(IMAGE_LOADING_DEADLINE_MS - 1)
+        compose.waitForIdle()
+        Assert.assertEquals(0, failedCalls)
+        // Past the deadline the hook fires once.
+        compose.mainClock.advanceTimeBy(2)
+        compose.waitForIdle()
+        Assert.assertEquals(1, failedCalls)
+    }
 }

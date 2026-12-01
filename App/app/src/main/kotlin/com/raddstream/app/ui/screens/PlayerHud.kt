@@ -147,7 +147,11 @@ internal object CinemaChrome {
      * edge). The press targets stay 48dp; the bar shrinks by tightening the
      * gap, never by shrinking a target. */
     const val BOTTOM_BAR_MIN_DP = 96
-    const val HUD_LIFETIME_MS = 800L
+    // Screenshot pass 5 (1 Dec 2026): 800 ms hid the controls ~2 s
+    // after a tap — too fast to read the transport, let alone reach a
+    // control on a second look. 4.5 s keeps the chrome up long enough to
+    // act on, and the tap-to-hide path is unchanged.
+    const val HUD_LIFETIME_MS = 4_500L
     const val MIN_TOUCH_TARGET_DP = 48
 
     /** Share of the picture that stays video while the chrome is up, on a screen

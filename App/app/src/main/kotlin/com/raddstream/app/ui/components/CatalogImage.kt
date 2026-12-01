@@ -247,6 +247,21 @@ fun CatalogImage(
      * viewer's mobile data without the permission they did not grant.
      */
     forceLoad: Boolean = false,
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the definitive-failure hook — the
+     * counterpart of [onBitmap], which fires only on a real success. A
+     * caller that has somewhere else to go (the Detail hero's next
+     * backdrop) passes this to move on instead of sitting on the
+     * fallback for a dead URL. It fires once per request, at the moment
+     * the load is definitively failed: the auto-retries spent
+     * ([onError]'s else branch) or the loading deadline passing with no
+     * bitmap. A late success still paints (onSuccess flips loaded), and
+     * a null request (no URL, gated, disallowed host) never fires it —
+     * nothing was attempted, so there is nothing to fall through from.
+     * Defaults off: every other caller keeps the fallback + delayed
+     * retry it already had.
+     */
+    onLoadFailed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -364,6 +379,18 @@ fun CatalogImage(
     // fires, and no test hangs on it.
     var delayedAttempts by remember(url) { mutableIntStateOf(0) }
     var failed by remember(request) { mutableStateOf(false) }
+    // Screenshot pass 5 (1 Dec 2026): the definitive-failure hook fires
+    // once per request — the error path and the deadline path can both
+    // land on the same stalled URL, and a caller that falls through on
+    // failure must advance one backdrop per failure, not two. Keyed on
+    // the request, so a retry (or the next backdrop) gets a fresh report.
+    var loadFailedReported by remember(request) { mutableStateOf(false) }
+    fun reportLoadFailed() {
+        if (!loadFailedReported) {
+            loadFailedReported = true
+            onLoadFailed?.invoke()
+        }
+    }
     LaunchedEffect(failed, url, delayedAttempts) {
         if (!failed || !shouldDelayedRetryImage(delayedAttempts)) return@LaunchedEffect
         delay(DELAYED_IMAGE_RETRY_MS)
@@ -388,6 +415,7 @@ fun CatalogImage(
         if (!loaded) {
             loadingTimedOut = true
             failed = true
+            reportLoadFailed()
         }
     }
 
@@ -538,6 +566,7 @@ fun CatalogImage(
             if (shouldAutoRetryImage(attempt)) attempt++ else {
                 loaded = false
                 failed = true
+                reportLoadFailed()
             }
         },
     )

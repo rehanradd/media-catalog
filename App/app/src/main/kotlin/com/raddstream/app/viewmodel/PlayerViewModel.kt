@@ -106,6 +106,7 @@ import com.raddstream.app.data.downloads.SmartDownloadsRunner
 import com.raddstream.app.data.local.TitleSyncPrefs
 import com.raddstream.app.data.local.TitleSyncPrefsDao
 import com.raddstream.app.data.local.WatchHistoryDao
+import com.raddstream.app.data.local.WatchHistoryEntity
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.network.ApiProvider
@@ -1001,6 +1002,12 @@ class PlayerViewModel @Inject constructor(
                             // still black, so duration alone never counts. Best-effort
                             // and silent; a failed report is dropped, never shown.
                             reportLinkPlayedOnce(elapsed)
+                            // Screenshot pass 5 (1 Dec 2026): the first frame is
+                            // also the proof the title was WATCHED — the history
+                            // row is written here, not on the Play tap (a tap
+                            // that never produces a frame is an attempt, and the
+                            // old tap-time write listed it as "Watched Today").
+                            recordWatchStartOnFirstFrame()
                         } else {
                             _ui.update {
                                 it.copy(
@@ -1113,6 +1120,57 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * Screenshot pass 5 (1 Dec 2026): the history row is written on the
+     * first frame, not on the Play tap. A tap that never produces a frame
+     * — dead copy, give-up, back-out — is an attempt, not a watch, and the
+     * old tap-time write (DetailViewModel.rememberWatchStart, now deleted)
+     * listed a never-played movie as "Watched Today". The row is the one
+     * the tap-time write used to build (insertIfAbsent + touch, so an
+     * existing row keeps its position but moves to the top and picks up
+     * art); the scope and the title come from the detail's own staging,
+     * so a deep-linked playback with nothing staged writes nothing
+     * rather than guessing. Once per handle, like the played report.
+     */
+    private var watchStartRecordedHandle: String? = null
+
+    private fun recordWatchStartOnFirstFrame() {
+        val handle = currentReportHandle() ?: return
+        if (watchStartRecordedHandle == handle) return
+        val scope = store.currentSyncScope() ?: return
+        val meta = store.currentTitleMeta()
+        val title = meta?.title?.takeIf { it.isNotBlank() } ?: return
+        watchStartRecordedHandle = handle
+        val posterUrl = meta.posterUrl?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            watchHistoryDao.insertIfAbsent(
+                WatchHistoryEntity(
+                    workRef = scope.workRef,
+                    postId = scope.postId,
+                    title = title,
+                    posterUrl = posterUrl,
+                    seasonNumber = scope.season,
+                    episodeNumber = scope.episode,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    updatedAt = now,
+                    imdbRating = meta.imdbRating,
+                ),
+            )
+            watchHistoryDao.touch(
+                workRef = scope.workRef,
+                season = scope.season,
+                episode = scope.episode,
+                postId = scope.postId,
+                title = title,
+                posterUrl = posterUrl,
+                imdbRating = meta.imdbRating,
+                updatedAt = now,
+            )
+        }
+    }
+
+    /**
      * One `failed` report per attempt: the give-up deadline passed with no
      * first frame. Same best-effort rule as [reportLinkPlayedOnce].
      */
@@ -1142,6 +1200,14 @@ class PlayerViewModel @Inject constructor(
      */
     fun startStreamHandle(streamId: String, title: String, startOverrideMs: Long? = null) {
         viewModelScope.launch {
+            // Screenshot pass 5 (1 Dec 2026): a Resume-button entry staged
+            // its answered position (stageResumeStart) — it rides as the
+            // start override, so beginBundle skips the 3 s in-player offer
+            // and starts at once. An explicit route override wins; the
+            // seed returns early on any non-null override, so a staged
+            // start never gets re-seeded from storage.
+            val entryOverrideMs = startOverrideMs
+                ?: store.peekResumeStart(streamId)?.takeIf { it > 0 }
             // Session 126 (audit bug d): re-seed BEFORE the early-return guard — the
             // position may have moved on another device since this handle was opened,
             // and the old code returned without ever asking. The seed only writes
@@ -1149,7 +1215,7 @@ class PlayerViewModel @Inject constructor(
             // A hung resume lookup must never hold back Play: the seed is a
             // nicety, and five seconds without an answer means playing from
             // the start instead of waiting on a row.
-            withTimeoutOrNull(5_000) { seedResumeFromStoredPositions(streamId, startOverrideMs) }
+            withTimeoutOrNull(5_000) { seedResumeFromStoredPositions(streamId, entryOverrideMs) }
             if (_ui.value.bundle?.renditions?.firstOrNull()?.playback?.streamId == streamId) return@launch
             // A pasted direct link, staged under its opaque key by the search
             // screen: no redirector, no server round-trip, no resume history —
@@ -1159,7 +1225,7 @@ class PlayerViewModel @Inject constructor(
                     directPlaybackBundle(streamId, directUrl),
                     title,
                     resumeKey = streamId,
-                    overrideMs = startOverrideMs,
+                    overrideMs = entryOverrideMs,
                 )
                 return@launch
             }
@@ -1185,7 +1251,7 @@ class PlayerViewModel @Inject constructor(
                 .withStagedCoverage(streamId)
                 .withStagedTracks(streamId)
                 .withStagedSegments(streamId)
-            beginBundle(bundle, title, resumeKey = streamId, overrideMs = startOverrideMs)
+            beginBundle(bundle, title, resumeKey = streamId, overrideMs = entryOverrideMs)
         }
     }
 
@@ -1791,6 +1857,17 @@ class PlayerViewModel @Inject constructor(
     // ── Transport & value controls ───────────────────────────────────────────────
 
     fun togglePlayPause() {
+        // Screenshot pass 5 (1 Dec 2026): a ▶ tap while the resume offer
+        // is up IS the answer — resume, the same thing the offer does on
+        // its own after three seconds. The button is the action the
+        // viewer already took once (they tapped Play to get here); on an
+        // idle controller with no media item yet, prepare() is a no-op
+        // and the tap read as a dead button on a black frame. Start Over
+        // stays on the chip, one tap away.
+        if (_ui.value.resumeOfferMs != null) {
+            resolveResume(true)
+            return
+        }
         val c = controller ?: return
         if (c.isPlaying) {
             rememberResume()
@@ -2408,10 +2485,13 @@ class PlayerViewModel @Inject constructor(
         }
         // D-35: carry the successor's display metadata with its scope, so the loading
         // state of the next episode shows its poster instead of a black void.
+        // Screenshot pass 5: the title rides along too, so the first-frame
+        // history write can name the auto-advanced episode.
         val nextMeta = PlayerSessionStore.TitleMeta(
             posterUrl = prepared.posterUrl,
             year = prepared.year,
             castNames = prepared.castNames,
+            title = prepared.title.takeIf { it.isNotBlank() },
         )
         (listOf(prepared.handle) + prepared.backupHandles +
             prepared.rungs.flatMap { listOf(it.streamId) + it.backupHandles })

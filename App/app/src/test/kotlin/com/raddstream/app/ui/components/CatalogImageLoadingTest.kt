@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.raddstream.app.ui.theme.RaddStreamTheme
+import org.junit.Assert
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,5 +73,34 @@ class CatalogImageLoadingTest {
         // initials — the checker scores a labelled fallback, not a bare box.
         // assertExists is likewise a member, not an import.
         compose.onNode(hasText("MC")).assertExists()
+    }
+
+    @Test
+    fun loadFailedHookFiresOnceOnError() {
+        // Screenshot pass 5 (1 Dec 2026): the Detail hero falls through
+        // its backdrop list on definitive failure — the hook is what
+        // advances it. The fetch errors at once (no real network under
+        // Robolectric); the bounded auto-retries are spent and the hook
+        // fires once. allowAnyHost + forceLoad force a real fetch attempt
+        // (without them the tile can fall back before any fetch runs, and
+        // the hook — correctly — never fires on a request never made).
+        compose.mainClock.autoAdvance = false
+        var failedCalls = 0
+        compose.setContent {
+            RaddStreamTheme {
+                CatalogImage(
+                    url = "https://example.test/poster.jpg",
+                    contentDescription = "Dead poster",
+                    fallbackLabel = "MC",
+                    allowAnyHost = true,
+                    forceLoad = true,
+                    onLoadFailed = { failedCalls++ },
+                )
+            }
+        }
+        // The fetch runs on Coil's dispatcher, not the composition clock,
+        // so wait for the hook bounded instead of asserting on idle.
+        compose.waitUntil(5_000) { failedCalls == 1 }
+        Assert.assertEquals(1, failedCalls)
     }
 }

@@ -36,8 +36,10 @@ class CinemaChromeTest {
 
     @Test
     fun hudLifetimeIsFastFading() {
-        // ~1s: the edge indicator is a glance, not a card.
-        assertEquals(800L, CinemaChrome.HUD_LIFETIME_MS)
+        // Screenshot pass 5 (1 Dec 2026): 4.5 s, not ~1 s — 800 ms hid
+        // the controls ~2 s after a tap, too fast to read the transport
+        // or reach a control on a second look.
+        assertEquals(4_500L, CinemaChrome.HUD_LIFETIME_MS)
     }
 
     @Test

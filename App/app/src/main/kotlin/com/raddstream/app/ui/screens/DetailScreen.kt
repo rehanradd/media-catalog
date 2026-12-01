@@ -85,6 +85,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1731,9 +1732,18 @@ private fun DetailHeroSection(
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
     )
-    val backdropUrl = remember(post.backdropList) {
-        post.backdropList.firstOrNull { it.isNotBlank() }
+    // Screenshot pass 5 (1 Dec 2026): the hero falls through the backdrop
+    // list on failure instead of sitting on the first (dead) one — the
+    // One Piece hero stayed black with a spinner because backdrop n=1 is
+    // a dead imgbb URL (403 from both egresses) while n=5 (TMDb direct)
+    // loads fine. Each definitive failure (auto-retries spent, or the 8 s
+    // deadline) advances one backdrop; when the list is exhausted the
+    // poster fallback below takes over. The index resets with the post.
+    val backdrops = remember(post.backdropList) {
+        post.backdropList.filter { it.isNotBlank() }
     }
+    var backdropIndex by remember(post.backdropList) { mutableIntStateOf(0) }
+    val backdropUrl = backdrops.getOrNull(backdropIndex)
     if (backdropUrl == null) {
         // Detail review (Nov 2026, P1): the no-backdrop fallback is
         // kept — the poster + title block, padded like any other item.
@@ -1806,6 +1816,7 @@ private fun DetailHeroSection(
                 fallbackTone = FallbackTone.Hero,
                 loadingDeadlineMs = 8_000L,
                 onBitmap = { backdropLoaded = true },
+                onLoadFailed = { backdropIndex++ },
             )
             // The scrim is the title block's contrast, not a lid on the
             // loading slot: full strength over a landed backdrop, half

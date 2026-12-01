@@ -576,9 +576,13 @@ class TwoButtonDetailTest {
     @Test
     fun selectedRungForReturnsThePickedRungWhenItPlays() {
         assertEquals("720p", selectedRungFor(ladder(), "720p")?.band)
-        // Auto resolves to Auto's rung when it plays.
-        assertEquals("720p", selectedRungFor(ladder(), "auto")?.band)
-        assertEquals("720p", selectedRungFor(ladder(), null)?.band)
+        // Screenshot pass 5: Auto (or no pick) returns null, never the
+        // Auto pointer's rung — the button label reads this, and an Auto
+        // tap must read plain "Play" instead of naming a rung the
+        // resolver may never serve. The play paths fall back to
+        // firstTapOption on null, so playback is unchanged.
+        assertNull(selectedRungFor(ladder(), "auto"))
+        assertNull(selectedRungFor(ladder(), null))
         // Unknown, dead, or provider picks never strand the tap — the
         // caller falls through to firstTapOption.
         assertNull(selectedRungFor(ladder(), "weird"))

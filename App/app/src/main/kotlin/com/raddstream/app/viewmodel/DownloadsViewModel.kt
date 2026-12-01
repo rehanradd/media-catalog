@@ -47,15 +47,67 @@ enum class KeepState { QUEUED, DOWNLOADING, PAUSED, READY, EXPIRING, NO_SPACE, F
  * all: the row shows "Untitled download" and the notice omits the name
  * instead of announcing a quality as a title. A real title passes
  * through untouched.
+ *
+ * Screenshot pass 5 (1 Dec 2026): the backfill a stored row never had.
+ * When the stored title is not a real title, [fallbackTitle] (the
+ * catalog title for the row's post, for keeps) is tried next, then a
+ * title derived from [fileName] (device rows, whose file name is the
+ * only name the row ever carried). Where neither exists, the row stays
+ * honestly untitled — never a quality, never a guess.
  */
-internal fun displayDownloadTitle(title: String, printLabel: String): String {
+internal fun displayDownloadTitle(
+    title: String,
+    printLabel: String,
+    fallbackTitle: String = "",
+    fileName: String = "",
+): String {
     val clean = title.trim()
-    if (clean.isEmpty()) return "Untitled download"
-    if (clean.equals("Video", ignoreCase = true)) return "Untitled download"
-    if (clean.equals(printLabel.trim(), ignoreCase = true)) return "Untitled download"
-    if (QUALITY_ONLY_TITLE.matches(clean)) return "Untitled download"
-    return clean
+    if (isRealDownloadTitle(clean, printLabel)) return clean
+    val fallback = fallbackTitle.trim().takeIf { isRealDownloadTitle(it, printLabel) }
+        ?: titleFromFileName(fileName)
+    if (fallback.isEmpty() || !isRealDownloadTitle(fallback, printLabel)) return "Untitled download"
+    return fallback
 }
+
+/** A title that names the work: not blank, not the "Video" placeholder, not the print label, not a bare quality word. */
+internal fun isRealDownloadTitle(title: String, printLabel: String): Boolean {
+    val clean = title.trim()
+    if (clean.isEmpty()) return false
+    if (clean.equals("Video", ignoreCase = true)) return false
+    if (clean.equals(printLabel.trim(), ignoreCase = true)) return false
+    if (QUALITY_ONLY_TITLE.matches(clean)) return false
+    return true
+}
+
+/**
+ * Screenshot pass 5 (1 Dec 2026): a title derived from a stored file
+ * name, for device rows whose title was never stored. The container
+ * extension goes, the quality/codec tail goes (everything from the
+ * first 480p/720p/x264/HDRip-style token), and dotted/underscored
+ * release names get their spaces back when the name has no spaces of
+ * its own. A name that leaves nothing — or only quality words — is "",
+ * never a guess: the row stays honestly untitled instead of wearing a
+ * codec as a name.
+ */
+internal fun titleFromFileName(fileName: String): String {
+    var name = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+    if (name.isEmpty()) return ""
+    val dot = name.lastIndexOf('.')
+    if (dot > 0) name = name.substring(0, dot)
+    if (' ' !in name) name = name.replace('.', ' ').replace('_', ' ')
+    val cut = FILENAME_QUALITY_TAIL.find(name)?.range?.first ?: name.length
+    name = name.substring(0, cut)
+    name = name.replace(Regex("\\s+"), " ").trim()
+    if (name.isEmpty()) return ""
+    if (QUALITY_ONLY_TITLE.matches(name)) return ""
+    return name
+}
+
+/** The first quality/codec token of a release file name — everything from here is the tail, not the title. */
+internal val FILENAME_QUALITY_TAIL: Regex = Regex(
+    "\\b(?:480p|576p|720p|1080p|2160p|4K|8K|HDRip|WEB-DL|WEBRip|BluRay|BRRip|x264|x265|HEVC|HDR|SDR|Esubs?|AAC|DTS|HDTV)\\b",
+    RegexOption.IGNORE_CASE,
+)
 
 /** A whole title that is only a quality word ("720p HD", "Standard quality", "4K", "Standard"). */
 internal val QUALITY_ONLY_TITLE: Regex = Regex(
@@ -649,13 +701,25 @@ class DownloadsViewModel @Inject constructor(
             CacheTaskState.EXPIRED -> KeepState.EXPIRED
             CacheTaskState.DELETED -> return null
         }
+        // Screenshot pass 5 (1 Dec 2026): the catalog post for this
+        // keep, from the in-memory lookup only (D10: never a fetch) — it
+        // resolves the title for an old untitled row AND the poster,
+        // both from the same cached post.
+        val cachedPost = task.releaseId.toInt().takeIf { it > 0 }
+            ?.let { catalogRepository.cachedPost(it) }
         return KeptItem(
             id = task.id.toString(),
-            // A title is a title: the print label is a quality, not a name,
-            // and "Saved file" is a status, not a name either. Old rows whose
-            // title was never stored fall back to the print label, then to
-            // an honest untitled.
-            title = task.title.ifBlank { task.printLabel.ifBlank { "Untitled download" } },
+            // Screenshot pass 5 (1 Dec 2026): an old row whose title was
+            // never stored — or was stored as the quality label — takes
+            // the catalog title for its post, from the same in-memory
+            // lookup that already resolves the poster (below). A post
+            // the app never cached stays honestly untitled; nothing is
+            // fetched, and no title is invented.
+            title = displayDownloadTitle(
+                task.title,
+                task.printLabel,
+                fallbackTitle = cachedPost?.title.orEmpty(),
+            ),
             printLabel = task.printLabel,
             bytesDownloaded = task.downloadedBytes,
             bytesTotal = task.totalSizeBytes,
@@ -673,8 +737,7 @@ class DownloadsViewModel @Inject constructor(
             // D10: real art only when the post is already cached — the
             // in-memory lookup never fetches, so an uncached post stays
             // on the initials tile instead of inventing a poster.
-            posterUrl = task.releaseId.toInt().takeIf { it > 0 }
-                ?.let { catalogRepository.cachedPost(it)?.posterUrl },
+            posterUrl = cachedPost?.posterUrl,
         )
     }
 

@@ -1231,10 +1231,10 @@ class DetailViewModel @Inject constructor(
     }
 
     /** Play the Resume button's episode: its best print, not the work's. */
-    fun playResume() {
+    fun playResume(resumeStartMs: Long? = null) {
         val layout = _uiState.value.layout ?: return
         val print = resumePrintFor(layout, _uiState.value.resume) ?: return
-        playPrint(print)
+        playPrint(print, resumeStartMs = resumeStartMs)
     }
 
     // ------------------------------------------------------------------
@@ -1511,10 +1511,15 @@ class DetailViewModel @Inject constructor(
                     }
                 }
             beginPlayResolve()
+            // Screenshot pass 5 (1 Dec 2026): the Resume tap already IS
+            // the answer to "resume from …?" — the position rides along
+            // so the player skips its 3 s in-player offer and starts at
+            // once (see stageResumeStart). A fresh play passes nothing.
+            val resumeMs = state.resume?.positionMs?.takeIf { it > 0 }
             if (picked != null) {
-                playLadder(picked, ladder = resumeLadder, season = state.resume?.season, episode = state.resume?.episode)
+                playLadder(picked, ladder = resumeLadder, season = state.resume?.season, episode = state.resume?.episode, resumeStartMs = resumeMs)
             } else {
-                playResume()
+                playResume(resumeStartMs = resumeMs)
             }
             return
         }
@@ -3333,6 +3338,7 @@ class DetailViewModel @Inject constructor(
         ladder: LadderForScope = _uiState.value.ladder,
         season: Int? = null,
         episode: Int? = null,
+        resumeStartMs: Long? = null,
     ) {
         // Salaar (2026-11-12): a locked rung steps down to the best free rung
         // before any lock is shown — the lock is only the answer when no free
@@ -3390,8 +3396,14 @@ class DetailViewModel @Inject constructor(
         // every normal Play tap (the 2523 pass played Doraemon this way)
         // left Watch history empty, and the player's own position
         // updates had no row to move. The scope is the same one the
-        // player reports resume points against, so write the row here.
-        val scope = stageSyncScope(
+        // player reports resume points against, so the row is staged
+        // from here (written by the player, on the first frame).
+        // Screenshot pass 5 (1 Dec 2026): the row is NOT written here any
+        // more — it is written on the first frame, by the player (see
+        // PlayerViewModel.recordWatchStartOnFirstFrame): a tap that never
+        // produces a frame is an attempt, not a watch. The scope staging
+        // stays: it is what the player reads the row from.
+        stageSyncScope(
             streamId = effective.streamId,
             // 2-button detail (Nov 2026, P1 fix): the scope is the
             // episode the rung belongs to — a series episode's resume
@@ -3403,7 +3415,12 @@ class DetailViewModel @Inject constructor(
             // resume point belongs to the episode, not to whichever address served it.
             backupHandles = ladder.options.flatMap { listOf(it.streamId) + it.backupHandles },
         )
-        rememberWatchStart(scope)
+        // Screenshot pass 5: a Resume-button entry stages its answered
+        // position, so the player skips the 3 s in-player offer and
+        // starts at once.
+        if (resumeStartMs != null) {
+            PlayerSessionStore.Instance.stageResumeStart(effective.streamId, resumeStartMs)
+        }
         _uiState.update { it.copy(selectedBand = effective.band) }
         // DT-1: everything is staged — the player handoff is next, so
         // the arc fills to its last stage before the nav event fires.
@@ -3493,10 +3510,16 @@ class DetailViewModel @Inject constructor(
         // the poster behind its loading state instead of a black void. The poster is
         // the detail's own posterUrl; the cast is parsed the same way the detail
         // screen parses it (parseCastNames, cap 12).
+        // Screenshot pass 5 (1 Dec 2026): the title and rating ride along
+        // too, so the player can write the watch-history row on the first
+        // frame — the tap-time write listed never-played titles as
+        // "Watched Today".
         val meta = PlayerSessionStore.TitleMeta(
             posterUrl = post?.posterUrl,
             year = post?.year,
             castNames = parseCastNames(post?.castNames),
+            title = post?.let { it.cleanTitle?.takeIf { t -> t.isNotBlank() } ?: it.title },
+            imdbRating = post?.imdbRating,
         )
         PlayerSessionStore.Instance.stageTitleMeta(streamId = streamId, meta = meta)
         backupHandles.forEach { PlayerSessionStore.Instance.stageTitleMeta(it, meta) }
@@ -3504,7 +3527,7 @@ class DetailViewModel @Inject constructor(
     }
 
     /** Play the best link this print offers. The server already ranked them. */
-    fun playPrint(print: RankedPrint, external: Boolean = false) {
+    fun playPrint(print: RankedPrint, external: Boolean = false, resumeStartMs: Long? = null) {
         // Salaar (2026-11-12): a locked best print steps down to the best free
         // print BEFORE any lock is shown — the lock is only the answer when no
         // free print can play. The old shape returned the lock here even while a
@@ -3516,7 +3539,7 @@ class DetailViewModel @Inject constructor(
             return
         }
         if (start.releaseId != print.releaseId) {
-            playPrint(start, external)
+            playPrint(start, external, resumeStartMs = resumeStartMs)
             return
         }
         val link = print.links.firstOrNull { it.playableHere } ?:
@@ -3542,7 +3565,7 @@ class DetailViewModel @Inject constructor(
             val cached = preresolvedResult.takeIf {
                 isPreresolveFresh(preresolvedReleaseId, preresolvedAtMs, print.releaseId, System.currentTimeMillis())
             }
-            if (cached != null && playV2Bundle(cached, print, external)) return@launch
+            if (cached != null && playV2Bundle(cached, print, external, resumeStartMs = resumeStartMs)) return@launch
             // DT-1: the bundle call is the one slow stage — publish it
             // before the call starts, never after; the cached path above
             // never reaches this line, so no arc is shown for a call
@@ -3561,7 +3584,7 @@ class DetailViewModel @Inject constructor(
                 }
             }.getOrNull()
             val playedV2 = v2 != null && v2.bundle.renditions.isNotEmpty() &&
-                playV2Bundle(v2, print, external)
+                playV2Bundle(v2, print, external, resumeStartMs = resumeStartMs)
             if (!playedV2) {
                 // Salaar (2026-11-12): a premium print the server would not
                 // bundle (the mint refuses it for a free caller) must step
@@ -3582,7 +3605,7 @@ class DetailViewModel @Inject constructor(
                         _uiState.value.layout, print, premiumAccess, freeQualityCap,
                     )
                     if (lower != null) {
-                        playPrint(lower, external)
+                        playPrint(lower, external, resumeStartMs = resumeStartMs)
                         return@launch
                     }
                 }
@@ -3590,7 +3613,7 @@ class DetailViewModel @Inject constructor(
                 // runner-ups, so a stall on this print could only retry the
                 // same address. The print's own sibling copies ride along
                 // now, and the player hops between them on a stall.
-                playLink(link, external, print.season, print.episodeFrom, siblingBackupHandles(print, link))
+                playLink(link, external, print.season, print.episodeFrom, siblingBackupHandles(print, link), resumeStartMs = resumeStartMs)
             }
         }
     }
@@ -3644,7 +3667,7 @@ class DetailViewModel @Inject constructor(
      * Returns false when the bundle cannot be played after all, so the caller falls
      * back to the client-side link instead of leaving the viewer with nothing.
      */
-    private fun playV2Bundle(result: V2PlayResult, print: RankedPrint, external: Boolean): Boolean {
+    private fun playV2Bundle(result: V2PlayResult, print: RankedPrint, external: Boolean, resumeStartMs: Long? = null): Boolean {
         val winner = result.bundle.renditions.firstOrNull() ?: return false
         val streamId = winner.streamId?.takeIf { it.isNotBlank() } ?: return false
         val playUrl = winner.playUrl?.takeIf { it.isNotBlank() } ?: return false
@@ -3712,7 +3735,7 @@ class DetailViewModel @Inject constructor(
             _uiState.value.ladder
         }
         rungForBand(scopeLadder, print.resolution.wire)?.let { stageAutoLadder(it, scopeLadder) }
-        playLink(link, external, print.season, print.episodeFrom)
+        playLink(link, external, print.season, print.episodeFrom, resumeStartMs = resumeStartMs)
         return true
     }
 
@@ -3724,7 +3747,7 @@ class DetailViewModel @Inject constructor(
      * decide which resume point the player looks up, so an unknown scope is passed on as the
      * card's own rather than as a guess of 0/0.
      */
-    fun playLink(link: RankedLink, external: Boolean = false, season: Int? = null, episode: Int? = null, backupHandles: List<String> = emptyList()) {
+    fun playLink(link: RankedLink, external: Boolean = false, season: Int? = null, episode: Int? = null, backupHandles: List<String> = emptyList(), resumeStartMs: Long? = null) {
         val title = _uiState.value.post?.let { it.cleanTitle ?: it.title } ?: "Stream"
         val playUrl = link.playUrl
         if (link.streamId.isBlank() || playUrl.isNullOrBlank()) {
@@ -3752,12 +3775,22 @@ class DetailViewModel @Inject constructor(
         if (backupHandles.isNotEmpty()) {
             PlayerSessionStore.Instance.stageFailover(link.streamId, backupHandles)
         }
-        val scope = stageSyncScope(
+        // The scope is staged for the player (resume lookup, next
+        // episode); the returned value itself is not read here.
+        stageSyncScope(
             link.streamId,
             season,
             episode,
         )
-        rememberWatchStart(scope)
+        // Screenshot pass 5: a Resume-button entry stages its answered
+        // position, so the player skips the 3 s in-player offer and
+        // starts at once. The watch-history row is NOT written here any
+        // more — it is written on the first frame, by the player (see
+        // PlayerViewModel.recordWatchStartOnFirstFrame): a tap that never
+        // produces a frame is an attempt, not a watch.
+        if (resumeStartMs != null) {
+            PlayerSessionStore.Instance.stageResumeStart(link.streamId, resumeStartMs)
+        }
         // DT-1: the handoff is next — the arc fills to its last stage
         // before the nav event fires (a no-op when no Play tap is in
         // flight, e.g. a sheet row played directly).
@@ -3765,47 +3798,6 @@ class DetailViewModel @Inject constructor(
         viewModelScope.launch {
             if (external) _navEvents.emit(DetailNavigationEvent.OpenExternal(link.streamId, playUrl))
             else _navEvents.emit(DetailNavigationEvent.PlayStream(link.streamId, title))
-        }
-    }
-
-    /**
-     * Put this scope at the top of Continue watching the moment playback is launched. The row
-     * carries the catalog title and art so the rail never has to guess what a handle means;
-     * [PlayerViewModel] owns the position from here on. A work the server could not name has
-     * no handle, so there is no row to write — the player's own in-memory resume still works.
-     */
-    private fun rememberWatchStart(scope: PlayerSessionStore.SyncScope?) {
-        val bound = scope ?: return
-        val post = _uiState.value.post ?: return
-        val title = post.cleanTitle?.takeIf { it.isNotBlank() } ?: post.title
-        val now = System.currentTimeMillis()
-        viewModelScope.launch {
-            watchHistoryDao.insertIfAbsent(
-                WatchHistoryEntity(
-                    workRef = bound.workRef,
-                    postId = post.id,
-                    title = title,
-                    posterUrl = post.posterUrl?.takeIf { it.isNotBlank() },
-                    seasonNumber = bound.season,
-                    episodeNumber = bound.episode,
-                    positionMs = 0L,
-                    durationMs = 0L,
-                    updatedAt = now,
-                    imdbRating = post.imdbRating,
-                ),
-            )
-            // A row that already existed keeps its position but still moves to the top and
-            // picks up art the detail screen may have learned since it was first written.
-            watchHistoryDao.touch(
-                workRef = bound.workRef,
-                season = bound.season,
-                episode = bound.episode,
-                postId = post.id,
-                title = title,
-                posterUrl = post.posterUrl?.takeIf { it.isNotBlank() },
-                imdbRating = post.imdbRating,
-                updatedAt = now,
-            )
         }
     }
 

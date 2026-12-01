@@ -665,7 +665,44 @@ class PlayerSessionStore(
         val posterUrl: String?,
         val year: Int?,
         val castNames: List<String>,
+        /**
+         * Screenshot pass 5 (1 Dec 2026): the catalog title and rating,
+         * so the player can write the watch-history row on the FIRST
+         * FRAME (the tap-time write listed never-played titles as
+         * "Watched Today"). Null when the stager could not name the
+         * title — the player then writes no row rather than guessing.
+         */
+        val title: String? = null,
+        val imdbRating: String? = null,
     )
+
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the resume point the detail
+     * screen's Resume button already answered, staged beside the scope
+     * so the player skips its 3 s in-player "Resume from …?" offer on a
+     * Resume-button entry — the detail tap IS the answer, asking again
+     * is a black frame with a dead play button. Read by the player as
+     * the start override (see [PlayerViewModel.startStreamHandle]).
+     *
+     * Same discipline as the scope staging: handles only, in memory
+     * only, nothing survives a process death, and a playback that was
+     * deep-linked simply has no entry, so it offers (or silently
+     * resumes) exactly as before.
+     */
+    private val stagedResumeStarts = LinkedHashMap<String, Long>()
+
+    fun stageResumeStart(streamId: String, positionMs: Long) {
+        if (streamId.isBlank() || positionMs <= 0) return
+        stagedResumeStarts.remove(streamId)
+        stagedResumeStarts[streamId] = positionMs
+        while (stagedResumeStarts.size > MAX_STAGED_SCOPES) {
+            stagedResumeStarts.remove(stagedResumeStarts.keys.first())
+        }
+    }
+
+    /** Read without consuming: re-opening the same rung still resumes where the detail left it. */
+    fun peekResumeStart(streamId: String?): Long? =
+        streamId?.trim()?.takeIf { it.isNotBlank() }?.let { stagedResumeStarts[it] }
 
     /**
      * A pasted direct video link, staged by the search screen under a one-time

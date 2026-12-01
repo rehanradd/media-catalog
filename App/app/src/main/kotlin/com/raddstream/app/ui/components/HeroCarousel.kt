@@ -132,6 +132,14 @@ fun HeroCarousel(
      */
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    /**
+     * Screenshot pass 5 (1 Dec 2026): the slide's loaded-art report,
+     * forwarded to the caller — Home holds its rail prefetch until the
+     * first hero art lands, so 32 rail URLs stop competing with the hero
+     * for the connection. Null by default: every other caller is
+     * unchanged.
+     */
+    onArtLoaded: ((String) -> Unit)? = null,
 ) {
     if (posts.isEmpty()) return
     val reduceMotion = rememberReduceMotion()
@@ -304,7 +312,10 @@ fun HeroCarousel(
                 // Frame-audit H3: the slide reports its loaded art, so
                 // the background behind the pager is always the last
                 // picture the viewer actually saw.
-                onArtLoaded = { url -> lastArtUrl = url },
+                onArtLoaded = { url ->
+                    lastArtUrl = url
+                    onArtLoaded?.invoke(url)
+                },
                 hasPreviousArt = lastArtUrl != null,
             )
         }

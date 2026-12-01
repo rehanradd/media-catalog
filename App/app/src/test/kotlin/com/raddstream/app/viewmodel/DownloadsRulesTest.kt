@@ -309,4 +309,50 @@ class DownloadsRulesTest {
         assertNull(deviceFailureReasonFor("HTTP 404"))
         assertNull(deviceFailureReasonFor("Unexpected content type: text/html"))
     }
+
+    // ── Screenshot pass 5 (1 Dec 2026): the untitled-row backfill ──────
+
+    @Test
+    fun `download title falls back to the catalog title when the stored title is not a title`() {
+        assertEquals("Dune", displayDownloadTitle("Standard quality", "Standard quality", fallbackTitle = "Dune"))
+        assertEquals("Dune", displayDownloadTitle("", "720p HD", fallbackTitle = "Dune"))
+        assertEquals("Dune", displayDownloadTitle("Video", "720p HD", fallbackTitle = "Dune"))
+        // A real stored title wins over the fallback.
+        assertEquals("Dune", displayDownloadTitle("Dune", "1080p", fallbackTitle = "Other Film"))
+    }
+
+    @Test
+    fun `download title falls back to the file name when nothing else names it`() {
+        assertEquals(
+            "The Terminal List (2026) S01E01",
+            displayDownloadTitle("", "480p", fileName = "The Terminal List (2026) S01E01 480p HDRip x264 ESubs.mkv"),
+        )
+        assertEquals(
+            "Doraemon The Movie 2026",
+            displayDownloadTitle("Standard quality", "Standard quality", fileName = "Doraemon The Movie 2026 1080p.mkv"),
+        )
+        assertEquals(
+            "The Terminal List 2026 S01E01",
+            displayDownloadTitle("", "480p", fileName = "The.Terminal.List.2026.S01E01.480p.HDRip.x264.ESubs.mkv"),
+        )
+    }
+
+    @Test
+    fun `download title stays honestly untitled when nothing names it`() {
+        assertEquals("Untitled download", displayDownloadTitle("", "480p"))
+        assertEquals("Untitled download", displayDownloadTitle("720p HD", "720p HD"))
+        // A fallback that is itself only a quality word rescues nothing.
+        assertEquals("Untitled download", displayDownloadTitle("", "720p", fallbackTitle = "720p HD"))
+        // A file name that is only a codec rescues nothing either.
+        assertEquals("Untitled download", displayDownloadTitle("", "720p", fileName = "x264.mkv"))
+    }
+
+    @Test
+    fun `title from file name strips the container and the quality tail`() {
+        assertEquals("Doraemon The Movie 2026", titleFromFileName("Doraemon The Movie 2026 1080p.mkv"))
+        assertEquals("Dune", titleFromFileName("Dune 2160p HDR WEB-DL.mkv"))
+        assertEquals("", titleFromFileName(""))
+        assertEquals("", titleFromFileName("720p.mkv"))
+        assertEquals("", titleFromFileName("x264.mkv"))
+    }
 }

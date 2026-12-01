@@ -508,10 +508,12 @@ class ScrollingChipRowTest {
     fun dynamicFadeRampStartsMostlyOpaque() {
         // Screenshot pass 3 (30 Nov 2026): the dynamic fade starts a
         // peek past the last whole chip, so the partial chip's first
-        // glyphs sit right at the strip's left edge — the ramp is
-        // already 75% background there, fully opaque a quarter in.
+        // glyphs sit right at the strip's left edge.
+        // Screenshot pass 5 (1 Dec 2026): fully opaque at the edge now
+        // (was 0.75f) — the 75% start let legible glyphs show through on
+        // wide partial chips (search suggestions, "Spo…" ~90dp).
         val stops = rowEndFadeStopsDynamic()
-        assertEquals(0.75f, stops.first().second, 0.001f)
+        assertEquals(1f, stops.first().second, 0.001f)
         assertEquals("the edge itself must be fully opaque", 1f, stops.last().second, 0.001f)
     }
 }

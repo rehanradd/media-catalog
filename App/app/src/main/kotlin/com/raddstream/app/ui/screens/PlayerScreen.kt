@@ -518,7 +518,12 @@ private fun PlayerScreenContent(
         // blurred behind the notice card, with the real progress ring on top. (Blur is a
         // no-op below API 31; the scrim carries the dimming there.) It stands down the
         // moment the picture starts, and a deep link with no staged poster shows none.
-        if (state.startPhase != StartPhase.NONE && !state.posterUrl.isNullOrBlank()) {
+        // Screenshot pass 5 (1 Dec 2026): the offer window counts too — a fresh Play
+        // tap on a title with a saved position waits 3 s on the "Resume from …?"
+        // chip, and that wait used to be a bare black shutter. The poster sits
+        // behind the chip now; the notice card itself stays gated on startPhase,
+        // so the chip is the only thing asking.
+        if ((state.startPhase != StartPhase.NONE || state.resumeOfferMs != null) && !state.posterUrl.isNullOrBlank()) {
             Box(Modifier.fillMaxSize()) {
                 CatalogImage(
                     url = state.posterUrl,

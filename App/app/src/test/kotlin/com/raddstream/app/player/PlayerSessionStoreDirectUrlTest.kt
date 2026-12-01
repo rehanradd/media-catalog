@@ -48,4 +48,42 @@ class PlayerSessionStoreDirectUrlTest {
         repeat(24) { i -> store.stageDirectUrl("https://cdn.example.com/movies/f$i.mp4") }
         assertNull(store.peekDirectUrl(first))
     }
+
+    // ── Screenshot pass 5 (1 Dec 2026): the staged resume start ────────
+
+    @Test
+    fun stagedResumeStartReadsBackUnderItsHandle() {
+        val store = PlayerSessionStore()
+        store.stageResumeStart("handle-1", 103_000L)
+        assertEquals(103_000L, store.peekResumeStart("handle-1"))
+    }
+
+    @Test
+    fun resumeStartPeekDoesNotConsume() {
+        val store = PlayerSessionStore()
+        store.stageResumeStart("handle-1", 103_000L)
+        store.peekResumeStart("handle-1")
+        assertEquals(103_000L, store.peekResumeStart("handle-1"))
+    }
+
+    @Test
+    fun resumeStartIgnoresBlankHandleAndNonPositivePosition() {
+        val store = PlayerSessionStore()
+        store.stageResumeStart("", 103_000L)
+        store.stageResumeStart("handle-1", 0L)
+        store.stageResumeStart("handle-2", -5L)
+        assertNull(store.peekResumeStart("handle-1"))
+        assertNull(store.peekResumeStart("handle-2"))
+        assertNull(store.peekResumeStart(""))
+        assertNull(store.peekResumeStart(null))
+        assertNull(store.peekResumeStart("   "))
+    }
+
+    @Test
+    fun resumeStartRestageReplaces() {
+        val store = PlayerSessionStore()
+        store.stageResumeStart("handle-1", 60_000L)
+        store.stageResumeStart("handle-1", 103_000L)
+        assertEquals(103_000L, store.peekResumeStart("handle-1"))
+    }
 }

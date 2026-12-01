@@ -602,7 +602,10 @@ internal fun DeviceDownloadRow(
     // Frame-audit D3 (29 Nov 2026): a stored title that is only the
     // quality label ("Standard quality") is not a title — the row shows
     // "Untitled download" instead of wearing the quality as a name.
-    val cleanTitle = displayDownloadTitle(cleanDownloadTitle(item.title), item.printLabel)
+    // Screenshot pass 5 (1 Dec 2026): a device row whose title was never
+    // stored falls back to its file name (displayDownloadTitle's
+    // fileName derivation) — the only name the row ever carried.
+    val cleanTitle = displayDownloadTitle(cleanDownloadTitle(item.title), item.printLabel, fileName = item.fileName)
     // D8 + D16: the bar glides between ticks instead of jumping — the
     // displayed share animates to the live one on the expressive spatial
     // spring (round 6: was the 250ms tween, now the MotionScheme spatial

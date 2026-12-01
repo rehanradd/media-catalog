@@ -36,6 +36,13 @@ import kotlinx.coroutines.flow.first
  */
 internal const val HOME_RAIL_PREFETCH_MAX: Int = 32
 
+/**
+ * Screenshot pass 5 (1 Dec 2026): how long the landing rail prefetch
+ * waits for the first hero art before warming anyway — a dead hero must
+ * never starve the rails.
+ */
+internal const val HERO_PREFETCH_GRACE_MS: Long = 5_000L
+
 /** Search: one page's posters per results landing, capped. */
 internal const val SEARCH_PREFETCH_MAX: Int = 20
 
