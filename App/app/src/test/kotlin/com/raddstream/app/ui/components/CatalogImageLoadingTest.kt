@@ -113,11 +113,18 @@ class CatalogImageLoadingTest {
         // re-issues the next attempt after onError bumps `attempt`,
         // and the terminal branch — the hook — never runs. The fetch
         // itself is Coil-dispatcher work, so the wait is a bounded
-        // wall-clock loop that pumps waitForIdle() (which drains
-        // pending recompositions even with a frozen clock — the
-        // loadingPosterHasNoImageNode pattern above) between sleeps,
-        // and the failing fetcher makes each attempt settle at once
-        // instead of on DNS timing.
+        // wall-clock loop that runs one frame per iteration — a frame
+        // is what lets the attempt bump recompose and re-issue the
+        // next attempt — and sleeps between frames so Coil's
+        // dispatcher can error; the failing fetcher makes each
+        // attempt settle at once instead of on DNS timing. The first
+        // version of this loop pumped waitForIdle() instead of
+        // advancing the clock — CI run 46574004710 failed it the same
+        // way (hook calls=0): with a frozen clock waitForIdle does
+        // not produce a frame either, so the chain still stalled
+        // after the first error. The sibling loading test never proved
+        // the chain settles: its fallback shows after the FIRST
+        // error, no retry needed.
         compose.mainClock.autoAdvance = false
         val context = ApplicationProvider.getApplicationContext<Context>()
         val failingLoader = ImageLoader.Builder(context)
@@ -140,13 +147,15 @@ class CatalogImageLoadingTest {
         }
         val deadlineMs = System.currentTimeMillis() + 10_000
         while (failedCalls == 0 && System.currentTimeMillis() < deadlineMs) {
-            compose.waitForIdle()
+            compose.mainClock.advanceTimeByFrame()
             Thread.sleep(10)
         }
         Assert.assertEquals("hook calls=$failedCalls", 1, failedCalls)
         // The hook must have fired on the error path, not on the
         // loading deadline: the deadline is 30 s of virtual time, and
-        // the loop above never advances the clock anywhere near it.
+        // the loop above advances one frame (16 ms) per iteration and
+        // exits as soon as the hook fires — a few iterations for a
+        // failing fetcher, nowhere near 30 s.
         Assert.assertTrue(
             "hook fired past the deadline (virtual elapsed " +
                 "${compose.mainClock.currentTime - startMs} ms)",
