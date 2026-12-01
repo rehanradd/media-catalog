@@ -285,9 +285,9 @@ class DetailUtilityRowTest {
     fun iconsHoldAt200PercentFontScale() {
         // The round-6 clip: at 1.3x "Similar" silently dropped out of
         // the old row. At 2.0x every visible action is still on the
-        // page, still 48dp — and still icon-only, with no label text
-        // for the font scale to shrink or clip. TalkBack still hears
-        // the full names.
+        // page, still 48dp — and the captions are still there too
+        // (Audit Q6: the short verbs under the icons). TalkBack still
+        // hears the full names.
         content(fontScale = 2f)
         compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Like this title").performScrollTo().assertIsDisplayed()
@@ -295,10 +295,10 @@ class DetailUtilityRowTest {
         compose.onNodeWithTag(UtilityDownloadTag).performScrollTo().assertIsDisplayed()
             .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
         compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Save").assertDoesNotExist()
-        compose.onNodeWithText("Rate").assertDoesNotExist()
-        compose.onNodeWithText("Share").assertDoesNotExist()
-        compose.onNodeWithText("More").assertDoesNotExist()
+        compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Rate").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Save to My List")
             .performScrollTo()
             .assertHeightIsAtLeast(48.dp)
