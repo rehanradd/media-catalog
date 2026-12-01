@@ -295,10 +295,11 @@
       "site_name": "hdhub4u"
     },
     "hdtvb": {
-      "active_base_url": "https://hdhubs4u.pro",
-      "last_verified": "2026-11-30T00:45:00Z",
-      "verified_by": "hdhubs-probe",
+      "active_base_url": "https://hdri.pro",
+      "last_verified": "2026-12-01T09:13:00Z",
+      "verified_by": "hdri-probe",
       "known_mirrors": [
+        "https://hdri.pro",
         "https://hdhubs4u.pro",
         "https://hdhubs.in",
         "https://hdboss.in",
@@ -331,10 +332,15 @@
         },
         {
           "domain": "https://hdhubs4u.pro",
-          "seen_from": "2026-11-30"
+          "seen_from": "2026-11-30",
+          "seen_until": "2026-12-01"
+        },
+        {
+          "domain": "https://hdri.pro",
+          "seen_from": "2026-12-01"
         }
       ],
-      "last_checked": "2026-11-30T00:45:00Z",
+      "last_checked": "2026-12-01T09:13:00Z",
       "sitemap_endpoint": "/sitemap.xml",
       "site_name": "hdtvb"
     },

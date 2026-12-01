@@ -821,9 +821,9 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(entry.get("active_base_url"), name)
         self.assertEqual(reg["sites"]["hdtvb"]["status"], "active")
         self.assertEqual(reg["sites"]["hdtvb"]["active_base_url"],
-                         "https://hdhubs4u.pro")
+                         "https://hdri.pro")
         self.assertEqual(reg["sites"]["hdtvb"]["known_mirrors"][0],
-                         "https://hdhubs4u.pro")
+                         "https://hdri.pro")
         self.assertEqual(reg["sites"]["vegamovies"]["telegram_channel"], "vega_officials")
         self.assertEqual(reg["sites"]["vegamovies"]["bookmark_domain"], "https://vglist.nl")
         self.assertEqual(reg["sites"]["hdhub4u"]["numeric_pattern"]["host"], "hdhub4u.cl")
@@ -1332,21 +1332,33 @@ class HdtvbRemap20261130Tests(unittest.TestCase):
             f"<url><loc>https://{host}/film-{i}-2026.html</loc></url>"
             for i in range(12)) + "</urlset>")
 
-    def test_shipped_hdtvb_entry_points_at_hdhubs4u_pro(self):
+    def test_shipped_hdtvb_entry_points_at_hdri_pro(self):
+        # 1 Dec 2026 hop: hdhubs4u.pro now 301s to hdri.pro (same slug,
+        # 200, same title + sitemap), so the shipped home moved one hop.
         reg = dr.load_registry()
         entry = reg["sites"]["hdtvb"]
-        self.assertEqual(entry["active_base_url"], "https://hdhubs4u.pro")
-        self.assertEqual(entry["known_mirrors"][0], "https://hdhubs4u.pro")
+        self.assertEqual(entry["active_base_url"], "https://hdri.pro")
+        self.assertEqual(entry["known_mirrors"][0], "https://hdri.pro")
+        self.assertIn("https://hdhubs4u.pro", entry["known_mirrors"])
         self.assertIn("https://hdhubs.in", entry["known_mirrors"])
         self.assertIn("https://hdboss.in", entry["known_mirrors"])
         self.assertIn("hdhubs", entry["slug_variants"])
         self.assertIn("pro", entry["tld_history"])
         rotations = [r["domain"] for r in entry["rotation_history"]]
+        self.assertIn("https://hdri.pro", rotations)
         self.assertIn("https://hdhubs4u.pro", rotations)
         closed = [r for r in entry["rotation_history"]
                   if r["domain"] == "https://hdboss.in"][0]
         self.assertEqual(closed["seen_from"], "2026-11-23")
         self.assertEqual(closed["seen_until"], "2026-11-30")
+        closed4u = [r for r in entry["rotation_history"]
+                    if r["domain"] == "https://hdhubs4u.pro"][0]
+        self.assertEqual(closed4u["seen_from"], "2026-11-30")
+        self.assertEqual(closed4u["seen_until"], "2026-12-01")
+        open_hdri = [r for r in entry["rotation_history"]
+                     if r["domain"] == "https://hdri.pro"][0]
+        self.assertEqual(open_hdri["seen_from"], "2026-12-01")
+        self.assertNotIn("seen_until", open_hdri)
 
     def test_verify_candidate_accepts_hdhubs4u_sitemap_via_alias(self):
         ok, reason, by = dr.verify_candidate(

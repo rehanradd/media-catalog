@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-import_hdtvb.py — Dedicated staging importer and scraper for HDTVB (https://hdhubs4u.pro; moved from hdtvb.net / hdutv.com / hdboss.in 2026-11-30).
+import_hdtvb.py — Dedicated staging importer and scraper for HDTVB (https://hdri.pro; moved from hdtvb.net / hdutv.com / hdboss.in / hdhubs4u.pro 2026-12-01).
 The site republishes the HDHub4u catalog under its own domains, but its staging
 rows belong to the `hdtvb` site key — never to `hdhub4u`.
 
@@ -52,7 +52,7 @@ from domain_resolver import get_active_base_url, resolve_if_dead
 # the hdhub4u importer, which made every hdtvb post claim to be a hdhub4u page.
 SITE_KEY = "hdtvb"
 
-DEFAULT_BASE_URL = "https://hdhubs4u.pro"
+DEFAULT_BASE_URL = "https://hdri.pro"
 SITE_NAME = "hdtvb"
 DEFAULT_DB_PATH = staging_db_path("hdtvb")
 STATUS_FILE = BASE_DIR / "hdtvb_status.json"
@@ -83,7 +83,7 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class HDTVBClient:
-    """HTTP Client with rate limiting and retry handling for hdhubs4u.pro and hubcdn.io."""
+    """HTTP Client with rate limiting and retry handling for hdri.pro and hubcdn.io."""
 
     def __init__(self, base_url: str | None = None, request_interval: float = 0.3, retries: int = 3):
         # Session 106: the registry is the source of truth for the
@@ -189,7 +189,7 @@ def parse_sitemap_urls(xml_text: str) -> list[str]:
 
 
 def sync_sitemap_to_db(client: HDTVBClient, db_path: Path) -> int:
-    """Fetches hdhubs4u.pro/sitemap.xml and populates sitemap_cache table in staging DB."""
+    """Fetches hdri.pro/sitemap.xml and populates sitemap_cache table in staging DB."""
     fast_fetch.DB_PATH = db_path
     fast_fetch.init_db()
 
@@ -271,7 +271,7 @@ def extract_post_data_hdtvb(
     client: HDTVBClient | None = None,
     resolve_direct: bool = False,
 ) -> dict | None:
-    """Parses full media metadata, releases, and sources from an hdhubs4u.pro post page."""
+    """Parses full media metadata, releases, and sources from an hdri.pro post page."""
     slug = post_url.rstrip("/").split("/")[-1].replace(".html", "")
 
     # 1. Title extraction
@@ -313,8 +313,8 @@ def extract_post_data_hdtvb(
         src_m = re.search(r'\bsrc=["\']([^"\']+)["\']', tag_str)
         if src_m:
             # Join against the post page itself, not a hardcoded host:
-            # the site moved hdtvb.net -> hdutv.com -> hdboss.in -> hdhubs4u.pro
-            # (via the hdhubs.in 301 hop, 2026-11-30), and a
+            # the site moved hdtvb.net -> hdutv.com -> hdboss.in -> hdhubs4u.pro -> hdri.pro
+            # (via the hdhubs.in 301 hop, 2026-11-30; hdhubs4u.pro 301s to hdri.pro, 2026-12-01), and a
             # poster joined against a dead host 404s at serve time.
             poster_url = urllib.parse.urljoin(post_url, src_m.group(1))
 
@@ -487,7 +487,7 @@ def run_hdtvb_scraper(
     delay: float = 0.3,
     resolve_direct: bool = False,
 ):
-    """Main worker pool orchestrator for scraping hdhubs4u.pro titles into staging DB."""
+    """Main worker pool orchestrator for scraping hdri.pro titles into staging DB."""
     fast_fetch.DB_PATH = db_path
     fast_fetch.init_db()
 
@@ -516,7 +516,7 @@ def run_hdtvb_scraper(
 
     total_tasks = len(pending_urls)
     print(f"\n{'='*70}")
-    print(f"🚀 HDTVB (hdhubs4u.pro) Staging Ingestion Pipeline")
+    print(f"🚀 HDTVB (hdri.pro) Staging Ingestion Pipeline")
     print(f"   Database       : {db_path.name}")
     print(f"   Pending Titles : {total_tasks:,}")
     print(f"   Workers        : {workers} | Delay: {delay}s | Direct R2: {resolve_direct}")
@@ -629,7 +629,7 @@ def get_status_summary(db_path: Path):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="HDTVB (hdhubs4u.pro) Staging Importer")
+    parser = argparse.ArgumentParser(description="HDTVB (hdri.pro) Staging Importer")
     parser.add_argument("--base-url", default=None, help="Base origin URL (default: registry live domain)")
     parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH), help="Target SQLite staging database")
     parser.add_argument("--sync-sitemap", action="store_true", help="Download and sync sitemap.xml to database")

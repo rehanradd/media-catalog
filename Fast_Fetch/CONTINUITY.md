@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 287 session files (284 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 289 session files (286 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,8 +71,12 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-01 — rotated out:** the two newest session entries (Play-ranking merge fix; HDTVB registry move to hdri.pro) — verbatim in `checkpoints/20261201-continuity-rotation-registry-hdri-rebase.md`.
 - **2026-12-01 — rotated out:** HDTVB + play-ranking-unify entries — verbatim in `checkpoints/20261201-continuity-rotation-backend-play-ranking-merge-fix.md`.
 - **2026-12-01 — rotated out:** the oldest session entry (Item-10 retry re-rebase onto 48a336c8) plus the two oldest rotation pointers — verbatim in `checkpoints/20261201-continuity-rotation-backend-play-ranking.md`.
+- **2026-12-01 — rotated out:** the two oldest session entries (Item-10 retry re-rebase onto 48a336c8; HDTVB remap re-rebase onto 2b7a3c9d) — verbatim in `checkpoints/20261201-continuity-rotation-registry-hdri.md`.
+- **2026-12-01 — rotated out:** the oldest session entry (Autocrawl lock hardening) — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase3.md`.
+- **2026-12-01 — rotated out:** the five oldest rotation pointers plus the oldest session entry — verbatim in `checkpoints/20261201-continuity-rotation-hdtvb-rebase2.md`.
 - **2026-12-01 — rotated out:** the four rotation pointers plus the three oldest session entries (Bundled-posters re-rebase onto 0bfc617b; Bundled-posters re-rebase onto 956f7ccf; Autocrawl lock hardening re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-autocrawl-lock-hardening-rebase2.md`.
 - **2026-12-01 — rotated out:** the five oldest session entries (2026-11-30 Item-10 retry pass; Autocrawl lock hardening re-rebase onto 822856fc; Metadata-capture re-rebase onto e96387a6; Item-10 retry rewrite; Item-10 retry re-rebase onto 0bfc617b) — verbatim in `checkpoints/20261201-continuity-rotation-item10-rebase2.md`.
 
@@ -80,5 +84,3 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-01 - Play-ranking merge fix (`backend-play-ranking-merge-fix`, base caa02908)
-- Fix-forward for reverted `backend-play-ranking-unify` (Doraemon 3604499: top True, every tier download_only). Hole-2 corrected: merged-path link dicts DO carry the `_link_playable` boolean (`_link_view`); displacement was score-only promotion in `tiers.merge` (sibling 517313 active outscored named 517276 unchecked on the +40 active bonus). Fix: (1) `route_play` recomputes `playable` from the FINAL tiers after merge + prefer (merged only; premium untouched), pops stale `recommended_link_id`, sets `ladder_exhausted`; then download_only / 409s. (2) `tiers.merge` promotes on (playable, score). (3) Fail-open: unchecked/unknown = never probed; documented + pinned. Fail-closed blast radius (live, mode=ro): 1,199,148/1,678,069 links flip (71.5%), 283,436/379,789 works lose ALL playable links — Doraemon flips once sweep/negative-cache measures 517276 dead. Tests: 5 new (2 route Merge Twins, 1 merge-preference, 2 verdict-agreement); corpus +1 work/+2 prints/+3 links/+1 probe moved stats/manifest (10→11 works, 20→23 links, 15→17 prints, 3→4 probes, ok 1→2, avg 42.0→36.0). Local: tiers 69, catalog_api 198, api_v2 131, bundle_handles 6 OK (api_v2 flaked once, green x2). No workflow files or new modules. CI dispatched; gate follows. Open: prefetch_worker/viewer raw-row `tiers.playable` divergence — out of scope, warmer-only.

@@ -15,11 +15,11 @@ import import_hdtvb
 
 
 class HDTVBImportTests(unittest.TestCase):
-    def test_default_base_url_is_hdhubs4u(self):
+    def test_default_base_url_is_hdri(self):
         # The site moved hdtvb.net -> hdutv.com -> hdboss.in -> hdhubs4u.pro
-        # (via the hdhubs.in 301 hop, 2026-11-30):
+        # -> hdri.pro (hdhubs4u.pro 301s to hdri.pro, 2026-12-01):
         # the fallback base must name the live host, not the dead one.
-        self.assertEqual(import_hdtvb.DEFAULT_BASE_URL, "https://hdhubs4u.pro")
+        self.assertEqual(import_hdtvb.DEFAULT_BASE_URL, "https://hdri.pro")
 
     def test_poster_joins_against_the_post_page_host(self):
         # A poster joined against a hardcoded dead host 404s at serve
