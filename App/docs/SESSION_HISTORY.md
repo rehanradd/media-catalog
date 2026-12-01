@@ -4273,3 +4273,9 @@ Branch `app-screenshot-pass4-fixes` from main `0bfc617b`. Pass 3's parked tip (`
 **Item 3 — "Untitled download":** pass 3's blank-safe titles carried forward. Caveat: the 2523 row was pre-existing on the Revyl device (the pass never tapped Download), so the fix prevents new untitled rows; the old row may persist on a reused device — the next pass should use a fresh device or verify with a fresh download.
 
 **Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).
+
+## Audit fix queue — Q1 Settings duplicated "Signed in" (1 Dec 2026, ~23:05 PKT)
+
+Branch `app-audit-q1-settings-signedin` from main `3c9ea1c4` (deadart gate landed). Audit Q1 (app-audit-20261201.md): Settings showed the same message twice, stacked, on the first screen — the Account group said "Signed in — your saved list and history also sync to your account." (SettingsScreen.kt:642) and the Account card said "Signed in on this device. Your saved list, watch history and resume points are saved to your account as well as on this device." Fix: deleted the longer Account-card paragraph (11 lines), kept the shorter group-level one; the card keeps its nav rows and trial info, and `account` is still used by `trialSecondsLeft`. No test pinned the deleted text (the only "Signed in on this device" in tests is a different sync-error string in DevCleanupSettingsCopyTest). 0 workflow files.
+
+**Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).

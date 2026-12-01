@@ -702,17 +702,6 @@ internal fun SettingsContent(
                     // ── The optional sync account ──────────────────────────────
                     SettingsCard(title = "Account") {
                         val account = state.account
-                        Text(
-                            if (account.signedIn) {
-                                "Signed in on this device. Your saved list, watch history and resume points " +
-                                    "are saved to your account as well as on this device."
-                            } else {
-                                "Guest mode. Everything in this app works without an account: your saved " +
-                                    "list, watch history and resume points stay on this device. Sign in only " +
-                                    "if you want them on another device."
-                            },
-                            style = settingsHelperStyle(),
-                        )
 
                         // Free launch: the Dashboard / Profile doors hide while the
                         // quality gate is OFF — the account screens they open are
