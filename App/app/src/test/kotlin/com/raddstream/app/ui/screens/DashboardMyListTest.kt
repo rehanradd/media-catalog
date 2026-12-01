@@ -72,18 +72,24 @@ class DashboardMyListTest {
         // A bare Post carries no year/type/rating/badges, so the tile's
         // sentence is exactly the title.
         //
-        // The tiles sit inside the rail's horizontal LazyRow, so
-        // scrolling to a tile only drives that row — it never scrolls
-        // the Dashboard's vertical column, and the Library section
-        // (pass 3) pushed the rail below the fold. Scroll the column
-        // by its own child first: "See all My List" is a direct child
-        // of the column, so scrolling to it lands the rail in view.
-        compose.onNodeWithContentDescription("See all My List").performScrollTo().assertIsDisplayed()
+        // Screenshot pass 4 (1 Dec 2026), fresh diagnosis from the
+        // attempt-5 job log (run 46406203133, job 141805066936): the
+        // pass-3 scroll theory was wrong in DIRECTION. "See all My List"
+        // sits in the section header ABOVE the rail, so scrolling to it
+        // lands it at the viewport's bottom edge with the rail still
+        // below the fold — the Jawan tile never becomes displayed, and
+        // no re-attempt of that target can fix it. The scroll target
+        // must be a column child BELOW the rail: "Your profile" is the
+        // last element in this column, so scrolling to it pulls the
+        // whole rail into view. The See-all is then asserted by
+        // scrolling back to it (it may have ridden off the top edge),
+        // not by assuming it stayed visible.
+        compose.onNodeWithText("Your profile").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Jawan").assertIsDisplayed()
         compose.onNodeWithContentDescription("Money Heist").assertIsDisplayed()
         // The See all speaks its section, so a screen reader can tell it
         // from any other See all on the way here.
-        compose.onNodeWithContentDescription("See all My List").assertIsDisplayed()
+        compose.onNodeWithContentDescription("See all My List").performScrollTo().assertIsDisplayed()
         // The empty state's way out must not show beside real posters.
         compose.onNodeWithText("Browse Titles").assertDoesNotExist()
     }

@@ -1439,6 +1439,27 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * Screenshot pass 4 (1 Dec 2026): the position a switch or a retry resumes from.
+     *
+     * The old code read only the MediaController's current position — which is 0 while a
+     * load has not started yet. On a stalled resume load (the viewer stopped at 1:43,
+     * the re-entry load never reached READY, the stuck card offers "Play at 480p"),
+     * the 480p switch therefore restarted at 0:00 instead of 1:43. The remembered
+     * resume point for the active key is the truth then: rememberResume wrote it on
+     * exit and the entry seed refreshed it from the history row / sync account. A live
+     * position still wins whenever the controller has one, so a mid-scene switch is
+     * exact; the remembered point only covers the never-started load. Edge, accepted:
+     * a deliberate seek back to 0:00 followed by a stalled switch resumes at the
+     * remembered point instead of 0 — the viewer can seek back, and the alternative
+     * is losing the resume point entirely.
+     */
+    private fun switchPositionMs(): Long {
+        controller?.takeIf { it.isConnected }?.currentPosition?.takeIf { it > 0 }?.let { return it }
+        activeResumeKey?.let { resumeByTarget[it] }?.takeIf { it > 0 }?.let { return it }
+        return _ui.value.positionMs
+    }
+
+    /**
      * Choose a rung, or give the choice back to Auto ([band] = `auto`).
      *
      * The position is carried over, which is the whole point of a quality switch: a viewer
@@ -1483,7 +1504,10 @@ class PlayerViewModel @Inject constructor(
         if (rung.streamId == active?.playback?.streamId) return
 
         val title = _ui.value.pendingTitle ?: active?.displayLabel() ?: Brand.name
-        val positionMs = controller?.takeIf { it.isConnected }?.currentPosition ?: 0L
+        // Screenshot pass 4 (1 Dec 2026): the switch position comes from
+        // switchPositionMs, not the controller alone — a stalled resume
+        // load reports 0 from the controller and would restart at 0:00.
+        val positionMs = switchPositionMs()
         ladderPlan = PlayerSessionStore.AutoLadderPlan(plan.rungs, rung.band, auto)
         store.stageFailover(rung.streamId, rung.backupHandles)
         // Frame-audit P2: an in-player rung tap is explicit too — a later
@@ -2011,7 +2035,11 @@ class PlayerViewModel @Inject constructor(
         // P-3: same reset as the stage clock — the notice's elapsed line
         // counts from the new request, not the attempt being retried.
         _ui.update { it.copy(deadlineGiveUp = false, startElapsedMs = 0, startRequestElapsedMs = 0) }
-        store.requestLoad(title = title, resumePositionMs = _ui.value.positionMs)
+        // Screenshot pass 4 (1 Dec 2026): the retry resumes where the
+        // viewer stopped, not where the ticker last read — during a
+        // stalled resume load the ticker reads 0 and the old code
+        // restarted at 0:00 (see switchPositionMs).
+        store.requestLoad(title = title, resumePositionMs = switchPositionMs())
     }
 
     /**
@@ -2026,7 +2054,9 @@ class PlayerViewModel @Inject constructor(
         val handle = _ui.value.nextPrintHandle ?: return
         val active = _ui.value.activeRendition
         val title = _ui.value.pendingTitle ?: active?.displayLabel() ?: Brand.name
-        val positionMs = controller?.takeIf { it.isConnected }?.currentPosition ?: 0L
+        // Screenshot pass 4 (1 Dec 2026): see switchPositionMs — the
+        // controller alone reports 0 on a stalled load.
+        val positionMs = switchPositionMs()
         val next = _ui.value.bundle?.renditions?.firstOrNull { it.playback.streamId == handle }
         val backups = (next?.playback?.backupStreamIds
             ?: active?.playback?.backupStreamIds.orEmpty())
@@ -2059,7 +2089,9 @@ class PlayerViewModel @Inject constructor(
             return
         }
         val title = _ui.value.pendingTitle ?: active?.displayLabel() ?: Brand.name
-        val positionMs = controller?.takeIf { it.isConnected }?.currentPosition ?: 0L
+        // Screenshot pass 4 (1 Dec 2026): see switchPositionMs — the
+        // controller alone reports 0 on a stalled load.
+        val positionMs = switchPositionMs()
         val backups = rendition.playback.backupStreamIds.filter { it != handle }
         store.stageFailover(handle, backups)
         store.peekWorkRef(active?.playback?.streamId)?.let { scope ->

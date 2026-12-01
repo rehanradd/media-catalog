@@ -1321,12 +1321,14 @@ class DetailViewModel @Inject constructor(
                 } else {
                     val (season, episode) = next
                     val episodeLadder = ladderForEpisode(season, episode)
-                    // APP-02: the picked band names the episode's Play
-                    // button, else the ladder's own Auto pointer — same
-                    // precedence as the tap itself (explicit tap > Auto).
+                    // Screenshot pass 4 (1 Dec 2026): only an EXPLICIT
+                    // pick names the button. The old fallback named the
+                    // ladder's Auto pointer ("Play S1 E3 · 1080p") while
+                    // the tap plays Auto, which starts at the 480p
+                    // default — the footer then honestly reads 480P and
+                    // the button looks like a lie. An Auto tap reads
+                    // without a band, like the HLS branch below it.
                     val band = selectedRungFor(episodeLadder, resolvedBand)?.band
-                        ?: episodeLadder.let { it.effectiveAutoBand ?: it.autoBand }
-                        ?: episodePlayPrint(layout, season, episode)?.resolution?.wire
                     playLabel = if (band != null) "Play S$season E$episode · $band" else "Play S$season E$episode"
                 }
             }
@@ -1337,13 +1339,14 @@ class DetailViewModel @Inject constructor(
                 playHint = "Plays instantly, quality changes while playing."
             }
             else -> {
-                // APP-02: the picked band names the Play button, else the
-                // ladder's own Auto pointer — same precedence as the tap
-                // itself. (The HLS branch above still reads "Play · Auto":
-                // that tap plays the bundle, not the picked rung.)
+                // Screenshot pass 4 (1 Dec 2026): only an EXPLICIT pick
+                // names the button — the same over-promise as the series
+                // branch above. The old fallback named the ladder's Auto
+                // pointer ("Play · 1080p") while the tap plays Auto from
+                // the 480p default, so the player footer honestly read
+                // 480P against a 1080p promise. An Auto tap reads plain
+                // "Play", like the HLS branch above it.
                 val band = selectedRungFor(state.ladder, resolvedBand)?.band
-                    ?: state.ladder.let { it.effectiveAutoBand ?: it.autoBand }
-                    ?: bestPrint?.resolution?.wire
                 playLabel = if (band != null) "Play · $band" else "Play"
             }
         }
@@ -3381,7 +3384,14 @@ class DetailViewModel @Inject constructor(
         }
         PlayerSessionStore.Instance.stageFailover(effective.streamId, effective.backupHandles)
         stageAutoLadder(effective, ladder)
-        stageSyncScope(
+        // Screenshot pass 4 (1 Dec 2026): this is the one play path that
+        // never wrote a watch-history row. The v2-bundle path writes it
+        // in playLink, but this ladder path only staged the scope — so
+        // every normal Play tap (the 2523 pass played Doraemon this way)
+        // left Watch history empty, and the player's own position
+        // updates had no row to move. The scope is the same one the
+        // player reports resume points against, so write the row here.
+        val scope = stageSyncScope(
             streamId = effective.streamId,
             // 2-button detail (Nov 2026, P1 fix): the scope is the
             // episode the rung belongs to — a series episode's resume
@@ -3393,6 +3403,7 @@ class DetailViewModel @Inject constructor(
             // resume point belongs to the episode, not to whichever address served it.
             backupHandles = ladder.options.flatMap { listOf(it.streamId) + it.backupHandles },
         )
+        rememberWatchStart(scope)
         _uiState.update { it.copy(selectedBand = effective.band) }
         // DT-1: everything is staged — the player handoff is next, so
         // the arc fills to its last stage before the nav event fires.
