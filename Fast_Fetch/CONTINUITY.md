@@ -83,3 +83,5 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
+## 2026-12-01 - Deadart re-rebase4 onto 43ce34ea (play-ranking merge-fix gate + re-pin landed)
+- Rebased `sweep-catalog-deadart-20261130` (6e8b0361) onto main 43ce34ea; `test_backfill_tmdb.py` union (+131 lines, 0 removed vs main, verified), `CONTINUITY.md` union + rotation into `20261201-continuity-rotation-deadart-rerebase4.md`; count claim 287→292 / 284→289 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched, repair script never opened/read/run (parent runs the staging step). Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
