@@ -398,6 +398,49 @@ def download_filename(stream_id: str, mime_type, url_hint=None) -> str:
     return f"radd-{str(stream_id)[:12]}{extension}"
 
 
+def _cache_link_id(res, source_id):
+    """The ledger row a resolve answer banks under (stream-slowness fix).
+
+    A failover winner is a DIFFERENT row than the pressed one, so its URL
+    banks under the winner's row (``failover_row_id``) — banking it under
+    the pressed row made the pressed row's cache point at another
+    release's file (the 3 Dec re-test: a 720p press banked a 25.59 GB
+    1080p BluRay under the 720p link). A plain answer banks under the
+    pressed row, as before.
+    """
+    try:
+        winner = int(res.get("failover_row_id") or 0)
+    except (TypeError, ValueError):
+        winner = 0
+    return winner if winner else int(source_id)
+
+
+def _descriptor_failover_fields(res):
+    """The failover identity a public descriptor may carry.
+
+    The public wire never names a ledger row id (provenance law,
+    Fast_Fetch/AGENTS.md §6.10) — so the identity is an opaque handle for
+    the row that actually served (``resolved_stream_id``), the flag that
+    it was a substitution (``failover``), and the substituted file's
+    quality (``resolved_quality``). A caller that pressed one quality and
+    sees ``failover`` with a different ``resolved_quality`` knows the
+    file was substituted and can refuse it instead of downloading the
+    wrong file. All three are omitted when the pressed copy served: the
+    descriptor already names it via ``stream_id`` + ``file_size_bytes``.
+    """
+    if not res.get("failover") or not res.get("failover_row_id"):
+        return {}
+    fields = {"failover": True}
+    try:
+        fields["resolved_stream_id"] = redact.mint_token(
+            int(res["failover_row_id"]), signing_secret())
+    except Exception:      # noqa: BLE001 — the flag still names the swap
+        pass
+    if res.get("failover_quality") is not None:
+        fields["resolved_quality"] = res.get("failover_quality")
+    return fields
+
+
 def download_descriptor(source_id: int, res: dict, base_url: str = "",
                         token: str | None = None) -> dict:
     """The public JSON answer to `GET /api/v1/download`: what to fetch and how.
@@ -427,6 +470,11 @@ def download_descriptor(source_id: int, res: dict, base_url: str = "",
         "resumable": bool(res.get("is_resumable")),
         "expires_in": stream_expires_in(res),
     }
+    # Stream-slowness fix (2026-12-03): a download that was served a
+    # failover winner names the substitution (see
+    # `_descriptor_failover_fields`) so the app can refuse a
+    # cross-quality / cross-release file instead of downloading it.
+    descriptor.update(_descriptor_failover_fields(res))
     if str(res.get("decrypt") or "").strip().lower() == "aes-ctr":
         # Client-side decrypt (mega): the descriptor carries the node id and
         # the link key so the app can mint the ciphertext URL and decrypt
@@ -7449,8 +7497,110 @@ def _press_client_ip(handler) -> str | None:
         return None
 
 
+# Async recheck (stream-slowness fix, 2026-12-03): an aging banked row is
+# served at once on the play path and re-probed in a daemon thread, so a
+# press never waits on a re-probe + live resolve + bank behind the sweep's
+# write lock. The 03:02 PKT 3 Dec press proved the cost: 5x nginx 504, each
+# a full 60 s upstream timeout on /api/v1/stream (that location already
+# runs proxy_read_timeout 60s, so no nginx change is owed — the 15 s figure
+# in the investigation was wrong). The background recheck refreshes a
+# verified row (the same refresh `recheck_banked` does) and invalidates a
+# row the probe proves dead, so the NEXT press misses the cache and
+# re-resolves instead of being served the same dead winner. It records no
+# evidence itself — the next press's live resolve is the evidence path,
+# exactly as in the synchronous flow. A transport verdict changes nothing.
+# Same fail-closed shape as the detail warm (`_start_preresolve`): a
+# bounded thread budget, per-source dedup inside a TTL, and a skipped
+# recheck only means the next press re-probes, exactly as it would have
+# without one.
+_ASYNC_RECHECK_MAX_THREADS = 8
+_ASYNC_RECHECK_IN_FLIGHT_TTL = 120.0
+_ASYNC_RECHECK_IN_FLIGHT: dict = {}
+_ASYNC_RECHECK_IN_FLIGHT_LOCK = threading.Lock()
+_ASYNC_RECHECK_SEMAPHORE = threading.BoundedSemaphore(
+    _ASYNC_RECHECK_MAX_THREADS)
+
+
+def _async_recheck(source_id, *, want, hit, prober=None):
+    """Re-probe one aging banked row off the request path. Never raises.
+
+    Runs `serve_verify.recheck_banked` on the passed hit with a fresh
+    connection: a verified row is refreshed in place; a row the probe
+    refuses with endpoint evidence is invalidated (deleted) so the next
+    press misses the cache — the delete is conditional on the row's
+    `resolved_at`, so a fresh bank that landed after this recheck started
+    is never clobbered. The connection's busy_timeout is 5 s, not the
+    serve path's 30 s: a recheck that cannot get the lock quickly gives
+    up instead of holding a thread-budget slot behind the sweep.
+    """
+    try:
+        import serve_verify
+        with get_db() as conn:
+            try:
+                conn.execute("PRAGMA busy_timeout = 5000")
+            except Exception:      # noqa: BLE001 — the default still applies
+                pass
+            check = serve_verify.recheck_banked(
+                dict(hit), want=want, conn=conn, prober=prober)
+            if not check.get("serve"):
+                # Endpoint-answered refusal: the row is dead. Delete it
+                # only if nothing re-banked it since (resolved_at match).
+                try:
+                    conn.execute(
+                        "DELETE FROM resolved_cache WHERE link_id = ? "
+                        "AND resolved_at = ?",
+                        (int(source_id),
+                         float(hit.get("resolved_at") or 0)))
+                except Exception:      # noqa: BLE001 — best-effort
+                    pass
+    except Exception:      # noqa: BLE001 — a recheck fault changes nothing
+        pass
+
+
+def _schedule_async_recheck(source_id, *, want, hit, prober=None):
+    """Schedule a background re-probe of one aging banked row.
+
+    Returns the thread, or None when a recheck for this source is already
+    in flight (inside the TTL), the thread budget is full, or the thread
+    cannot start — a skipped recheck only means the next press re-probes.
+    """
+    key = (int(source_id), str(want))
+    now = time.monotonic()
+    with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
+        started_at = _ASYNC_RECHECK_IN_FLIGHT.get(key)
+        if started_at is not None \
+                and now - started_at < _ASYNC_RECHECK_IN_FLIGHT_TTL:
+            return None
+        if not _ASYNC_RECHECK_SEMAPHORE.acquire(blocking=False):
+            return None
+        _ASYNC_RECHECK_IN_FLIGHT[key] = now
+
+    def _run():
+        try:
+            _async_recheck(int(source_id), want=str(want), hit=dict(hit),
+                           prober=prober)
+        finally:
+            _ASYNC_RECHECK_SEMAPHORE.release()
+            with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
+                if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now:
+                    del _ASYNC_RECHECK_IN_FLIGHT[key]
+
+    try:
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="async-recheck")
+        thread.start()
+    except Exception:      # noqa: BLE001 — no thread budget left: skip
+        _ASYNC_RECHECK_SEMAPHORE.release()
+        with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
+            if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now:
+                del _ASYNC_RECHECK_IN_FLIGHT[key]
+        return None
+    return thread
+
+
 def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
-                         prober=None, client_ip=None, diagnosis=None):
+                         prober=None, client_ip=None, diagnosis=None,
+                         timing=None):
     """The banked row servable right now, or None (H4 R9).
 
     ``resolved_cache.lookup_cache`` plus the serve-time re-probe: a fresh
@@ -7460,22 +7610,40 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
     cache miss — the caller falls through to the live resolver, which
     re-resolves and fails over to the next verified candidate.
 
+    Stream-slowness fix (2026-12-03): on the PLAY path (``want="watch"``)
+    an aging row is served AT ONCE and the re-probe runs in the background
+    (`_schedule_async_recheck`) instead of blocking the player's request
+    on the re-probe + live resolve + bank behind the sweep's write lock.
+    The download path keeps the blocking re-probe: a dead URL costs a
+    download attempt, while the play path needs the instant 302 (50 s
+    player watchdog, 60 s nginx timeout). A fresh row is unchanged: serve
+    at once, no re-probe, no background thread.
+
     ``client_ip`` is the pressing client's address (API-01): the lookup
     opts into same-IP serving of IP-bound rows, so a token minted for one
     client is never 302'd to another — a foreign IP reads as a miss and
     the press re-resolves instead.
 
     ``prober`` is test-only injection (the production probe is
-    ``serve_verify``'s default, capped at 5 s, ranged, clearance-aware).
-    A fault anywhere here is fail-open: a cache problem must never break
-    playback, so the row is served and the press path decides.
+    ``serve_verify``'s default, capped at 5 s, ranged, clearance-aware);
+    it is passed through to the background recheck too, so the async path
+    is testable. A fault anywhere here is fail-open: a cache problem must
+    never break playback, so the row is served and the press path decides.
 
     ``diagnosis`` is an optional out-param dict (stream-404 logging):
     ``diagnosis["lookup"]`` carries the lookup-cache miss reason and
-    ``diagnosis["recheck"]`` the recheck reason. Passing nothing changes
-    nothing; a caller that passes it reads the reasons only when the
-    press ends in a 404.
+    ``diagnosis["recheck"]`` the recheck reason (``"async"`` when the
+    re-probe went to the background). Passing nothing changes nothing; a
+    caller that passes it reads the reasons only when the press ends in
+    a 404.
+
+    ``timing`` is an optional out-param dict (stream-slow diagnostics):
+    ``timing["lookup_ms"]`` and ``timing["recheck_ms"]`` carry the
+    milliseconds this call spent in the lookup and in the synchronous
+    re-probe (0.0 when the re-probe went to the background). Passing
+    nothing changes nothing.
     """
+    _lookup_started = time.monotonic()
     try:
         import resolved_cache
         hit = resolved_cache.lookup_cache(conn, int(source_id), want=want,
@@ -7486,18 +7654,43 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
         if diagnosis is not None:
             diagnosis.setdefault("lookup", "lookup_error")
         return None
+    finally:
+        if timing is not None:
+            timing["lookup_ms"] = round(
+                (time.monotonic() - _lookup_started) * 1000, 1)
     if hit is None:
         if diagnosis is not None:
             diagnosis.setdefault("lookup", "miss")
         return None
+    _recheck_started = time.monotonic()
     try:
         import serve_verify
+        moment = time.time() if now is None else float(now)
+        resolved_at = serve_verify._epoch_of(hit.get("resolved_at"))
+        aging = (resolved_at is None
+                 or moment - resolved_at > serve_verify.VERIFIED_FRESHNESS_S)
+        if aging and want == "watch" and str(hit.get("url") or ""):
+            # Fail-open serve: the re-probe runs in the background and
+            # this request does not wait for it. The row is invalidated
+            # there if the probe proves it dead, so the NEXT press misses
+            # the cache instead of being served the same dead winner.
+            _schedule_async_recheck(int(source_id), want=want,
+                                    hit=dict(hit), prober=prober)
+            if diagnosis is not None:
+                diagnosis["recheck"] = "async"
+            if timing is not None:
+                timing["recheck_ms"] = 0.0
+            return hit
         check = serve_verify.recheck_banked(hit, want=want, conn=conn,
                                             now=now, prober=prober)
     except Exception:      # noqa: BLE001 — a recheck fault serves the row
         if diagnosis is not None:
             diagnosis["recheck"] = "recheck_error"
         return hit
+    finally:
+        if timing is not None and "recheck_ms" not in timing:
+            timing["recheck_ms"] = round(
+                (time.monotonic() - _recheck_started) * 1000, 1)
     if diagnosis is not None:
         diagnosis["recheck"] = str(check.get("reason") or "-")
     return hit if check.get("serve") else None
@@ -7506,7 +7699,15 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
 _STREAM_404_LOGGER = logging.getLogger("radd_stream.stream_404")
 
 
-def _log_stream_404(*, source_id, client_ip, diagnosis, res):
+def _timing_ms(timing, key):
+    """One timing field for a log line: the ms value, or "-" when the step
+    never ran (a cache hit never resolves or banks; a 404 never banks)."""
+    value = (timing or {}).get(key)
+    return "-" if value is None else str(value)
+
+
+def _log_stream_404(*, source_id, client_ip, diagnosis, res,
+                    timing=None, started_at=None):
     """One structured line per /api/v1/stream 404 (stream-404 diagnostics).
 
     Emitted only from the handler's ``no_playable_source`` branch — the
@@ -7515,7 +7716,11 @@ def _log_stream_404(*, source_id, client_ip, diagnosis, res):
     the lookup-cache miss reason, the recheck reason, the live resolve's
     ``reason`` / ``fail_cause``, and the unwrap's HTTP status (the
     ``fail_cause`` when it is an int, else the resolve answer's
-    ``http_status`` when present). One line, key=value, greppable in the
+    ``http_status`` when present). Stream-slowness fix (2026-12-03): the
+    per-step timing (lookup / recheck / resolve / bank, in ms) rides the
+    same line, so a future slow request shows exactly which step ate the
+    time — ``started_at`` is the handler's monotonic start, ``timing``
+    the dict the handler filled. One line, key=value, greppable in the
     API log (``/tmp/radd-api.log``) as ``[stream-404]``. No URL, no PII,
     no secret — only the ledger id and the client IP the task requires.
     Never raises: a logging fault must never break the 404 answer.
@@ -7528,13 +7733,52 @@ def _log_stream_404(*, source_id, client_ip, diagnosis, res):
             unwrap_http_status = fail_cause
         else:
             unwrap_http_status = answer.get("http_status", "-")
+        if started_at is not None and timing is not None:
+            timing["total_ms"] = round(
+                (time.monotonic() - started_at) * 1000, 1)
         _STREAM_404_LOGGER.warning(
             "[stream-404] source_id=%s client_ip=%s lookup=%s recheck=%s "
-            "resolve_reason=%s resolve_fail_cause=%s unwrap_http_status=%s",
+            "resolve_reason=%s resolve_fail_cause=%s unwrap_http_status=%s "
+            "lookup_ms=%s recheck_ms=%s resolve_ms=%s bank_ms=%s total_ms=%s",
             source_id, client_ip, diag.get("lookup", "-"),
             diag.get("recheck", "-"), answer.get("reason", "-"),
-            fail_cause, unwrap_http_status)
+            fail_cause, unwrap_http_status,
+            _timing_ms(timing, "lookup_ms"),
+            _timing_ms(timing, "recheck_ms"),
+            _timing_ms(timing, "resolve_ms"),
+            _timing_ms(timing, "bank_ms"),
+            _timing_ms(timing, "total_ms"))
     except Exception:      # noqa: BLE001 — logging never breaks the 404
+        pass
+
+
+def _log_stream_slow(*, source_id, client_ip, timing, started_at,
+                     outcome):
+    """One structured line when a SUCCESSFUL stream press takes > 5 s.
+
+    A slow 404 already carries its timing on the [stream-404] line, so
+    this is the success half: a 302 or descriptor that took over 5 s,
+    with the same per-step timing, so a future slow press shows exactly
+    which step ate the time. Emitted only past the threshold — a fast
+    press logs nothing. Never raises: a logging fault must never break
+    the answer.
+    """
+    try:
+        if started_at is None or timing is None:
+            return
+        total_ms = round((time.monotonic() - started_at) * 1000, 1)
+        if total_ms <= 5000:
+            return
+        timing["total_ms"] = total_ms
+        _STREAM_404_LOGGER.warning(
+            "[stream-slow] source_id=%s client_ip=%s outcome=%s "
+            "total_ms=%s lookup_ms=%s recheck_ms=%s resolve_ms=%s bank_ms=%s",
+            source_id, client_ip, outcome, total_ms,
+            _timing_ms(timing, "lookup_ms"),
+            _timing_ms(timing, "recheck_ms"),
+            _timing_ms(timing, "resolve_ms"),
+            _timing_ms(timing, "bank_ms"))
+    except Exception:      # noqa: BLE001 — logging never breaks the answer
         pass
 
 
@@ -7590,11 +7834,16 @@ def _shared_warm_conn():
 # download must never inherit a watch-shaped answer or vice versa. The v2
 # metadata resolve (`resolve_target` in api_v2.py) is deliberately NOT
 # coalesced: it is a metadata read, not a playback path, and waiting up to
-# 12 s on a play resolve would slow it. The wait bound sits under nginx's
-# 15 s proxy read timeout so a joined resolve still answers in time.
+# 25 s on a play resolve would slow it. The wait bound sits under nginx's
+# 60 s proxy read timeout for /api/v1/stream (measured 2026-12-03 — the
+# 15 s figure in the earlier investigation was wrong) and under the
+# player's 50 s watchdog, so a joined resolve still answers in time; the
+# old 12 s bound timed a waiter out while the leader was still working
+# under the sweep's write lock, and the waiter then started its OWN
+# competing resolve, amplifying the lock contention (03:02 PKT 3 Dec).
 _RESOLVE_IN_FLIGHT: dict = {}
 _RESOLVE_IN_FLIGHT_LOCK = threading.Lock()
-_RESOLVE_WAIT_SECONDS = 12.0
+_RESOLVE_WAIT_SECONDS = 25.0
 
 
 class _InFlightResolve:
@@ -7664,7 +7913,10 @@ def _resolve_and_bank(source_id: int) -> None:
         res = _resolve_coalesced(int(source_id), want="watch", background=True)
         if res.get("success") and res.get("url") and not res.get("stale"):
             with get_db() as conn:
-                resolved_cache.record_resolved_cache(conn, int(source_id), res)
+                # A failover winner banks under the winner's row, never
+                # the pressed one (see `_cache_link_id`).
+                resolved_cache.record_resolved_cache(
+                    conn, _cache_link_id(res, int(source_id)), res)
         elif isinstance(res, dict):
             cause = res.get("fail_cause")
             if isinstance(cause, int) or cause == "not_media":
@@ -9087,7 +9339,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # first; a cache hit can never bypass it.
             # Stream-404 diagnostics: the lookup/recheck reasons for this
             # press, logged only if the press ends in the 404 below.
+            # Stream-slow diagnostics: per-step ms for the [stream-404] /
+            # [stream-slow] lines, so a future slow press names its step.
             stream_diag = {}
+            stream_timing = {}
+            stream_started_at = time.monotonic()
             hit = None
             if not full:
                 try:
@@ -9100,7 +9356,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         hit = _servable_banked_hit(conn, int(source_id),
                                                    want="watch",
                                                    client_ip=_press_client_ip(self),
-                                                   diagnosis=stream_diag)
+                                                   diagnosis=stream_diag,
+                                                   timing=stream_timing)
                         if hit is not None:
                             # Fill-hit measurement (play-fast §2 (j)):
                             # one aggregate counter bump per served press
@@ -9129,6 +9386,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         self.send_header(name, value)
                     self.send_header("Connection", "close")
                     self.end_headers()
+                    _log_stream_slow(source_id=int(source_id),
+                                     client_ip=_press_client_ip(self),
+                                     timing=stream_timing,
+                                     started_at=stream_started_at,
+                                     outcome="302")
                     return
                 # Descriptor from the cache row. `kind` keeps the legacy wire
                 # value "url" for files (the shipped app branches on it); only
@@ -9147,6 +9409,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "resumable": bool(hit["is_resumable"]),
                     "expires_in": expires_in,
                 })
+                _log_stream_slow(source_id=int(source_id),
+                                 client_ip=_press_client_ip(self),
+                                 timing=stream_timing,
+                                 started_at=stream_started_at,
+                                 outcome="descriptor")
                 return
 
             # Stage-2: the stream caller needs watch media — a playlist
@@ -9156,7 +9423,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # `_resolve_coalesced`): a Play press during the warm joins
             # that resolve instead of starting a second one the 8 s
             # player watchdog would abandon.
+            _resolve_started = time.monotonic()
             res = _resolve_coalesced(int(source_id), want="watch")
+            stream_timing["resolve_ms"] = round(
+                (time.monotonic() - _resolve_started) * 1000, 1)
 
             if res.get("success") and res.get("stale"):
                 # Audit critical 2: the v1 resolver answers a failed re-resolve with
@@ -9192,8 +9462,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             # cache keeps the IP only on ip_bound=1 rows.
                             banked = dict(res)
                             banked["minted_ip"] = _press_client_ip(self)
+                            # A failover winner banks under the winner's
+                            # row, never the pressed one (see
+                            # `_cache_link_id`).
                             resolved_cache.record_resolved_cache(
-                                conn, int(source_id), banked)
+                                conn, _cache_link_id(res, int(source_id)),
+                                banked)
                             # Fill-hit measurement: this press just paid for a
                             # full resolve (see the hit branch above).
                             conn.execute("PRAGMA busy_timeout = 250")
@@ -9204,7 +9478,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             # bands so the next press at another band hits warm.
                             _note_shared_demand(conn, int(source_id))
 
+                    _bank_started = time.monotonic()
                     _bank_with_locked_retry(_do_bank)
+                    stream_timing["bank_ms"] = round(
+                        (time.monotonic() - _bank_started) * 1000, 1)
                     _warm_sibling_bands(int(source_id))
                 except Exception:      # noqa: BLE001
                     pass
@@ -9241,6 +9518,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         self.send_header(name, value)
                     self.send_header("Connection", "close")
                     self.end_headers()
+                    _log_stream_slow(source_id=int(source_id),
+                                     client_ip=_press_client_ip(self),
+                                     timing=stream_timing,
+                                     started_at=stream_started_at,
+                                     outcome="302")
                 else:
                     if not full:
                         # Used to hand back url + service + source_name, i.e. the
@@ -9249,7 +9531,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         # play a video. The handle echoes the one presented (see
                         # download_descriptor): a fresh mint embeds a new expiry
                         # second.
-                        self.send_json({
+                        descriptor = {
                             "success": True,
                             "stream_id": source_ref,
                             "kind": res.get("playback_type") or "url",
@@ -9263,7 +9545,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             # temporary-token ceiling the bridges are known to
                             # honour, minus the window the URL has already lived.
                             "expires_in": stream_expires_in(res),
-                        })
+                        }
+                        # A download that was served a failover winner names
+                        # the substitution (see
+                        # `_descriptor_failover_fields`) so the app can
+                        # refuse a cross-quality / cross-release file
+                        # instead of fetching it.
+                        descriptor.update(_descriptor_failover_fields(res))
+                        self.send_json(descriptor)
+                        _log_stream_slow(source_id=int(source_id),
+                                         client_ip=_press_client_ip(self),
+                                         timing=stream_timing,
+                                         started_at=stream_started_at,
+                                         outcome="descriptor")
                     else:
                         self.send_json(res)
             elif res.get("success") and str(res.get("decrypt") or "").strip().lower() == "aes-ctr":
@@ -9285,6 +9579,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         "decrypt_node_id": res.get("decrypt_node_id"),
                         "decrypt_key": res.get("decrypt_key"),
                     })
+                    _log_stream_slow(source_id=int(source_id),
+                                     client_ip=_press_client_ip(self),
+                                     timing=stream_timing,
+                                     started_at=stream_started_at,
+                                     outcome="descriptor")
                 else:
                     self.send_json(res)
             else:
@@ -9292,10 +9591,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     # One structured line per 404: the lookup/recheck
                     # reasons and the resolve's fail_cause/reason, so the
                     # next transient failure is provable from the API log
-                    # instead of inferred after the fact.
+                    # instead of inferred after the fact. The per-step
+                    # timing rides the same line (stream-slowness fix).
                     _log_stream_404(source_id=int(source_id),
                                     client_ip=_press_client_ip(self),
-                                    diagnosis=stream_diag, res=res)
+                                    diagnosis=stream_diag, res=res,
+                                    timing=stream_timing,
+                                    started_at=stream_started_at)
                 self.send_json(res if full else _plain_stream_error(
                     "no_playable_source"), status=404)
 
@@ -9420,8 +9722,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 # press's client.
                                 banked = dict(res)
                                 banked["minted_ip"] = _press_client_ip(self)
+                                # A failover winner banks under the
+                                # winner's row, never the pressed one
+                                # (see `_cache_link_id`).
                                 resolved_cache.record_resolved_cache(
-                                    conn, int(source_id), banked)
+                                    conn, _cache_link_id(res, int(source_id)),
+                                    banked)
                                 # Fill-hit measurement: this download just paid
                                 # for a full resolve (see the hit note above).
                                 conn.execute("PRAGMA busy_timeout = 250")

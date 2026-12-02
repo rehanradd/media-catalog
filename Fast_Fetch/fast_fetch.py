@@ -11258,6 +11258,65 @@ def _probe_total(headers):
     return None
 
 
+def _failover_identity(row_id):
+    """The release + quality of one link row, for a failover answer.
+
+    A failover winner is a different ledger row than the pressed one, so
+    the answer must name whose file it is — otherwise the caller cannot
+    tell a same-release sibling from a cross-release substitution (the
+    3 Dec re-test: a 720p download failed over to a 25.59 GB 1080p BluRay
+    from another release, and nothing in the answer said so). Best
+    effort: {} when the row or its release is gone.
+    """
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT r.id, r.quality FROM download_sources s "
+                "JOIN releases r ON r.id = s.release_id WHERE s.id = ?",
+                (int(row_id),)).fetchone()
+        if row is None:
+            return {}
+        return {"failover_release_id": int(row[0]),
+                "failover_quality": row[1]}
+    except Exception:      # noqa: BLE001 — identity is best-effort
+        return {}
+
+
+def _failover_sibling_ids(conn, src, post_row, want):
+    """(same-release, cross-release) sibling link ids for the Stage-2 ladder.
+
+    Same release first; then other releases of the same post, same quality
+    first, capped so one request cannot stall on a long tail. A DOWNLOAD
+    caller picked one file — the pressed release at the pressed quality —
+    so its cross-release ladder is empty: a cross-release sibling is a
+    different file, and serving it would silently substitute the download
+    (the 3 Dec re-test's 25.59 GB BluRay for a 720p pick). Same-release
+    siblings are the same file at the same quality, so they stay. A watch
+    caller keeps the full ladder: the player just needs any playable copy
+    of the work.
+    """
+    from tiers import candidate_order_sql, priority_band_key
+    failover_band = (priority_band_key(post_row[1])
+                     if post_row is not None else None)
+    same_release = [r[0] for r in conn.execute(
+        "SELECT id FROM download_sources "
+        "WHERE release_id = ? AND id != ? ORDER BY "
+        + candidate_order_sql(band=failover_band) + " LIMIT 10",
+        (src["release_id"], src["id"])).fetchall()]
+    cross_release = []
+    if post_row is not None and want != "download":
+        cross_release = [r[0] for r in conn.execute(
+            "SELECT s.id FROM download_sources s "
+            "JOIN releases r ON r.id = s.release_id "
+            "WHERE r.post_id = ? AND r.id != ? "
+            "ORDER BY CASE WHEN r.quality = ? THEN 0 ELSE 1 END, "
+            + candidate_order_sql("s", band=failover_band)
+            + " LIMIT 10",
+            (post_row[0], src["release_id"],
+             post_row[1])).fetchall()]
+    return same_release, cross_release
+
+
 def resolve_live_source(source_id: int, *, v2: bool = False,
                         want: str = "either", _failover: bool = True,
                         deadline: float | None = None,
@@ -13248,6 +13307,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     "refreshed": True,
                     "failover": True,
                     "failover_row_id": _winner.get("row_id"),
+                    **_failover_identity(_winner.get("row_id")),
                     "service": src["service"],
                     "is_temporary": bool(_winner.get("temporary")),
                     "is_resumable": bool(_winner.get("resumable")),
@@ -13295,28 +13355,14 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 _post_row = _conn.execute(
                     "SELECT post_id, quality FROM releases WHERE id = ?",
                     (src["release_id"],)).fetchone()
-                # §5 per-band order (Phase C item 4): the failover ladder
-                # tries the release's own band first, in the measured
-                # serve order, so a dead winner falls to the next measured
-                # host instead of to the global preference.
-                _failover_band = (priority_band_key(_post_row[1])
-                                  if _post_row is not None else None)
-                _same_release = [r[0] for r in _conn.execute(
-                    "SELECT id FROM download_sources "
-                    "WHERE release_id = ? AND id != ? ORDER BY "
-                    + candidate_order_sql(band=_failover_band) + " LIMIT 10",
-                    (src["release_id"], src["id"])).fetchall()]
-                _cross_release = []
-                if _post_row is not None:
-                    _cross_release = [r[0] for r in _conn.execute(
-                        "SELECT s.id FROM download_sources s "
-                        "JOIN releases r ON r.id = s.release_id "
-                        "WHERE r.post_id = ? AND r.id != ? "
-                        "ORDER BY CASE WHEN r.quality = ? THEN 0 ELSE 1 END, "
-                        + candidate_order_sql("s", band=_failover_band)
-                        + " LIMIT 10",
-                        (_post_row[0], src["release_id"],
-                         _post_row[1])).fetchall()]
+                # §5 per-band order (Phase C item 4) lives inside the
+                # helper: the ladder tries the release's own band first,
+                # in the measured serve order, so a dead winner falls to
+                # the next measured host instead of to the global
+                # preference. A download caller gets no cross-release
+                # siblings there (see the helper).
+                _same_release, _cross_release = _failover_sibling_ids(
+                    _conn, src, _post_row, want)
             # Failover is bounded: the primary copy already had its full
             # unwrap attempt, and each sibling is an independent lottery
             # ticket. Past this budget the honest answer is
@@ -13487,6 +13533,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                         "refreshed": True,
                         "failover": True,
                         "failover_row_id": int(_sid),
+                        **_failover_identity(int(_sid)),
                         "service": src["service"],
                         "is_temporary": bool(_alt.get("is_temporary")),
                         "is_resumable": bool(_alt.get("is_resumable")),

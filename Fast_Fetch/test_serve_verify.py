@@ -13,9 +13,11 @@ files stand in for the catalog. No production file is touched.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1604,6 +1606,339 @@ class KnobsTests(unittest.TestCase):
                          (3, 1, 10))
         self.assertEqual(panel_feed.TUNING_KNOBS["quarantine_min_days"],
                          (2, 1, 30))
+
+
+class FailOpenServeTests(unittest.TestCase):
+    """Fail-open serve (stream-slowness fix, 2026-12-03).
+
+    An aging banked row on the play path is served at once and re-probed
+    in the background, so a press never waits on the re-probe behind the
+    sweep's write lock. A fresh row serves with no re-probe at all, and
+    the download path keeps the blocking re-probe. The background thread
+    opens its own connection to a FILE database (``viewer.DB_PATH`` is
+    patched to the temp file), so the fixture is a temp file, not
+    ``:memory:`` — a second connection to ``:memory:`` would see an empty
+    database. The probe is faked; the clock is pinned at NOW for the
+    request, while the background thread runs on the real clock — so the
+    assertions are on relative changes (refreshed / deleted), never on an
+    absolute timestamp.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "failopen.db"
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.row_factory = sqlite3.Row
+        self.addCleanup(self.conn.close)
+        resolved_cache._ensure_schema(self.conn)
+        self.conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " is_temporary INTEGER, last_failed_at REAL,"
+            " failure_resolver_v INTEGER)")
+        self._db_patch = mock.patch.object(viewer, "DB_PATH", self.db_path)
+        self._db_patch.start()
+        self.addCleanup(self._db_patch.stop)
+
+    def _seed(self, link_id, *, resolved_at, reverify_after,
+              is_temporary=False, category="B"):
+        self.conn.execute(
+            "INSERT INTO download_sources (id, is_temporary) VALUES (?, ?)",
+            (link_id, 1 if is_temporary else 0))
+        self.conn.execute(
+            "INSERT INTO resolved_cache (link_id, url, category, kind,"
+            " mime_type, file_size_bytes, resolved_at, expires_at,"
+            " reverify_after, is_resumable, http_status, source)"
+            " VALUES (?, 'https://cdn.example/f.mp4', ?, 'file',"
+            " 'video/mp4', 1000, ?, NULL, ?, 1, 200, 'jit')",
+            (link_id, category, resolved_at, reverify_after))
+        self.conn.commit()
+
+    def _row(self, link_id):
+        return self.conn.execute(
+            "SELECT resolved_at, reverify_after FROM resolved_cache"
+            " WHERE link_id = ?", (link_id,)).fetchone()
+
+    def _prober(self, **fields):
+        calls = []
+
+        def probe(url, timeout=5.0):
+            calls.append(url)
+            return _probe_dict(url, **fields)
+
+        probe.calls = calls
+        return probe
+
+    def _ok_prober(self):
+        return self._prober(ok=True, http_status=200,
+                            protocol="progressive",
+                            content_type="video/mp4", size_bytes=1000)
+
+    def _refuse_prober(self):
+        return self._prober(ok=False, http_status=404, error="http_404")
+
+    def _wait_for(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return predicate()
+
+    def test_aging_row_served_immediately_and_refreshed_in_background(self):
+        self._seed(77, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
+        prober = self._ok_prober()
+        diagnosis, timing = {}, {}
+        hit = viewer._servable_banked_hit(
+            self.conn, 77, want="watch", now=NOW, prober=prober,
+            diagnosis=diagnosis, timing=timing)
+        self.assertIsNotNone(hit, "an aging row must serve at once")
+        self.assertEqual(prober.calls, [],
+                         "no probe may run on the request path")
+        self.assertEqual(diagnosis.get("recheck"), "async")
+        self.assertEqual(timing.get("recheck_ms"), 0.0)
+        refreshed = self._wait_for(
+            lambda: (row := self._row(77)) is not None
+            and row["resolved_at"] > NOW)
+        self.assertTrue(refreshed, "the background recheck must refresh")
+        self.assertGreater(self._row(77)["reverify_after"], NOW + 3600)
+
+    def test_dead_aging_row_not_served_on_next_request(self):
+        self._seed(78, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
+        prober = self._refuse_prober()
+        hit = viewer._servable_banked_hit(
+            self.conn, 78, want="watch", now=NOW, prober=prober)
+        self.assertIsNotNone(hit, "this press still serves at once")
+        self.assertEqual(prober.calls, [])
+        gone = self._wait_for(lambda: self._row(78) is None)
+        self.assertTrue(gone, "the background recheck must invalidate")
+        diagnosis = {}
+        again = viewer._servable_banked_hit(
+            self.conn, 78, want="watch", now=NOW, prober=prober,
+            diagnosis=diagnosis)
+        self.assertIsNone(again, "the next press must miss the cache")
+        self.assertEqual(diagnosis.get("lookup"), "no_row")
+
+    def test_fresh_row_serves_at_once_with_no_recheck(self):
+        self._seed(79, resolved_at=NOW - 60, reverify_after=NOW + 3600)
+        prober = self._refuse_prober()
+        diagnosis = {}
+        hit = viewer._servable_banked_hit(
+            self.conn, 79, want="watch", now=NOW, prober=prober,
+            diagnosis=diagnosis)
+        self.assertIsNotNone(hit)
+        self.assertEqual(prober.calls, [],
+                         "a fresh row must not be probed at all")
+        self.assertEqual(diagnosis.get("recheck"), "fresh")
+        time.sleep(0.3)
+        self.assertEqual(prober.calls, [])
+        self.assertEqual(self._row(79)["resolved_at"], NOW - 60)
+        self.assertIsNone(
+            viewer._ASYNC_RECHECK_IN_FLIGHT.get((79, "watch")))
+
+    def test_download_path_keeps_blocking_recheck(self):
+        self._seed(80, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
+        prober = self._refuse_prober()
+        diagnosis = {}
+        hit = viewer._servable_banked_hit(
+            self.conn, 80, want="download", now=NOW, prober=prober,
+            diagnosis=diagnosis)
+        self.assertIsNone(hit, "a dead aging row must not serve a download")
+        self.assertEqual(prober.calls, ["https://cdn.example/f.mp4"],
+                         "the download re-probe must run on the request")
+        self.assertEqual(diagnosis.get("recheck"), "http_404")
+        self.assertIsNone(
+            viewer._ASYNC_RECHECK_IN_FLIGHT.get((80, "download")))
+
+    def test_transport_failure_in_background_changes_nothing(self):
+        self._seed(81, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
+        prober = self._prober(ok=False, http_status=0, error="timeout")
+        hit = viewer._servable_banked_hit(
+            self.conn, 81, want="watch", now=NOW, prober=prober)
+        self.assertIsNotNone(hit)
+        time.sleep(0.5)
+        row = self._row(81)
+        self.assertIsNotNone(row, "a transport verdict must not delete")
+        self.assertEqual(row["resolved_at"], NOW - 3600)
+        self.assertEqual(row["reverify_after"], NOW + 3600)
+
+
+class CoalescingWaitTests(unittest.TestCase):
+    """The coalescing wait (stream-slowness fix, 2026-12-03).
+
+    The old 12 s bound timed a waiter out while the leader was still
+    working under the sweep's write lock, and the waiter then started its
+    OWN competing resolve, amplifying the lock contention. The bound is
+    now 25 s — under nginx's 60 s proxy read timeout for /api/v1/stream
+    and under the player's 50 s watchdog — and a waiter joins the leader.
+    """
+
+    def test_wait_bound_is_25_seconds(self):
+        self.assertEqual(viewer._RESOLVE_WAIT_SECONDS, 25.0)
+        self.assertLess(viewer._RESOLVE_WAIT_SECONDS, 50.0,
+                        "under the player's 50 s watchdog")
+        self.assertLess(viewer._RESOLVE_WAIT_SECONDS, 60.0,
+                        "under nginx's 60 s stream read timeout")
+
+    def test_waiter_joins_leader_instead_of_resolving_twice(self):
+        calls = []
+        release = threading.Event()
+        leader_answer = {"success": True,
+                         "url": "https://cdn.example/winner.mp4"}
+
+        def fake_resolve(source_id, **kwargs):
+            calls.append(source_id)
+            self.assertTrue(release.wait(5.0), "leader must be released")
+            return dict(leader_answer)
+
+        source_id = 987654
+        with mock.patch.object(fast_fetch, "resolve_live_source",
+                               side_effect=fake_resolve):
+            results = []
+
+            def press():
+                results.append(viewer._resolve_coalesced(
+                    source_id, want="watch"))
+
+            leader = threading.Thread(target=press)
+            waiter = threading.Thread(target=press)
+            leader.start()
+            time.sleep(0.2)  # the leader must claim the slot first
+            waiter.start()
+            time.sleep(0.2)
+            release.set()
+            leader.join(10.0)
+            waiter.join(10.0)
+        self.assertFalse(leader.is_alive())
+        self.assertFalse(waiter.is_alive())
+        self.assertEqual(calls, [source_id],
+                         "the waiter must not start its own resolve")
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], leader_answer)
+        self.assertEqual(results[1], leader_answer)
+
+
+class StreamTimingLogTests(unittest.TestCase):
+    """Per-step timing on the stream log lines (stream-slowness fix).
+
+    The [stream-404] line carries lookup / recheck / resolve / bank ms,
+    and a successful press past 5 s emits a [stream-slow] line with the
+    same timing. A fast press logs nothing. A custom handler captures
+    the records — ``assertLogs`` cannot express the no-line case.
+    """
+
+    def _capture(self, fn):
+        records = []
+
+        class _Sink(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        logger = logging.getLogger("radd_stream.stream_404")
+        sink = _Sink()
+        logger.addHandler(sink)
+        try:
+            fn()
+        finally:
+            logger.removeHandler(sink)
+        return records
+
+    def test_404_line_carries_per_step_timing(self):
+        started_at = time.monotonic() - 6.2
+        timing = {"lookup_ms": 12.3, "recheck_ms": 0.0,
+                  "resolve_ms": 6123.4}
+        records = self._capture(lambda: viewer._log_stream_404(
+            source_id=77, client_ip="127.0.0.1", diagnosis={"lookup": "hit",
+                                                            "recheck": "async"},
+            res={"reason": "re_resolve_failed", "fail_cause": 503},
+            timing=timing, started_at=started_at))
+        self.assertEqual(len(records), 1)
+        line = records[0].getMessage()
+        self.assertIn("[stream-404]", line)
+        self.assertIn("lookup_ms=12.3", line)
+        self.assertIn("recheck_ms=0.0", line)
+        self.assertIn("resolve_ms=6123.4", line)
+        self.assertIn("bank_ms=-", line)
+        self.assertIn("total_ms=", line)
+        self.assertGreater(float(timing["total_ms"]), 6000.0)
+
+    def test_slow_line_emitted_only_past_five_seconds(self):
+        timing = {"lookup_ms": 10.0, "recheck_ms": 0.0,
+                  "resolve_ms": 6100.0, "bank_ms": 5.0}
+        slow = self._capture(lambda: viewer._log_stream_slow(
+            source_id=77, client_ip="127.0.0.1", timing=dict(timing),
+            started_at=time.monotonic() - 6.2, outcome="302"))
+        self.assertEqual(len(slow), 1)
+        line = slow[0].getMessage()
+        self.assertIn("[stream-slow]", line)
+        self.assertIn("outcome=302", line)
+        self.assertIn("resolve_ms=6100.0", line)
+        fast = self._capture(lambda: viewer._log_stream_slow(
+            source_id=77, client_ip="127.0.0.1", timing=dict(timing),
+            started_at=time.monotonic() - 0.1, outcome="302"))
+        self.assertEqual(fast, [], "a fast press must log nothing")
+
+
+class DownloadDescriptorFailoverTests(unittest.TestCase):
+    """The download descriptor names a failover substitution.
+
+    Stream-slowness fix, 2026-12-03: the public wire never names a
+    ledger row id (provenance law), so the identity is an opaque handle
+    for the row that actually served (``resolved_stream_id``), the flag
+    that it was a substitution (``failover``), and the substituted file's
+    quality (``resolved_quality``). A caller that pressed one quality and
+    sees ``failover`` with a different ``resolved_quality`` knows the
+    file was substituted and can refuse it instead of downloading the
+    wrong file. All three are omitted when the pressed copy served.
+    """
+
+    SECRET = "test-stream-secret"
+
+    def setUp(self):
+        os.environ["RADD_STREAM_SECRET"] = self.SECRET
+        self.addCleanup(os.environ.pop, "RADD_STREAM_SECRET", None)
+        viewer._SIGNING_SECRET = None
+        self.addCleanup(setattr, viewer, "_SIGNING_SECRET", None)
+
+    def _res(self, **over):
+        res = {"success": True, "id": 10,
+               "url": "https://cdn.example/f.mp4",
+               "mime_type": "video/mp4", "file_size_bytes": 1000,
+               "is_resumable": True, "is_temporary": False}
+        res.update(over)
+        return res
+
+    def test_pressed_copy_carries_no_failover_fields(self):
+        token = redact.mint_token(10, self.SECRET)
+        descriptor = viewer.download_descriptor(10, self._res(),
+                                                token=token)
+        self.assertEqual(descriptor["stream_id"], token)
+        self.assertNotIn("failover", descriptor)
+        self.assertNotIn("resolved_stream_id", descriptor)
+        self.assertNotIn("resolved_quality", descriptor)
+
+    def test_failover_winner_is_named_opaquely(self):
+        token = redact.mint_token(10, self.SECRET)
+        descriptor = viewer.download_descriptor(
+            10, self._res(failover=True, failover_row_id=12,
+                          failover_release_id=2,
+                          failover_quality="1080p"),
+            token=token)
+        self.assertTrue(descriptor["failover"])
+        self.assertEqual(descriptor["resolved_quality"], "1080p")
+        resolved = descriptor["resolved_stream_id"]
+        self.assertNotEqual(resolved, token,
+                            "the winner's handle must differ from the press")
+        self.assertEqual(
+            redact.parse_token(resolved, self.SECRET, signed_only=True), 12)
+
+    def test_cache_link_id_banks_under_the_winner_row(self):
+        self.assertEqual(
+            viewer._cache_link_id(self._res(failover=True,
+                                            failover_row_id=12), 10), 12)
+        self.assertEqual(viewer._cache_link_id(self._res(), 10), 10)
+        self.assertEqual(
+            viewer._cache_link_id(self._res(failover_row_id=None), 10), 10)
 
 
 if __name__ == "__main__":

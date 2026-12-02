@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import io
 import pathlib
+import sqlite3
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -408,6 +410,109 @@ class UnwrapPixeldrainTests(unittest.TestCase):
         url, _file_id, _ = ff.unwrap_pixeldrain(
             "https://pixeldrain.com/l/someSharedList")
         self.assertEqual(url, "https://pixeldrain.com/l/someSharedList")
+
+
+class FailoverSiblingIdsTests(unittest.TestCase):
+    """`_failover_sibling_ids` (stream-slowness fix, 2026-12-03).
+
+    A download picked one file — the pressed release at the pressed
+    quality — so its cross-release ladder is empty: a cross-release
+    sibling is a different file, and serving it would silently substitute
+    the download (the 3 Dec re-test's 25.59 GB BluRay for a 720p pick).
+    A watch caller keeps the full ladder, same quality first.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = pathlib.Path(self.tmp.name) / "siblings.db"
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.row_factory = sqlite3.Row
+        self.addCleanup(self.conn.close)
+        self.conn.execute(
+            "CREATE TABLE releases (id INTEGER PRIMARY KEY,"
+            " post_id INTEGER, quality TEXT)")
+        self.conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " release_id INTEGER, playback_type TEXT, mime_type TEXT,"
+            " status TEXT, service TEXT, is_temporary INTEGER,"
+            " is_resumable INTEGER, last_checked_at TEXT, created_at TEXT)")
+        # One post, three releases: the pressed 720p (1), a 1080p (2),
+        # and another 720p (3).
+        self.conn.executemany(
+            "INSERT INTO releases (id, post_id, quality) VALUES (?, ?, ?)",
+            [(1, 100, "720p"), (2, 100, "1080p"), (3, 100, "720p")])
+        self.conn.executemany(
+            "INSERT INTO download_sources (id, release_id, playback_type,"
+            " mime_type, status, service, is_temporary, is_resumable,"
+            " last_checked_at, created_at)"
+            " VALUES (?, ?, 'direct', 'video/mp4', 'active',"
+            " 'google_cdn', 0, 1, NULL, '2026-12-03')",
+            [(10, 1), (11, 1), (12, 2), (13, 3)])
+        self.conn.commit()
+        self.src = {"id": 10, "release_id": 1}
+        self.post_row = (100, "720p")
+
+    def test_watch_keeps_same_quality_first_cross_release(self):
+        same, cross = ff._failover_sibling_ids(
+            self.conn, self.src, self.post_row, "watch")
+        self.assertEqual(same, [11])
+        self.assertEqual(cross, [13, 12],
+                         "same quality first, then the other release")
+
+    def test_download_gets_no_cross_release_siblings(self):
+        same, cross = ff._failover_sibling_ids(
+            self.conn, self.src, self.post_row, "download")
+        self.assertEqual(same, [11],
+                         "same-release siblings stay: same file, same quality")
+        self.assertEqual(cross, [],
+                         "a download must never fail over cross-release")
+
+    def test_download_with_no_post_row_has_no_cross_release(self):
+        same, cross = ff._failover_sibling_ids(
+            self.conn, self.src, None, "download")
+        self.assertEqual(same, [11])
+        self.assertEqual(cross, [])
+
+
+class FailoverIdentityTests(unittest.TestCase):
+    """`_failover_identity` (stream-slowness fix, 2026-12-03).
+
+    A failover answer must name whose file it is — the winner's release
+    and quality — so the caller can tell a same-release sibling from a
+    cross-release substitution.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = pathlib.Path(self.tmp.name) / "identity.db"
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.row_factory = sqlite3.Row
+        self.addCleanup(self.conn.close)
+        self.conn.execute(
+            "CREATE TABLE releases (id INTEGER PRIMARY KEY,"
+            " post_id INTEGER, quality TEXT)")
+        self.conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " release_id INTEGER)")
+        self.conn.execute(
+            "INSERT INTO releases (id, post_id, quality) VALUES (2, 100,"
+            " '1080p')")
+        self.conn.execute(
+            "INSERT INTO download_sources (id, release_id) VALUES (12, 2)")
+        self.conn.commit()
+        self._db_patch = mock.patch.object(ff, "DB_PATH", self.db_path)
+        self._db_patch.start()
+        self.addCleanup(self._db_patch.stop)
+
+    def test_winner_identity_names_release_and_quality(self):
+        self.assertEqual(ff._failover_identity(12),
+                         {"failover_release_id": 2,
+                          "failover_quality": "1080p"})
+
+    def test_missing_row_returns_empty(self):
+        self.assertEqual(ff._failover_identity(999), {})
 
 
 if __name__ == "__main__":

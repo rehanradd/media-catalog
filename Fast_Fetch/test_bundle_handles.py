@@ -460,6 +460,15 @@ class BundleHandlesFixture(unittest.TestCase):
         self.assertIn("resolve_reason=re_resolve_failed", line)
         self.assertIn("resolve_fail_cause=503", line)
         self.assertIn("unwrap_http_status=503", line)
+        # Stream-slowness fix (2026-12-03): the same line carries the
+        # per-step timing, so a future slow 404 names its step. The
+        # resolver is stubbed, so the resolve is instant — but the
+        # fields must be present, with the lookup that actually ran.
+        self.assertIn("lookup_ms=", line)
+        self.assertIn("recheck_ms=", line)
+        self.assertIn("resolve_ms=", line)
+        self.assertIn("bank_ms=-", line)
+        self.assertIn("total_ms=", line)
 
     def test_stream_still_404s_when_the_resolve_genuinely_fails(self):
         """Stream-404 fix (2026-12-02): a press with no banked row and
