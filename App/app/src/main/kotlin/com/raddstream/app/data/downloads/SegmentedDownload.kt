@@ -16,6 +16,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -562,7 +564,7 @@ class OkHttpSegmentFetcher(
             // has landed yet. The segment loop rethrows
             // CancellationException untouched, and the service marks the
             // row PAUSED.
-            if (call.isCanceled) throw CancellationException("Segment fetch cancelled", e)
+            if (call.isCanceled()) throw CancellationException("Segment fetch cancelled", e)
             throw e
         } finally {
             callTracker?.onCall(call, false)

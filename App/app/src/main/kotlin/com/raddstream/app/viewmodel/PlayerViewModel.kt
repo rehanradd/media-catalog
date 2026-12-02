@@ -1164,8 +1164,9 @@ class PlayerViewModel @Inject constructor(
                 return@launch
             }
             val vipPass = syncAccountRepository.currentVipPass()
+            val baseUrl = apiProvider.currentBaseUrl()
             val playUrl = withVipPass(
-                streamRedirectUrl(apiProvider.currentBaseUrl(), streamId),
+                streamRedirectUrl(baseUrl, streamId),
                 // Session 123: the VIP pass rides the URL because the player
                 // follows the 302 outside this process — a header cannot ride
                 // along, and the sync key must never be handed to a file host
@@ -1190,7 +1191,7 @@ class PlayerViewModel @Inject constructor(
                     compareBy { it.streamId != streamId },
                 )
                 PlaybackBundle.forAutoLadder(title, orderedRungs) { handle ->
-                    withVipPass(streamRedirectUrl(apiProvider.currentBaseUrl(), handle), vipPass)
+                    withVipPass(streamRedirectUrl(baseUrl, handle), vipPass)
                 }
             } else {
                 // Runner-ups of this rung, staged by the detail screen: handles only, so a

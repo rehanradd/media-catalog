@@ -501,7 +501,7 @@ class DownloadService : Service() {
             // failure — no dependence on whether the job's cancellation
             // has landed yet. The row keeps the pause the viewer asked
             // for (and the exact byte count, for a clean Range resume).
-            if (now != null && fetchCall?.isCanceled == true) {
+            if (now != null && fetchCall?.isCanceled() == true) {
                 repo.markPaused(id, downloaded)
                 return@withContext
             }

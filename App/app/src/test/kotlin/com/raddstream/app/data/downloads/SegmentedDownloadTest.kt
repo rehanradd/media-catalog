@@ -418,7 +418,7 @@ class SegmentedDownloadTest {
         } catch (e: CancellationException) {
             assertFalse(e is TimeoutCancellationException)
         }
-        assertTrue(call.isCanceled)
+        assertTrue(call.isCanceled())
     }
 
     @Test
@@ -440,7 +440,7 @@ class SegmentedDownloadTest {
                         override fun read(sink: Buffer, byteCount: Long): Long {
                             started.countDown()
                             while (!released.await(50, TimeUnit.MILLISECONDS)) {
-                                if (call.isCanceled) throw IOException("Canceled")
+                                if (call.isCanceled()) throw IOException("Canceled")
                             }
                             if (served) return -1
                             served = true
@@ -487,7 +487,7 @@ class SegmentedDownloadTest {
             assertFalse(e is TimeoutCancellationException)
         }
         assertTrue(job.isCancelled)
-        assertTrue(tracked.get()?.isCanceled == true)
+        assertTrue(tracked.get()?.isCanceled() == true)
         assertEquals(0L, written)
     }
 }
