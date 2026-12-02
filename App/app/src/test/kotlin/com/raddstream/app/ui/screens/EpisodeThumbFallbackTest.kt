@@ -75,7 +75,14 @@ import org.robolectric.RobolectricTestRunner
  *   the 20 s driven window — the hook fired on the deadline, not on
  *   the error — so each test now also asserts the fall-through
  *   happened before the 8 s deadline, which pins the error path and
- *   would fail loudly on a deadline-only pass.
+ *   would fail loudly on a deadline-only pass. Round 5 (run
+ *   46879081563) then showed the throwing fetcher stalls the same
+ *   way — the probe proved the factory IS consulted (once, for the
+ *   still), so the fetch runs and the error is produced, but it is
+ *   never delivered to onError. The remaining suspects are the
+ *   background dispatcher starved of real time (40 virtual steps
+ *   elapse in ~100 ms real — see [driveUntil]) and the interceptor's
+ *   presence (the probe below is the factory-only control).
  * - The poster succeeds through a short-circuit interceptor (the
  *   SuccessResult construction copied from
  *   WsrvFallbackInterceptorTest). The success image must be a real
@@ -203,21 +210,34 @@ class EpisodeThumbFallbackTest {
      * Runs the queued initial composition, then advances the virtual
      * clock in bounded 500 ms steps until [condition] holds or the
      * bound is spent. Each step runs the frames that let an onError
-     * bump recompose and re-issue the next attempt, and takes real
-     * milliseconds to execute — the time Coil's dispatcher needs to
-     * settle each attempt. Returns whether the condition held.
+     * bump recompose and re-issue the next attempt — and then yields
+     * the test thread for a bounded real moment, because the fetch
+     * itself runs on Coil's dispatcher (real threads, not the test
+     * clock): round 5 proved 40 virtual steps elapse in ~100 ms of
+     * real time, and the background thread never gets scheduled
+     * inside that window, so the error is never delivered and the
+     * chain stalls after the first call. The deadline test's probe
+     * states the same rule ("give it a bounded moment to reach the
+     * factory — a bare waitForIdle only settles composition"). The
+     * virtual clock is still what drives the composition; the sleep
+     * only lets the background dispatcher run between frames.
      */
     private fun driveUntil(maxSteps: Int = 40, condition: () -> Boolean): Boolean {
         compose.mainClock.advanceTimeBy(0)
+        Thread.sleep(50)
         for (step in 1..maxSteps) {
             if (condition()) return true
             compose.mainClock.advanceTimeBy(500)
+            Thread.sleep(50)
         }
         return condition()
     }
 
     private fun driveSteps(steps: Int) {
-        repeat(steps) { compose.mainClock.advanceTimeBy(500) }
+        repeat(steps) {
+            compose.mainClock.advanceTimeBy(500)
+            Thread.sleep(50)
+        }
     }
 
     @Test
@@ -369,13 +389,15 @@ class EpisodeThumbFallbackTest {
      * PROBE (Dec 2026, round 4 diagnosis): rounds 1–4 all stalled
      * after the first fetch — one interceptor call, hook 0, the
      * fall-through reaching the poster only via the 8 s deadline.
-     * This test localises the stall the way the deadline test's probe
-     * does: a factory-only loader (the pass-5 shape, NO interceptor)
-     * on the same URL, with the snapshot in the message. If the
-     * factory is never consulted, the stall is upstream of the
-     * engine (proceed/mapping); if it is consulted but the tile
-     * never retries, the stall is in delivery. This stays as the
-     * guard: once the factory IS consulted it pins that premise.
+     * Round 5 localised the stall past the engine: the factory IS
+     * consulted (once, for the still) — so the fetch runs and the
+     * error is produced, but it is never delivered to the
+     * composable's onError. This probe is the factory-only control
+     * (the pass-5 shape, NO interceptor) and now pins delivery too:
+     * if the error slot shows here but not in the interceptor+factory
+     * tests, the interceptor blocks delivery; if it shows nowhere,
+     * the background dispatcher is starved of real time (see
+     * [driveUntil]). The snapshot rides in the message either way.
      */
     @Test
     fun probeThrowingFactoryIsConsulted() {
@@ -400,13 +422,19 @@ class EpisodeThumbFallbackTest {
         // The fetch runs on Coil's dispatcher, not the composition
         // clock, so drive frames for it to reach the factory — a bare
         // waitForIdle only settles composition.
-        driveUntil(40) { factory.calls.isNotEmpty() }
+        val consulted = driveUntil(40) { factory.calls.isNotEmpty() }
+        val errorSlotShowing = driveUntil(40) { retryNodeCount() == 1 }
         val retryNodes = retryNodeCount()
         val labelNodes = fallbackLabelCount()
         Assert.assertTrue(
             "PROBE factoryCalls=${factory.calls} " +
                 "retryNodes=$retryNodes labelNodes=$labelNodes",
-            factory.calls.isNotEmpty(),
+            consulted && errorSlotShowing,
+        )
+        Assert.assertEquals(
+            "probe error slot should show the E92 fallback label",
+            1,
+            labelNodes,
         )
     }
 }
