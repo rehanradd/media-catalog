@@ -1674,6 +1674,23 @@ class FailOpenServeTests(unittest.TestCase):
                             protocol="progressive",
                             content_type="video/mp4", size_bytes=1000)
 
+    def _blocking_prober(self, entered, released, **fields):
+        """A prober that blocks until `released` is set, then answers.
+
+        The fail-open proof: a `_servable_banked_hit` that returns while
+        this prober is still blocked cannot have waited on the re-probe.
+        (A plain `calls == []` assertion right after the call is a race:
+        the background thread may run the probe before the test thread
+        reaches the assert.) The 10 s wait is a backstop — the test
+        releases it as soon as the serve has returned.
+        """
+        def probe(url, timeout=5.0):
+            entered.set()
+            released.wait(10.0)
+            return _probe_dict(url, **fields)
+
+        return probe
+
     def _refuse_prober(self):
         return self._prober(ok=False, http_status=404, error="http_404")
 
@@ -1687,34 +1704,47 @@ class FailOpenServeTests(unittest.TestCase):
 
     def test_aging_row_served_immediately_and_refreshed_in_background(self):
         self._seed(77, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
-        prober = self._ok_prober()
+        entered, released = threading.Event(), threading.Event()
+        prober = self._blocking_prober(
+            entered, released, ok=True, http_status=200,
+            protocol="progressive", content_type="video/mp4",
+            size_bytes=1000)
         diagnosis, timing = {}, {}
+        started = time.monotonic()
         hit = viewer._servable_banked_hit(
             self.conn, 77, want="watch", now=NOW, prober=prober,
             diagnosis=diagnosis, timing=timing)
+        elapsed = time.monotonic() - started
         self.assertIsNotNone(hit, "an aging row must serve at once")
-        self.assertEqual(prober.calls, [],
-                         "no probe may run on the request path")
+        self.assertLess(elapsed, 2.0,
+                        "the serve must not wait on the blocked re-probe")
         self.assertEqual(diagnosis.get("recheck"), "async")
         self.assertEqual(timing.get("recheck_ms"), 0.0)
+        released.set()
         refreshed = self._wait_for(
             lambda: (row := self._row(77)) is not None
-            and row["resolved_at"] > NOW)
+            and row["resolved_at"] == NOW)
         self.assertTrue(refreshed, "the background recheck must refresh")
-        self.assertGreater(self._row(77)["reverify_after"], NOW + 3600)
+        self.assertGreater(self._row(77)["reverify_after"], NOW)
 
     def test_dead_aging_row_not_served_on_next_request(self):
         self._seed(78, resolved_at=NOW - 3600, reverify_after=NOW + 3600)
-        prober = self._refuse_prober()
+        entered, released = threading.Event(), threading.Event()
+        prober = self._blocking_prober(
+            entered, released, ok=False, http_status=404, error="http_404")
+        started = time.monotonic()
         hit = viewer._servable_banked_hit(
             self.conn, 78, want="watch", now=NOW, prober=prober)
+        elapsed = time.monotonic() - started
         self.assertIsNotNone(hit, "this press still serves at once")
-        self.assertEqual(prober.calls, [])
+        self.assertLess(elapsed, 2.0,
+                        "the serve must not wait on the blocked re-probe")
+        released.set()
         gone = self._wait_for(lambda: self._row(78) is None)
         self.assertTrue(gone, "the background recheck must invalidate")
         diagnosis = {}
         again = viewer._servable_banked_hit(
-            self.conn, 78, want="watch", now=NOW, prober=prober,
+            self.conn, 78, want="watch", now=NOW, prober=self._refuse_prober(),
             diagnosis=diagnosis)
         self.assertIsNone(again, "the next press must miss the cache")
         self.assertEqual(diagnosis.get("lookup"), "no_row")

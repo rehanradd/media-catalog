@@ -20,9 +20,13 @@ no liveness evidence after the probe that banked it. What this pins:
   refreshing it, so the next press re-probes. A download additionally
   refuses a playlist even when the probe passes;
 * the route half (``viewer._servable_banked_hit``): lookup + recheck in one
-  call — a refused row reads as a cache miss, so the live resolver below
-  re-resolves and fails over instead of 302-ing a dead winner; a fresh row
-  is returned untouched, and a missing row is still None;
+  call — on the play path an aging row is served AT ONCE and re-probed in
+  the background (fail-open serve, 2026-12-03): a refused row is
+  invalidated, so the NEXT press reads as a cache miss and the live
+  resolver below re-resolves and fails over instead of 302-ing a dead
+  winner; the download path keeps the blocking re-probe, so a dead aging
+  row still reads as a miss there. A fresh row is returned untouched, and
+  a missing row is still None;
 * the bank law, pinned again here: a stale (unre-resolvable) envelope is
   never banked, whoever the caller is.
 
@@ -38,6 +42,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -130,6 +135,13 @@ class ResolverProbesFixture(unittest.TestCase):
         orig_db_path = fast_fetch.DB_PATH
         fast_fetch.DB_PATH = self.db_path
         self.addCleanup(setattr, fast_fetch, "DB_PATH", orig_db_path)
+        # The background recheck opens its own connection through
+        # viewer.get_db(), which reads viewer.DB_PATH — patch it to the
+        # same scratch file, or the recheck would run against the repo's
+        # own database instead of this fixture.
+        orig_viewer_db_path = viewer.DB_PATH
+        viewer.DB_PATH = self.db_path
+        self.addCleanup(setattr, viewer, "DB_PATH", orig_viewer_db_path)
         fast_fetch.init_db(self.db_path)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
@@ -166,6 +178,34 @@ class ResolverProbesFixture(unittest.TestCase):
             "SELECT resolved_at, reverify_after, fail_count"
             " FROM resolved_cache WHERE link_id = ?",
             (LEDGER_ID,)).fetchone()
+
+    def _blocking_prober(self, verdict, entered, released):
+        """A prober that blocks until `released` is set, then answers.
+
+        The fail-open proof: a `_servable_banked_hit` that returns while
+        this prober is still blocked cannot have waited on the re-probe.
+        The 10 s wait is a backstop, never the plan — the test releases it
+        as soon as the serve has returned.
+        """
+        def probe(url, timeout=None):
+            entered.set()
+            released.wait(10.0)
+            return verdict(url, timeout=timeout)
+        return probe
+
+    def _wait_for_async(self, predicate, *, timeout=5.0):
+        """Wait until `predicate` holds AND the background recheck for
+        this link has fully finished (its in-flight entry cleared), so
+        the next test cannot inherit a stale dedup entry for the same
+        ledger id."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate() and viewer._ASYNC_RECHECK_IN_FLIGHT.get(
+                    (LEDGER_ID, "watch")) is None:
+                return True
+            time.sleep(0.05)
+        return predicate() and viewer._ASYNC_RECHECK_IN_FLIGHT.get(
+            (LEDGER_ID, "watch")) is None
 
 
 class RecheckBankedTests(ResolverProbesFixture):
@@ -337,26 +377,61 @@ class ServableBankedHitTests(ResolverProbesFixture):
         self.assertEqual(hit["url"], FILE_URL)
         self.assertEqual(prober.calls, [])
 
-    def test_aged_dead_row_reads_as_a_cache_miss(self):
-        """An aged row whose file 404s reads as a miss (None), so the
-        route falls through to the live resolver and its failover."""
+    def test_aged_dead_row_serves_now_but_not_on_the_next_press(self):
+        """Fail-open serve (stream-slowness fix, 2026-12-03): an aged row
+        whose file 404s is still served on THIS press — the player must
+        not wait on the re-probe — and the background recheck invalidates
+        it, so the NEXT press reads as a cache miss and falls through to
+        the live resolver and its failover."""
         self.bank(age=3600)
+        entered, released = threading.Event(), threading.Event()
+        prober = self._blocking_prober(dead_404, entered, released)
+        started = time.monotonic()
         hit = viewer._servable_banked_hit(self.conn, LEDGER_ID,
                                            want="watch", now=NOW,
-                                           prober=dead_404)
-        self.assertIsNone(hit)
+                                           prober=prober)
+        elapsed = time.monotonic() - started
+        self.assertIsNotNone(hit, "this press serves at once")
+        self.assertEqual(hit["url"], FILE_URL)
+        self.assertLess(elapsed, 2.0,
+                        "the serve must not wait on the blocked re-probe")
+        released.set()
+        gone = self._wait_for_async(lambda: self.row() is None)
+        self.assertTrue(gone, "the background recheck must invalidate")
+        again = viewer._servable_banked_hit(self.conn, LEDGER_ID,
+                                            want="watch", now=NOW,
+                                            prober=dead_404)
+        self.assertIsNone(again, "the next press must miss the cache")
 
-    def test_aged_live_row_is_returned_and_refreshed(self):
-        """An aged row that still plays is returned, and its clock moves
-        to now on the same connection."""
-        self.bank(age=3600)
+    def test_aged_live_row_is_returned_and_refreshed_in_background(self):
+        """Fail-open serve (stream-slowness fix, 2026-12-03): an aged row
+        that still plays is returned at once, and the background recheck
+        refreshes its clock to the press's pinned NOW — the recheck
+        inherits the request's clock, so the refresh is exact, not a race
+        with the wall clock."""
+        old_resolved_at = self.bank(age=3600)
+        old_reverify = self.row()["reverify_after"]
+        entered, released = threading.Event(), threading.Event()
+        prober = self._blocking_prober(ok_file, entered, released)
+        started = time.monotonic()
         hit = viewer._servable_banked_hit(self.conn, LEDGER_ID,
                                            want="watch", now=NOW,
-                                           prober=ok_file)
+                                           prober=prober)
+        elapsed = time.monotonic() - started
         self.assertIsNotNone(hit)
         self.assertEqual(hit["url"], FILE_URL)
-        self.conn.commit()
-        self.assertEqual(self.row()["resolved_at"], NOW)
+        self.assertLess(elapsed, 2.0,
+                        "the serve must not wait on the blocked re-probe")
+        released.set()
+        refreshed = self._wait_for_async(
+            lambda: (row := self.row()) is not None
+            and row["resolved_at"] == NOW)
+        self.assertTrue(refreshed,
+                        "the background recheck must refresh the clock")
+        row = self.row()
+        self.assertEqual(row["resolved_at"], NOW)
+        self.assertGreater(row["resolved_at"], old_resolved_at)
+        self.assertGreaterEqual(row["reverify_after"], old_reverify)
 
     def test_aged_playlist_row_is_a_miss_for_download(self):
         """A playlist row is never a download candidate: the lookup

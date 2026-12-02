@@ -7521,7 +7521,7 @@ _ASYNC_RECHECK_SEMAPHORE = threading.BoundedSemaphore(
     _ASYNC_RECHECK_MAX_THREADS)
 
 
-def _async_recheck(source_id, *, want, hit, prober=None):
+def _async_recheck(source_id, *, want, hit, prober=None, now=None):
     """Re-probe one aging banked row off the request path. Never raises.
 
     Runs `serve_verify.recheck_banked` on the passed hit with a fresh
@@ -7532,6 +7532,10 @@ def _async_recheck(source_id, *, want, hit, prober=None):
     is never clobbered. The connection's busy_timeout is 5 s, not the
     serve path's 30 s: a recheck that cannot get the lock quickly gives
     up instead of holding a thread-budget slot behind the sweep.
+    ``now`` is the requesting press's clock (the same value the serve
+    decision used): the recheck is a continuation of that press, so it
+    judges the row on the same clock instead of a later wall-clock read
+    — and a test can pin the clock instead of racing the real one.
     """
     try:
         import serve_verify
@@ -7541,7 +7545,7 @@ def _async_recheck(source_id, *, want, hit, prober=None):
             except Exception:      # noqa: BLE001 — the default still applies
                 pass
             check = serve_verify.recheck_banked(
-                dict(hit), want=want, conn=conn, prober=prober)
+                dict(hit), want=want, conn=conn, prober=prober, now=now)
             if not check.get("serve"):
                 # Endpoint-answered refusal: the row is dead. Delete it
                 # only if nothing re-banked it since (resolved_at match).
@@ -7557,32 +7561,35 @@ def _async_recheck(source_id, *, want, hit, prober=None):
         pass
 
 
-def _schedule_async_recheck(source_id, *, want, hit, prober=None):
+def _schedule_async_recheck(source_id, *, want, hit, prober=None,
+                            now=None):
     """Schedule a background re-probe of one aging banked row.
 
     Returns the thread, or None when a recheck for this source is already
     in flight (inside the TTL), the thread budget is full, or the thread
     cannot start — a skipped recheck only means the next press re-probes.
+    ``now`` is the requesting press's clock, passed through to the
+    recheck (see `_async_recheck`).
     """
     key = (int(source_id), str(want))
-    now = time.monotonic()
+    now_mono = time.monotonic()
     with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
         started_at = _ASYNC_RECHECK_IN_FLIGHT.get(key)
         if started_at is not None \
-                and now - started_at < _ASYNC_RECHECK_IN_FLIGHT_TTL:
+                and now_mono - started_at < _ASYNC_RECHECK_IN_FLIGHT_TTL:
             return None
         if not _ASYNC_RECHECK_SEMAPHORE.acquire(blocking=False):
             return None
-        _ASYNC_RECHECK_IN_FLIGHT[key] = now
+        _ASYNC_RECHECK_IN_FLIGHT[key] = now_mono
 
     def _run():
         try:
             _async_recheck(int(source_id), want=str(want), hit=dict(hit),
-                           prober=prober)
+                           prober=prober, now=now)
         finally:
             _ASYNC_RECHECK_SEMAPHORE.release()
             with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
-                if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now:
+                if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now_mono:
                     del _ASYNC_RECHECK_IN_FLIGHT[key]
 
     try:
@@ -7592,7 +7599,7 @@ def _schedule_async_recheck(source_id, *, want, hit, prober=None):
     except Exception:      # noqa: BLE001 — no thread budget left: skip
         _ASYNC_RECHECK_SEMAPHORE.release()
         with _ASYNC_RECHECK_IN_FLIGHT_LOCK:
-            if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now:
+            if _ASYNC_RECHECK_IN_FLIGHT.get(key) == now_mono:
                 del _ASYNC_RECHECK_IN_FLIGHT[key]
         return None
     return thread
@@ -7674,8 +7681,10 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
             # this request does not wait for it. The row is invalidated
             # there if the probe proves it dead, so the NEXT press misses
             # the cache instead of being served the same dead winner.
+            # The recheck inherits this press's clock (`moment`), so it
+            # judges the row on the same instant the serve did.
             _schedule_async_recheck(int(source_id), want=want,
-                                    hit=dict(hit), prober=prober)
+                                    hit=dict(hit), prober=prober, now=moment)
             if diagnosis is not None:
                 diagnosis["recheck"] = "async"
             if timing is not None:
