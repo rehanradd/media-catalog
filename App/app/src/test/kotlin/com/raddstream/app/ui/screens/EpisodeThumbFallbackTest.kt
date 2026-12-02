@@ -1,11 +1,13 @@
 package com.raddstream.app.ui.screens
 
 import android.content.Context
-import android.graphics.drawable.ColorDrawable
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.core.app.ApplicationProvider
+import coil3.Image
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
@@ -86,10 +88,15 @@ class EpisodeThumbFallbackTest {
      * Short-circuit interceptor: the still always fails, the poster
      * succeeds unless [failPosterToo] — no network ever runs. Records
      * every requested URL (wsrv-wrapped) so the test can prove which
-     * art the row actually tried.
+     * art the row actually tried. The success image must be a real
+     * bitmap: CatalogImage's onSuccess calls toBitmap() on it, and a
+     * zero-intrinsic-size drawable (a bare ColorDrawable) throws
+     * "width and height must be > 0" there — real art always has a
+     * size, so the fake must too.
      */
     private class FailStillInterceptor(
         private val still: String,
+        private val successImage: Image,
         private val failPosterToo: Boolean = false,
         val calls: MutableList<String> = mutableListOf(),
     ) : Interceptor {
@@ -100,14 +107,20 @@ class EpisodeThumbFallbackTest {
             return if (direct == still || failPosterToo) {
                 ErrorResult(null, chain.request, IllegalStateException("art dead"))
             } else {
-                SuccessResult(ColorDrawable().asImage(), chain.request, DataSource.NETWORK)
+                SuccessResult(successImage, chain.request, DataSource.NETWORK)
             }
         }
     }
 
-    private fun loaderFor(interceptor: Interceptor): ImageLoader {
+    private fun fakeLoader(
+        failPosterToo: Boolean = false,
+    ): Pair<ImageLoader, FailStillInterceptor> {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        return ImageLoader.Builder(context).components { add(interceptor) }.build()
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val image = BitmapDrawable(context.resources, bitmap).asImage()
+        val interceptor = FailStillInterceptor(stillUrl, image, failPosterToo)
+        val loader = ImageLoader.Builder(context).components { add(interceptor) }.build()
+        return loader to interceptor
     }
 
     private fun episode(still: String?) = EpisodeGroup(
@@ -159,7 +172,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun deadStillFallsThroughToPoster() {
         compose.mainClock.autoAdvance = false
-        val interceptor = FailStillInterceptor(stillUrl)
+        val (loader, interceptor) = fakeLoader()
         compose.setContent {
             RaddStreamTheme {
                 EpisodeListRow(
@@ -169,7 +182,7 @@ class EpisodeThumbFallbackTest {
                     onPlay = {},
                     onDownload = {},
                     posterUrl = posterUrl,
-                    imageLoader = loaderFor(interceptor),
+                    imageLoader = loader,
                     forceLoad = true,
                 )
             }
@@ -204,7 +217,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun deadStillAndDeadPosterShowsPosterErrorSlot() {
         compose.mainClock.autoAdvance = false
-        val interceptor = FailStillInterceptor(stillUrl, failPosterToo = true)
+        val (loader, interceptor) = fakeLoader(failPosterToo = true)
         compose.setContent {
             RaddStreamTheme {
                 EpisodeListRow(
@@ -214,7 +227,7 @@ class EpisodeThumbFallbackTest {
                     onPlay = {},
                     onDownload = {},
                     posterUrl = posterUrl,
-                    imageLoader = loaderFor(interceptor),
+                    imageLoader = loader,
                     forceLoad = true,
                 )
             }
@@ -252,7 +265,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun loadFailedHookFiresExactlyOnce() {
         compose.mainClock.autoAdvance = false
-        val interceptor = FailStillInterceptor(stillUrl)
+        val (loader, interceptor) = fakeLoader()
         var reports = 0
         compose.setContent {
             RaddStreamTheme {
@@ -260,7 +273,7 @@ class EpisodeThumbFallbackTest {
                     url = stillUrl,
                     contentDescription = "Still",
                     fallbackLabel = "E92",
-                    imageLoader = loaderFor(interceptor),
+                    imageLoader = loader,
                     allowAnyHost = true,
                     forceLoad = true,
                     onLoadFailed = { reports++ },
