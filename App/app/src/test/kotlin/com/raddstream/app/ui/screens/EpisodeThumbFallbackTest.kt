@@ -146,24 +146,32 @@ class EpisodeThumbFallbackTest {
      * conditions: round 3 showed the chain stalling after the first
      * call with the hook at 0. The factory only ever sees the still:
      * the poster is short-circuited by the interceptor above, so it
-     * throws for whatever reaches it.
+     * throws for whatever reaches it. [calls] records every
+     * consultation, so a stall can be localised to the engine (factory
+     * never consulted) or to delivery (consulted, no retry) — see the
+     * probe test below.
      */
-    private class FailStillFactory : Fetcher.Factory<Any> {
-        override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher? =
-            Fetcher { throw IOException("art dead") }
+    private class FailStillFactory(
+        val calls: MutableList<Any> = mutableListOf(),
+    ) : Fetcher.Factory<Any> {
+        override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher? {
+            calls += data
+            return Fetcher { throw IOException("art dead") }
+        }
     }
 
     private fun fakeLoader(
         failPosterToo: Boolean = false,
-    ): Pair<ImageLoader, PosterSuccessInterceptor> {
+    ): Triple<ImageLoader, PosterSuccessInterceptor, FailStillFactory> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val image = BitmapDrawable(context.resources, bitmap).asImage()
         val interceptor = PosterSuccessInterceptor(posterUrl, image, failPosterToo)
+        val factory = FailStillFactory()
         val loader = ImageLoader.Builder(context)
-            .components { add(interceptor); add(FailStillFactory()) }
+            .components { add(interceptor); add(factory) }
             .build()
-        return loader to interceptor
+        return Triple(loader, interceptor, factory)
     }
 
     private fun episode(still: String?) = EpisodeGroup(
@@ -216,7 +224,7 @@ class EpisodeThumbFallbackTest {
     fun deadStillFallsThroughToPoster() {
         compose.mainClock.autoAdvance = false
         val startMs = compose.mainClock.currentTime
-        val (loader, interceptor) = fakeLoader()
+        val (loader, interceptor, factory) = fakeLoader()
         compose.setContent {
             RaddStreamTheme {
                 EpisodeListRow(
@@ -239,7 +247,7 @@ class EpisodeThumbFallbackTest {
             interceptor.calls.any { directOf(it) == posterUrl }
         }
         Assert.assertTrue(
-            "poster never requested; calls=${interceptor.calls}",
+            "poster never requested; interceptorCalls=${interceptor.calls} factoryCalls=${factory.calls}",
             posterRequested,
         )
         Assert.assertTrue(
@@ -268,7 +276,7 @@ class EpisodeThumbFallbackTest {
     fun deadStillAndDeadPosterShowsPosterErrorSlot() {
         compose.mainClock.autoAdvance = false
         val startMs = compose.mainClock.currentTime
-        val (loader, interceptor) = fakeLoader(failPosterToo = true)
+        val (loader, interceptor, factory) = fakeLoader(failPosterToo = true)
         compose.setContent {
             RaddStreamTheme {
                 EpisodeListRow(
@@ -293,7 +301,7 @@ class EpisodeThumbFallbackTest {
             interceptor.calls.any { directOf(it) == posterUrl }
         }
         Assert.assertTrue(
-            "poster never requested; calls=${interceptor.calls}",
+            "poster never requested; interceptorCalls=${interceptor.calls} factoryCalls=${factory.calls}",
             posterRequested,
         )
         Assert.assertTrue(
@@ -303,7 +311,7 @@ class EpisodeThumbFallbackTest {
         )
         val errorSlotShowing = driveUntil { retryNodeCount() == 1 }
         Assert.assertTrue(
-            "poster error slot never showed; calls=${interceptor.calls}",
+            "poster error slot never showed; interceptorCalls=${interceptor.calls} factoryCalls=${factory.calls}",
             errorSlotShowing,
         )
         Assert.assertEquals(
@@ -321,7 +329,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun loadFailedHookFiresExactlyOnce() {
         compose.mainClock.autoAdvance = false
-        val (loader, interceptor) = fakeLoader()
+        val (loader, interceptor, factory) = fakeLoader()
         var reports = 0
         compose.setContent {
             RaddStreamTheme {
@@ -338,7 +346,7 @@ class EpisodeThumbFallbackTest {
         }
         // The immediate retries are spent at once, so the hook fires.
         val hookFired = driveUntil { reports == 1 }
-        Assert.assertTrue("hook never fired; calls=${interceptor.calls}", hookFired)
+        Assert.assertTrue("hook never fired; interceptorCalls=${interceptor.calls} factoryCalls=${factory.calls}", hookFired)
         Assert.assertEquals("hook should fire once on definitive failure", 1, reports)
         // Past the 20 s delayed retry the fetch goes out again and
         // fails again — the hook must not report the same URL twice.
@@ -347,13 +355,58 @@ class EpisodeThumbFallbackTest {
         compose.mainClock.advanceTimeBy(21_000)
         val retried = driveUntil(20) { interceptor.calls.size >= 4 }
         Assert.assertTrue(
-            "delayed retry never re-fetched; calls=${interceptor.calls}",
+            "delayed retry never re-fetched; interceptorCalls=${interceptor.calls} factoryCalls=${factory.calls}",
             retried,
         )
         Assert.assertEquals(
             "hook fired again after the delayed retry; calls=${interceptor.calls}",
             1,
             reports,
+        )
+    }
+
+    /**
+     * PROBE (Dec 2026, round 4 diagnosis): rounds 1–4 all stalled
+     * after the first fetch — one interceptor call, hook 0, the
+     * fall-through reaching the poster only via the 8 s deadline.
+     * This test localises the stall the way the deadline test's probe
+     * does: a factory-only loader (the pass-5 shape, NO interceptor)
+     * on the same URL, with the snapshot in the message. If the
+     * factory is never consulted, the stall is upstream of the
+     * engine (proceed/mapping); if it is consulted but the tile
+     * never retries, the stall is in delivery. This stays as the
+     * guard: once the factory IS consulted it pins that premise.
+     */
+    @Test
+    fun probeThrowingFactoryIsConsulted() {
+        compose.mainClock.autoAdvance = false
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val factory = FailStillFactory()
+        val loader = ImageLoader.Builder(context)
+            .components { add(factory) }
+            .build()
+        compose.setContent {
+            RaddStreamTheme {
+                CatalogImage(
+                    url = stillUrl,
+                    contentDescription = "Still",
+                    fallbackLabel = "E92",
+                    imageLoader = loader,
+                    allowAnyHost = true,
+                    forceLoad = true,
+                )
+            }
+        }
+        // The fetch runs on Coil's dispatcher, not the composition
+        // clock, so drive frames for it to reach the factory — a bare
+        // waitForIdle only settles composition.
+        driveUntil(40) { factory.calls.isNotEmpty() }
+        val retryNodes = retryNodeCount()
+        val labelNodes = fallbackLabelCount()
+        Assert.assertTrue(
+            "PROBE factoryCalls=${factory.calls} " +
+                "retryNodes=$retryNodes labelNodes=$labelNodes",
+            factory.calls.isNotEmpty(),
         )
     }
 }
