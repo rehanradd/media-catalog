@@ -3133,9 +3133,15 @@ def translate_legacy_release_id(conn, release_id):
     lookup reads the newest rev's row. It falls back to the id as given
     when there is no row (an unchanged id needs none — identity), when
     the map table is absent (a pre-rev-4 catalog), or when the target no
-    longer exists (a stale row must not 404 a valid id). It never raises:
-    a translation failure degrades to the old behaviour, it never breaks
-    a play press outright. Map-first has one known collision: a genuine
+    longer exists (a stale row must not 404 a valid id). Session 120
+    (2026-12-02) adds one more fallback: when the mapped target has
+    zero playable links and the id as-given is itself a real cat
+    release, the id was pressed as a cat id with the default legacy
+    flag, so the id as given wins (live: 2146 -> Stranger Things 5153,
+    zero links, while cat 2146 is Doraemon; 22928 -> Arthur Christmas
+    47703, two dead links, while cat 22928 is One Piece S4 E92).
+    It never raises: a translation failure degrades to the old
+    behaviour, it never breaks a play press outright. Map-first has one known collision: a genuine
     cat id that also exists as a legacy id would be redirected — and a
     cat-id caller did arrive, inside the server itself: `route_play`
     resolves a work/episode target into a cat id, so `play_bundle` takes
@@ -3166,7 +3172,45 @@ def translate_legacy_release_id(conn, release_id):
             "SELECT 1 FROM cat_releases WHERE id = ?", (new_id,)).fetchone()
     except Exception:
         return target
-    return new_id if exists else target
+    if not exists:
+        return target
+    # Session 120 (2026-12-02): a stale map row must not press a print
+    # with nothing playable. When the mapped target has zero playable
+    # links — the SQL spelling of `_link_playable` (state alive, a kind
+    # the player can start, a ledger id behind the handle, playability
+    # stream/both/resolve_required) — and the id as-given is itself a
+    # real cat release, the id was almost certainly pressed as a cat id
+    # with the default legacy flag, so fall back to the id as given.
+    # Live: legacy 2146 mapped to Stranger Things print 5153 (zero
+    # links) while cat 2146 is Doraemon; legacy 22928 mapped to Arthur
+    # Christmas 47703 (two dead links) while cat 22928 is One Piece
+    # S4 E92. A genuine legacy id whose target plays is untouched, and
+    # a genuine legacy id with no cat row of the same number keeps the
+    # old behaviour. Residual collision (documented, not new): a
+    # correct map to a genuinely linkless print whose number also
+    # exists as a cat row would press that row instead of 409ing —
+    # the map is the authority there, and the projector's
+    # `ledger_release` derivation is the separate fix for a stale map.
+    try:
+        playable = conn.execute(
+            "SELECT 1 FROM cat_links WHERE release_id = ? "
+            "AND COALESCE(state, 'active') NOT IN ('dead', 'broken', "
+            "'gone', 'expired', 'unreachable', 'quarantined') "
+            "AND kind NOT IN ('iframe', 'embed', 'external', 'download') "
+            "AND ledger_link_id IS NOT NULL "
+            "AND playability IN ('stream', 'both', 'resolve_required') "
+            "LIMIT 1",
+            (new_id,)).fetchone()
+    except Exception:
+        return new_id
+    if playable:
+        return new_id
+    try:
+        as_given = conn.execute(
+            "SELECT 1 FROM cat_releases WHERE id = ?", (target,)).fetchone()
+    except Exception:
+        return new_id
+    return target if as_given else new_id
 
 
 @public_edge

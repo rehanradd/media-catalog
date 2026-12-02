@@ -1751,6 +1751,84 @@ class LegacyReleaseTranslationTests(CatalogApiTestCase):
         self.assertEqual(
             catalog_api.translate_legacy_release_id(self.conn, 999999), 999999)
 
+    def _bare_print(self):
+        """A real print with zero links, built through the ledger: a
+        release with no sources projects to a cat_releases row and no
+        cat_links rows."""
+        self.add_post("site-bare", "https://bare.test/bare-print/",
+                      clean_title="Bare Print", year=2024,
+                      releases=[{"release_title": "Bare Print 1080p",
+                                 "quality": "1080p", "sources": []}])
+        self.project()
+        return self.print_by_fragment("Bare Print", "1080p")
+
+    def test_stale_map_to_linkless_print_falls_back_to_the_given_cat_id(self):
+        """Session 120 (2026-12-02): live, legacy 2146 mapped to Stranger
+        Things print 5153 (zero links) while cat 2146 is Doraemon. A map
+        row to a print with nothing playable must not press that print
+        when the id as-given is itself a real cat release — the press
+        falls back to the as-given id and plays its ladder."""
+        bare = self._bare_print()
+        target = self.print_by_fragment("Dune", "1080p WEB-DL")
+        self._write_map_row(int(target["id"]), int(bare["id"]))
+        self.assertEqual(
+            catalog_api.translate_legacy_release_id(self.conn,
+                                                    int(target["id"])),
+            int(target["id"]))
+        bundle = catalog_api.play_bundle(self.conn,
+                                         release_id=int(target["id"]))
+        self.assertTrue(bundle["ok"], bundle)
+        self.assertEqual(bundle["release_id"], int(target["id"]))
+        self.assertTrue(bundle["playable"], bundle)
+        self.assertIn("1080p WEB-DL", bundle["print_label"])
+
+    def test_stale_map_to_dead_only_print_falls_back_to_the_given_cat_id(self):
+        """Session 120 (2026-12-02): live, legacy 22928 mapped to Arthur
+        Christmas 47703 (two dead links) while cat 22928 is One Piece
+        S4 E92 (one dead link). The press must resolve to the as-given
+        release and honestly report no playable source — never the
+        wrong work's print."""
+        self.add_post("site-dead2", "https://dead2.test/dead-two/",
+                      clean_title="Dead Two", year=2019,
+                      releases=[{"release_title": "Dead Two (2019) 1080p",
+                                 "quality": "1080p",
+                                 "sources": [cdn("DEAD2", status="dead")]}])
+        self.project()
+        dead_air = self.print_by_fragment("Dead Air", "1080p")
+        dead_two = self.print_by_fragment("Dead Two", "1080p")
+        self._write_map_row(int(dead_air["id"]), int(dead_two["id"]))
+        self.assertEqual(
+            catalog_api.translate_legacy_release_id(self.conn,
+                                                    int(dead_air["id"])),
+            int(dead_air["id"]))
+        bundle = catalog_api.play_bundle(self.conn,
+                                         release_id=int(dead_air["id"]))
+        self.assertTrue(bundle["ok"], bundle)
+        self.assertEqual(bundle["release_id"], int(dead_air["id"]))
+        self.assertFalse(bundle["playable"], bundle)
+        self.assertEqual(bundle["reason"], "no_playable_source")
+        self.assertEqual(bundle["work_id"], int(self.work["Dead Air"]["id"]))
+        tried_ids = [t["link_id"] for t in bundle["tried"]]
+        self.assertIn(self.link_of["DEADAIR"]["id"], tried_ids)
+
+    def test_genuine_legacy_id_with_no_cat_row_keeps_the_map(self):
+        """Session 120 (2026-12-02): the fallback must not change a
+        genuine legacy press. Legacy 500000 has no cat row of the same
+        number and its mapped print plays, so the map is honored
+        exactly as before."""
+        target = self.print_by_fragment("Dune", "1080p WEB-DL")
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM cat_releases WHERE id = ?",
+                              (500000,)).fetchone())
+        self._write_map_row(500000, int(target["id"]))
+        self.assertEqual(
+            catalog_api.translate_legacy_release_id(self.conn, 500000),
+            int(target["id"]))
+        bundle = catalog_api.play_bundle(self.conn, release_id=500000)
+        self.assertTrue(bundle["ok"], bundle)
+        self.assertEqual(bundle["release_id"], int(target["id"]))
+        self.assertTrue(bundle["playable"], bundle)
+
 
 # ── entitlements ─────────────────────────────────────────────────────────────
 
