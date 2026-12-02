@@ -21,6 +21,7 @@ from admin_v2.live_stores import (  # noqa: E402
     check_stream_url,
 )
 from admin_v2.services import Service  # noqa: E402
+from admin_v2.server import AdminApp  # noqa: E402
 
 
 def alive_checker(url):
@@ -369,6 +370,42 @@ class TestCheckStreamUrl(unittest.TestCase):
             req, None, 302, "Found", {}, "https://8.8.8.8/next")
         self.assertIsNotNone(followed)
         self.assertEqual(followed.full_url, "https://8.8.8.8/next")
+
+
+class TestPageRender(LiveTvBase):
+    """Regression (audit 2026-12-02): GET /admin/live-tv must render HTML.
+
+    The per-channel Edit form once carried 35 %s placeholders but only
+    33 args, so every render with >=1 channel raised TypeError and the
+    dispatcher answered raw JSON 500. The service/API tests never
+    rendered the page, so nothing caught it."""
+
+    def _app(self):
+        app = AdminApp(self.svc)
+        res = self.svc.login("owner", "correct horse battery staple",
+                             ip="127.0.0.1")
+        return app, {"Cookie": "admin_session=" + res["session_token"]}
+
+    def test_page_renders_with_channels(self):
+        app, headers = self._app()
+        status, ctype, body, _cookie, _loc = app.handle(
+            "GET", "/admin/live-tv", {}, headers, b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "text/html")
+        html = body.decode()
+        for name in ("Dunya News", "24 News HD", "Hum TV"):
+            self.assertIn(name, html)
+        self.assertNotIn('"success": false', html)
+
+    def test_page_renders_with_no_channels(self):
+        with open(self.registry_path, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "channels": []}, fh)
+        app, headers = self._app()
+        status, ctype, body, _cookie, _loc = app.handle(
+            "GET", "/admin/live-tv", {}, headers, b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "text/html")
+        self.assertIn("No channels in the registry", body.decode())
 
 
 if __name__ == "__main__":
