@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 295 session files (292 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 296 session files (293 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-02 — rotated out:** the two oldest session entries (Deadart re-rebase4 onto 43ce34ea; Deadart re-rebase5 onto c7de90bb) — verbatim in `checkpoints/20261202-continuity-rotation-verdict-state-fix.md`.
 - **2026-12-01 — rotated out:** the two newest session entries (Play-ranking merge fix; HDTVB registry move to hdri.pro) — verbatim in `checkpoints/20261201-continuity-rotation-registry-hdri-rebase.md`.
 - **2026-12-01 — rotated out:** the two oldest session entries (Deadart re-rebase2 onto e96387a6; Deadart re-rebase3 onto 0bfc617b) plus the four oldest rotation pointers — verbatim in `checkpoints/20261201-continuity-rotation-deadart-rerebase4.md`.
 - **2026-12-01 — rotated out:** HDTVB + play-ranking-unify entries — verbatim in `checkpoints/20261201-continuity-rotation-backend-play-ranking-merge-fix.md`.
@@ -79,11 +80,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-01 - Deadart re-rebase4 onto 43ce34ea (play-ranking merge-fix gate + re-pin landed)
-- Rebased `sweep-catalog-deadart-20261130` (6e8b0361) onto main 43ce34ea; `test_backfill_tmdb.py` union (+131 lines, 0 removed vs main, verified), `CONTINUITY.md` union + rotation into `20261201-continuity-rotation-deadart-rerebase4.md`; count claim 287→292 / 284→289 dated (verified against `ls checkpoints/*.md` minus README). No code changes, no workflow files touched, repair script never opened/read/run (parent runs the staging step). Fresh Backend + Android CI dispatched on the new tip; gate follows separately.
-
-## 2026-12-01 - Deadart re-rebase5 onto c7de90bb (registry-hdri gate + re-pin landed; data gate landed first)
-- Rebased `sweep-catalog-deadart-20261130` (6cc22af3) onto main c7de90bb; `CONTINUITY.md` union + rotation into `20261201-continuity-rotation-deadart-rerebase5.md` (5 oldest rotation pointers out); count claim 292→295 / 289→292 dated (verified against `ls checkpoints/*.md` minus README; +2 was a stale claim — main's registry rotation files). Data gate LANDED 22:02 first (staging repair 752 works verified, swap attempt 5, live 0 dead-host posters, API PID 2640202); code landing follows (fresh Backend + Android CI on the new tip, then PATCH + ff, no API restart — script + tests + docs only). No workflow files touched.
-
 ## 2026-12-02 - Verdict-state fix (backend-verdict-state-fix, unlanded)
-- verdict_state/classify: http_status 0 + no protocol + unrecognised error is now no-verdict, not dead (One Piece E92 link 75595 killed by one "Playback did not start" report). Stable codes keep verdicts. +8 tests, green locally. Stage-2 UA verified correct - no change.
+- verdict_state/classify: http_status 0 + no protocol + unrecognised error is now no-verdict, not dead (One Piece E92 link 75595 killed by one "Playback did not start" report). Stable codes keep verdicts. Stage-2 UA verified correct - no change.
+- Backend CI 46872931466 on 169417c2 FAILED on one test: test_admin_panel TheOneWrite re-fold pinned a bare ok=0 row to dead. That shape is a client report with empty detail (record_link_report stores detail or NULL), so the fixture now carries a measured http_404 and a new companion test pins bare-row re-fold to no state (latency still moves). test_admin_panel 120 OK locally; tail 104/104 OK locally (offline-job tail from test_admin_panel onward); fresh CI pending.

@@ -383,9 +383,13 @@ class TheOneWrite(Fixture):
     def test_re_folding_evidence_touches_only_the_named_link(self):
         self.ingest()
         link_id = self.conn.execute("SELECT id FROM cat_links LIMIT 1").fetchone()[0]
+        # The row carries a measured 404: since the verdict-state fix a
+        # failure with no HTTP evidence earns no verdict at all, so a bare
+        # row could not show the fold moved anything — the point here is
+        # the re-fold, not the verdict, and a 404 still folds to dead.
         self.conn.execute(
-            "INSERT INTO cat_link_evidence(link_id, probed_at, ok, latency_ms)"
-            " VALUES(?, 1730000000, 0, 900)", (link_id,))
+            "INSERT INTO cat_link_evidence(link_id, probed_at, ok, latency_ms, error)"
+            " VALUES(?, 1730000000, 0, 900, 'http_404')", (link_id,))
         self.conn.commit()
         answered = self.post(f"/admin/api/links/{link_id}/evidence")
         self.assertEqual(answered[0], 200, answered)
@@ -395,6 +399,26 @@ class TheOneWrite(Fixture):
         state = self.conn.execute("SELECT state FROM cat_links WHERE id = ?",
                                  (link_id,)).fetchone()[0]
         self.assertEqual(state, "dead")
+
+    def test_re_folding_a_bare_failure_row_moves_no_state(self):
+        # One Piece S04E92, 2026-12-02: a failure with no HTTP status, no
+        # protocol and no error at all — the shape of a client report with
+        # an empty detail — earns no verdict, so the re-fold moves the
+        # timings (proving it ran) but leaves the link unchecked.
+        self.ingest()
+        link_id = self.conn.execute("SELECT id FROM cat_links LIMIT 1").fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO cat_link_evidence(link_id, probed_at, ok, latency_ms)"
+            " VALUES(?, 1730000000, 0, 900)", (link_id,))
+        self.conn.commit()
+        answered = self.post(f"/admin/api/links/{link_id}/evidence")
+        self.assertEqual(answered[0], 200, answered)
+        body = json.loads(answered[2].decode())
+        self.assertTrue(body["ok"])
+        row = self.conn.execute("SELECT state, latency_ms FROM cat_links WHERE id = ?",
+                                (link_id,)).fetchone()
+        self.assertEqual(row[0], "unchecked")
+        self.assertEqual(row[1], 900)
 
     def test_a_link_that_is_not_in_the_projection_is_404(self):
         self.ingest()
