@@ -457,7 +457,11 @@ def recheck_banked(hit: dict, *, want: str = "watch", conn=None,
       a download additionally needs a single file, not a playlist):
       serve, and refresh the row (``resolved_at = now``,
       ``reverify_after`` recomputed from the same measured-expiry /
-      category law) so the next press is instant again;
+      category law) so the next press is instant again; a temporary row
+      with no stored expiry also backfills the temporary ceiling (the
+      same bound the bank path stores), so the 403 carve-out above
+      applies on the next re-probe instead of staying dead for a row
+      banked before that ceiling existed.
     * older + the probe fails with endpoint-answered evidence (an HTTP
       status, an expired URL, a page, an empty file): do NOT serve — the
       caller treats the row as a cache miss and the live resolver
@@ -557,14 +561,28 @@ def recheck_banked(hit: dict, *, want: str = "watch", conn=None,
                     is_temporary = bool(ledger[0])
             except Exception:      # noqa: BLE001 — category fallback
                 pass
+            stored_expires_at = _epoch_of(hit.get("expires_at"))
+            if is_temporary and stored_expires_at is None:
+                # Recheck-refresh backfill (stream-404 follow-up): a
+                # temporary row banked before the bank-path ceiling
+                # (fa152c47) still carries expires_at NULL, so the 403
+                # carve-out above stays dead for it. The re-probe just
+                # proved the URL plays now, so backfill the same ceiling
+                # the bank path uses (resolved_at + the temporary-token
+                # trust ceiling) — never NULL for a temporary row.
+                # Permanent rows keep NULL, and an existing expiry is
+                # never overwritten.
+                stored_expires_at = (moment
+                                     + resolved_cache._temporary_cap_seconds())
             reverify_after = resolved_cache._compute_reverify_after(
-                resolved_at=moment, expires_at=_epoch_of(hit.get("expires_at")),
+                resolved_at=moment, expires_at=stored_expires_at,
                 category=str(hit.get("category") or "A"),
                 is_temporary=is_temporary, now=moment)
             conn.execute(
                 "UPDATE resolved_cache SET resolved_at = ?, "
-                "reverify_after = ? WHERE link_id = ?",
-                (moment, reverify_after, int(hit["link_id"])))
+                "expires_at = ?, reverify_after = ? WHERE link_id = ?",
+                (moment, stored_expires_at, reverify_after,
+                 int(hit["link_id"])))
             refreshed = True
         except Exception:      # noqa: BLE001 — a refresh fault never blocks a serve
             refreshed = False

@@ -322,6 +322,90 @@ class RecheckBankedTests(unittest.TestCase):
         self.assertEqual(result["reason"], "empty_file")
 
 
+class RecheckRefreshBackfillTests(unittest.TestCase):
+    """The recheck refresh backfills `expires_at` (stream-404 follow-up).
+
+    A temporary row banked before the bank-path ceiling (fa152c47) still
+    carries expires_at NULL, so the 403 carve-out stays dead for it. A
+    successful re-probe just proved the URL plays now, so the refresh
+    backfills the same ceiling the bank path stores (resolved_at + the
+    temporary-token trust ceiling). Permanent rows keep NULL, and an
+    existing expiry is never overwritten. Rows are seeded by direct
+    INSERT so the pre-fix NULL survives (``record_resolved_cache``
+    would already apply the ceiling to a temporary row).
+    """
+
+    def setUp(self):
+        self.conn = _mem_conn()
+        self.addCleanup(self.conn.close)
+        resolved_cache._ensure_schema(self.conn)
+        self.conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " is_temporary INTEGER)")
+
+    def _seed(self, link_id, *, is_temporary, expires_at, category):
+        self.conn.execute(
+            "INSERT INTO download_sources (id, is_temporary) VALUES (?, ?)",
+            (link_id, 1 if is_temporary else 0))
+        self.conn.execute(
+            "INSERT INTO resolved_cache (link_id, url, category, kind,"
+            " resolved_at, expires_at, reverify_after)"
+            " VALUES (?, ?, ?, 'file', ?, ?, ?)",
+            (link_id, "https://cdn.example/f.mp4", category,
+             NOW - 3600, expires_at, NOW - 60))
+        self.conn.commit()
+
+    def _hit(self, link_id, *, expires_at, category):
+        return {"link_id": link_id, "url": "https://cdn.example/f.mp4",
+                "resolved_at": NOW - 3600, "expires_at": expires_at,
+                "category": category, "kind": "file"}
+
+    def _ok_prober(self, url, timeout=5.0):
+        return _probe_dict(url, ok=True, http_status=200,
+                           protocol="progressive", content_type="video/mp4",
+                           size_bytes=1000)
+
+    def _row(self, link_id):
+        return self.conn.execute(
+            "SELECT resolved_at, expires_at, reverify_after"
+            " FROM resolved_cache WHERE link_id = ?",
+            (link_id,)).fetchone()
+
+    def test_temporary_row_with_null_expiry_backfills_ceiling(self):
+        self._seed(77, is_temporary=True, expires_at=None, category="B")
+        result = serve_verify.recheck_banked(
+            self._hit(77, expires_at=None, category="B"),
+            prober=self._ok_prober, conn=self.conn, now=NOW)
+        self.assertTrue(result["serve"], result)
+        self.assertEqual(result["reason"], "reprobed")
+        self.assertTrue(result["refreshed"], result)
+        row = self._row(77)
+        self.assertEqual(row["resolved_at"], NOW)
+        self.assertEqual(
+            row["expires_at"],
+            NOW + resolved_cache._temporary_cap_seconds())
+        self.assertGreater(row["reverify_after"], NOW)
+
+    def test_permanent_row_keeps_null_expiry(self):
+        self._seed(78, is_temporary=False, expires_at=None, category="A")
+        result = serve_verify.recheck_banked(
+            self._hit(78, expires_at=None, category="A"),
+            prober=self._ok_prober, conn=self.conn, now=NOW)
+        self.assertTrue(result["serve"], result)
+        self.assertTrue(result["refreshed"], result)
+        self.assertIsNone(self._row(78)["expires_at"])
+
+    def test_temporary_row_with_existing_expiry_keeps_it(self):
+        self._seed(79, is_temporary=True, expires_at=NOW + 3600,
+                   category="B")
+        result = serve_verify.recheck_banked(
+            self._hit(79, expires_at=NOW + 3600, category="B"),
+            prober=self._ok_prober, conn=self.conn, now=NOW)
+        self.assertTrue(result["serve"], result)
+        self.assertTrue(result["refreshed"], result)
+        self.assertEqual(self._row(79)["expires_at"], NOW + 3600)
+
+
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
