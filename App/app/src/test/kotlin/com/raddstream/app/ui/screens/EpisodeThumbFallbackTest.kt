@@ -2,7 +2,7 @@ package com.raddstream.app.ui.screens
 
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.core.app.ApplicationProvider
@@ -33,15 +33,41 @@ import org.robolectric.RobolectricTestRunner
  * the fall-through: when the still has definitively failed, the row
  * tries the poster instead.
  *
- * The tests use the fake-loader pattern from
- * CatalogImageLoadingDeadlineTest (a short-circuit interceptor, no
- * network, frozen clock advanced by hand) — not the hook-timing
- * approach the parked pass-5 test used. TMDb hosts are used because
- * ArtUrlPolicy allows them without a configured server host, so the
- * request is built and the fake loader is consulted; an example.test
- * URL would be refused by the policy and fall back before any fetch
- * runs. The display URL wraps TMDb hosts through wsrv, so the
- * interceptor decodes the direct URL back before deciding.
+ * HARNESS (the parked pass-5 hook test, three failures, is the lesson
+ * here — read it before touching this file):
+ *
+ * - This uses the v2 createComposeRule API and drives the virtual clock
+ *   EXPLICITLY with advanceTimeBy steps — never waitUntil. With the
+ *   clock frozen (the shimmer's infinite transition), waitUntil
+ *   advances the main clock by a frame ONLY when autoAdvance is true,
+ *   so no frame ever runs during the wait, no recomposition ever
+ *   re-issues the next attempt after onError bumps `attempt`, and the
+ *   chain stalls after the first error (v1 run 46870690478: exactly
+ *   one interceptor call, hook calls 0). The v2 rule's
+ *   StandardTestDispatcher queues main-dispatcher work instead of
+ *   running it at once, so advanceTimeBy(0) runs the queued initial
+ *   composition and each 500 ms step runs the frames that let each
+ *   onError bump recompose and re-issue the next attempt, while the
+ *   fake interceptor settles each attempt at once on Coil's own
+ *   dispatcher (real threads, not the test clock). No Thread.sleep,
+ *   no waitUntil, no wall-clock loop — the clock is virtual
+ *   throughout.
+ * - The error slot's nodes are read from the UNMERGED tree. The slot
+ *   lives inside SubcomposeAsyncImage, whose semantics are cleared
+ *   until a bitmap loads (the run-7 ShimmerBox pattern), so a
+ *   merged-tree query misses the retry button and the fallback label
+ *   even while the slot is showing — that is exactly what killed the
+ *   pass-5 v2 attempt (run 46705850720: "MC" present in the unmerged
+ *   tree only). CatalogImageLoadingDeadlineTest documents the same
+ *   trap.
+ * - The fake is a short-circuit interceptor, no network, with the
+ *   Success/ErrorResult constructions copied from
+ *   WsrvFallbackInterceptorTest. TMDb hosts are used because
+ *   ArtUrlPolicy allows them without a configured server host, so the
+ *   request is built and the fake loader is consulted; an example.test
+ *   URL would be refused by the policy and fall back before any fetch
+ *   runs. The display URL wraps TMDb hosts through wsrv, so the
+ *   interceptor decodes the direct URL back before deciding.
  *
  * Runs on the JVM under Robolectric because this project has no emulator
  * image. Requires an x86_64 runner (Robolectric has no Linux/aarch64
@@ -96,12 +122,39 @@ class EpisodeThumbFallbackTest {
     private fun directOf(url: String): String =
         PosterUrlPolicy.directUrlOfWsrv(url) ?: url
 
+    // The error slot lives inside SubcomposeAsyncImage with cleared
+    // semantics until a bitmap loads: read it from the unmerged tree,
+    // or a merged-tree query misses it while it is showing.
     private fun retryNodeCount(): Int =
-        compose.onAllNodesWithContentDescription("Retry loading image")
-            .fetchSemanticsNodes().size
+        compose.onAllNodesWithContentDescription(
+            "Retry loading image",
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes().size
 
     private fun fallbackLabelCount(): Int =
-        compose.onAllNodesWithText("E92").fetchSemanticsNodes().size
+        compose.onAllNodesWithText("E92", useUnmergedTree = true)
+            .fetchSemanticsNodes().size
+
+    /**
+     * Runs the queued initial composition, then advances the virtual
+     * clock in bounded 500 ms steps until [condition] holds or the
+     * bound is spent. Each step runs the frames that let an onError
+     * bump recompose and re-issue the next attempt, and takes real
+     * milliseconds to execute — the time Coil's dispatcher needs to
+     * settle each attempt. Returns whether the condition held.
+     */
+    private fun driveUntil(maxSteps: Int = 40, condition: () -> Boolean): Boolean {
+        compose.mainClock.advanceTimeBy(0)
+        for (step in 1..maxSteps) {
+            if (condition()) return true
+            compose.mainClock.advanceTimeBy(500)
+        }
+        return condition()
+    }
+
+    private fun driveSteps(steps: Int) {
+        repeat(steps) { compose.mainClock.advanceTimeBy(500) }
+    }
 
     @Test
     fun deadStillFallsThroughToPoster() {
@@ -122,26 +175,25 @@ class EpisodeThumbFallbackTest {
             }
         }
         // The still fails (its two immediate auto-retries are spent at
-        // once), the row falls through to the poster, and the poster
-        // succeeds: the poster URL is requested, and the still's error
-        // slot — retry button and "E92" fallback label — is gone,
-        // because the success paints the image instead.
-        runCatching {
-            compose.waitUntil(5_000) {
-                interceptor.calls.any { directOf(it) == posterUrl }
-            }
+        // once), the row falls through to the poster: the poster URL is
+        // requested.
+        val posterRequested = driveUntil {
+            interceptor.calls.any { directOf(it) == posterUrl }
         }
         Assert.assertTrue(
             "poster never requested; calls=${interceptor.calls}",
-            interceptor.calls.any { directOf(it) == posterUrl },
+            posterRequested,
         )
-        runCatching { compose.waitUntil(5_000) { retryNodeCount() == 0 } }
+        // A few more frames let the poster's success paint. The
+        // poster's fetch settles at once (the fake answers
+        // immediately), so if the poster had failed instead its error
+        // slot — retry button and "E92" label — would be showing now.
+        driveSteps(5)
         Assert.assertEquals(
             "retry button still showing after the poster loaded",
             0,
             retryNodeCount(),
         )
-        runCatching { compose.waitUntil(5_000) { fallbackLabelCount() == 0 } }
         Assert.assertEquals(
             "fallback label still showing after the poster loaded",
             0,
@@ -168,18 +220,23 @@ class EpisodeThumbFallbackTest {
             }
         }
         // Both fail: the row still falls through to the poster (it is
-        // requested), and ends on the poster's error slot — retry button
-        // and "E92" label — not a blank tile and not a loop.
-        runCatching {
-            compose.waitUntil(5_000) {
-                interceptor.calls.any { directOf(it) == posterUrl }
-            }
+        // requested — the fall-through happens before the poster is
+        // known dead), and ends on the poster's error slot, not a blank
+        // tile and not a loop. The poster request is awaited FIRST:
+        // the still's own error slot also carries a retry button, so
+        // a retry seen before the switch would pin the wrong slot.
+        val posterRequested = driveUntil {
+            interceptor.calls.any { directOf(it) == posterUrl }
         }
         Assert.assertTrue(
             "poster never requested; calls=${interceptor.calls}",
-            interceptor.calls.any { directOf(it) == posterUrl },
+            posterRequested,
         )
-        compose.waitForIdle()
+        val errorSlotShowing = driveUntil { retryNodeCount() == 1 }
+        Assert.assertTrue(
+            "poster error slot never showed; calls=${interceptor.calls}",
+            errorSlotShowing,
+        )
         Assert.assertEquals(
             "poster error slot should show its retry button",
             1,
@@ -211,15 +268,19 @@ class EpisodeThumbFallbackTest {
             }
         }
         // The immediate retries are spent at once, so the hook fires.
-        runCatching { compose.waitUntil(5_000) { reports == 1 } }
+        val hookFired = driveUntil { reports == 1 }
+        Assert.assertTrue("hook never fired; calls=${interceptor.calls}", hookFired)
         Assert.assertEquals("hook should fire once on definitive failure", 1, reports)
         // Past the 20 s delayed retry the fetch goes out again and
         // fails again — the hook must not report the same URL twice.
         // The 30 s loading deadline cannot fire inside this window:
         // the delayed retry's own deadline restarts with its request.
         compose.mainClock.advanceTimeBy(21_000)
-        runCatching { compose.waitUntil(5_000) { interceptor.calls.size >= 4 } }
-        compose.waitForIdle()
+        val retried = driveUntil(20) { interceptor.calls.size >= 4 }
+        Assert.assertTrue(
+            "delayed retry never re-fetched; calls=${interceptor.calls}",
+            retried,
+        )
         Assert.assertEquals(
             "hook fired again after the delayed retry; calls=${interceptor.calls}",
             1,
