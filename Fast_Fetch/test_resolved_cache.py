@@ -193,6 +193,29 @@ class TestBankCeilingExpiry(unittest.TestCase):
         ).fetchone()
         self.assertIsNone(row[0])
 
+    def test_permanent_row_on_unlisted_host_still_banks_null(self):
+        # CI 46939030683: the pixeldrain.dev sibling derives category
+        # "B" (pixeldrain.dev is not in the direct-file table) while
+        # is_temporary=0 — a permanent link on an unrecognised host.
+        # The ceiling is a temporary-token bound, so it must NOT fire
+        # here: a permanent link banks NULL whatever its category.
+        conn = fresh_conn()
+        now = time.time()
+        stored = resolved_cache.record_resolved_cache(
+            conn, 98, {
+                "success": True, "id": 98,
+                "url": "https://pixeldrain.dev/api/file/negn6f?download",
+                "service": "pixeldrain", "is_temporary": False,
+                "is_resumable": True, "source_name": "Pixeldrain",
+                "mime_type": "video/mp4", "file_size_bytes": 1_000_000,
+            }, now=now)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["category"], "B")
+        row = conn.execute(
+            "SELECT expires_at FROM resolved_cache WHERE link_id = 98"
+        ).fetchone()
+        self.assertIsNone(row[0])
+
 
 class TestLookupDiagnosis(unittest.TestCase):
     """`lookup_cache(diagnosis=...)` names the miss reason (stream-404

@@ -668,19 +668,24 @@ def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
     kind = _derive_kind(data, url)
     category = _derive_category(data, url)
     is_temporary = bool(data.get("is_temporary"))
-    if expires_at is None and (is_temporary or category == "B"):
+    if expires_at is None and is_temporary:
         # Stream-404 fix (2026-12-02): a temporary row with no measured
         # expiry and no derivable one banks the conservative ceiling the
         # descriptor already quotes — the temporary-token trust ceiling
         # (operator `cache_ttl_h`, 6 h) — instead of NULL. NULL made the
         # recheck 403 carve-out dead (it needs a stored window to serve
         # on), so a signed URL banked blind could never survive a 403
-        # re-probe. Permanent rows stay NULL: inventing a window for a
-        # link with no measured death would be wrong, and a 403 on a
-        # permanent file is genuine endpoint evidence. The ceiling is
-        # the same bound `stream_expires_in` quotes for such a row, so
-        # the bank and the descriptor agree. One audit-log line, like
-        # the derived-expiry bank above.
+        # re-probe. The gate is `is_temporary` ALONE, not the category:
+        # category "B" is the default for any unrecognised host, and a
+        # permanent link on one (pixeldrain.dev is not in the
+        # direct-file table, so it derives "B" while is_temporary=0)
+        # must still bank NULL — a ceiling there would make a permanent
+        # link look expiring and let the 403 carve-out serve it on a
+        # genuine endpoint 403. Permanent rows stay NULL: inventing a
+        # window for a link with no measured death would be wrong. The
+        # ceiling is the same bound `stream_expires_in` quotes for such
+        # a row, so the bank and the descriptor agree. One audit-log
+        # line, like the derived-expiry bank above.
         expires_at = resolved_at + _temporary_cap_seconds()
         _log_bank_event("expiry-banked", url, source=source, old=url,
                         new=str(expires_at),
