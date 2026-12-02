@@ -1168,6 +1168,19 @@ fun RaddStreamNavGraph(
                     // Playback group); the hub row opens Settings, where
                     // the PIN flow already is.
                     onOpenKidsLock = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },
+                    // Audit Q13 (Dec 2026): the hub's Browse Titles row
+                    // switches to the Home tab — the same block as the
+                    // Downloads row, so the tab is selected and no second
+                    // Home stacks.
+                    onOpenBrowseTitles = {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(Screen.Home.route) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                     isTab = isTab,
                     kidsMode = kidsMode,
                 )

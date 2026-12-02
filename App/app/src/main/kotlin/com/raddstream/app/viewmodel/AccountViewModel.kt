@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
 import com.raddstream.app.data.local.FavoritePost
+import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.data.local.WatchHistoryMerge
 import com.raddstream.app.network.models.AccountEntitlement
@@ -65,6 +66,24 @@ data class AccountOverviewUiState(
      */
     val downloadsCount: Int = 0,
     val historyCount: Int = 0,
+    /**
+     * Audit Q13 (Dec 2026): the Dashboard's Continue Watching rail — the
+     * same merged resume rows Home shows ([WatchHistoryMerge.merge] over
+     * the local rows plus the server's newer positions, refused ids
+     * filtered by [AdultPolicy]), as [ResumeTile]s. Empty until the first
+     * play; the Dashboard renders no rail section at all then.
+     */
+    val continueWatching: List<ResumeTile> = emptyList(),
+    /**
+     * Audit Q13 (Dec 2026): the "hours watched" stat — the sum of the
+     * recorded stop positions over the merged history rows
+     * ([WatchHistoryMerge.mergeAll], finished titles included). It is the
+     * best the recorded data can say: the position where viewing stopped
+     * on each scope, added up. Seeks forward inflate it and re-watches of
+     * one scope count once (the merge keeps the newest position per
+     * scope), so it is an approximation, never a playback-time meter.
+     */
+    val watchedMs: Long = 0L,
 )
 
 @HiltViewModel
@@ -75,6 +94,7 @@ class AccountViewModel @Inject constructor(
     private val deviceDownloadsRepository: DeviceDownloadsRepository,
     private val cacheRepository: CacheRepository,
     private val watchHistoryDao: WatchHistoryDao,
+    private val syncedProgressDao: SyncedProgressDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AccountOverviewUiState())
@@ -122,10 +142,38 @@ class AccountViewModel @Inject constructor(
                 deviceDownloadsRepository.downloads,
                 cacheRepository.tasksFlow(),
                 watchHistoryDao.observeRecent(WatchHistoryMerge.HISTORY_LIMIT * 2),
-            ) { downloads, keeps, history ->
-                downloads.size + keeps.size to history.size
-            }.collect { (downloadsCount, historyCount) ->
-                _uiState.update { it.copy(downloadsCount = downloadsCount, historyCount = historyCount) }
+                syncedProgressDao.observeRecent(WatchHistoryMerge.DEFAULT_LIMIT * 2),
+                favoritesRepository.observeRefusedIds(),
+            ) { downloads, keeps, history, synced, refused ->
+                // Audit Q13 (Dec 2026): the Dashboard's Continue Watching
+                // rail and "hours watched" ride this same combine — the
+                // merge is Home's exact one (local rows plus the server's
+                // newer positions, resumable only, newest first), and the
+                // refused-ids filter is the same AdultPolicy gate, so the
+                // Dashboard never shows a row Home would hide. The hours
+                // sum runs over mergeAll (finished titles included) — see
+                // the watchedMs KDoc for what the number is and is not.
+                val resumeTiles = AdultPolicy.listableRows(
+                    rows = WatchHistoryMerge.merge(history, synced),
+                    flagOf = { null },
+                    refusedOf = { it.postId in refused },
+                ).mapNotNull { ResumeTile.of(it) }
+                val watched = WatchHistoryMerge.mergeAll(history, synced).sumOf { it.positionMs }
+                DashboardCounts(
+                    downloadsCount = downloads.size + keeps.size,
+                    historyCount = history.size,
+                    continueWatching = resumeTiles,
+                    watchedMs = watched,
+                )
+            }.collect { counts ->
+                _uiState.update {
+                    it.copy(
+                        downloadsCount = counts.downloadsCount,
+                        historyCount = counts.historyCount,
+                        continueWatching = counts.continueWatching,
+                        watchedMs = counts.watchedMs,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -175,3 +223,15 @@ class AccountViewModel @Inject constructor(
         }
     }
 }
+
+/**
+ * Audit Q13 (Dec 2026): what the Dashboard's library combine produces in
+ * one emission — the two door counts plus the Continue Watching tiles and
+ * the watched-time sum, so the state update stays one copy.
+ */
+private data class DashboardCounts(
+    val downloadsCount: Int,
+    val historyCount: Int,
+    val continueWatching: List<ResumeTile>,
+    val watchedMs: Long,
+)

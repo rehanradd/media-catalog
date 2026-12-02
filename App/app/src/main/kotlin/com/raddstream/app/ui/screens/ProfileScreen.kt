@@ -59,7 +59,8 @@ import com.raddstream.app.ui.theme.RaddTokens
  * it, so the account cannot be reopened from a copy of the code.
  *
  * P0-1 (audit B-1/C-1): Profile is the hub tab ("You") — avatar + account,
- * VIP, Downloads, My List, Watch history, Settings, Help, Kids Lock. Settings is a
+ * VIP, Downloads, My List, Watch history, Settings, Help, Kids Lock,
+ * Browse Titles. Settings is a
  * push destination from here, not a tab. The old account screen is the
  * hub's account section (same membership line, same dates, same sign-out),
  * with the hub rows below it — the Dashboard stays a push destination
@@ -77,6 +78,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onOpenKidsLock: () -> Unit = {},
+    onOpenBrowseTitles: () -> Unit = {},
     /**
      * True when this screen is showing as a bottom tab: a tab root has no
      * back arrow. Pushed from Settings or Dashboard it keeps the arrow.
@@ -101,6 +103,7 @@ fun ProfileScreen(
         onOpenSettings = onOpenSettings,
         onOpenHelp = onOpenHelp,
         onOpenKidsLock = onOpenKidsLock,
+        onOpenBrowseTitles = onOpenBrowseTitles,
         isTab = isTab,
         kidsMode = kidsMode,
         onSignOut = { viewModel.signOut() },
@@ -127,6 +130,7 @@ fun ProfileContent(
     onOpenSettings: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onOpenKidsLock: () -> Unit = {},
+    onOpenBrowseTitles: () -> Unit = {},
     isTab: Boolean = false,
     kidsMode: Boolean = false,
     /**
@@ -340,6 +344,15 @@ fun ProfileContent(
                     label = "Kids Lock",
                     iconRes = R.drawable.ic_action_lock,
                     onClick = onOpenKidsLock,
+                )
+                // Audit Q13 (Dec 2026): the hub's bottom door — back to the
+                // catalog. Q12's My List row shrank the void; this fills
+                // what remains with a way out, not a version line (the
+                // version already lives in Settings' About group).
+                ProfileHubRow(
+                    label = stringResource(R.string.mylist_browse_titles),
+                    iconRes = R.drawable.ic_tab_home,
+                    onClick = onOpenBrowseTitles,
                 )
             }
             if (state.signedIn) {

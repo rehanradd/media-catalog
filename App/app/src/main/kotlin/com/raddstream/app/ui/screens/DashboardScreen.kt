@@ -38,6 +38,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.runtime.collectAsState
 import com.raddstream.app.R
 import com.raddstream.app.network.models.Post
+import com.raddstream.app.ui.components.ContinueWatchingRow
 import com.raddstream.app.ui.components.MediaRail
 import com.raddstream.app.ui.components.PosterCard
 import com.raddstream.app.ui.components.SectionHeader
@@ -180,6 +181,31 @@ fun DashboardContent(
                     }
                 }
             }
+            // Audit Q13 (Dec 2026): the stats row — where the viewer
+            // stands, in three numbers the state already carries: titles
+            // saved, titles downloaded, hours watched. All three are
+            // device-local, so they read for guests too, like the Library
+            // doors below.
+            DashboardStatsRow(
+                saved = state.myList.size,
+                downloaded = state.downloadsCount,
+                watched = formatWatchedHours(state.watchedMs),
+            )
+            // Audit Q13 (Dec 2026): Continue Watching, when populated —
+            // the same resume rows Home shows, at most three, tapping one
+            // opens its title. No remove here: removal lives on Home (see
+            // ContinueWatchingRow), and an empty list renders no section
+            // at all rather than an empty rail.
+            if (state.continueWatching.isNotEmpty()) {
+                SectionHeader(title = "Continue watching")
+                state.continueWatching.take(3).forEach { tile ->
+                    ContinueWatchingRow(
+                        tile = tile,
+                        onClick = { onPostClick(tile.post) },
+                        horizontalPadding = 0.dp,
+                    )
+                }
+            }
             // Screenshot pass 3, issue 10 (30 Nov 2026): the Dashboard
             // was a membership card plus a My List preview — no Library.
             // The section groups the three doors to the viewer's own
@@ -308,4 +334,71 @@ private fun LibraryDoorRow(
             modifier = Modifier.size(24.dp),
         )
     }
+}
+
+/**
+ * Audit Q13 (Dec 2026): the stats row — three numbers in one card, each a
+ * big value over a small label. Saved and downloaded are counts from the
+ * state; watched is the formatted hours string (see [formatWatchedHours]).
+ * The test tag is the section, so a test can find the row without depending
+ * on the numbers.
+ */
+@Composable
+private fun DashboardStatsRow(
+    saved: Int,
+    downloaded: Int,
+    watched: String,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard-stats"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            DashboardStat(value = saved.toString(), label = "Saved", modifier = Modifier.weight(1f))
+            DashboardStat(value = downloaded.toString(), label = "Downloaded", modifier = Modifier.weight(1f))
+            DashboardStat(value = watched, label = "Watched", modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/** One stat cell: a big value over a small label, centred in its third. */
+@Composable
+private fun DashboardStat(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Audit Q13 (Dec 2026): the "hours watched" stat as a short string — whole
+ * hours once an hour is reached ("3h"), whole minutes below it ("45m").
+ * Pure, so the rule is assertable without a layout.
+ */
+internal fun formatWatchedHours(watchedMs: Long): String {
+    val hours = watchedMs / 3_600_000L
+    if (hours >= 1) return "${hours}h"
+    return "${watchedMs / 60_000L}m"
 }
