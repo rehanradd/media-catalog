@@ -11,14 +11,16 @@ import coil3.Image
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
+import coil3.fetch.Fetcher
 import coil3.intercept.Interceptor
-import coil3.request.ErrorResult
 import coil3.request.ImageResult
+import coil3.request.Options
 import coil3.request.SuccessResult
 import com.raddstream.app.images.PosterUrlPolicy
 import com.raddstream.app.ui.components.CatalogImage
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.EpisodeGroup
+import java.io.IOException
 import org.junit.Assert
 import org.junit.Rule
 import org.junit.Test
@@ -50,10 +52,9 @@ import org.robolectric.RobolectricTestRunner
  *   running it at once, so advanceTimeBy(0) runs the queued initial
  *   composition and each 500 ms step runs the frames that let each
  *   onError bump recompose and re-issue the next attempt, while the
- *   fake interceptor settles each attempt at once on Coil's own
- *   dispatcher (real threads, not the test clock). No Thread.sleep,
- *   no waitUntil, no wall-clock loop — the clock is virtual
- *   throughout.
+ *   fake settles each attempt at once on Coil's own dispatcher (real
+ *   threads, not the test clock). No Thread.sleep, no waitUntil, no
+ *   wall-clock loop — the clock is virtual throughout.
  * - The error slot's nodes are read from the UNMERGED tree. The slot
  *   lives inside SubcomposeAsyncImage, whose semantics are cleared
  *   until a bitmap loads (the run-7 ShimmerBox pattern), so a
@@ -62,14 +63,32 @@ import org.robolectric.RobolectricTestRunner
  *   pass-5 v2 attempt (run 46705850720: "MC" present in the unmerged
  *   tree only). CatalogImageLoadingDeadlineTest documents the same
  *   trap.
- * - The fake is a short-circuit interceptor, no network, with the
- *   Success/ErrorResult constructions copied from
- *   WsrvFallbackInterceptorTest. TMDb hosts are used because
- *   ArtUrlPolicy allows them without a configured server host, so the
- *   request is built and the fake loader is consulted; an example.test
- *   URL would be refused by the policy and fall back before any fetch
- *   runs. The display URL wraps TMDb hosts through wsrv, so the
- *   interceptor decodes the direct URL back before deciding.
+ * - The still fails through a THROWING FETCHER, not through an
+ *   interceptor returning ErrorResult. Round 3 (run 46874670323)
+ *   proved the difference: an interceptor-returned ErrorResult never
+ *   reaches the composable's onError under these conditions — the
+ *   chain stalls after the first call, hook 0 — while a fetcher that
+ *   throws settles the chain (the pass-5 v2 run showed the error slot
+ *   with exactly that shape, and the deadline test's factory is
+ *   consulted the same way). The two fall-through tests passed in
+ *   rounds 2–3 ONLY because their 8 s loading deadline fired inside
+ *   the 20 s driven window — the hook fired on the deadline, not on
+ *   the error — so each test now also asserts the fall-through
+ *   happened before the 8 s deadline, which pins the error path and
+ *   would fail loudly on a deadline-only pass.
+ * - The poster succeeds through a short-circuit interceptor (the
+ *   SuccessResult construction copied from
+ *   WsrvFallbackInterceptorTest). The success image must be a real
+ *   bitmap: CatalogImage's onSuccess calls toBitmap() on it, and a
+ *   zero-intrinsic-size drawable (a bare ColorDrawable) throws
+ *   "width and height must be > 0" there — real art always has a
+ *   size, so the fake must too (round 2, run 46872978838).
+ * - TMDb hosts are used because ArtUrlPolicy allows them without a
+ *   configured server host, so the request is built and the fake
+ *   loader is consulted; an example.test URL would be refused by the
+ *   policy and fall back before any fetch runs. The display URL wraps
+ *   TMDb hosts through wsrv, so the fake decodes the direct URL back
+ *   before deciding.
  *
  * Runs on the JVM under Robolectric because this project has no emulator
  * image. Requires an x86_64 runner (Robolectric has no Linux/aarch64
@@ -85,17 +104,23 @@ class EpisodeThumbFallbackTest {
     private val posterUrl = "https://image.tmdb.org/t/p/w500/poster-live.jpg"
 
     /**
-     * Short-circuit interceptor: the still always fails, the poster
-     * succeeds unless [failPosterToo] — no network ever runs. Records
-     * every requested URL (wsrv-wrapped) so the test can prove which
-     * art the row actually tried. The success image must be a real
-     * bitmap: CatalogImage's onSuccess calls toBitmap() on it, and a
-     * zero-intrinsic-size drawable (a bare ColorDrawable) throws
-     * "width and height must be > 0" there — real art always has a
-     * size, so the fake must too.
+     * The row's still and poster both carry an 8 s loading deadline
+     * (EpisodeListRow passes loadingDeadlineMs = 8_000L): past it the
+     * tile is marked failed even if the fetch never errored. The
+     * fall-through tests assert the poster was requested before this
+     * deadline, so they pin the ERROR path — a deadline-only pass
+     * would fail the guard.
      */
-    private class FailStillInterceptor(
-        private val still: String,
+    private val stillDeadlineMs = 8_000L
+
+    /**
+     * Short-circuits the poster to a success; everything else proceeds
+     * to the engine, where [FailStillFactory] fails it. Records every
+     * requested URL (wsrv-wrapped) so the test can prove which art the
+     * row actually tried.
+     */
+    private class PosterSuccessInterceptor(
+        private val poster: String,
         private val successImage: Image,
         private val failPosterToo: Boolean = false,
         val calls: MutableList<String> = mutableListOf(),
@@ -104,22 +129,40 @@ class EpisodeThumbFallbackTest {
             val data = chain.request.data.toString()
             calls += data
             val direct = PosterUrlPolicy.directUrlOfWsrv(data) ?: data
-            return if (direct == still || failPosterToo) {
-                ErrorResult(null, chain.request, IllegalStateException("art dead"))
-            } else {
+            return if (direct == poster && !failPosterToo) {
                 SuccessResult(successImage, chain.request, DataSource.NETWORK)
+            } else {
+                chain.proceed()
             }
         }
     }
 
+    /**
+     * The still fails here, at the fetcher level — a fetch that throws
+     * is a terminal failure for that attempt, and the engine turns it
+     * into the error the tile's onError observes. (Pass-5's
+     * FailingFetcherFactory, same shape.) An interceptor returning
+     * ErrorResult instead never reaches onError under these
+     * conditions: round 3 showed the chain stalling after the first
+     * call with the hook at 0. The factory only ever sees the still:
+     * the poster is short-circuited by the interceptor above, so it
+     * throws for whatever reaches it.
+     */
+    private class FailStillFactory : Fetcher.Factory<Any> {
+        override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher? =
+            Fetcher { throw IOException("art dead") }
+    }
+
     private fun fakeLoader(
         failPosterToo: Boolean = false,
-    ): Pair<ImageLoader, FailStillInterceptor> {
+    ): Pair<ImageLoader, PosterSuccessInterceptor> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val image = BitmapDrawable(context.resources, bitmap).asImage()
-        val interceptor = FailStillInterceptor(stillUrl, image, failPosterToo)
-        val loader = ImageLoader.Builder(context).components { add(interceptor) }.build()
+        val interceptor = PosterSuccessInterceptor(posterUrl, image, failPosterToo)
+        val loader = ImageLoader.Builder(context)
+            .components { add(interceptor); add(FailStillFactory()) }
+            .build()
         return loader to interceptor
     }
 
@@ -172,6 +215,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun deadStillFallsThroughToPoster() {
         compose.mainClock.autoAdvance = false
+        val startMs = compose.mainClock.currentTime
         val (loader, interceptor) = fakeLoader()
         compose.setContent {
             RaddStreamTheme {
@@ -189,13 +233,19 @@ class EpisodeThumbFallbackTest {
         }
         // The still fails (its two immediate auto-retries are spent at
         // once), the row falls through to the poster: the poster URL is
-        // requested.
+        // requested — and before the 8 s loading deadline, so this is
+        // the error path firing the hook, not the deadline.
         val posterRequested = driveUntil {
             interceptor.calls.any { directOf(it) == posterUrl }
         }
         Assert.assertTrue(
             "poster never requested; calls=${interceptor.calls}",
             posterRequested,
+        )
+        Assert.assertTrue(
+            "poster requested only after the deadline " +
+                "(virtual elapsed ${compose.mainClock.currentTime - startMs} ms)",
+            compose.mainClock.currentTime - startMs < stillDeadlineMs,
         )
         // A few more frames let the poster's success paint. The
         // poster's fetch settles at once (the fake answers
@@ -217,6 +267,7 @@ class EpisodeThumbFallbackTest {
     @Test
     fun deadStillAndDeadPosterShowsPosterErrorSlot() {
         compose.mainClock.autoAdvance = false
+        val startMs = compose.mainClock.currentTime
         val (loader, interceptor) = fakeLoader(failPosterToo = true)
         compose.setContent {
             RaddStreamTheme {
@@ -244,6 +295,11 @@ class EpisodeThumbFallbackTest {
         Assert.assertTrue(
             "poster never requested; calls=${interceptor.calls}",
             posterRequested,
+        )
+        Assert.assertTrue(
+            "poster requested only after the deadline " +
+                "(virtual elapsed ${compose.mainClock.currentTime - startMs} ms)",
+            compose.mainClock.currentTime - startMs < stillDeadlineMs,
         )
         val errorSlotShowing = driveUntil { retryNodeCount() == 1 }
         Assert.assertTrue(
