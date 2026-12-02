@@ -170,6 +170,14 @@ STATUS = {
     "running": ("success", "▶"), "Real": ("success", "✓"),
     "real": ("success", "✓"), "missing": ("warning", "?"),
     "broken": ("danger", "✕"),
+    # Backup verification states (Block 4): the guard's state words,
+    # badged the same way as every other status.
+    "Verified": ("success", "✓"), "Stale": ("danger", "⚠"),
+    "Missing": ("danger", "✕"), "Invalid": ("danger", "⚠"),
+    "Not configured": ("info", "○"),
+    # Background backup-job states (Block 4).
+    "Queued": ("warning", "◷"), "Running": ("success", "▶"),
+    "Done": ("success", "✓"),
 }
 
 

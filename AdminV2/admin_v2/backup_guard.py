@@ -246,26 +246,37 @@ class BackupGuard:
         """Read-only freshness report for one intended write.
 
         {"ok": bool, "reason": str, "marker": path-or-None,
-         "age_s": int-or-None}. Never raises for a missing dir, bad
-        JSON, or bad marker content — every failure is a report, so
-        the live entry point can warn at startup without dying.
+         "age_s": int-or-None, "state": str, "verified_at": str-or-None,
+         "verified_at_ts": int-or-None, "backup": basename-or-None,
+         "backup_path": path-or-None, "counts": dict-or-None}.
+        ``state`` is one of "fresh" (a marker authorises the write),
+        "stale" (the newest marker is otherwise valid but past the
+        freshness window), "missing" (no marker for the store),
+        "invalid" (the newest marker fails a check other than age),
+        "unconfigured" (no marker directory). Never raises for a
+        missing dir, bad JSON, or bad marker content — every failure
+        is a report, so the live entry point can warn at startup
+        without dying. The extra fields let the panel DISPLAY the
+        verification state (Block 4) without re-reading markers.
         """
+        base = {"marker": None, "age_s": None, "state": "missing",
+                "verified_at": None, "verified_at_ts": None,
+                "backup": None, "backup_path": None, "counts": None}
         if store not in REQUIRED_COUNTS:
             return {"ok": False,
                     "reason": "unknown live store %r (expected catalog or "
-                              "ledger)" % (store,),
-                    "marker": None, "age_s": None}
+                              "ledger)" % (store,), **base}
         if not self.marker_dir:
             return {"ok": False,
                     "reason": ("no backup marker directory is configured — "
                                "set RADD_BACKUP_MARKER_DIR to the directory "
                                "holding the gate backups"),
-                    "marker": None, "age_s": None}
+                    **{**base, "state": "unconfigured"}}
         if not os.path.isdir(self.marker_dir):
             return {"ok": False,
                     "reason": ("backup marker directory does not exist: %s"
                                % self.marker_dir),
-                    "marker": None, "age_s": None}
+                    **base}
         markers, unreadable = self._load_markers()
         now = datetime.now(timezone.utc)
         mine = [(p, d) for (p, d) in markers if d.get("store") == store]
@@ -277,7 +288,7 @@ class BackupGuard:
             return {"ok": False,
                     "reason": ("no verified backup marker for the %s store "
                                "in %s%s" % (store, self.marker_dir, hint)),
-                    "marker": None, "age_s": None}
+                    **base}
         # Newest first (unparseable timestamps sort last, never first).
         mine.sort(key=lambda pd: _parse_time(pd[1].get("verified_at"))
                   or datetime.min.replace(tzinfo=timezone.utc),
@@ -286,15 +297,46 @@ class BackupGuard:
             ok, detail = self._check_marker(data, store, source_path, now)
             if ok:
                 verified_at = _parse_time(data.get("verified_at"))
+                counts = data.get("counts")
                 return {"ok": True, "reason": detail, "marker": path,
-                        "age_s": int((now - verified_at).total_seconds())}
+                        "age_s": int((now - verified_at).total_seconds()),
+                        "state": "fresh",
+                        "verified_at": data.get("verified_at"),
+                        "verified_at_ts": int(verified_at.timestamp()),
+                        "backup": os.path.basename(data.get("backup_path") or ""),
+                        "backup_path": data.get("backup_path"),
+                        "counts": counts if isinstance(counts, dict) else None}
         newest_path, newest_data = mine[0]
         _ok, detail = self._check_marker(newest_data, store, source_path, now)
+        verified_at = _parse_time(newest_data.get("verified_at"))
+        counts = newest_data.get("counts")
+        extra = {"marker": newest_path,
+                 "verified_at": newest_data.get("verified_at"),
+                 "verified_at_ts": (int(verified_at.timestamp())
+                                    if verified_at is not None else None),
+                 "backup": os.path.basename(
+                     newest_data.get("backup_path") or ""),
+                 "backup_path": newest_data.get("backup_path"),
+                 "counts": counts if isinstance(counts, dict) else None}
+        # Stale vs invalid: a marker that passes every check when
+        # judged at its own verified_at fails ONLY on age — the
+        # operator's next step is a fresh backup, not a repair.
+        state = "invalid"
+        if verified_at is not None:
+            age_s = int((now - verified_at).total_seconds())
+            extra["age_s"] = age_s
+            only_age, _d = self._check_marker(newest_data, store,
+                                              source_path, verified_at)
+            # Only past-the-window counts as stale: a future
+            # verified_at also passes the at-verified_at re-check but
+            # is invalid, not stale.
+            if only_age and age_s > self.max_age_s:
+                state = "stale"
         return {"ok": False,
                 "reason": ("the newest verified backup marker for the %s "
                            "store (%s) does not authorise this write: %s"
                            % (store, os.path.basename(newest_path), detail)),
-                "marker": newest_path, "age_s": None}
+                **{**base, **extra}, "state": state}
 
     def require(self, store, source_path):
         """Enforce the precondition or raise ApiError("backup_required").

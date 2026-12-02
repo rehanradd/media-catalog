@@ -85,6 +85,12 @@ MATRIX = {
     "host_apply": ("POST", "/admin/api/v2/hosts/{old_host}/apply", "host_registry.current_domain", "domain_lookup"),
     "fleet_list": ("GET", "/admin/api/v2/fleet", "fleet_crawlers.status", "fleet_list"),
     "fleet_run": ("POST", "/admin/api/v2/fleet/run", "fleet_runs.status", "fleet_list"),
+    # Block 4: sweep control (Fleet page) + backup triggers
+    # (Dashboard backup card). Both write one audit row per trigger.
+    "sweep_stop": ("POST", "/admin/api/v2/sweep/stop", "admin_audit_log", "fleet_list"),
+    "sweep_start": ("POST", "/admin/api/v2/sweep/start", "admin_audit_log", "fleet_list"),
+    "backup_integrity_check": ("POST", "/admin/api/v2/backup/integrity-check", "admin_audit_log", "dashboard_counts"),
+    "backup_gate_backup": ("POST", "/admin/api/v2/backup/gate-backup", "admin_audit_log", "dashboard_counts"),
     "evidence_refold": ("POST", "/admin/api/v2/links/{id}/evidence", "admin_audit_log", "audit_browser"),
     "analytics": ("GET", "/admin/api/v2/analytics", "analytics_daily", "analytics_rows"),
     "usage_summary": ("GET", "/admin/api/v2/usage", "usage_device", "analytics_rows"),
