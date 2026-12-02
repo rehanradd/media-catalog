@@ -467,7 +467,10 @@ class SegmentedDownloadTest {
             if (active) tracked.set(call)
         }
         var written = 0L
-        val job = launch {
+        // IO, not the runBlocking event loop: the test thread blocks in
+        // started.await() below, and an undispatched child on the same
+        // event loop could never start until that await timed out.
+        val job = launch(Dispatchers.IO) {
             fetcher.fetch("https://host.test/file", SegmentRange(0, 0, 1024), 0) { _, _, length ->
                 written += length
             }
