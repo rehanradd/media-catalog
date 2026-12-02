@@ -1,5 +1,6 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -30,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -364,12 +367,24 @@ internal fun GiveUpCard(
                 LocalConfiguration.current.screenHeightDp.dp -
                     GiveUpDialogHeaderReserve
                 ).coerceIn(GiveUpActionsMinHeight, GiveUpActionsMaxHeight)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = actionsCap)
-                    .verticalScroll(rememberScrollState()),
+            // Audit Q8 (Dec 2026): the capped stack scrolled silently — on a short
+            // landscape screen the third action ("Try another version") was cut
+            // mid-glyph with no cue that more waited below. A "Scroll for more" cue
+            // floats over the bottom of the stack while there is more below (the
+            // DisclaimerDialog F13 pattern), over a fade into the dialog colour so
+            // the cut action reads as "more below" instead of "broken". It overlays
+            // the stack, so it adds no height to the dialog; the cue itself takes
+            // no taps (no clickable), so the action beneath it stays tappable.
+            val scrollState = rememberScrollState()
+            Box(
+                Modifier.fillMaxWidth(),
             ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = actionsCap)
+                        .verticalScroll(scrollState),
+                ) {
                 // Session 121 (P-33): five green buttons shout at once, so the two
                 // recoveries that end the failure (retry the same print, or leave
                 // for the title) stay green and the two alternates read as
@@ -444,6 +459,36 @@ internal fun GiveUpCard(
                 // link, so it says so.
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.player_keep_waiting), color = Color.White.copy(alpha = 0.7f))
+                }
+                }
+                // Audit Q8: the scroll cue — shown only while there is more below,
+                // so a short stack never shows a cue it does not need.
+                if (scrollState.canScrollForward) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, RaddPlayerDialog),
+                                ),
+                            )
+                            .padding(top = 12.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Scroll for more",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                        )
+                        Icon(
+                            painterResource(R.drawable.ic_action_keyboard_arrow_down),
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         },
