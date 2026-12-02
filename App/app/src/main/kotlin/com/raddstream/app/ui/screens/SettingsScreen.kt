@@ -138,6 +138,7 @@ import com.raddstream.app.ui.components.PinPadDialog
 import com.raddstream.app.ui.components.RaddDialogTitle
 import com.raddstream.app.ui.components.rememberReduceMotion
 import com.raddstream.app.ui.theme.RaddChipBorderSoft
+import com.raddstream.app.ui.theme.RaddCoral400
 import com.raddstream.app.ui.theme.RaddTextFamily
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.ui.theme.brandSp
@@ -685,9 +686,8 @@ internal fun SettingsContent(
                             )
                         }
                         Text(
-                            "Support the catalog with a monthly or yearly membership. Pay through " +
-                                "JazzCash, EasyPaisa or Raast, then submit the transaction ID from " +
-                                "your confirmation.",
+                            "Support the catalog — pay with JazzCash, EasyPaisa or Raast, " +
+                                "then submit your transaction ID.",
                             style = settingsHelperStyle(),
                         )
                         Button(onClick = onOpenVipUpgrade, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -759,10 +759,15 @@ internal fun SettingsContent(
                             // catalog in use actually speaks — plain HTTP in the clear, or TLS for
                             // the shipped default — instead of implying a protection the transport
                             // does not provide.
+                            // Audit Q7 (Dec 2026): the warning is the most important text on
+                            // the screen and was the hardest to read — 11sp in the dim error
+                            // red. Brighter coral (RaddCoral400, 7.8:1) and one size up, so it
+                            // reads at a glance. Coral here is warning text, not a destructive
+                            // action (that stays Danger).
                             Text(
                                 SettingsViewModel.revealWarning(state.serverUrl),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RaddCoral400,
                             )
                             TextButton(
                                 onClick = actions.onHideRevealedKey,
@@ -2603,10 +2608,12 @@ internal fun ProfileLinkDialog(account: AccountUiState, viewModel: SettingsViewM
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // Audit Q7 (Dec 2026): same treatment as the reveal warning above —
+                // brighter coral and one size up, so the transport warning reads too.
                 Text(
                     AccountCardCopy.linkTransportWarning(serverUrl),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RaddCoral400,
                 )
                 Text(
                     AccountCardCopy.LINK_ONCE_PER_ACCOUNT,
