@@ -87,7 +87,9 @@ class ProfilePaywallTest {
     fun signedOutShowsEmptyStateWithOpenSettingsWayOut() {
         // Rerate 10: the signed-out profile is an EmptyState now, not the
         // bare "No account yet — sign in from Settings." line — and the
-        // way out is a real button, not a sentence.
+        // way out is a real button, not a sentence. Audit Q18: the
+        // dashboard door stays visible for a guest (the Dashboard is
+        // local data); only sign-out stays signed-in-only.
         var settingsOpened = false
         compose.setContent {
             RaddStreamTheme {
@@ -101,6 +103,7 @@ class ProfilePaywallTest {
             }
         }
         compose.onNodeWithText("No account yet").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Open dashboard").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Sign in from Settings to see your membership and dates.")
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Open Settings").performScrollTo().performClick()

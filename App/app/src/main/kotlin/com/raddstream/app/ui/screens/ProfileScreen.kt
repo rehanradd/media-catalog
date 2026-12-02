@@ -293,13 +293,16 @@ fun ProfileContent(
             // the quality gate is OFF (nothing to sell — same rule as
             // Settings' VIP card); Downloads and VIP hide in kids mode.
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (state.signedIn) {
-                    ProfileHubRow(
-                        label = "Open dashboard",
-                        iconRes = R.drawable.ic_action_dashboard,
-                        onClick = onOpenDashboard,
-                    )
-                }
+                // Audit Q18 (Dec 2026): the Dashboard door is always
+                // there — its stats and Continue Watching are local
+                // data, so a guest gets the same door as a signed-in
+                // viewer (the Dashboard itself already renders for
+                // guests). Sign-out stays signed-in-only below.
+                ProfileHubRow(
+                    label = "Open dashboard",
+                    iconRes = R.drawable.ic_action_dashboard,
+                    onClick = onOpenDashboard,
+                )
                 if (state.paywallVisible && !kidsMode) {
                     ProfileHubRow(
                         label = "VIP",

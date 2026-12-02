@@ -67,9 +67,9 @@ class ProfilePaparazziTest {
     fun profileSignedOut() {
         // The empty state: no account on this device yet — the "no name,
         // no phone" explainer instead of the membership card, and no
-        // dashboard / sign-out doors. The hub rows still show (the VIP
-        // row keys off the quality gate, not the sign-in — the gate
-        // defaults on, so it is here too).
+        // sign-out door. The hub rows still show, and the dashboard door
+        // with them (Audit Q18: the Dashboard is local data, so a guest
+        // gets the door too — only sign-out stays signed-in-only).
         paparazzi.snapshot {
             themed {
                 ProfileContent(
