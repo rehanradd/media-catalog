@@ -100,6 +100,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -1904,13 +1905,36 @@ private fun DetailTitleBlock(
         // "No Hard Feelings (2023) English Movie" paints as
         // "No Hard Feelings" above a meta line that already states them.
         val titleText = detailDisplayTitle(post)
+        // Audit Q11 (Dec 2026): a long hero title shrinks 1–2 steps when it
+        // does not fit the 2-line cap, so it keeps its ending ("…Castle of
+        // the Undersea Devil") instead of truncating to "…". The floor is two
+        // 0.85 steps below the design size, so the shrink can move at most
+        // twice; the ellipsis stays as the last resort below it. The house
+        // pattern (NavGraph's bottom-nav label): a guarded state change that
+        // can only move one way, so it can never loop — and the state is
+        // keyed on the title, the line cap and the font scale, so a new title
+        // or a font-scale change restores the design size instead of keeping
+        // a stale shrink.
+        val titleStyle = MaterialTheme.typography.headlineMedium
+        val titleMinFontSize = titleStyle.fontSize * 0.85f * 0.85f
+        val fontScale = LocalDensity.current.fontScale
+        var titleFontSize by remember(titleText, titleMaxLines, fontScale) {
+            mutableStateOf(titleStyle.fontSize)
+        }
         Text(
             text = UserWords.breakableTitle(titleText),
-            style = MaterialTheme.typography.headlineMedium,
+            style = titleStyle,
+            fontSize = titleFontSize,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = titleMaxLines,
             overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                if (result.hasVisualOverflow && titleFontSize > titleMinFontSize) {
+                    val shrunk = titleFontSize * 0.85f
+                    titleFontSize = if (shrunk < titleMinFontSize) titleMinFontSize else shrunk
+                }
+            },
             modifier = Modifier.semantics { contentDescription = "Title: $titleText" },
         )
         val meta = detailMetaParts(post, seasonCount, matchPercent, quality)
