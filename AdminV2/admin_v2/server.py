@@ -388,6 +388,12 @@ def _api(self, method, path, query, headers, body_bytes):
     R(("POST", r"^/admin/api/v2/hosts/([^/]+)/apply$", lambda u, _ip: svc.apply_host(u, _last2(path), body, checker=self.host_checker, ip=_ip), True))
     R(("GET", r"^/admin/api/v2/fleet$", lambda u, _ip: svc.list_fleet(u), False))
     R(("POST", r"^/admin/api/v2/fleet/run$", lambda u, _ip: svc.run_fleet(u, body, ip=_ip), True))
+    # Block 4: sweep control + backup triggers (write, CSRF, form
+    # redirect — same pattern as fleet/run above).
+    R(("POST", r"^/admin/api/v2/sweep/stop$", lambda u, _ip: svc.sweep_stop(u, body, ip=_ip), True))
+    R(("POST", r"^/admin/api/v2/sweep/start$", lambda u, _ip: svc.sweep_start(u, body, ip=_ip), True))
+    R(("POST", r"^/admin/api/v2/backup/integrity-check$", lambda u, _ip: svc.trigger_integrity_check(u, body, ip=_ip), True))
+    R(("POST", r"^/admin/api/v2/backup/gate-backup$", lambda u, _ip: svc.trigger_gate_backup(u, body, ip=_ip), True))
     R(("GET", r"^/admin/api/v2/requests$", lambda u, _ip: svc.list_requests(u), False))
     R(("POST", r"^/admin/api/v2/requests/(\d+)/indexed$", lambda u, _ip: svc.review_request(u, int(_last2(path)), "indexed", body, ip=_ip), True))
     R(("POST", r"^/admin/api/v2/requests/(\d+)/declined$", lambda u, _ip: svc.review_request(u, int(_last2(path)), "declined", body, ip=_ip), True))
@@ -438,6 +444,127 @@ AdminApp._api = _api
 
 
 # -- HTML pages -----------------------------------------------------------
+
+def _backup_state_label(state):
+    """BackupGuard state -> badge label (Block 4)."""
+    return {"fresh": "Verified", "stale": "Stale", "missing": "Missing",
+            "invalid": "Invalid", "unconfigured": "Not configured",
+            "not_configured": "Not configured"}.get(state, "Missing")
+
+
+def _backup_verification_card(self, user, sess):
+    """Dashboard "Backup verification" card (Block 4): one row per
+    store from svc.backup_verification_status, the recent backup
+    jobs, and the two background triggers. Never raises — a probe
+    failure renders as a note, never a broken dashboard."""
+    hid = templates.form_hidden(sess.get("csrf_token"), "/admin")
+    try:
+        data = self.service.backup_verification_status(user)
+    except Exception:
+        return ('<div class="card"><h2>Backup verification</h2>'
+                "<p>Could not read the backup state. Try again.</p></div>")
+    if not data.get("available"):
+        return ('<div class="card"><h2>Backup verification</h2><p>%s</p></div>'
+                % templates.esc(data.get("detail") or
+                                "No live store is wired here."))
+    rows = []
+    notes = []
+    backed_up = []
+    for st in data["stores"]:
+        counts = st.get("counts")
+        counts_text = ("—" if not counts else ", ".join(
+            "%s %s" % (k, format(v, ",")) for k, v in sorted(counts.items())))
+        rows.append([st["label"],
+                     templates.Raw(templates.badge(
+                         _backup_state_label(st["state"]))),
+                     st.get("backup") or "—",
+                     templates.fmt_datetime(st.get("verified_at_ts")),
+                     st.get("age_words") or "—",
+                     counts_text])
+        if st.get("backup_path"):
+            backed_up.append(st["label"])
+        if not st.get("ok"):
+            notes.append("<p>%s: %s</p>" % (
+                templates.esc(st["label"]),
+                templates.esc(st.get("reason") or "")))
+    try:
+        jobs = self.service.list_backup_jobs(user)["jobs"]
+    except Exception:
+        jobs = []
+    try:
+        sweep = self.service.sweep_status(user)
+    except Exception:
+        sweep = {"available": False, "running": False,
+                 "merge_running": False}
+    html = '<div class="card"><h2>Backup verification</h2>'
+    html += ("<p>Freshness window: %s. %s</p>"
+             % (templates.esc(data.get("freshness_window") or "24h"),
+                templates.esc(data.get("detail") or "")))
+    html += templates.table(
+        ["Store", "Status", "Latest backup", "Verified", "Age", "Counts"],
+        rows, "No stores configured")
+    html += "".join(notes)
+    if jobs:
+        jrows = [[j.get("job_id"), j.get("kind"), j.get("store"),
+                  templates.Raw(templates.badge(
+                      (j.get("status") or "").title())),
+                  j.get("detail") or "—",
+                  j.get("log") or "—"] for j in jobs]
+        html += ("<h3>Backup jobs</h3>"
+                 + templates.table(
+                     ["Job", "Kind", "Store", "Status", "Detail", "Log"],
+                     jrows, "No backup jobs yet"))
+    else:
+        html += "<p>No backup jobs yet.</p>"
+    # -- triggers: background jobs, confirm-gated, disabled with the
+    # plain-words reason when they cannot run.
+    if backed_up:
+        int_reason = None
+    else:
+        int_reason = ("No verified backup is recorded yet — take a gate "
+                      "backup first.")
+    gate_busy = [j for j in jobs
+                 if j.get("status") in ("queued", "running")
+                 and j.get("kind") == "gate-backup"]
+    if not data.get("available"):
+        gate_reason = "No live store is wired here."
+    elif sweep.get("running"):
+        gate_reason = ("The sweep is running — stop it from the Fleet "
+                       "page and wait for it to finish first.")
+    elif sweep.get("merge_running"):
+        gate_reason = ("An autocrawl merge is running — wait for it to "
+                       "finish first.")
+    elif gate_busy:
+        gate_reason = ("A gate backup is already %s (job %s)."
+                       % (gate_busy[0].get("status"),
+                          gate_busy[0].get("job_id")))
+    else:
+        gate_reason = None
+    int_disabled = " disabled" if int_reason else ""
+    gate_disabled = " disabled" if gate_reason else ""
+    store_options = ('<option value="catalog">catalog</option>'
+                     '<option value="ledger">ledger (user state)</option>')
+    html += """<h3>Check integrity of the latest backup</h3>
+<p>Runs PRAGMA integrity_check on the latest recorded backup, in the background. It never writes a marker — integrity alone is not a verification.</p>
+<form method="post" action="/admin/api/v2/backup/integrity-check">%s
+<label for="int-store">Store</label><select id="int-store" name="store">%s</select>
+<label><input type="checkbox" name="confirm" value="1" required> I understand this runs in the background and takes a while on a large backup.</label>
+<div class="stickybar"><button type="submit"%s>Check integrity</button></div></form>%s""" % (
+        hid, store_options, int_disabled,
+        ('<p>%s</p>' % templates.esc(int_reason)) if int_reason else
+        ('<p>Recorded backups: %s.</p>'
+         % templates.esc(", ".join(backed_up))))
+    html += """<h3>Take a gate backup now</h3>
+<p>Copies the live database, compares its counts with the live counts, runs the full integrity check, and only then records a verification marker — in the background. It refuses while the sweep or an autocrawl merge is running.</p>
+<form method="post" action="/admin/api/v2/backup/gate-backup">%s
+<label for="gate-store">Store</label><select id="gate-store" name="store">%s</select>
+<label><input type="checkbox" name="confirm" value="1" required> I understand this takes a full copy of the live database and only records a marker if the backup verifies.</label>
+<div class="stickybar"><button type="submit"%s>Take a gate backup</button></div></form>%s""" % (
+        hid, store_options, gate_disabled,
+        ('<p>%s</p>' % templates.esc(gate_reason)) if gate_reason else "")
+    html += "</div>"
+    return html
+
 
 def _page_dashboard(self, user, sess, query):
     svc = self.service
@@ -490,6 +617,7 @@ def _page_dashboard(self, user, sess, query):
     if d.get("quality") == "stale":
         age_min = max(0, int(d.get("stale_age_s") or 0) // 60)
         sys_line += " Counts updated %d min ago." % age_min
+    backup_html = _backup_verification_card(self, user, sess)
     body = """
 <div class="stats">%s</div>
 <div class="card"><h2>Needs you now</h2><ul>%s</ul></div>
@@ -501,7 +629,8 @@ def _page_dashboard(self, user, sess, query):
 <a class="btn secondary" href="/admin/domains">Change a domain</a></p></div>
 <div class="card"><h2>System</h2>
 <p>%s</p></div>
-""" % (stat_html, needs, paused, sys_line)
+%s
+""" % (stat_html, needs, paused, sys_line, backup_html)
     hid = templates.form_hidden(sess.get("csrf_token"), "/admin")
     body += """<div class="card"><h3>Pause something</h3>
 <p class="muted">Pauses take effect immediately: feature pauses turn the feature off in the app, section and category pauses hide them from Home, broadcast pauses hide the broadcast, and import, source and domain-check pauses block those runs. Only a global prefetch pause is stored-only — nothing reads it yet.</p>
@@ -1196,8 +1325,9 @@ def _page_fleet(self, user, sess, query):
              # status file and no audit row (8 of 18 live sites) — the
              # old page showed a bare date or nothing at all.
              templates.fmt_mixed_datetime(f.get("last_sync_at")) if f.get("ever_ran") else "Never ran"] for f in fleet]
-    body = templates.table(["Crawler", "Status", "Progress", "Last-good domain", "Failure reason", "Last sync"],
-                           rows, "No crawlers configured")
+    body = _sweep_card(self, user, sess)
+    body += templates.table(["Crawler", "Status", "Progress", "Last-good domain", "Failure reason", "Last sync"],
+                            rows, "No crawlers configured")
     hid = templates.form_hidden(sess.get("csrf_token"), "/admin/fleet")
     options = "".join('<option value="%s">%s</option>' % (templates.esc(f["site_key"]), templates.esc(f["site_key"]))
                       for f in fleet)
@@ -1209,7 +1339,70 @@ def _page_fleet(self, user, sess, query):
 <label for="fleet-limit">Limit (10 to 1000)</label><input id="fleet-limit" name="limit" type="number" min="10" max="1000" value="25" required>
 <div class="stickybar"><button type="submit">Run crawler</button></div></form>
 <p>%s</p></div>""" % (hid, options, ("Runs execute the real crawler command and write the fleet audit in the catalog DB." if (self.service.live is not None and self.service.live.has_catalog) else "Queued runs only in this build; a run does not import live data here."))
-    return templates.layout("Fleet", body, active="fleet")
+    state = (query.get("state", [""])[0] if query.get("state") else "")
+    error = (query.get("error", [""])[0] if query.get("error") else "")
+    return templates.layout("Fleet", body, active="fleet", state=state, error=error)
+
+
+def _sweep_card(self, user, sess):
+    """Fleet "Sweep" card (Block 4): fast-probe loop status + start /
+    stop. Never raises — a probe failure renders as a note, never a
+    broken Fleet page. Crawlers showing Idle is NORMAL outside the
+    6h autocrawl cycles; the sweep loop is the thing that runs
+    between cycles, and this card is where it is visible."""
+    hid = templates.form_hidden(sess.get("csrf_token"), "/admin/fleet")
+    try:
+        sw = self.service.sweep_status(user)
+    except Exception:
+        return ('<div class="card"><h2>Sweep</h2>'
+                "<p>Could not read the sweep state. Try again.</p></div>")
+    html = '<div class="card"><h2>Sweep</h2>'
+    if not sw.get("available"):
+        html += "<p>%s</p>" % templates.esc(
+            sw.get("detail") or "The sweep is not visible from this build.")
+        html += ("<p>Crawlers showing Idle is normal outside the 6h "
+                 "autocrawl cycles.</p></div>")
+        return html
+    html += ("<p>Service radd-sweep.service: %s. Probe process: %s. "
+             "Stop file: %s. Autocrawl merge: %s.</p>"
+             % (templates.esc(sw.get("service_state") or "unknown"),
+                "running" if sw.get("probe_running") else "not running",
+                "present" if sw.get("stop_file") else "absent",
+                "running" if sw.get("merge_running") else "not running"))
+    html += "<p>%s</p>" % templates.esc(sw.get("detail") or "")
+    if sw.get("log_mtime"):
+        html += ("<p>Last sweep-log activity: %s.</p>"
+                 % templates.fmt_datetime(sw.get("log_mtime")))
+        for line in sw.get("log_tail") or []:
+            html += '<p class="muted">%s</p>' % templates.esc(line)
+    else:
+        html += "<p>No sweep log found here yet.</p>"
+    running = bool(sw.get("running"))
+    stop_file = bool(sw.get("stop_file"))
+    # Stop is graceful (the current batch finishes first); Start
+    # removes the stop file and starts the unit. Both are owner-only,
+    # CSRF-protected, confirm-gated writes, like fleet/run.
+    stop_disabled = "" if running else " disabled"
+    start_disabled = "" if (not running or stop_file) else " disabled"
+    stop_note = ("" if running else
+                 "<p>The sweep is not running, so there is nothing to stop.</p>")
+    start_note = ("" if (not running or stop_file) else
+                  "<p>The sweep is already running.</p>")
+    html += """<h3>Stop the sweep</h3>
+<p>Stops gracefully: the current batch finishes first, then the loop exits. Nothing is killed. Stop the sweep before a gate backup — a backup taken mid-sweep thrashes.</p>
+<form method="post" action="/admin/api/v2/sweep/stop">%s
+<label><input type="checkbox" name="confirm" value="1" required> I understand the sweep finishes its current batch first, then stops.</label>
+<div class="stickybar"><button type="submit" class="danger"%s>Stop sweep</button></div></form>%s""" % (
+        hid, stop_disabled, stop_note)
+    html += """<h3>Start the sweep</h3>
+<p>Removes the stop file and starts the sweep loop again.</p>
+<form method="post" action="/admin/api/v2/sweep/start">%s
+<label><input type="checkbox" name="confirm" value="1" required> I understand the sweep restarts from the next batch.</label>
+<div class="stickybar"><button type="submit"%s>Start sweep</button></div></form>%s""" % (
+        hid, start_disabled, start_note)
+    html += ("<p>Crawlers showing Idle is normal outside the 6h "
+             "autocrawl cycles.</p></div>")
+    return html
 
 
 def _page_requests(self, user, sess, query):

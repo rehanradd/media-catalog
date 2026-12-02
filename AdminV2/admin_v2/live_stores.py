@@ -726,7 +726,11 @@ class LiveStores:
                  registry_path=None, status_dir=None, cert_path=None,
                  fleet_base_dir="/opt/radd-stream/Fast_Fetch",
                  fleet_log_dir=None, fleet_runner=None,
-                 host_registry_path=None, backup_guard=None):
+                 host_registry_path=None, backup_guard=None,
+                 sweep_log_path="/tmp/fast-probe-sweep.log",
+                 sweep_stop_path="/tmp/fast-probe-sweep.stop",
+                 sweep_service="radd-sweep.service",
+                 sweep_runner=None):
         self.catalog_path = catalog_path
         self.ledger_path = ledger_path
         self.registry_path = registry_path
@@ -745,6 +749,15 @@ class LiveStores:
         # fleet_runner(cmd, cwd, log_path) -> pid-like int. Injected in
         # tests so no real crawler is ever spawned there.
         self.fleet_runner = fleet_runner or self._default_runner
+        # Fast-probe sweep (Block 4): the loop systemd runs from
+        # /home/ubuntu/fast-probe-sweep-loop.sh, its log, and its stop
+        # file. sweep_runner(cmd) -> (returncode, stdout) runs one
+        # read-only probe (or the start command); injected in tests so
+        # no systemctl/pgrep ever runs there.
+        self.sweep_log_path = sweep_log_path
+        self.sweep_stop_path = sweep_stop_path
+        self.sweep_service = sweep_service
+        self.sweep_runner = sweep_runner or self._default_sweep_runner
 
     # -- connections ----------------------------------------------------
     def _ro(self, path, what):
@@ -774,8 +787,9 @@ class LiveStores:
     def backup_status(self):
         """Read-only freshness report for each configured live store:
         {"catalog": {...}, "ledger": {...}} from BackupGuard.status
-        (ok / reason / marker / age_s). Stores with no path configured
-        are omitted. Never raises for a missing dir or bad marker —
+        (ok / reason / marker / age_s / state / verified_at /
+        backup / counts). Stores with no path configured are
+        omitted. Never raises for a missing dir or bad marker —
         a missing backup is a report, not a crash."""
         out = {}
         for store, path in (("catalog", self.catalog_path),
@@ -788,10 +802,157 @@ class LiveStores:
                     "reason": ("no backup guard is configured on this "
                                "LiveStores instance (fixture/test instance, "
                                "never live)"),
-                    "marker": None, "age_s": None}
+                    "marker": None, "age_s": None, "state": "unconfigured",
+                    "verified_at": None, "verified_at_ts": None,
+                    "backup": None, "backup_path": None, "counts": None}
             else:
                 out[store] = self.backup_guard.status(store, path)
         return out
+
+    # -- fast-probe sweep (Block 4) ------------------------------------
+    def _default_sweep_runner(self, cmd):
+        """One short, read-only-or-start probe: (returncode, stdout).
+
+        systemctl is-active / pgrep need no sudo; the start command
+        is passed through sudo -n by the caller. A missing binary or
+        a timeout is (127, "") / (-1, ""), never an exception — the
+        status page reports "unknown" instead of breaking.
+        """
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=30)
+            return proc.returncode, (proc.stdout or "").strip()
+        except FileNotFoundError:
+            return 127, ""
+        except (OSError, subprocess.SubprocessError):
+            return -1, ""
+
+    def sweep_status(self):
+        """Read-only fast-probe sweep state, for the Fleet page.
+
+        {"available": bool, "running": bool, "service_state": str,
+         "probe_running": bool, "stop_file": bool,
+         "log_mtime": int-or-None, "log_tail": [str, ...],
+         "merge_running": bool, "detail": str}. Never raises: a
+        probe failure is a report ("unknown"), not a crash. The two
+        running signals are kept separate on purpose — the systemd
+        unit and the probe process can disagree for a few seconds
+        around a stop/start, and the operator should see that.
+        "available" is False only when this host shows no trace of
+        the sweep at all (no unit, no log, no process) — e.g. a
+        fixture build on another machine — so the page can say so
+        honestly instead of showing zeros."""
+        detail = ""
+        try:
+            rc, out = self.sweep_runner(
+                ["systemctl", "is-active", self.sweep_service])
+            service_state = out if out else "unknown"
+            if rc == 127 or rc == -1:
+                service_state = "unknown"
+                detail = "systemctl is not available on this host"
+        except Exception:
+            service_state = "unknown"
+            detail = "systemctl probe failed"
+        probe_running = False
+        try:
+            rc, out = self.sweep_runner(
+                ["pgrep", "-f", "fast_probe.py"])
+            probe_running = bool(out.strip())
+        except Exception:
+            probe_running = False
+        merge_running = False
+        try:
+            rc, out = self.sweep_runner(
+                ["pgrep", "-f", "merge_fleet.py"])
+            merge_running = bool(out.strip())
+        except Exception:
+            merge_running = False
+        stop_file = False
+        try:
+            stop_file = os.path.exists(self.sweep_stop_path)
+        except OSError:
+            stop_file = False
+        log_mtime = None
+        log_tail = []
+        try:
+            log_mtime = int(os.path.getmtime(self.sweep_log_path))
+            with open(self.sweep_log_path, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - 4096), os.SEEK_SET)
+                chunk = fh.read().decode("utf-8", errors="replace")
+            lines = [ln for ln in chunk.splitlines() if ln.strip()]
+            log_tail = lines[-3:]
+        except OSError:
+            log_mtime = None
+            log_tail = []
+        running = service_state == "active" or probe_running
+        available = (service_state != "unknown" or probe_running
+                     or log_mtime is not None or stop_file)
+        if not detail:
+            if running:
+                detail = ("the sweep loop is running"
+                          + (" (stop file present — it finishes the "
+                             "current batch, then stops)" if stop_file else ""))
+            elif stop_file:
+                detail = "the sweep is stopped (stop file present)"
+            elif service_state == "unknown" and log_mtime is None:
+                detail = "no sweep unit, log or process is visible here"
+            else:
+                detail = "the sweep is not running"
+        return {"available": available, "running": running,
+                "service_state": service_state,
+                "probe_running": probe_running,
+                "stop_file": stop_file, "log_mtime": log_mtime,
+                "log_tail": log_tail, "merge_running": merge_running,
+                "detail": detail}
+
+    def sweep_request_stop(self):
+        """Graceful sweep stop, the gate's own procedure: touch the
+        stop file and let the loop finish its current batch, then
+        exit on its own. Nothing is killed and no unit is stopped —
+        a mid-batch SIGTERM used to orphan the probe child, which
+        kept writing to the live DB through the backup window. The
+        caller must re-check sweep_status(): the sweep is "stopping",
+        not "stopped", until the loop is actually gone. Returns the
+        stop-file path and a plain-words note."""
+        try:
+            with open(self.sweep_stop_path, "a", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            raise bad("Cannot write the sweep stop file %s: %s"
+                      % (self.sweep_stop_path, exc))
+        return {"stop_file": self.sweep_stop_path,
+                "note": ("Stop requested — the sweep finishes its current "
+                         "batch, then stops. Re-check the Fleet page: the "
+                         "sweep is stopped only once it is no longer "
+                         "running.")}
+
+    def sweep_start(self):
+        """Restart the sweep: remove the stop file, then start the
+        unit (passwordless sudo — ubuntu may run systemctl start on
+        this host; the command is a fixed argv, never a shell
+        string). Starting while the unit is already active is a
+        no-op success. Never touches the panel or the API. Raises
+        bad() with the plain reason when sudo or systemctl refuses.
+        """
+        try:
+            if os.path.exists(self.sweep_stop_path):
+                os.unlink(self.sweep_stop_path)
+        except OSError as exc:
+            raise bad("Cannot remove the sweep stop file %s: %s"
+                      % (self.sweep_stop_path, exc))
+        rc, out = self.sweep_runner(
+            ["sudo", "-n", "systemctl", "start", self.sweep_service])
+        if rc != 0:
+            raise bad("Cannot start %s (systemctl start exit %d%s) — "
+                      "check that this panel runs as a user with "
+                      "passwordless sudo for systemctl."
+                      % (self.sweep_service, rc,
+                         (": " + out) if out else ""))
+        return {"service": self.sweep_service,
+                "note": "Start requested — the sweep loop restarts "
+                        "from the next batch. Re-check the Fleet page."}
 
     @property
     def has_catalog(self):

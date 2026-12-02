@@ -15,7 +15,11 @@ Rules enforced here (not just in the UI):
 import hashlib
 import inspect
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -189,6 +193,22 @@ def _row(d):
     return dict(d) if d is not None else None
 
 
+def _age_words(seconds):
+    """Short human age: 90 -> "90s", 5400 -> "90m", 90000 -> "25h",
+    200000 -> "2.3d". Mirrors backup_guard._age_words for the
+    verification display; None -> "—"."""
+    if seconds is None:
+        return "—"
+    seconds = int(seconds)
+    if seconds < 60:
+        return "%ds" % seconds
+    if seconds < 3600:
+        return "%dm" % (seconds // 60)
+    if seconds < 86400:
+        return "%dh" % (seconds // 3600)
+    return "%.1fd" % (seconds / 86400.0)
+
+
 def _public_user(row):
     return {"id": row["id"], "username": row["username"], "role": row["role"],
             "is_active": bool(row["is_active"]),
@@ -293,6 +313,343 @@ class Service:
         if self.live is None:
             return {}
         return self.live.backup_status()
+
+    # -- backup verification display + triggers (Block 4) --------------
+    def backup_verification_status(self, actor):
+        """Page-ready backup verification: one row per store
+        (catalog + ledger/user-state) with the latest marker, its
+        age in words, its counts, and a state the page can badge
+        ("fresh" / "stale" / "missing" / "invalid" / "unconfigured"
+        / "not_configured"). {"available": False} when no live store
+        is wired — the page then says so honestly instead of showing
+        zeros. Read-only; never raises for a missing dir or bad
+        marker (a missing backup is a report, not a crash)."""
+        self.require_role(actor, write=False)
+        if self.live is None:
+            return {"available": False, "stores": [],
+                    "detail": ("No live store is wired here, so there "
+                               "is no backup to verify.")}
+        raw = self.backup_status()
+        guard = getattr(self.live, "backup_guard", None)
+        max_age_s = getattr(guard, "max_age_s", 24 * 3600)
+        stores = []
+        for store, label in (("catalog", "catalog"),
+                             ("ledger", "ledger (user state)")):
+            st = raw.get(store)
+            if st is None:
+                stores.append({
+                    "store": store, "label": label,
+                    "state": "not_configured", "ok": False, "age_s": None,
+                    "age_words": "—", "verified_at_ts": None,
+                    "backup": None, "backup_path": None, "marker": None,
+                    "counts": None,
+                    "reason": ("No %s database path is configured on "
+                               "this panel." % label)})
+                continue
+            stores.append({
+                "store": store, "label": label,
+                "state": st.get("state") or ("fresh" if st.get("ok")
+                                             else "missing"),
+                "ok": bool(st.get("ok")), "age_s": st.get("age_s"),
+                "age_words": (_age_words(st.get("age_s"))
+                              if st.get("age_s") is not None else "—"),
+                "verified_at_ts": st.get("verified_at_ts"),
+                "backup": st.get("backup"),
+                "backup_path": st.get("backup_path"),
+                "marker": (os.path.basename(st["marker"])
+                           if st.get("marker") else None),
+                "counts": st.get("counts"),
+                "reason": st.get("reason") or ""})
+        return {"available": True, "stores": stores,
+                "freshness_window": _age_words(max_age_s),
+                "detail": ("Markers are written only by the gate after "
+                           "it verifies a backup (integrity_check ok + "
+                           "counts exact); the panel only reads them.")}
+
+    def sweep_status(self, actor):
+        """Read-only fast-probe sweep state for the Fleet page.
+        {"available": False} when no live store is wired — the
+        sweep lives on the panel's host, so a fixture build cannot
+        see it. Never raises."""
+        self.require_role(actor, write=False)
+        if self.live is None:
+            return {"available": False, "running": False,
+                    "service_state": "unknown", "probe_running": False,
+                    "stop_file": False, "log_mtime": None, "log_tail": [],
+                    "merge_running": False,
+                    "detail": ("No live store is wired here, so the "
+                               "sweep is not visible from this build.")}
+        try:
+            return self.live.sweep_status()
+        except Exception:
+            return {"available": False, "running": False,
+                    "service_state": "unknown", "probe_running": False,
+                    "stop_file": False, "log_mtime": None, "log_tail": [],
+                    "merge_running": False,
+                    "detail": "The sweep state could not be read."}
+
+    def sweep_stop(self, actor, body, ip=""):
+        """Owner-only graceful sweep stop: touch the stop file; the
+        loop finishes its current batch, then exits. Nothing is
+        killed. Requires confirm (same pattern as publish/approve).
+        """
+        self.require_role(actor, write=True)
+        self._validate_body(body or {}, {"confirm"})
+        if not body or not body.get("confirm"):
+            raise bad("Stopping the sweep needs confirm set to true.")
+        if self.live is None:
+            raise bad("No live store is wired here — the sweep cannot "
+                      "be controlled from this build.")
+        res = self.live.sweep_request_stop()
+        self.audit(actor["id"], "sweep.stop", "sweep",
+                   self.live.sweep_service, None,
+                   {"stop_file": res["stop_file"]}, ip)
+        return res
+
+    def sweep_start(self, actor, body, ip=""):
+        """Owner-only sweep start: remove the stop file, then
+        `sudo -n systemctl start radd-sweep.service`. Requires
+        confirm. Never touches the panel or the API."""
+        self.require_role(actor, write=True)
+        self._validate_body(body or {}, {"confirm"})
+        if not body or not body.get("confirm"):
+            raise bad("Starting the sweep needs confirm set to true.")
+        if self.live is None:
+            raise bad("No live store is wired here — the sweep cannot "
+                      "be controlled from this build.")
+        res = self.live.sweep_start()
+        self.audit(actor["id"], "sweep.start", "sweep",
+                   self.live.sweep_service, None,
+                   {"service": res["service"]}, ip)
+        return res
+
+    # -- background backup jobs (Block 4) -------------------------------
+    # A 35+ minute integrity_check and a multi-GB .backup never run
+    # inside a web request. The trigger writes a job file under
+    # <base_dir>/backup_jobs/, spawns tools/backup_job.py detached
+    # (the fleet-runner pattern: detached subprocess, status re-read
+    # from a file), and returns at once. The dashboard re-reads the
+    # job files, so the operator watches queued/running/done/failed
+    # there. NOTE: smart.enqueue_job has no live worker — nothing
+    # ever calls run_job_once outside a test — so the smart queue
+    # cannot host these jobs; the detached-subprocess pattern is the
+    # only async pattern the panel actually runs.
+    def _backup_jobs_dir(self):
+        return os.path.join(self.base_dir, "backup_jobs")
+
+    def _backup_job_paths(self, job_id):
+        d = self._backup_jobs_dir()
+        return (os.path.join(d, job_id + ".json"),
+                os.path.join(d, job_id + ".log"))
+
+    def _read_backup_job(self, job_id):
+        path, _log = self._backup_job_paths(job_id)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _list_backup_job_dicts(self):
+        """Stored job dicts, newest first. No role check — the
+        callers (list_backup_jobs, _running_backup_job) own that."""
+        jobs = []
+        try:
+            names = sorted(os.listdir(self._backup_jobs_dir()),
+                           reverse=True)
+        except OSError:
+            return jobs
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            job = self._read_backup_job(name[:-5])
+            if job is not None:
+                jobs.append(job)
+        jobs.sort(key=lambda j: j.get("created_ts") or 0, reverse=True)
+        return jobs
+
+    def list_backup_jobs(self, actor):
+        """Newest backup jobs first (10 max), as stored. [] when no
+        job has ever run. Read-only; a corrupt job file is skipped,
+        never a crash."""
+        self.require_role(actor, write=False)
+        return {"jobs": self._list_backup_job_dicts()[:10]}
+
+    def _running_backup_job(self, kind=None, store=None):
+        """A queued/running job for this kind+store, or None. A job
+        left "running" for over 6 hours means the panel restarted
+        mid-job (its worker died with the process): it is marked
+        failed — "outcome unknown, panel restarted" — so it never
+        blocks a new trigger forever."""
+        jobs = self._list_backup_job_dicts()
+        now = int(time.time())
+        for job in jobs:
+            if kind is not None and job.get("kind") != kind:
+                continue
+            if store is not None and job.get("store") != store:
+                continue
+            if job.get("status") not in ("queued", "running"):
+                continue
+            created = job.get("created_ts") or 0
+            if created and now - created > 6 * 3600:
+                path, _log = self._backup_job_paths(job["job_id"])
+                try:
+                    job["status"] = "failed"
+                    job["finished_at"] = datetime.now(
+                        timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    job["detail"] = ("outcome unknown — the panel "
+                                     "restarted while this job ran")
+                    tmp = path + ".tmp-%d" % os.getpid()
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(job, fh, indent=2, sort_keys=True)
+                    os.replace(tmp, path)
+                except OSError:
+                    pass
+                continue
+            return job
+        return None
+
+    def _spawn_backup_job(self, kind, store, argv, backup_name=None):
+        """Write the queued job file, spawn the detached worker, and
+        return the job summary. The request returns at once; the
+        worker updates the job file as it runs."""
+        now = int(time.time())
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+        job_id = "%s-%s-%s-%d" % (kind, store, stamp, os.getpid())
+        job_path, log_path = self._backup_job_paths(job_id)
+        os.makedirs(self._backup_jobs_dir(), exist_ok=True)
+        job = {"job_id": job_id, "kind": kind, "store": store,
+               "status": "queued",
+               "created_at": datetime.now(timezone.utc).isoformat(),
+               "created_ts": now,
+               "backup": backup_name,
+               "log": os.path.basename(log_path),
+               "detail": "queued — the worker starts it"}
+        tmp = job_path + ".tmp-%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(job, fh, indent=2, sort_keys=True)
+        os.replace(tmp, job_path)
+        script = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "tools", "backup_job.py")
+        cmd = ([sys.executable, "-S", script, "--kind", kind,
+                "--store", store, "--job-file", job_path,
+                "--log-file", log_path] + argv)
+        try:
+            with open(log_path, "ab") as sink:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=sink,
+                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            job["status"] = "failed"
+            job["detail"] = "could not start the worker: %s" % exc
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(job, fh, indent=2, sort_keys=True)
+            os.replace(tmp, job_path)
+            raise bad("Could not start the backup worker: %s" % exc)
+        job["pid"] = int(proc.pid)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(job, fh, indent=2, sort_keys=True)
+        os.replace(tmp, job_path)
+        return {"job_id": job_id, "kind": kind, "store": store,
+                "status": "queued", "pid": int(proc.pid),
+                "log": os.path.basename(log_path)}
+
+    def trigger_integrity_check(self, actor, body, ip=""):
+        """Owner-only: integrity_check the latest recorded backup
+        for a store, as a background job. Read-only on the backup;
+        never writes a marker (an integrity pass alone is not the
+        gate's verification). Requires confirm."""
+        self.require_role(actor, write=True)
+        self._validate_body(body or {}, {"store", "confirm"})
+        if not body or not body.get("confirm"):
+            raise bad("Checking integrity needs confirm set to true.")
+        store = body.get("store") or "catalog"
+        if store not in ("catalog", "ledger"):
+            raise bad("Unknown store.")
+        if self.live is None:
+            raise bad("No live store is wired here — there is no "
+                      "backup to check.")
+        st = self.backup_status().get(store) or {}
+        backup_path = st.get("backup_path")
+        if not backup_path:
+            raise bad("No verified backup is recorded for the %s store "
+                      "yet — take a gate backup first." % store)
+        busy = self._running_backup_job(kind="integrity", store=store)
+        if busy is not None:
+            raise conflict("An integrity check for the %s store is "
+                           "already %s (job %s)."
+                           % (store, busy.get("status"),
+                              busy.get("job_id")))
+        res = self._spawn_backup_job(
+            "integrity", store, ["--backup", backup_path],
+            backup_name=os.path.basename(backup_path))
+        self.audit(actor["id"], "backup.integrity_check", "backup_job",
+                   res["job_id"], None,
+                   {"store": store, "backup": res.get("backup")}, ip)
+        return res
+
+    def trigger_gate_backup(self, actor, body, ip=""):
+        """Owner-only: take a gate backup of a store and, only if
+        the full verification passes (counts exact + integrity ok),
+        record its marker — as a background job. Refuses while the
+        sweep or an autocrawl merge is running (a backup taken
+        mid-sweep thrashes), when the disk cannot hold another full
+        copy, and when a gate backup for the store is already
+        running. Requires confirm."""
+        self.require_role(actor, write=True)
+        self._validate_body(body or {}, {"store", "confirm"})
+        if not body or not body.get("confirm"):
+            raise bad("Taking a gate backup needs confirm set to true.")
+        store = body.get("store") or "catalog"
+        if store not in ("catalog", "ledger"):
+            raise bad("Unknown store.")
+        if self.live is None:
+            raise bad("No live store is wired here — there is nothing "
+                      "to back up.")
+        sweep = self.sweep_status(actor)
+        if sweep.get("running"):
+            raise conflict("The sweep is running — stop it from the "
+                           "Fleet page and wait for it to finish before "
+                           "taking a gate backup.")
+        if sweep.get("merge_running"):
+            raise conflict("An autocrawl merge is running — wait for it "
+                           "to finish before taking a gate backup.")
+        guard = getattr(self.live, "backup_guard", None)
+        marker_dir = getattr(guard, "marker_dir", None) if guard else None
+        if not marker_dir:
+            raise bad("No backup marker directory is configured — set "
+                      "RADD_BACKUP_MARKER_DIR before taking a gate "
+                      "backup.")
+        source = (self.live.catalog_path if store == "catalog"
+                  else self.live.ledger_path)
+        if not source or not os.path.exists(source):
+            raise bad("No %s database path is configured on this "
+                      "panel." % store)
+        busy = self._running_backup_job(kind="gate-backup", store=store)
+        if busy is not None:
+            raise conflict("A gate backup for the %s store is already "
+                           "%s (job %s)."
+                           % (store, busy.get("status"),
+                              busy.get("job_id")))
+        try:
+            live_bytes = os.path.getsize(source)
+            free = shutil.disk_usage(marker_dir).free
+        except OSError as exc:
+            raise bad("Cannot check disk space for the backup: %s" % exc)
+        if free < live_bytes + 2 * 1024 * 1024 * 1024:
+            raise bad("Not enough free disk: %d GB free, but a %s backup "
+                      "needs about %d GB plus headroom."
+                      % (free // (1024 ** 3), store,
+                         (live_bytes + 2 * 1024 * 1024 * 1024)
+                         // (1024 ** 3)))
+        res = self._spawn_backup_job(
+            "gate-backup", store,
+            ["--source", source, "--marker-dir", marker_dir])
+        self.audit(actor["id"], "backup.gate_backup", "backup_job",
+                   res["job_id"], None, {"store": store}, ip)
+        return res
 
     def _get_work_any(self, work_id):
         """One work from the real catalog when wired, else the fixture.
