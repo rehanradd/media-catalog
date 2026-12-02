@@ -1163,24 +1163,47 @@ class PlayerViewModel @Inject constructor(
                 )
                 return@launch
             }
+            val vipPass = syncAccountRepository.currentVipPass()
             val playUrl = withVipPass(
                 streamRedirectUrl(apiProvider.currentBaseUrl(), streamId),
                 // Session 123: the VIP pass rides the URL because the player
                 // follows the 302 outside this process — a header cannot ride
                 // along, and the sync key must never be handed to a file host
                 // on a redirect. A guest or free account sends no pass.
-                syncAccountRepository.currentVipPass(),
+                vipPass,
             )
-            // Runner-ups of this rung, staged by the detail screen: handles only, so a
-            // 403 mid-play costs one silent hop instead of a dialog and a quality drop.
-            // The manifest MIME, staged by the Live TV screen for a channel: without
-            // it a bare handle classifies as progressive and an HLS playlist meets
-            // the progressive reader (Robo #4). A handle with no entry — a movie,
-            // a deep link — passes null and builds exactly as before.
-            val bundle = PlaybackBundle.forStreamHandle(streamId = streamId, playUrl = playUrl,
-                                                       title = title,
-                                                       mimeType = store.peekManifestMime(streamId),
-                                                       backupHandles = store.peekFailover(streamId))
+            // Auto (3 Dec 2026, Doraemon): when the detail screen staged
+            // the whole ladder for an Auto tap, the bundle carries every
+            // rung — tapped rung first, the rest in staged order — so the
+            // failover machine can walk the ladder when a rung stalls
+            // instead of handing off after the one rung's runner-ups run
+            // out. An explicit band tap stages auto=false and keeps the
+            // single-rung bundle: a decision outranks the ladder. A
+            // manifest-mime handle (Live TV) also keeps the single rung:
+            // its ladder is a channel, not a quality ladder.
+            val autoPlan = store.peekAutoLadder(streamId)
+            val manifestMime = store.peekManifestMime(streamId)
+            val bundle = if (autoPlan != null && autoPlan.auto && manifestMime == null &&
+                autoPlan.rungs.size > 1 && autoPlan.rungs.any { it.streamId == streamId }
+            ) {
+                val orderedRungs = autoPlan.rungs.sortedWith(
+                    compareBy { it.streamId != streamId },
+                )
+                PlaybackBundle.forAutoLadder(title, orderedRungs) { handle ->
+                    withVipPass(streamRedirectUrl(apiProvider.currentBaseUrl(), handle), vipPass)
+                }
+            } else {
+                // Runner-ups of this rung, staged by the detail screen: handles only, so a
+                // 403 mid-play costs one silent hop instead of a dialog and a quality drop.
+                // The manifest MIME, staged by the Live TV screen for a channel: without
+                // it a bare handle classifies as progressive and an HLS playlist meets
+                // the progressive reader (Robo #4). A handle with no entry — a movie,
+                // a deep link — passes null and builds exactly as before.
+                PlaybackBundle.forStreamHandle(streamId = streamId, playUrl = playUrl,
+                                               title = title,
+                                               mimeType = manifestMime,
+                                               backupHandles = store.peekFailover(streamId))
+            }
                 .withStagedTarget(streamId)
                 .withStagedCoverage(streamId)
                 .withStagedTracks(streamId)

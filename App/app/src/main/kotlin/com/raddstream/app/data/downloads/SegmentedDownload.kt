@@ -14,9 +14,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Segmented parallel file downloads (R3 — the aria2 / ADM model).
@@ -397,8 +400,48 @@ class SegmentedDownloader(
     }
 }
 
+/**
+ * The in-flight calls a pause must be able to abort (3 Dec 2026,
+ * Doraemon). The service registers each call while it runs and cancels
+ * them all on pause; the fetcher reports its calls here instead of
+ * keeping them itself, so one pause aborts a single connection and
+ * every parallel segment alike. A tracker that never reports a call
+ * simply never aborts one — the fetcher still works, only the pause
+ * stays slow.
+ */
+fun interface DownloadCallTracker {
+    fun onCall(call: Call, active: Boolean)
+}
+
+/**
+ * An OkHttp call that dies with its coroutine: cancelling the coroutine
+ * cancels the call, so a blocked connect aborts instead of waiting out
+ * the timeout. A call cancelled this way surfaces as
+ * [CancellationException], never as a bare "Canceled" IOException — the
+ * callers' cancellation catches already speak that language (a pause
+ * marks PAUSED; a failure marks FAILED).
+ *
+ * This only covers the `execute()` itself. A body already streaming
+ * reads outside this continuation, so the service ALSO tracks the call
+ * (see [DownloadCallTracker]) and cancels it directly on pause — the
+ * read then throws, and the fetchers convert it (see
+ * [OkHttpSegmentFetcher.fetch]).
+ */
+internal suspend fun Call.executeCancellable(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
+    try {
+        cont.resume(execute())
+    } catch (e: Throwable) {
+        if (cont.isCancelled) cont.resumeWithException(CancellationException("Call cancelled", e))
+        else cont.resumeWithException(e)
+    }
+}
+
 /** The real [SegmentFetcher]: OkHttp Range requests against our own redirector URL. */
-class OkHttpSegmentFetcher(private val client: OkHttpClient) : SegmentFetcher {
+class OkHttpSegmentFetcher(
+    private val client: OkHttpClient,
+    private val callTracker: DownloadCallTracker? = null,
+) : SegmentFetcher {
 
     override suspend fun probe(url: String): RangeProbe = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -406,36 +449,42 @@ class OkHttpSegmentFetcher(private val client: OkHttpClient) : SegmentFetcher {
             .header("User-Agent", Brand.userAgent)
             .header("Range", "bytes=0-0")
             .build()
-        client.newCall(request).execute().use { response ->
-            val contentType = response.header("Content-Type").orEmpty()
-            when (response.code) {
-                206 -> {
-                    val total = RangeByteFetcher.parseTotalFromContentRange(response.header("Content-Range"))
-                        ?: response.body?.contentLength()?.takeIf { it > 0 }
-                        ?: 0L
-                    RangeProbe(rangeSupported = true, totalBytes = total, contentType = contentType)
+        val call = client.newCall(request)
+        callTracker?.onCall(call, true)
+        try {
+            call.executeCancellable().use { response ->
+                val contentType = response.header("Content-Type").orEmpty()
+                when (response.code) {
+                    206 -> {
+                        val total = RangeByteFetcher.parseTotalFromContentRange(response.header("Content-Range"))
+                            ?: response.body?.contentLength()?.takeIf { it > 0 }
+                            ?: 0L
+                        RangeProbe(rangeSupported = true, totalBytes = total, contentType = contentType)
+                    }
+                    200 -> RangeProbe(
+                        rangeSupported = false,
+                        totalBytes = response.body?.contentLength()?.takeIf { it > 0 } ?: 0L,
+                        contentType = contentType,
+                    )
+                    403 -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_403,
+                        message = "The host refused the range request (HTTP 403).",
+                    )
+                    404 -> throw SegmentFetchException(SegmentFailureKind.HTTP_404, message = "HTTP 404.")
+                    410 -> throw SegmentFetchException(SegmentFailureKind.HTTP_410, message = "HTTP 410.")
+                    429 -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_429,
+                        retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
+                        message = "HTTP 429.",
+                    )
+                    else -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_OTHER,
+                        message = "HTTP ${response.code}.",
+                    )
                 }
-                200 -> RangeProbe(
-                    rangeSupported = false,
-                    totalBytes = response.body?.contentLength()?.takeIf { it > 0 } ?: 0L,
-                    contentType = contentType,
-                )
-                403 -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_403,
-                    message = "The host refused the range request (HTTP 403).",
-                )
-                404 -> throw SegmentFetchException(SegmentFailureKind.HTTP_404, message = "HTTP 404.")
-                410 -> throw SegmentFetchException(SegmentFailureKind.HTTP_410, message = "HTTP 410.")
-                429 -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_429,
-                    retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
-                    message = "HTTP 429.",
-                )
-                else -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_OTHER,
-                    message = "HTTP ${response.code}.",
-                )
             }
+        } finally {
+            callTracker?.onCall(call, false)
         }
     }
 
@@ -451,51 +500,72 @@ class OkHttpSegmentFetcher(private val client: OkHttpClient) : SegmentFetcher {
             .header("User-Agent", Brand.userAgent)
             .header("Range", "bytes=$start-${range.endExclusive - 1}")
             .build()
-        client.newCall(request).execute().use { response ->
-            when (response.code) {
-                206 -> {
-                    val body = response.body ?: throw SegmentFetchException(
-                        SegmentFailureKind.IO,
-                        message = "Empty response body.",
-                    )
-                    var written = 0L
-                    val buffer = ByteArray(CHUNK_BYTES)
-                    body.byteStream().use { input ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val want = minOf(
-                                buffer.size.toLong(),
-                                range.endExclusive - start - written,
-                            ).toInt()
-                            if (want <= 0) break
-                            val read = input.read(buffer, 0, want)
-                            if (read < 0) break
-                            write(buffer, 0, read)
-                            written += read
+        val call = client.newCall(request)
+        callTracker?.onCall(call, true)
+        try {
+            call.executeCancellable().use { response ->
+                when (response.code) {
+                    206 -> {
+                        val body = response.body ?: throw SegmentFetchException(
+                            SegmentFailureKind.IO,
+                            message = "Empty response body.",
+                        )
+                        var written = 0L
+                        val buffer = ByteArray(CHUNK_BYTES)
+                        body.byteStream().use { input ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val want = minOf(
+                                    buffer.size.toLong(),
+                                    range.endExclusive - start - written,
+                                ).toInt()
+                                if (want <= 0) break
+                                val read = input.read(buffer, 0, want)
+                                if (read < 0) break
+                                write(buffer, 0, read)
+                                written += read
+                            }
                         }
+                        written
                     }
-                    written
+                    200 -> throw SegmentFetchException(
+                        SegmentFailureKind.NO_RANGE,
+                        message = "The server ignored the range request (HTTP 200).",
+                    )
+                    403 -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_403,
+                        message = "HTTP 403.",
+                    )
+                    404 -> throw SegmentFetchException(SegmentFailureKind.HTTP_404, message = "HTTP 404.")
+                    410 -> throw SegmentFetchException(SegmentFailureKind.HTTP_410, message = "HTTP 410.")
+                    429 -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_429,
+                        retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
+                        message = "HTTP 429.",
+                    )
+                    else -> throw SegmentFetchException(
+                        SegmentFailureKind.HTTP_OTHER,
+                        message = "HTTP ${response.code}.",
+                    )
                 }
-                200 -> throw SegmentFetchException(
-                    SegmentFailureKind.NO_RANGE,
-                    message = "The server ignored the range request (HTTP 200).",
-                )
-                403 -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_403,
-                    message = "HTTP 403.",
-                )
-                404 -> throw SegmentFetchException(SegmentFailureKind.HTTP_404, message = "HTTP 404.")
-                410 -> throw SegmentFetchException(SegmentFailureKind.HTTP_410, message = "HTTP 410.")
-                429 -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_429,
-                    retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
-                    message = "HTTP 429.",
-                )
-                else -> throw SegmentFetchException(
-                    SegmentFailureKind.HTTP_OTHER,
-                    message = "HTTP ${response.code}.",
-                )
             }
+        } catch (e: SegmentFetchException) {
+            // The classified failure the retry logic needs — never
+            // reclassified, never swallowed by the catch below
+            // (SegmentFetchException IS an IOException).
+            throw e
+        } catch (e: IOException) {
+            // 3 Dec 2026: a call cancelled on pause throws a bare
+            // "Canceled" IOException out of the blocked read. The call
+            // itself says it was cancelled, so this is a pause, not a
+            // failure — no dependence on whether the job's cancellation
+            // has landed yet. The segment loop rethrows
+            // CancellationException untouched, and the service marks the
+            // row PAUSED.
+            if (call.isCanceled) throw CancellationException("Segment fetch cancelled", e)
+            throw e
+        } finally {
+            callTracker?.onCall(call, false)
         }
     }
 

@@ -2012,8 +2012,11 @@ class DetailViewModel @Inject constructor(
                     is FreeSpaceVerdict.Ok -> Unit
                 }
                 // D10: the detail post's own poster rides along, so the
-                // device-file row paints real art.
-                when (deviceDownloads.enqueue(option.streamId, title, option.title, _uiState.value.post?.posterUrl)) {
+                // device-file row paints real art. The rung's own
+                // runner-ups ride along too (3 Dec 2026): a retry after a
+                // transport stall fails over to the next copy for this
+                // quality instead of re-trying the same stalled one.
+                when (deviceDownloads.enqueue(option.streamId, title, option.title, _uiState.value.post?.posterUrl, option.backupHandles)) {
                     is DeviceDownloadResult.Enqueued -> {
                         started++
                         if (firstStarted == null) firstStarted = option.streamId to option.title

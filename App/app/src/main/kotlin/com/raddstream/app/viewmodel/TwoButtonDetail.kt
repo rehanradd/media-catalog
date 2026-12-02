@@ -5,6 +5,7 @@ import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityLadder
 import com.raddstream.app.player.QualityOption
 import com.raddstream.app.player.StreamCategory
+import com.raddstream.app.player.autoStartOrder
 import com.raddstream.app.player.qualityCostPerHour
 
 /**
@@ -369,7 +370,11 @@ fun firstTapOption(ladder: LadderForScope): QualityOption? {
     if (auto != null && auto.playsHere && !auto.isProviderPage && auto.streamId.isNotBlank()) {
         return auto
     }
-    return ladder.options.firstOrNull { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
+    // The fallback is Auto's order too, not the server order: a mislabeled
+    // first rung (a 2160p file that is really 480p) must not be the answer
+    // just because the pointer named a rung that cannot play here.
+    return autoStartOrder(ladder.options)
+        .firstOrNull { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
 }
 
 /**

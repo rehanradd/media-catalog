@@ -74,6 +74,33 @@ object StartDeadline {
      */
     const val START_WATCHDOG_MS = 50_000L
 
+    /**
+     * The per-rung stall budget (3 Dec 2026, Doraemon 2626 re-test): ten
+     * seconds with no first frame and not a byte buffered, and Auto
+     * abandons the rung for the next one instead of burning the whole
+     * fifty-second watchdog on a single stalled address. Ten seconds is
+     * past the eight-second ACTIONS stage — the screen is already offering
+     * Retry by then — and past a fresh-cache resolve (2–3 s) and an aging
+     * re-probe (5 s cap), so a healthy-but-slow load is not killed. A
+     * load that HAS buffered anything is progressing, not stalled, and
+     * keeps the full fifty seconds (see [shouldAbandonRung]).
+     *
+     * The budget is per rung, not per attempt: three stalled rungs cost
+     * at most thirty seconds, still inside the sixty-second give-up.
+     * Must stay below [START_WATCHDOG_MS].
+     */
+    const val PER_RUNG_STALL_MS = 10_000L
+
+    /**
+     * True when a rung has produced nothing worth waiting on: no first
+     * frame and not a byte buffered after [PER_RUNG_STALL_MS]. Pure, so a
+     * unit test pins the timeout with fake elapsed times, not a
+     * wall-clock sleep — the service feeds it the player's own
+     * `totalBufferedDuration` when its stall timer fires.
+     */
+    fun shouldAbandonRung(elapsedMs: Long, hasFirstFrame: Boolean, bufferedMs: Long): Boolean =
+        !hasFirstFrame && elapsedMs >= PER_RUNG_STALL_MS && bufferedMs <= 0L
+
     fun stage(elapsedMs: Long, firstFrame: Boolean): StartDeadlineStage = when {
         firstFrame -> StartDeadlineStage.SILENT
         elapsedMs < HINT_AFTER_MS -> StartDeadlineStage.SILENT

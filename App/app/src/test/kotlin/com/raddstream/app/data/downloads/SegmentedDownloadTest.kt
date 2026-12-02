@@ -2,16 +2,38 @@ package com.raddstream.app.data.downloads
 
 import com.raddstream.app.data.cache.NetworkClass
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -351,5 +373,121 @@ class SegmentedDownloadTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    // ── pause actually pauses (3 Dec 2026, Doraemon) ───────────────────
+
+    @Test
+    fun `executeCancellable cancels the call when the coroutine is cancelled`() = runBlocking {
+        // A stalled socket: execute() blocks until the call is cancelled.
+        val started = CountDownLatch(1)
+        val call = object : Call {
+            @Volatile
+            var cancelled = false
+
+            override fun request(): Request =
+                Request.Builder().url("https://host.test/file").build()
+
+            override fun execute(): Response {
+                started.countDown()
+                while (!cancelled) Thread.sleep(10)
+                throw IOException("Canceled")
+            }
+
+            override fun enqueue(responseCallback: Callback) =
+                throw UnsupportedOperationException()
+
+            override fun cancel() {
+                cancelled = true
+            }
+
+            override fun isExecuted() = true
+            override fun isCanceled() = cancelled
+            override fun timeout() = Timeout.NONE
+            override fun clone(): Call = this
+        }
+        // The blocking execute runs on an IO thread — on the test thread
+        // it would deadlock runBlocking before the cancel ever runs.
+        val deferred = async(Dispatchers.IO) { call.executeCancellable() }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+
+        deferred.cancel()
+        try {
+            deferred.await()
+            fail("a cancelled call must surface as CancellationException")
+        } catch (e: CancellationException) {
+            assertFalse(e is TimeoutCancellationException)
+        }
+        assertTrue(call.isCanceled)
+    }
+
+    @Test
+    fun `a pause cancels the in-flight segment fetch and no further bytes are read`() = runBlocking {
+        // The body blocks on its first read until released — a stalled
+        // socket — and throws when the call is cancelled, the way a real
+        // socket read throws on Call.cancel().
+        val started = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val bytes = ByteArray(1024) { (it % 251).toByte() }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val call = chain.call()
+            val body = object : ResponseBody() {
+                override fun contentType() = "video/mp4".toMediaType()
+                override fun contentLength() = bytes.size.toLong()
+                override fun source(): BufferedSource {
+                    val source = object : Source {
+                        private var served = false
+                        override fun read(sink: Buffer, byteCount: Long): Long {
+                            started.countDown()
+                            while (!released.await(50, TimeUnit.MILLISECONDS)) {
+                                if (call.isCanceled) throw IOException("Canceled")
+                            }
+                            if (served) return -1
+                            served = true
+                            sink.write(bytes)
+                            return bytes.size.toLong()
+                        }
+
+                        override fun timeout() = Timeout.NONE
+                        override fun close() {}
+                    }
+                    return source.buffer()
+                }
+            }
+            Response.Builder()
+                .request(chain.request()).protocol(Protocol.HTTP_1_1).code(206)
+                .message("Partial Content")
+                .header("Content-Range", "bytes 0-1023/1024")
+                .header("Content-Type", "video/mp4")
+                .body(body)
+                .build()
+        }.build()
+        val tracked = AtomicReference<Call?>()
+        val fetcher = OkHttpSegmentFetcher(client) { call, active ->
+            if (active) tracked.set(call)
+        }
+        var written = 0L
+        val job = launch {
+            fetcher.fetch("https://host.test/file", SegmentRange(0, 0, 1024), 0) { _, _, length ->
+                written += length
+            }
+        }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        assertNotNull(tracked.get())
+
+        // The pause, exactly as the service's pause handler does it:
+        // cancel the in-flight call, then cancel the job.
+        tracked.get()?.cancel()
+        job.cancel()
+        try {
+            withTimeout(5_000) { job.join() }
+            fail("a paused fetch must end cancelled, not complete")
+        } catch (e: CancellationException) {
+            // A timeout here means the pause did NOT abort the read.
+            assertFalse(e is TimeoutCancellationException)
+        }
+        assertTrue(job.isCancelled)
+        assertTrue(tracked.get()?.isCanceled == true)
+        assertEquals(0L, written)
     }
 }

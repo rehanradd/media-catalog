@@ -395,6 +395,67 @@ data class PlaybackBundle(
         }
 
         /**
+         * Bundle for an Auto tap (`player/{streamId}/{title}` route) when
+         * the detail screen staged the whole ladder: one rendition per
+         * rung, in the order given (the caller puts the tapped rung
+         * first), so the failover machine can walk the ladder rung by
+         * rung when a rung stalls — instead of a single-rendition bundle
+         * whose only hop targets are the tapped rung's own runner-ups.
+         * A 2160p rung that stalls for ten seconds hands over to the
+         * next rung (see [StartDeadline.PER_RUNG_STALL_MS]); an explicit
+         * band tap never takes this path — a decision outranks the
+         * ladder, so it keeps the single-rung bundle.
+         *
+         * Each rung is classified exactly like [forStreamHandle]
+         * classifies one handle, and carries its own runner-ups, so a
+         * 403 on one rung still hops silently inside that rung first.
+         * The print names the rung's band (its measured size rides
+         * along), so the player says which rung settled. An HLS rung
+         * keeps its staged protocol — without it a playlist would meet
+         * the progressive reader.
+         */
+        fun forAutoLadder(
+            title: String,
+            rungs: List<LadderRung>,
+            playUrlFor: (String) -> String,
+        ): PlaybackBundle {
+            val renditions = rungs.mapIndexed { index, rung ->
+                val playUrl = playUrlFor(rung.streamId)
+                val classified = LinkClassification.classify(
+                    SourceDetail(
+                        streamId = rung.streamId,
+                        playUrl = playUrl,
+                        label = rung.label,
+                        isResumable = false,
+                        isTemporary = false,
+                    ),
+                )
+                PlaybackRendition(
+                    rank = index + 1,
+                    print = PrintInfo(
+                        label = title,
+                        resolution = rung.band,
+                        sizeBytes = rung.sizeBytes ?: 0L,
+                    ),
+                    playback = PlaybackInfo(
+                        playUrl = playUrl,
+                        streamId = rung.streamId,
+                        label = rung.label,
+                        kind = classified.kind.wire,
+                        playabilityWire = classified.playability.wire,
+                        protocol = if (rung.isHls == true) "hls" else classified.protocol.wire,
+                        backupStreamIds = rung.backupHandles.filter { it.isNotBlank() },
+                    ),
+                )
+            }
+            return PlaybackBundle(
+                session = SessionInfo(id = "v1a-${title.hashCode().toString(16)}"),
+                target = PlayTarget(kind = "work", id = 0),
+                renditions = renditions,
+            )
+        }
+
+        /**
          * Bundle from the *ordered* candidates the detail screen already holds, ranked the way
          * §3 of API_V2 demands: presentable here first, durable handles before ephemeral ones,
          * then the server's own link score, otherwise input order preserved.

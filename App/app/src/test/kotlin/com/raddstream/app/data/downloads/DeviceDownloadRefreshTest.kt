@@ -179,17 +179,116 @@ class DeviceDownloadRefreshTest {
     }
 
     @Test
-    fun `resume on transfer_failed does not re-resolve`() = runBlocking {
+    fun `resume on transfer_failed re-resolves the same handle when no other copy is stored`() = runBlocking {
+        // 3 Dec 2026 (Doraemon): a transport stall is the copy's failure,
+        // not the link's — the retry re-resolves (not only on
+        // link_expired) so it can pick a fresh copy, and restarts from
+        // zero because the fresh resolve may name a different file.
         val id = seed("handle-1")
         repo.markFailed(id, 100_000_000L, 1_000_000_000L, "HTTP 500", errorKind = "transfer_failed")
         val callsBefore = provider.resolveCalls
+        drainStartedServices()
 
         repo.requestResume(id)
 
         val entry = repo.entity(id)!!
         assertEquals(DeviceDownloadState.QUEUED, entry.state)
+        assertEquals(callsBefore + 1, provider.resolveCalls)
+        assertEquals("https://catalog.example/api/v1/download?id=handle-1", entry.url)
+        assertEquals(0L, entry.bytesDownloaded)
+        assertEquals(2, entry.attempts)
+        val started = shadowOf(app).nextStartedService
+        assertEquals("com.raddstream.app.downloads.START", started?.action)
+        assertEquals(id, started?.getStringExtra("download_id"))
+    }
+
+    @Test
+    fun `resume on transfer_failed fails over to the next stored copy`() = runBlocking {
+        // 3 Dec 2026 (Doraemon): the download burned all six attempts on
+        // the same stalled copy. The retry now moves to the next copy the
+        // quality sheet promised, and the spent copy leaves the list.
+        val result = repo.enqueue(
+            "handle-1", "Echoes of Silence", "1080p", null,
+            listOf("handle-2", "handle-3"),
+        )
+        assertTrue(result is DeviceDownloadResult.Enqueued)
+        val id = (result as DeviceDownloadResult.Enqueued).download.id
+        assertEquals(listOf("handle-2", "handle-3"), repo.entity(id)!!.backupHandles)
+        repo.markFailed(id, 100_000_000L, 1_000_000_000L, "stalled", errorKind = "transfer_failed")
+        provider.resolveAnswer = goodMeta("handle-2")
+        val callsBefore = provider.resolveCalls
+        drainStartedServices()
+
+        repo.requestResume(id)
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.QUEUED, entry.state)
+        assertEquals("handle-2", entry.handle)
+        assertEquals("https://catalog.example/api/v1/download?id=handle-2", entry.url)
+        assertEquals(listOf("handle-3"), entry.backupHandles)
+        assertEquals(0L, entry.bytesDownloaded)
+        assertNull(entry.errorKind)
+        assertEquals(2, entry.attempts)
+        assertEquals(callsBefore + 1, provider.resolveCalls)
+        val started = shadowOf(app).nextStartedService
+        assertEquals("com.raddstream.app.downloads.START", started?.action)
+        assertEquals(id, started?.getStringExtra("download_id"))
+    }
+
+    @Test
+    fun `resume on transfer_failed with a failed re-resolve stays failed`() = runBlocking {
+        val id = seed("handle-1")
+        repo.markFailed(id, 100_000_000L, 1_000_000_000L, "stalled", errorKind = "transfer_failed")
+        provider.resolveAnswer = StreamResponse(success = false)
+        drainStartedServices()
+
+        repo.requestResume(id)
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.FAILED, entry.state)
+        assertEquals("transfer_failed", entry.errorKind)
+        assertEquals("https://catalog.example/api/v1/download?id=handle-1", entry.url)
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun `a failed row at the six-attempt cap stays failed and is not re-queued`() = runBlocking {
+        // 3 Dec 2026: the cap bounds TOTAL attempts across copies, not
+        // six tries on one copy — there is no seventh try.
+        val id = seed("handle-1")
+        repeat(5) {
+            repo.markFailed(id, 100_000_000L, 1_000_000_000L, "stalled", errorKind = "transfer_failed")
+            repo.requestResume(id)
+            assertEquals(DeviceDownloadState.QUEUED, repo.entity(id)!!.state)
+        }
+        assertEquals(6, repo.entity(id)!!.attempts)
+        repo.markFailed(id, 100_000_000L, 1_000_000_000L, "stalled", errorKind = "transfer_failed")
+        drainStartedServices()
+        val callsBefore = provider.resolveCalls
+
+        repo.requestResume(id)
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.FAILED, entry.state)
+        assertEquals(6, entry.attempts)
         assertEquals(callsBefore, provider.resolveCalls)
-        assertEquals(100_000_000L, entry.bytesDownloaded)
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun `a failure racing a user pause leaves the row paused`() = runBlocking {
+        // 3 Dec 2026 (Doraemon): the host-stall failure overwrote the
+        // user's PAUSED state with FAILED. A pause is a decision, not a
+        // state a racing socket error gets to undo.
+        val id = seed("handle-1")
+        repo.markPaused(id, 300_000_000L)
+
+        repo.markFailed(id, 300_000_000L, 1_000_000_000L, "stalled", errorKind = "transfer_failed")
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.PAUSED, entry.state)
+        assertEquals(300_000_000L, entry.bytesDownloaded)
+        assertNull(entry.errorKind)
     }
 
     @Test
@@ -308,5 +407,8 @@ class DeviceDownloadRefreshTest {
         assertNull(entries[0].posterUrl)
         assertEquals("Echoes of Silence", entries[0].title)
         assertEquals(1, entries[0].attempts)
+        // 3 Dec 2026: an old row without the backup-handles field reads
+        // as nowhere to fail over to — it keeps the old behaviour.
+        assertTrue(entries[0].backupHandles.isEmpty())
     }
 }

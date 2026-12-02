@@ -206,6 +206,67 @@ fun preferredAudioFirst(options: List<QualityOption>, preferred: Set<String>): L
     if (preferred.isEmpty()) options
     else options.sortedWith(compareByDescending { carriesPreferredAudio(it, preferred) })
 
+/**
+ * The rung's named height in pixels: 2160/1080/720/480, sd ≈ 480,
+ * anything else 0. The label is a claim, not a measurement — see
+ * [isMislabeled].
+ */
+fun bandHeight(band: String): Int = when (band.trim().lowercase()) {
+    "2160p", "4k", "uhd" -> 2160
+    "1080p", "full hd", "fhd" -> 1080
+    "720p", "hd" -> 720
+    "480p", "sd" -> 480
+    else -> 0
+}
+
+/**
+ * True when this rung's measured file contradicts its label against
+ * another rung of the SAME ladder. The ladder carries no measured
+ * height on the wire — only the probe-measured `sizeBytes` — but for
+ * one title the sizes must grow with the label: a 2160p file cannot be
+ * smaller than the same title's 720p file. Doraemon (3 Dec 2026): the
+ * 2160p rung's file is actually 480p, and Auto burned the whole
+ * fifty-second watchdog on it before trying the known-good 720p.
+ * A rung with no measured size cannot be judged and is never flagged.
+ */
+fun isMislabeled(option: QualityOption, options: List<QualityOption>): Boolean {
+    val size = option.sizeBytes ?: return false
+    val height = bandHeight(option.band)
+    if (height <= 0) return false
+    return options.any { other ->
+        other !== option && other.sizeBytes != null &&
+            bandHeight(other.band) in 1..<height && other.sizeBytes!! > size
+    }
+}
+
+/**
+ * Auto's start order: the server order, except a mislabeled rung sorts
+ * below the rung its size contradicts (a 2160p file smaller than the
+ * same title's 720p file is a 480p file wearing the wrong label, and
+ * Auto must not start on it). Stable — consistent rungs keep their
+ * server order, and a rung with no measured size is never moved.
+ * The ladder itself is NOT reordered: only Auto's pick reads this order.
+ */
+fun autoStartOrder(options: List<QualityOption>): List<QualityOption> {
+    if (options.size < 2) return options
+    val effectiveHeight = options.map { bandHeight(it.band) }.toMutableList()
+    for (i in options.indices) {
+        val size = options[i].sizeBytes ?: continue
+        for (j in options.indices) {
+            if (i == j) continue
+            val otherSize = options[j].sizeBytes ?: continue
+            // i claims a higher rung than j but its file is smaller: i is
+            // the lie — it sorts just below the rung it contradicts.
+            if (effectiveHeight[i] > effectiveHeight[j] && size < otherSize) {
+                effectiveHeight[i] = (effectiveHeight[j] - 1).coerceAtLeast(0)
+            }
+        }
+    }
+    return options.mapIndexed { index, option -> option to effectiveHeight[index] }
+        .sortedWith(compareByDescending { it.second })
+        .map { it.first }
+}
+
 /** Everything the detail screen needs from one scope's ladder. */
 data class LadderForScope(
     val options: List<QualityOption>,
@@ -216,10 +277,29 @@ data class LadderForScope(
 ) {
     val isEmpty: Boolean get() = options.isEmpty()
 
-    /** Auto's row, or the best rung available when the server named no playable one. */
+    /**
+     * Auto's row, or the best rung available when the server named no playable one.
+     *
+     * The server pointer stands — unless the rung it names is mislabeled
+     * (see [isMislabeled]): a 2160p pointer to a file smaller than the
+     * same title's 720p file is a lie, not the best, and Auto starts at
+     * the first trusted playable rung instead. When the server named no
+     * pointer (the gate nulled it), Auto starts at the first trusted
+     * playable rung — which is the first playable rung on a consistent
+     * ladder, so the old fallback is unchanged there.
+     */
     val autoOption: QualityOption?
-        get() = options.firstOrNull { it.band == autoBand } ?: options.firstOrNull { it.playsHere }
-            ?: options.firstOrNull()
+        get() {
+            val pointed = options.firstOrNull { it.band == autoBand }
+            if (pointed != null) {
+                if (isMislabeled(pointed, options)) {
+                    autoStartOrder(options).firstOrNull { it.playsHere }?.let { return it }
+                }
+                return pointed
+            }
+            return autoStartOrder(options).firstOrNull { it.playsHere }
+                ?: options.firstOrNull()
+        }
 
     /**
      * The band the "Auto" pill and the Auto selection mark — even when the server's auto

@@ -130,6 +130,83 @@ class QualityLadderTest {
         assertEquals("1080p", scope.effectiveAutoBand)
     }
 
+    // ── mislabeled rungs (3 Dec 2026, Doraemon) ───────────────────────
+
+    @Test
+    fun `auto does not start on a mislabeled rung`() {
+        // The 2160p rung's file is actually 480p: its measured size is
+        // smaller than the same title's 720p file. The server pointer
+        // names the liar, so Auto starts at the first trusted playable
+        // rung instead of burning the watchdog on it.
+        val mislabeled = OptionGroup(
+            season = null,
+            episode = null,
+            tiers = listOf(
+                tier("2160p", "4K Ultra HD", link("h-4k", size = 700_000_000)),
+                tier("1080p", "Full HD", link("h-1080", size = 1_500_000_000)),
+                tier("720p", "HD", link("h-720", size = 997_000_000)),
+            ),
+            auto = LadderAuto(band = "2160p", reason = "best", streamId = "h-4k"),
+            downloadOnlyBands = emptyList(),
+        )
+        val scope = QualityLadder.from(mislabeled)
+        assertEquals("1080p", scope.autoOption?.band)
+        assertEquals("1080p", scope.effectiveAutoBand)
+        assertEquals("h-1080", scope.autoOption?.streamId)
+        // The ladder itself is NOT reordered — only Auto's pick moves.
+        assertEquals(listOf("2160p", "1080p", "720p"), scope.options.map { it.band })
+    }
+
+    @Test
+    fun `a mislabeled rung still starts when it is the only playable one`() {
+        // A lie is better than nothing: when no trusted rung can play,
+        // Auto starts on the mislabeled rung rather than refusing.
+        val onlyLiar = OptionGroup(
+            season = null,
+            episode = null,
+            tiers = listOf(
+                tier("2160p", "4K Ultra HD", link("h-4k", size = 700_000_000)),
+                tier("720p", "HD", link("h-720", size = 997_000_000, playable = false)),
+            ),
+            auto = LadderAuto(band = "2160p", reason = "best", streamId = "h-4k"),
+            downloadOnlyBands = listOf("720p"),
+        )
+        val scope = QualityLadder.from(onlyLiar)
+        assertEquals("2160p", scope.autoOption?.band)
+    }
+
+    @Test
+    fun `autoStartOrder demotes a mislabeled rung and keeps the rest in server order`() {
+        val mislabeled = listOf(
+            option("2160p", emptyList()).copy(sizeBytes = 700_000_000),
+            option("1080p", emptyList()).copy(sizeBytes = 1_500_000_000),
+            option("720p", emptyList()).copy(sizeBytes = 997_000_000),
+        )
+        assertEquals(
+            listOf("1080p", "720p", "2160p"),
+            autoStartOrder(mislabeled).map { it.band },
+        )
+        // Sizes that agree with the labels change nothing.
+        val consistent = listOf(
+            option("2160p", emptyList()).copy(sizeBytes = 4_000_000_000),
+            option("1080p", emptyList()).copy(sizeBytes = 1_500_000_000),
+            option("720p", emptyList()).copy(sizeBytes = 997_000_000),
+        )
+        assertEquals(
+            listOf("2160p", "1080p", "720p"),
+            autoStartOrder(consistent).map { it.band },
+        )
+        // A rung with no measured size is never moved on a guess.
+        val unmeasured = listOf(
+            option("2160p", emptyList()).copy(sizeBytes = null),
+            option("720p", emptyList()).copy(sizeBytes = 997_000_000),
+        )
+        assertEquals(
+            listOf("2160p", "720p"),
+            autoStartOrder(unmeasured).map { it.band },
+        )
+    }
+
     @Test
     fun `an empty ladder has no effective auto band`() {
         assertNull(LadderForScope.EMPTY.effectiveAutoBand)

@@ -41,8 +41,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -76,6 +78,31 @@ class DownloadService : Service() {
     private var activeId: String? = null
     private var job: Job? = null
     private var foreground = false
+
+    /**
+     * The in-flight OkHttp calls per download (3 Dec 2026, Doraemon):
+     * the single connection plus every parallel segment call. A pause
+     * cancels them all, so `job.cancel()` actually aborts a blocked
+     * socket read instead of letting buffered data drain for seconds
+     * after the tap. A set per id because the segmented path runs
+     * several calls at once; a ConcurrentHashMap because the pause
+     * handler (main thread) and the fetchers (IO) touch it together.
+     */
+    private val activeCalls = ConcurrentHashMap<String, MutableSet<Call>>()
+
+    private fun trackCall(id: String, call: Call, active: Boolean) {
+        if (active) {
+            activeCalls.computeIfAbsent(id) {
+                ConcurrentHashMap.newKeySet()
+            }.add(call)
+        } else {
+            activeCalls[id]?.remove(call)
+        }
+    }
+
+    private fun cancelActiveCalls(id: String) {
+        activeCalls.remove(id)?.forEach { runCatching { it.cancel() } }
+    }
 
     private val client = OkHttpClient.Builder()
         .followRedirects(true)
@@ -118,6 +145,11 @@ class DownloadService : Service() {
 
             ACTION_PAUSE -> if (id.isNotBlank()) {
                 queue.remove(id)
+                // 3 Dec 2026: cancelling the job alone does NOT abort a
+                // blocked socket read — the fetchers block in OkHttp, not
+                // in a suspend point. Cancel the in-flight calls first so
+                // the read throws at once, then cancel the job.
+                cancelActiveCalls(id)
                 if (activeId == id) job?.cancel()
                 val current = repo.entity(id)
                 if (current != null) {
@@ -133,6 +165,7 @@ class DownloadService : Service() {
 
             ACTION_CANCEL -> if (id.isNotBlank()) {
                 queue.remove(id)
+                cancelActiveCalls(id)
                 if (activeId == id) job?.cancel()
                 repo.entity(id)?.let { repo.deleteOutput(it) }
                 deleteSegmentTemp(id)
@@ -228,7 +261,9 @@ class DownloadService : Service() {
         var lastPersist = 0L
         repo.markRunning(id, downloaded, total)
         notifyProgress(id, entry, downloaded, total)
-        val engine = SegmentedDownloader(OkHttpSegmentFetcher(client))
+        val engine = SegmentedDownloader(
+            OkHttpSegmentFetcher(client) { call, active -> trackCall(id, call, active) },
+        )
         val outcome = try {
             engine.download(entry.url, tempFile, latestJournal) { done, snapshot ->
                 downloaded = done
@@ -351,6 +386,9 @@ class DownloadService : Service() {
         var target: OutputTarget? = null
         var output: OutputStream? = null
         var contentType = ""
+        // 3 Dec 2026: the in-flight call, kept so the failure catch can
+        // tell a pause (the call was cancelled) from a failure.
+        var fetchCall: Call? = null
         try {
             target = prepareOutput(entry)
             repo.setOutputUri(id, target.uri.toString())
@@ -372,46 +410,55 @@ class DownloadService : Service() {
                 .url(entry.url)
                 .header("User-Agent", Brand.userAgent)
             if (downloaded > 0) builder.header("Range", "bytes=$downloaded-")
-            val response = client.newCall(builder.build()).execute()
-            response.use { answer ->
-                if (!answer.isSuccessful) throw DownloadHttpException(answer.code)
-                val body = answer.body ?: throw IOException("empty body")
-                contentType = answer.header("Content-Type").orEmpty()
-                if (downloaded > 0 && answer.code != 206) downloaded = 0L
-                total = totalBytes(answer.header("Content-Range"), body.contentLength(), downloaded)
-                if (total <= 0L) total = entry.bytesTotal
-                // Some providers refuse append mode. A Range response starts at the old
-                // offset, so the only correct restart is a fresh request from zero.
-                val stream = try {
-                    openOutput(target.uri, downloaded > 0)
-                } catch (refusal: IOException) {
-                    if (downloaded == 0L) throw refusal
-                    repo.resetResume(id)
-                    val fresh = repo.entity(id) ?: return@withContext
-                    downloadSingle(id, fresh)
-                    return@withContext
-                }
-                output = stream
-                repo.markRunning(id, downloaded, total)
-                notifyProgress(id, entry, downloaded, total)
+            // 3 Dec 2026: the call is tracked for the whole fetch — the
+            // pause handler cancels it, so a blocked read aborts at once
+            // instead of draining buffered data after the tap.
+            val call = client.newCall(builder.build())
+            fetchCall = call
+            trackCall(id, call, true)
+            try {
+                call.executeCancellable().use { answer ->
+                    if (!answer.isSuccessful) throw DownloadHttpException(answer.code)
+                    val body = answer.body ?: throw IOException("empty body")
+                    contentType = answer.header("Content-Type").orEmpty()
+                    if (downloaded > 0 && answer.code != 206) downloaded = 0L
+                    total = totalBytes(answer.header("Content-Range"), body.contentLength(), downloaded)
+                    if (total <= 0L) total = entry.bytesTotal
+                    // Some providers refuse append mode. A Range response starts at the old
+                    // offset, so the only correct restart is a fresh request from zero.
+                    val stream = try {
+                        openOutput(target.uri, downloaded > 0)
+                    } catch (refusal: IOException) {
+                        if (downloaded == 0L) throw refusal
+                        repo.resetResume(id)
+                        val fresh = repo.entity(id) ?: return@withContext
+                        downloadSingle(id, fresh)
+                        return@withContext
+                    }
+                    output = stream
+                    repo.markRunning(id, downloaded, total)
+                    notifyProgress(id, entry, downloaded, total)
 
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(CHUNK_BYTES)
-                    var lastNotify = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        stream.write(buffer, 0, read)
-                        downloaded += read
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastNotify >= NOTIFY_INTERVAL_MS) {
-                            lastNotify = now
-                            repo.markProgress(id, downloaded, total)
-                            notifyProgress(id, entry, downloaded, total)
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(CHUNK_BYTES)
+                        var lastNotify = 0L
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            stream.write(buffer, 0, read)
+                            downloaded += read
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastNotify >= NOTIFY_INTERVAL_MS) {
+                                lastNotify = now
+                                repo.markProgress(id, downloaded, total)
+                                notifyProgress(id, entry, downloaded, total)
+                            }
                         }
                     }
                 }
+            } finally {
+                trackCall(id, call, false)
             }
             output?.flush()
             output?.close()
@@ -448,6 +495,16 @@ class DownloadService : Service() {
         } catch (failure: Throwable) {
             closeQuietly(output)
             val now = repo.entity(id)
+            // 3 Dec 2026: a call cancelled on pause throws a bare
+            // "Canceled" IOException out of the blocked read. The call
+            // itself says it was cancelled, so this is a pause, not a
+            // failure — no dependence on whether the job's cancellation
+            // has landed yet. The row keeps the pause the viewer asked
+            // for (and the exact byte count, for a clean Range resume).
+            if (now != null && fetchCall?.isCanceled == true) {
+                repo.markPaused(id, downloaded)
+                return@withContext
+            }
             if (now != null && now.state != DeviceDownloadState.PAUSED) {
                 // The real exception, not the default sentence: a disk-full
                 // failure and a network failure must not store the same words.

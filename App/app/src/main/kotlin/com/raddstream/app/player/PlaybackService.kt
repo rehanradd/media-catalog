@@ -146,6 +146,17 @@ class PlaybackService : MediaSessionService() {
     private var watchdogJob: Job? = null
     private var watchdogGeneration = 0
 
+    /**
+     * The per-rung stall timer (3 Dec 2026, Doraemon): one job per load
+     * beside the watchdog, armed and disarmed with it. Ten seconds with
+     * no first frame and nothing buffered, and the rung is abandoned for
+     * the next one — the same failover the watchdog performs, only
+     * sooner. Same generation discipline as the watchdog: a stale timer
+     * must never fail a load that already replaced it.
+     */
+    private var rungStallJob: Job? = null
+    private var rungStallGeneration = 0
+
     /** Resume target for the rendition currently being loaded (seek once READY). */
     private var pendingResumeMs: Long? = null
     private var lastKnownPositionMs: Long = 0
@@ -971,11 +982,42 @@ class PlaybackService : MediaSessionService() {
             beaconRecorder.noteWatchdogTimeout()
             applyDecision(bundle, decision, preservePositionMs = lastKnownPositionMs)
         }
+        // The per-rung stall timer (3 Dec 2026, Doraemon): the same
+        // failover as the watchdog, only sooner and only for a rung that
+        // produced NOTHING — no first frame and not a byte buffered after
+        // ten seconds. A load that has buffered anything is progressing,
+        // not stalled, and keeps the full fifty seconds. Armed beside the
+        // watchdog on every load, so each rung of an Auto ladder gets its
+        // own ten-second budget and the ladder is walked rung by rung
+        // instead of burning the whole watchdog on the first rung.
+        rungStallJob?.cancel()
+        val stallGeneration = ++rungStallGeneration
+        rungStallJob = scope.launch {
+            delay(StartDeadline.PER_RUNG_STALL_MS)
+            if (stallGeneration != rungStallGeneration) return@launch
+            if (store.castIsCasting.value) return@launch
+            val exo = player ?: return@launch
+            if (!StartDeadline.shouldAbandonRung(
+                    StartDeadline.PER_RUNG_STALL_MS,
+                    StartDeadline.hasFirstFrame(exo.playbackState),
+                    exo.totalBufferedDuration,
+                )
+            ) return@launch
+            val machine = failover ?: return@launch
+            val decision = machine.onFailure(
+                "rung stalled after ${StartDeadline.PER_RUNG_STALL_MS / 1_000} s with no first frame",
+                beforeFirstFrame = true,
+                isLocalCopyAttempt = lastLoadedWasLocalCopy,
+            )
+            applyDecision(bundle, decision, preservePositionMs = lastKnownPositionMs)
+        }
     }
 
     private fun disarmStartWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = null
+        rungStallJob?.cancel()
+        rungStallJob = null
     }
 
     private fun applyDecision(

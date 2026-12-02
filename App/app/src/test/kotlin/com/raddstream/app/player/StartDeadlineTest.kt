@@ -156,4 +156,38 @@ class StartDeadlineTest {
         assertEquals("12s", StartDeadline.formatWaitElapsed(null, 12_000))
         assertEquals("12s", StartDeadline.formatWaitElapsed("  ", 12_000))
     }
+
+    // ── per-rung stall (3 Dec 2026, Doraemon) ──────────────────────────
+
+    @Test
+    fun `the per-rung stall budget is ten seconds inside the fifty-second watchdog`() {
+        assertEquals(10_000L, StartDeadline.PER_RUNG_STALL_MS)
+        assertTrue(StartDeadline.PER_RUNG_STALL_MS < StartDeadline.START_WATCHDOG_MS)
+        assertTrue(StartDeadline.PER_RUNG_STALL_MS > StartDeadline.ACTIONS_AFTER_MS)
+    }
+
+    @Test
+    fun `a rung with no frame and nothing buffered is abandoned at ten seconds`() {
+        assertTrue(StartDeadline.shouldAbandonRung(10_000, hasFirstFrame = false, bufferedMs = 0))
+        assertTrue(StartDeadline.shouldAbandonRung(30_000, hasFirstFrame = false, bufferedMs = 0))
+    }
+
+    @Test
+    fun `a rung is not abandoned before its ten seconds are up`() {
+        assertFalse(StartDeadline.shouldAbandonRung(9_999, hasFirstFrame = false, bufferedMs = 0))
+        assertFalse(StartDeadline.shouldAbandonRung(0, hasFirstFrame = false, bufferedMs = 0))
+    }
+
+    @Test
+    fun `a first frame saves the rung at any age`() {
+        assertFalse(StartDeadline.shouldAbandonRung(60_000, hasFirstFrame = true, bufferedMs = 0))
+    }
+
+    @Test
+    fun `a rung that buffered anything is progressing, not stalled`() {
+        // A slow-but-working load keeps the full fifty seconds — only a
+        // rung that produced nothing is abandoned at ten.
+        assertFalse(StartDeadline.shouldAbandonRung(10_000, hasFirstFrame = false, bufferedMs = 1))
+        assertFalse(StartDeadline.shouldAbandonRung(30_000, hasFirstFrame = false, bufferedMs = 5_000))
+    }
 }

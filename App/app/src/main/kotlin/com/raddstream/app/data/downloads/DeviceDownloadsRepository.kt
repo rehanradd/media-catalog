@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import com.raddstream.app.data.cache.MegaProxyHolder
 import com.raddstream.app.data.cache.MegaStartError
+import com.raddstream.app.data.cache.RetryPolicy
 import com.raddstream.app.network.ApiProvider
 import com.raddstream.app.network.buildRaddGson
 import com.raddstream.app.network.downloadRedirectUrl
@@ -255,6 +256,16 @@ data class DeviceDownloadEntity(
      * persisted rows (null): those rows keep the generic pause line.
      */
     val pauseKind: String? = null,
+    /**
+     * The rung's other copies for this quality (3 Dec 2026, Doraemon):
+     * the same-band runner-ups the quality sheet promises ("N more
+     * copies if this one fails"). A retry after a transport stall fails
+     * over to the next handle here instead of re-trying the same stalled
+     * copy six times. Gson tolerates the missing field on old persisted
+     * rows (empty): those rows have nowhere to fail over to and keep the
+     * old re-resolve-the-same-handle behaviour.
+     */
+    val backupHandles: List<String> = emptyList(),
 )
 
 /**
@@ -325,6 +336,7 @@ class DeviceDownloadsRepository @Inject constructor(
         title: String,
         printLabel: String,
         posterUrl: String? = null,
+        backupHandles: List<String> = emptyList(),
     ): DeviceDownloadResult = withContext(Dispatchers.IO) {
         if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
             "This copy has no address to download.",
@@ -410,6 +422,9 @@ class DeviceDownloadsRepository @Inject constructor(
             attempts = 1,
             // D10: the caller's poster, stored as-is — blank means unknown, never a tile URL.
             posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+            // 3 Dec 2026: the rung's other copies ride along, so a retry
+            // after a transport stall can fail over to the next one.
+            backupHandles = backupHandles.filter { it.isNotBlank() && it != handle },
         )
         val updated = entries + entry
         persist(updated)
@@ -447,6 +462,17 @@ class DeviceDownloadsRepository @Inject constructor(
      * 429/403. A re-resolved retry restarts from zero by default: the fresh
      * resolve may name a different file than the dead one, and resuming at
      * the old byte offset into a different file corrupts it.
+     *
+     * 3 Dec 2026 (Doraemon): a transport stall (`transfer_failed`) is
+     * the COPY's failure, not the link's — re-trying the same URL burns
+     * all six attempts on a stalled copy. The retry fails over to the
+     * next stored copy for this quality instead, and re-resolves the
+     * handle on every stall retry (not only on `link_expired`), so a
+     * retry can pick a fresh copy. The six-attempt cap bounds the TOTAL
+     * attempts across copies: a FAILED/PARTIAL row already at the cap
+     * stays failed — there is no seventh try. A USER-PAUSED row may
+     * always resume (a pause is not a failed attempt); its count is
+     * still clamped, never stored past the cap.
      */
     suspend fun requestResume(id: String) {
         val current = load().firstOrNull { it.id == id } ?: return
@@ -456,47 +482,72 @@ class DeviceDownloadsRepository @Inject constructor(
         ) {
             return
         }
+        if ((current.state == DeviceDownloadState.FAILED ||
+                current.state == DeviceDownloadState.PARTIAL) &&
+            RetryPolicy.isExhausted(current.attempts)
+        ) {
+            return
+        }
         if (current.errorKind == DeviceDownloadErrorKind.LINK_EXPIRED) {
-            val handle = current.handle
-            val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
-            if (meta == null || !meta.success || meta.streamId == null) {
-                // The fresh link could not be minted: stay FAILED with the
-                // link_expired kind — the row already says so in viewer
-                // words. Do not start the service, do not loop.
-                return
-            }
-            val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return
-            val downloadUrl = if (meta.decrypt?.lowercase() == "aes-ctr") {
-                // Mega AES-CTR entries take the proxy branch: their URL is a
-                // loopback proxy URL, not the redirector. Detect via the
-                // fresh resolve metadata, never by sniffing the URL string.
-                MegaProxyHolder.start(meta) ?: return
+            reResolveAndRequeue(id, current.handle, current.backupHandles)
+            return
+        }
+        if (current.errorKind == DeviceDownloadErrorKind.TRANSFER_FAILED) {
+            val nextHandle = current.backupHandles.firstOrNull()
+            if (nextHandle != null) {
+                reResolveAndRequeue(id, nextHandle, current.backupHandles.drop(1))
             } else {
-                withVipPass(
-                    downloadRedirectUrl(baseUrl, handle),
-                    syncAccountRepository.currentVipPass(),
-                )
+                reResolveAndRequeue(id, current.handle, current.backupHandles)
             }
-            // Restart from zero: the fresh resolve may name a different
-            // file, and resetResume also clears the segment journal, whose
-            // ranges describe bytes of a download that no longer exists.
-            resetResume(id)
-            update(id) {
-                it.copy(
-                    url = downloadUrl,
-                    state = DeviceDownloadState.QUEUED,
-                    bytesTotal = meta.fileSizeBytes?.takeIf { size -> size > 0 } ?: it.bytesTotal,
-                    error = null,
-                    errorKind = null,
-                    // D12: a re-resolved retry is a fresh start — and a counted one.
-                    attempts = it.attempts + 1,
-                )
-            }
-            runCatching { DownloadService.start(context, id) }
             return
         }
         // D12: a plain resume counts as an attempt too.
-        update(id) { it.copy(state = DeviceDownloadState.QUEUED, error = null, errorKind = null, attempts = it.attempts + 1) }
+        update(id) { it.copy(state = DeviceDownloadState.QUEUED, error = null, errorKind = null, attempts = RetryPolicy.nextAttempt(it.attempts)) }
+        runCatching { DownloadService.start(context, id) }
+    }
+
+    /**
+     * Re-resolve one handle and re-queue the row against the fresh URL,
+     * restarting from zero. Shared by the expired-link retry (the same
+     * handle) and the transport-stall failover (the next stored copy).
+     * A failed resolve leaves the row FAILED exactly as it was — the row
+     * already says so in viewer words. Do not start the service, do not
+     * loop.
+     */
+    private suspend fun reResolveAndRequeue(id: String, handle: String, remainingBackups: List<String>) {
+        val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
+        if (meta == null || !meta.success || meta.streamId == null) {
+            return
+        }
+        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return
+        val downloadUrl = if (meta.decrypt?.lowercase() == "aes-ctr") {
+            // Mega AES-CTR entries take the proxy branch: their URL is a
+            // loopback proxy URL, not the redirector. Detect via the
+            // fresh resolve metadata, never by sniffing the URL string.
+            MegaProxyHolder.start(meta) ?: return
+        } else {
+            withVipPass(
+                downloadRedirectUrl(baseUrl, handle),
+                syncAccountRepository.currentVipPass(),
+            )
+        }
+        // Restart from zero: the fresh resolve may name a different
+        // file, and resetResume also clears the segment journal, whose
+        // ranges describe bytes of a download that no longer exists.
+        resetResume(id)
+        update(id) {
+            it.copy(
+                url = downloadUrl,
+                handle = handle,
+                backupHandles = remainingBackups,
+                state = DeviceDownloadState.QUEUED,
+                bytesTotal = meta.fileSizeBytes?.takeIf { size -> size > 0 } ?: it.bytesTotal,
+                error = null,
+                errorKind = null,
+                // D12: a re-resolved retry is a fresh start — and a counted one.
+                attempts = RetryPolicy.nextAttempt(it.attempts),
+            )
+        }
         runCatching { DownloadService.start(context, id) }
     }
 
@@ -603,7 +654,13 @@ class DeviceDownloadsRepository @Inject constructor(
     ) {
         dropLiveRate(id)
         update(id) {
-            it.copy(
+            // 3 Dec 2026 (Doraemon): a failure racing a user pause must
+            // not overwrite PAUSED with FAILED — the viewer asked for a
+            // pause, and the row must stay paused. A pause is a decision,
+            // not a state a racing socket error gets to undo; only a
+            // resume (which re-queues the row first) may leave PAUSED.
+            if (it.state == DeviceDownloadState.PAUSED) it
+            else it.copy(
                 state = DeviceDownloadState.FAILED,
                 bytesDownloaded = downloaded,
                 bytesTotal = if (total > 0) total else it.bytesTotal,
