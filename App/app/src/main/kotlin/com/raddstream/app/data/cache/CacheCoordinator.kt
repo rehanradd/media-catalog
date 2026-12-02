@@ -554,7 +554,7 @@ class CacheCoordinator(
     }
 
     private suspend fun recordRetry(id: Long, attempt: Int, reason: String) {
-        val next = attempt + 1
+        val next = RetryPolicy.nextAttempt(attempt)
         if (RetryPolicy.isExhausted(next)) {
             val cur = taskDao.getById(id)?.stateEnum ?: return
             if (CacheTaskStateMachine.canTransition(cur, CacheTaskState.FAILED)) {

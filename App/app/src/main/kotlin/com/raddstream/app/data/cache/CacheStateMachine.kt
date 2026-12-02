@@ -117,6 +117,16 @@ object RetryPolicy {
 
     fun isExhausted(attempt: Int): Boolean = attempt >= MAX_ATTEMPTS
 
+    /**
+     * The attempt number a failure records: one past [attempt], never above
+     * [MAX_ATTEMPTS]. A manual Retry re-drives an already-exhausted keep
+     * (attempt already 6) and its next failure must record 6 again, not 7 —
+     * the device showed "Attempt 7 of 6" because the old `attempt + 1` had
+     * no ceiling. Over-max inputs (rows written before this fix) clamp back
+     * to the max instead of drifting further up.
+     */
+    fun nextAttempt(attempt: Int): Int = (attempt + 1).coerceAtMost(MAX_ATTEMPTS)
+
     /** Upper bound of the backoff window for [attempt], before jitter. */
     fun backoffCeilingMs(attempt: Int): Long {
         if (attempt <= 0) return 0L

@@ -863,6 +863,43 @@ class OfflineCacheWiringTest {
     }
 
     @Test
+    fun `a manual retry after exhaustion never records an attempt above the max`() = runBlocking {
+        val handle = "HDL-21b"
+        val ahead = FakeAhead(FetchOutcome.RETRY_LATER)
+        val w = wiring(coroutineContext, ahead)
+        // One attempt short of exhaustion, so a single failing pass finishes it.
+        w.taskDao.insertIfAbsent(
+            newTask(handle, id = 611L, state = CacheTaskState.QUEUED, url = "x", downloaded = 10, total = 1000)
+                .copy(attempt = RetryPolicy.MAX_ATTEMPTS - 1),
+        )
+
+        w.coordinator.tick()
+        awaitPasses(ahead, 1)
+        pump()
+        val failed = w.taskDao.getById(611L)!!
+        assertEquals(CacheTaskState.FAILED.name, failed.state)
+        assertEquals("the automatic loop exhausts at the max",
+            RetryPolicy.MAX_ATTEMPTS, failed.attempt)
+
+        // A manual Retry re-drives the exhausted keep; its next failure must
+        // record the max again, not MAX + 1 ("Attempt 7 of 6" on the device).
+        w.repository.resume(611L)
+        awaitPasses(ahead, 2)
+        pump()
+        val retried = w.taskDao.getById(611L)!!
+        assertEquals(CacheTaskState.FAILED.name, retried.state)
+        assertEquals("a manual retry after exhaustion never exceeds the max",
+            RetryPolicy.MAX_ATTEMPTS, retried.attempt)
+
+        // And again: repeated manual retries never drift the counter up.
+        w.repository.resume(611L)
+        awaitPasses(ahead, 3)
+        pump()
+        assertEquals("repeated manual retries never exceed the max",
+            RetryPolicy.MAX_ATTEMPTS, w.taskDao.getById(611L)!!.attempt)
+    }
+
+    @Test
     fun `a user pause parks the keep and the tick leaves it alone until resume`() = runBlocking {
         val handle = "HDL-22"
         val ahead = FakeAhead(FetchOutcome.COMPLETED)

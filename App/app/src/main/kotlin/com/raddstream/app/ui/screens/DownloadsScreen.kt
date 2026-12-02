@@ -1659,9 +1659,9 @@ internal fun shortenQualityRest(rest: String): String {
     return if (tier.isNotBlank() && ' ' !in tier) tier else rest
 }
 
-/** D12: a failed keep names its attempt — "Attempt 2 of 6" (the engine caps retries at 6). Null when the count was never recorded. */
+/** D12: a failed keep names its attempt — "Attempt 2 of 6" (the engine caps retries at 6). Null when the count was never recorded. The display is capped at the max too: rows written before the loop fix can still carry 7+, and the screen never prints above 6. */
 internal fun keepAttemptLine(attempt: Int): String? =
-    if (attempt > 0) "Attempt $attempt of ${RetryPolicy.MAX_ATTEMPTS}" else null
+    if (attempt > 0) "Attempt ${attempt.coerceAtMost(RetryPolicy.MAX_ATTEMPTS)} of ${RetryPolicy.MAX_ATTEMPTS}" else null
 
 /** D12: a failed device file names its attempt — "Attempt 2". No cap exists on this side, so none is printed. Null when the count was never recorded. */
 internal fun deviceAttemptLine(attempts: Int): String? =

@@ -101,6 +101,20 @@ class RetryPolicyTest {
     }
 
     @Test
+    fun `next attempt advances until the max, then stays there`() {
+        assertEquals(1, RetryPolicy.nextAttempt(0))
+        assertEquals(2, RetryPolicy.nextAttempt(1))
+        assertEquals(RetryPolicy.MAX_ATTEMPTS, RetryPolicy.nextAttempt(RetryPolicy.MAX_ATTEMPTS - 1))
+        // A manual Retry re-drives an already-exhausted keep: its next
+        // failure records the max again, never "Attempt 7 of 6".
+        assertEquals(RetryPolicy.MAX_ATTEMPTS, RetryPolicy.nextAttempt(RetryPolicy.MAX_ATTEMPTS))
+        // Rows written before the fix can already carry 7+; the next
+        // failure clamps them back instead of drifting further up.
+        assertEquals(RetryPolicy.MAX_ATTEMPTS, RetryPolicy.nextAttempt(RetryPolicy.MAX_ATTEMPTS + 1))
+        assertEquals(RetryPolicy.MAX_ATTEMPTS, RetryPolicy.nextAttempt(100))
+    }
+
+    @Test
     fun `retry delay stays within window`() {
         for (attempt in 1..8) {
             val ceiling = RetryPolicy.backoffCeilingMs(attempt)

@@ -269,6 +269,12 @@ class DownloadsRulesTest {
         assertEquals("Attempt 2 of 6", keepAttemptLine(2))
         assertEquals("Attempt 1 of 6", keepAttemptLine(1))
         assertNull(keepAttemptLine(0))
+        // The engine caps retries at 6, and the display caps too: a row
+        // written before the loop fix can carry 7+, but the screen never
+        // prints above the max.
+        assertEquals("Attempt 6 of 6", keepAttemptLine(6))
+        assertEquals("Attempt 6 of 6", keepAttemptLine(7))
+        assertEquals("Attempt 6 of 6", keepAttemptLine(100))
         assertEquals("Attempt 2", deviceAttemptLine(2))
         assertEquals("Attempt 1", deviceAttemptLine(1))
         assertNull(deviceAttemptLine(0))
