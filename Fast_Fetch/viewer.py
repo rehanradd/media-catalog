@@ -16,6 +16,7 @@ import base64
 import binascii
 import copy
 import hashlib
+import logging
 import sys
 import json
 import sqlite3
@@ -7449,7 +7450,7 @@ def _press_client_ip(handler) -> str | None:
 
 
 def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
-                         prober=None, client_ip=None):
+                         prober=None, client_ip=None, diagnosis=None):
     """The banked row servable right now, or None (H4 R9).
 
     ``resolved_cache.lookup_cache`` plus the serve-time re-probe: a fresh
@@ -7468,23 +7469,73 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
     ``serve_verify``'s default, capped at 5 s, ranged, clearance-aware).
     A fault anywhere here is fail-open: a cache problem must never break
     playback, so the row is served and the press path decides.
+
+    ``diagnosis`` is an optional out-param dict (stream-404 logging):
+    ``diagnosis["lookup"]`` carries the lookup-cache miss reason and
+    ``diagnosis["recheck"]`` the recheck reason. Passing nothing changes
+    nothing; a caller that passes it reads the reasons only when the
+    press ends in a 404.
     """
     try:
         import resolved_cache
         hit = resolved_cache.lookup_cache(conn, int(source_id), want=want,
                                           allow_ip_bound=True,
-                                          client_ip=client_ip, now=now)
+                                          client_ip=client_ip, now=now,
+                                          diagnosis=diagnosis)
     except Exception:      # noqa: BLE001 — a cache fault is a miss
+        if diagnosis is not None:
+            diagnosis.setdefault("lookup", "lookup_error")
         return None
     if hit is None:
+        if diagnosis is not None:
+            diagnosis.setdefault("lookup", "miss")
         return None
     try:
         import serve_verify
         check = serve_verify.recheck_banked(hit, want=want, conn=conn,
                                             now=now, prober=prober)
     except Exception:      # noqa: BLE001 — a recheck fault serves the row
+        if diagnosis is not None:
+            diagnosis["recheck"] = "recheck_error"
         return hit
+    if diagnosis is not None:
+        diagnosis["recheck"] = str(check.get("reason") or "-")
     return hit if check.get("serve") else None
+
+
+_STREAM_404_LOGGER = logging.getLogger("radd_stream.stream_404")
+
+
+def _log_stream_404(*, source_id, client_ip, diagnosis, res):
+    """One structured line per /api/v1/stream 404 (stream-404 diagnostics).
+
+    Emitted only from the handler's ``no_playable_source`` branch — the
+    adult 404, the live-TV 404s and the download handler are out of scope.
+    The line names the exact step and reason at each stage of the press:
+    the lookup-cache miss reason, the recheck reason, the live resolve's
+    ``reason`` / ``fail_cause``, and the unwrap's HTTP status (the
+    ``fail_cause`` when it is an int, else the resolve answer's
+    ``http_status`` when present). One line, key=value, greppable in the
+    API log (``/tmp/radd-api.log``) as ``[stream-404]``. No URL, no PII,
+    no secret — only the ledger id and the client IP the task requires.
+    Never raises: a logging fault must never break the 404 answer.
+    """
+    try:
+        diag = diagnosis or {}
+        answer = res or {}
+        fail_cause = answer.get("fail_cause", "-")
+        if isinstance(fail_cause, int):
+            unwrap_http_status = fail_cause
+        else:
+            unwrap_http_status = answer.get("http_status", "-")
+        _STREAM_404_LOGGER.warning(
+            "[stream-404] source_id=%s client_ip=%s lookup=%s recheck=%s "
+            "resolve_reason=%s resolve_fail_cause=%s unwrap_http_status=%s",
+            source_id, client_ip, diag.get("lookup", "-"),
+            diag.get("recheck", "-"), answer.get("reason", "-"),
+            fail_cause, unwrap_http_status)
+    except Exception:      # noqa: BLE001 — logging never breaks the 404
+        pass
 
 
 @contextmanager
@@ -9034,6 +9085,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # path. Public port only — the operator port must keep seeing the
             # live resolver's diagnostics. The adult gate above ALWAYS runs
             # first; a cache hit can never bypass it.
+            # Stream-404 diagnostics: the lookup/recheck reasons for this
+            # press, logged only if the press ends in the 404 below.
+            stream_diag = {}
             hit = None
             if not full:
                 try:
@@ -9045,7 +9099,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         # over instead of 302-ing a dead winner.
                         hit = _servable_banked_hit(conn, int(source_id),
                                                    want="watch",
-                                                   client_ip=_press_client_ip(self))
+                                                   client_ip=_press_client_ip(self),
+                                                   diagnosis=stream_diag)
                         if hit is not None:
                             # Fill-hit measurement (play-fast §2 (j)):
                             # one aggregate counter bump per served press
@@ -9233,6 +9288,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_json(res)
             else:
+                if not full:
+                    # One structured line per 404: the lookup/recheck
+                    # reasons and the resolve's fail_cause/reason, so the
+                    # next transient failure is provable from the API log
+                    # instead of inferred after the fact.
+                    _log_stream_404(source_id=int(source_id),
+                                    client_ip=_press_client_ip(self),
+                                    diagnosis=stream_diag, res=res)
                 self.send_json(res if full else _plain_stream_error(
                     "no_playable_source"), status=404)
 

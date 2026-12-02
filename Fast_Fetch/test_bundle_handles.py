@@ -428,6 +428,59 @@ class BundleHandlesFixture(unittest.TestCase):
                           "a feed handle does not name a cat link")
 
 
+    # ---- (g) the 404 is logged and still a 404 ---------------------------
+    def test_stream_404_logs_reason_and_source_id(self):
+        """Stream-404 fix (2026-12-02): a failed resolve logs one
+        structured line naming the reason and the ledger id.
+
+        The resolver is stubbed to a genuine failure shape (the
+        handler's behaviour is what is under test, not the resolver's);
+        the assertion is on the log RECORD, not on stdout text. No
+        banked row exists in the fresh fixture, so the lookup misses
+        with `no_row` and no recheck runs.
+        """
+        failure = {"success": False, "error": "no_playable_source",
+                   "code": "no_playable_source",
+                   "reason": "re_resolve_failed", "fail_cause": 503}
+        with unittest.mock.patch.object(
+                viewer, "_resolve_coalesced", return_value=failure):
+            with self.assertLogs("radd_stream.stream_404",
+                                 level="WARNING") as captured:
+                status, _headers, body = self.fetch(
+                    f"/api/v1/stream?id={self.token(self.main_ledger_id)}")
+        self.assertEqual(status, 404, body)
+        self.assertIn(b"no_playable_source", body)
+        self.assertEqual(len(captured.records), 1)
+        line = captured.records[0].getMessage()
+        self.assertIn("[stream-404]", line)
+        self.assertIn("source_id=%d" % self.main_ledger_id, line)
+        self.assertIn("client_ip=127.0.0.1", line)
+        self.assertIn("lookup=no_row", line)
+        self.assertIn("recheck=-", line)
+        self.assertIn("resolve_reason=re_resolve_failed", line)
+        self.assertIn("resolve_fail_cause=503", line)
+        self.assertIn("unwrap_http_status=503", line)
+
+    def test_stream_still_404s_when_the_resolve_genuinely_fails(self):
+        """Stream-404 fix (2026-12-02): a press with no banked row and
+        a dead resolve still 404s — the recheck fail-open must never
+        turn a genuine failure into a 302.
+
+        Both ledger rows point at a dead loopback port, so the real
+        resolver fails (connection refused, fast) and there is no
+        sibling to fail over to.
+        """
+        dead = "http://127.0.0.1:1/dead.mp4"
+        self.conn.execute(
+            "UPDATE download_sources SET final_url = ?, source_url = ?",
+            (dead, dead))
+        self.conn.commit()
+        status, _headers, body = self.fetch(
+            f"/api/v1/stream?id={self.token(self.main_ledger_id)}")
+        self.assertEqual(status, 404, body)
+        self.assertIn(b"no_playable_source", body)
+
+
 if __name__ == "__main__":
     print("fixture: %s (offline — loopback servers only, no catalog read)"
           % Path(__file__).name)

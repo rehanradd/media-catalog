@@ -152,6 +152,132 @@ class TestHitMiss(unittest.TestCase):
         self.assertEqual(hit["fail_count"], 0)
 
 
+class TestBankCeilingExpiry(unittest.TestCase):
+    """Stream-404 fix (2026-12-02): a temporary row with no measured
+    expiry banks the temporary-token ceiling instead of NULL, so the
+    recheck 403 carve-out has a stored window to serve on."""
+
+    def test_temporary_row_without_expiry_banks_the_ceiling(self):
+        conn = fresh_conn()
+        now = time.time()
+        cap = resolved_cache._temporary_cap_seconds()
+        # An uploadflix-shaped signed URL: no parsable expiry on the URL
+        # (the derivation returns nothing), no measured window.
+        stored = resolved_cache.record_resolved_cache(
+            conn, 99, {
+                "success": True, "id": 99,
+                "url": "https://uploadflix.example/file/AbC123?token=xyz",
+                "service": "uploadflix", "is_temporary": True,
+                "is_resumable": True, "source_name": "Uploadflix",
+                "mime_type": "video/mp4", "file_size_bytes": 1_000_000_000,
+            }, now=now)
+        self.assertIsNotNone(stored)
+        row = conn.execute(
+            "SELECT expires_at FROM resolved_cache WHERE link_id = 99"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertIsNotNone(row[0], "a temporary row must never bank NULL")
+        self.assertAlmostEqual(row[0], now + cap, delta=5.0)
+        self.assertAlmostEqual(stored["expires_at"], now + cap, delta=5.0)
+
+    def test_permanent_row_still_banks_null(self):
+        # The ceiling is a temporary-token bound, not a made-up window:
+        # a permanent link with no measured death still banks NULL.
+        conn = fresh_conn()
+        now = time.time()
+        stored = resolved_cache.record_resolved_cache(
+            conn, 77, file_resolve(), now=now)
+        self.assertIsNotNone(stored)
+        row = conn.execute(
+            "SELECT expires_at FROM resolved_cache WHERE link_id = 77"
+        ).fetchone()
+        self.assertIsNone(row[0])
+
+
+class TestLookupDiagnosis(unittest.TestCase):
+    """`lookup_cache(diagnosis=...)` names the miss reason (stream-404
+    logging): the log line can say which step refused the row."""
+
+    def test_no_row(self):
+        conn = fresh_conn()
+        diag = {}
+        self.assertIsNone(
+            resolved_cache.lookup_cache(conn, 999, diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "no_row")
+
+    def test_expired(self):
+        conn = fresh_conn()
+        now = time.time()
+        resolved_cache.record_resolved_cache(
+            conn, 88, playlist_resolve(expires_in=120.0), now=now)
+        diag = {}
+        self.assertIsNone(
+            resolved_cache.lookup_cache(conn, 88, now=now + 180,
+                                        diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "expired")
+
+    def test_fail_count(self):
+        conn = fresh_conn()
+        now = time.time()
+        resolved_cache.record_resolved_cache(conn, 77, file_resolve(), now=now)
+        conn.execute(
+            "UPDATE resolved_cache SET fail_count = ? WHERE link_id = 77",
+            (resolved_cache.MAX_FAIL_COUNT,))
+        diag = {}
+        self.assertIsNone(
+            resolved_cache.lookup_cache(conn, 77, now=now, diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "fail_count")
+
+    def test_kind(self):
+        conn = fresh_conn()
+        now = time.time()
+        resolved_cache.record_resolved_cache(
+            conn, 88, playlist_resolve(), now=now)
+        diag = {}
+        self.assertIsNone(
+            resolved_cache.lookup_cache(conn, 88, want="download", now=now,
+                                        diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "kind")
+
+    def test_recently_failed(self):
+        conn = fresh_conn()
+        now = time.time()
+        conn.execute(
+            "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
+            " last_failed_at REAL, failure_resolver_v INTEGER)")
+        _, version = resolved_cache._negative_cache_terms()
+        conn.execute(
+            "INSERT INTO download_sources (id, last_failed_at,"
+            " failure_resolver_v) VALUES (77, ?, ?)", (now, version))
+        resolved_cache.record_resolved_cache(conn, 77, file_resolve(), now=now)
+        diag = {}
+        self.assertIsNone(
+            resolved_cache.lookup_cache(conn, 77, now=now, diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "recently_failed")
+
+    def test_ip_bound(self):
+        conn = fresh_conn()
+        now = time.time()
+        resolved_cache.record_resolved_cache(
+            conn, 77, file_resolve(ip_bound=1, minted_ip="203.0.113.7"),
+            now=now)
+        diag = {}
+        self.assertIsNone(resolved_cache.lookup_cache(
+            conn, 77, allow_ip_bound=True, client_ip="198.51.100.9",
+            now=now, diagnosis=diag))
+        self.assertEqual(diag.get("lookup"), "ip_bound")
+
+    def test_hit(self):
+        conn = fresh_conn()
+        now = time.time()
+        resolved_cache.record_resolved_cache(conn, 77, file_resolve(), now=now)
+        diag = {}
+        hit = resolved_cache.lookup_cache(conn, 77, now=now + 5,
+                                          diagnosis=diag)
+        self.assertIsNotNone(hit)
+        self.assertEqual(diag.get("lookup"), "hit")
+
+
 class TestBankRefusesNonMedia(unittest.TestCase):
     """Hook 2 (Branch 2): a non-media URL is never banked.
 

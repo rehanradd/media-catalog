@@ -468,6 +468,9 @@ def recheck_banked(hit: dict, *, want: str = "watch", conn=None,
       a header refusal, not a dead file (Referer-gated CDNs 403 the bare
       re-probe on a live file), so the row is served like a transport
       failure — and not refreshed, so the next press re-probes;
+      and a 5xx is a host blip, not a dead link (the verdict-state rule
+      treats 5xx as not-dead), so the row is served like a transport
+      failure — and not refreshed, so the next press re-probes;
     * older + the probe fails with no HTTP answer at all (transport,
       timeout, DNS, TLS — ``NO_ANSWER_REASONS``): serve the banked row
       anyway and do NOT refresh it. A network blip says nothing about
@@ -517,6 +520,17 @@ def recheck_banked(hit: dict, *, want: str = "watch", conn=None,
             if _row_expiry is not None and _row_expiry > moment:
                 return {"serve": True, "reason": "transport",
                         "refreshed": False}
+        if 500 <= status < 600:
+            # A 5xx is a host blip, not a dead link — the verdict-state
+            # rule treats 5xx as not-dead, and the probe's own status is
+            # the only evidence. Serve the banked row; no refresh, so
+            # the next press re-probes. Placed before the endpoint
+            # refusal below: verify_final_url answers a 5xx as
+            # `http_<status>`, which that refusal would otherwise catch.
+            # An expired URL never reaches here — verify_final_url
+            # answers it as `expired_url` with status 0 first.
+            return {"serve": True, "reason": "transport",
+                    "refreshed": False}
         if status != 0 or reason in ("expired_url", "webview",
                                      "empty_file") \
                 or str(reason).startswith("http_"):

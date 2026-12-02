@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 296 session files (293 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 297 session files (294 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-02 — rotated out:** the two oldest session entries (Verdict-state fix; Legacy-id identity fallback) — verbatim in `checkpoints/20261202-continuity-rotation-stream-404-fix.md`.
 - **2026-12-02 — rotated out:** the two oldest session entries (Deadart re-rebase4 onto 43ce34ea; Deadart re-rebase5 onto c7de90bb) — verbatim in `checkpoints/20261202-continuity-rotation-verdict-state-fix.md`.
 - **2026-12-01 — rotated out:** the two newest session entries (Play-ranking merge fix; HDTVB registry move to hdri.pro) — verbatim in `checkpoints/20261201-continuity-rotation-registry-hdri-rebase.md`.
 - **2026-12-01 — rotated out:** the two oldest session entries (Deadart re-rebase2 onto e96387a6; Deadart re-rebase3 onto 0bfc617b) plus the four oldest rotation pointers — verbatim in `checkpoints/20261201-continuity-rotation-deadart-rerebase4.md`.
@@ -80,10 +81,8 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-02 - Verdict-state fix (backend-verdict-state-fix, unlanded)
-- verdict_state/classify: http_status 0 + no protocol + unrecognised error is now no-verdict, not dead (One Piece E92 link 75595 killed by one "Playback did not start" report). Stable codes keep verdicts. Stage-2 UA verified correct - no change.
-- Backend CI 46872931466 on 169417c2 FAILED on one test: test_admin_panel TheOneWrite re-fold pinned a bare ok=0 row to dead. That shape is a client report with empty detail (record_link_report stores detail or NULL), so the fixture now carries a measured http_404 and a new companion test pins bare-row re-fold to no state (latency still moves). test_admin_panel 120 OK locally; tail 104/104 OK locally (offline-job tail from test_admin_panel onward); fresh CI pending.
-
-## 2026-12-02 - Legacy-id identity fallback (backend-legacy-id-fallback, unlanded)
-- translate_legacy_release_id: when the mapped target has zero playable links (SQL spelling of _link_playable) and the as-given id is a real cat release, fall back to identity. Live: 2146 -> Stranger Things 5153 (0 links) while cat 2146 is Doraemon; 22928 -> Arthur Christmas 47703 (2 dead) while cat 22928 is One Piece S4 E92. Verdict-state fix exonerated; app already passes legacyReleaseId=false for cat works.
-- 3 new regression tests in test_catalog_api.LegacyReleaseTranslationTests (linkless, dead-only, genuine legacy). test_catalog_api 201 OK, test_catalog_v2 132 OK locally; Backend CI pending on the exact tip.
+## 2026-12-02 - Stream-404 diagnostics + resilience (backend-stream-404-diag, unlanded)
+- Per-404 reason logging: _log_stream_404 in the stream handler's no_playable_source else only; one [stream-404] line per 404 (source_id, client_ip, lookup, recheck, resolve_reason, resolve_fail_cause, unwrap_http_status) in /tmp/radd-api.log. Diagnosis: lookup_cache(diagnosis=) + _servable_banked_hit(diagnosis=). No behaviour change; adult/download 404s untouched.
+- Recheck fail-open on 5xx: recheck_banked serves the banked row as transport (no refresh) on a 500-599 probe; still refuses 404/410/expired/empty-file. Banking: record_resolved_cache banks resolved_at + cache_ttl_h (6h) as expires_at for a temporary row with no measured/derivable expiry, so the 403 carve-out applies; permanent rows stay NULL.
+- 17 new tests: RecheckBankedTests (6), TestBankCeilingExpiry (2) + TestLookupDiagnosis (7), bundle-handles 404 log + still-404s (2). Local: serve_verify 74 OK, resolved_cache 133 OK, bundle_handles 8 OK, expiry_bank 36 OK, catalog_api 201 OK, api_v2 131 OK, redact 129 OK on re-run (1 transient error first run, known HTTP-under-load flake).
+- Branch backend-stream-404-diag from 3fb1f5b7; Backend CI pending on the exact tip. Do NOT merge — parent gates.

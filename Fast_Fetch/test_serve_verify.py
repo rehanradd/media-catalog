@@ -246,6 +246,82 @@ class FinalUrlTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class RecheckBankedTests(unittest.TestCase):
+    """`recheck_banked` on an aging banked row (stream-404 fix, 2026-12-02).
+
+    A 5xx probe is a host blip, not a dead link — the row is served.
+    Genuine endpoint evidence (404 / 410 / expired / empty file) still
+    refuses. The hit is aging (resolved 1 h ago, past the 600 s fresh
+    window) so the probe actually runs; `now=NOW` pins the clock.
+    """
+
+    def _hit(self, **over):
+        hit = {"link_id": 77, "url": "https://cdn.example/f.mp4",
+               "resolved_at": NOW - 3600, "expires_at": None,
+               "category": "B", "kind": "file"}
+        hit.update(over)
+        return hit
+
+    def _prober(self, **fields):
+        def probe(url, timeout=5.0):
+            return _probe_dict(url, **fields)
+        return probe
+
+    def test_503_serves_as_transport_without_refresh(self):
+        result = serve_verify.recheck_banked(
+            self._hit(), prober=self._prober(
+                ok=False, http_status=503, error="http_503"), now=NOW)
+        self.assertTrue(result["serve"], result)
+        self.assertEqual(result["reason"], "transport")
+        self.assertFalse(result["refreshed"])
+
+    def test_500_and_599_boundaries_serve(self):
+        for status in (500, 599):
+            result = serve_verify.recheck_banked(
+                self._hit(), prober=self._prober(
+                    ok=False, http_status=status,
+                    error="http_%d" % status), now=NOW)
+            self.assertTrue(result["serve"], (status, result))
+            self.assertEqual(result["reason"], "transport")
+
+    def test_404_still_refuses(self):
+        result = serve_verify.recheck_banked(
+            self._hit(), prober=self._prober(
+                ok=False, http_status=404, error="http_404"), now=NOW)
+        self.assertFalse(result["serve"], result)
+        self.assertEqual(result["reason"], "http_404")
+
+    def test_410_still_refuses(self):
+        result = serve_verify.recheck_banked(
+            self._hit(), prober=self._prober(
+                ok=False, http_status=410, error="http_410"), now=NOW)
+        self.assertFalse(result["serve"], result)
+        self.assertEqual(result["reason"], "http_410")
+
+    def test_expired_url_still_refuses_without_a_probe(self):
+        calls = []
+
+        def probe(url, timeout=5.0):
+            calls.append(url)
+            return _probe_dict(url)
+
+        result = serve_verify.recheck_banked(
+            self._hit(url="https://cdn.example/f.mp4?expires=%d"
+                      % int(NOW - 5)),
+            prober=probe, now=NOW)
+        self.assertFalse(result["serve"], result)
+        self.assertEqual(result["reason"], "expired_url")
+        self.assertEqual(calls, [])
+
+    def test_empty_file_still_refuses(self):
+        result = serve_verify.recheck_banked(
+            self._hit(), prober=self._prober(
+                ok=True, http_status=200, protocol="progressive",
+                content_type="video/mp4", size_bytes=0), now=NOW)
+        self.assertFalse(result["serve"], result)
+        self.assertEqual(result["reason"], "empty_file")
+
+
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

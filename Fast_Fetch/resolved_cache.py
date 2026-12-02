@@ -668,6 +668,25 @@ def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
     kind = _derive_kind(data, url)
     category = _derive_category(data, url)
     is_temporary = bool(data.get("is_temporary"))
+    if expires_at is None and (is_temporary or category == "B"):
+        # Stream-404 fix (2026-12-02): a temporary row with no measured
+        # expiry and no derivable one banks the conservative ceiling the
+        # descriptor already quotes — the temporary-token trust ceiling
+        # (operator `cache_ttl_h`, 6 h) — instead of NULL. NULL made the
+        # recheck 403 carve-out dead (it needs a stored window to serve
+        # on), so a signed URL banked blind could never survive a 403
+        # re-probe. Permanent rows stay NULL: inventing a window for a
+        # link with no measured death would be wrong, and a 403 on a
+        # permanent file is genuine endpoint evidence. The ceiling is
+        # the same bound `stream_expires_in` quotes for such a row, so
+        # the bank and the descriptor agree. One audit-log line, like
+        # the derived-expiry bank above.
+        expires_at = resolved_at + _temporary_cap_seconds()
+        _log_bank_event("expiry-banked", url, source=source, old=url,
+                        new=str(expires_at),
+                        reason="temporary ceiling banked as expiry — "
+                               "no measured window",
+                        verified_by="expiry_bank.temporary_ceiling")
     reverify_after = _compute_reverify_after(
         resolved_at=resolved_at, expires_at=expires_at, category=category,
         is_temporary=is_temporary, now=now or time.time())
@@ -1102,10 +1121,46 @@ def _ip_bound_servable(hit: dict, *, allow_ip_bound: bool,
     return host_classifier.ip_matches_scope(scope, minted, client_ip)
 
 
+def _diagnose_lookup_miss(conn, link_id, *, want, allow_ip_bound, now):
+    """The reason a ``lookup_cache`` SQL miss refused the row (diagnostics).
+
+    The main SELECT filters no-row / expired / fail_count / kind /
+    ip_bound indistinguishably, so a miss carries no reason of its own.
+    This runs one diagnostic SELECT by PK and re-applies the predicates
+    in order, so the stream-404 log line can name the step that refused
+    the row. Never raises — a diagnostic fault answers "lookup_error"
+    and the caller still misses. ``want`` is the normalised want.
+    """
+    try:
+        row = conn.execute(
+            "SELECT link_id, url, category, kind, mime_type, file_size_bytes, "
+            "resolved_at, expires_at, reverify_after, is_resumable, http_status, "
+            "source, ip_bound, minted_ip, fail_count, r2_bucket FROM resolved_cache "
+            "WHERE link_id = ?", (int(link_id),)).fetchone()
+    except sqlite3.Error:
+        return "lookup_error"
+    if row is None:
+        return "no_row"
+    hit = dict(zip((c for c in _ROW_COLUMNS), tuple(row)))
+    if not (hit.get("reverify_after") or 0) > now:
+        return "expired"
+    if (hit.get("fail_count") or 0) >= MAX_FAIL_COUNT:
+        return "fail_count"
+    if want == "download":
+        if hit.get("kind") != "file":
+            return "kind"
+    elif hit.get("kind") not in ("file", "playlist"):
+        return "kind"
+    if not allow_ip_bound and hit.get("ip_bound") == 1:
+        return "ip_bound"
+    return "miss"
+
+
 def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
                  allow_ip_bound: bool = False,
                  client_ip=None,
-                 now: float | None = None) -> dict | None:
+                 now: float | None = None,
+                 diagnosis=None) -> dict | None:
     """Return a servable cache row for ``link_id``, or None (miss).
 
     ``want`` mirrors the stage-2 gate: ``"download"`` accepts a single file
@@ -1126,6 +1181,11 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
     used only for that comparison and is never returned in the hit.
     This is the only check the cache path adds over the request route's own
     adult/18+ gate, which must ALWAYS run before this function.
+    ``diagnosis`` is an optional out-param dict (stream-404 logging): when
+    given, ``diagnosis["lookup"]`` is filled with the miss reason —
+    ``no_row`` / ``expired`` / ``fail_count`` / ``kind`` / ``ip_bound`` /
+    ``recently_failed`` / ``viewer_shape`` / ``lookup_error`` — or
+    ``hit`` when a row is returned. Passing nothing changes nothing.
     """
     if want not in ("watch", "download", "either"):
         want = "either"
@@ -1147,6 +1207,10 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         sql += " AND (ip_bound IS NULL OR ip_bound = 0)"
     row = conn.execute(sql, params).fetchone()
     if row is None:
+        if diagnosis is not None:
+            diagnosis["lookup"] = _diagnose_lookup_miss(
+                conn, int(link_id), want=want, allow_ip_bound=allow_ip_bound,
+                now=now)
         return None
     hit = dict(zip((c for c in _ROW_COLUMNS), tuple(row)))
     if not _ip_bound_servable(hit, allow_ip_bound=allow_ip_bound,
@@ -1154,6 +1218,8 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         # A bound row for another IP reads as a cache miss — the caller
         # falls through to the live resolver, which re-resolves (and fails
         # over) instead of 302-ing a token that 403s on this client.
+        if diagnosis is not None:
+            diagnosis["lookup"] = "ip_bound"
         return None
     if _ledger_recently_failed(conn, int(link_id), now=now):
         # H4 R7: the banked row is fresh and its circuit is closed, but the
@@ -1161,6 +1227,8 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         # client report) — serving it would hand the next press the same dead
         # winner. Refuse it so the press misses the cache and re-resolves onto
         # the next verified candidate.
+        if diagnosis is not None:
+            diagnosis["lookup"] = "recently_failed"
         return None
     # Task #24 law (c), the legacy-row defence: rows banked with kind='file'
     # BEFORE the shape law existed may carry viewer shapes, so the stored
@@ -1171,12 +1239,16 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         if "#" in hit["url"]:
             hit["url"] = _strip_fragment(hit["url"])
         if want == "download" and _viewer_shaped(hit["url"]):
+            if diagnosis is not None:
+                diagnosis["lookup"] = "viewer_shape"
             return None
     hit["expires_in"] = (max(0.0, round(hit["expires_at"] - now, 3))
                          if hit["expires_at"] is not None else None)
     # The minting IP never leaves the cache layer: no response, log line or
     # downstream dict carries it (provenance rule, Fast_Fetch/AGENTS.md §6).
     hit.pop("minted_ip", None)
+    if diagnosis is not None:
+        diagnosis["lookup"] = "hit"
     return hit
 
 
