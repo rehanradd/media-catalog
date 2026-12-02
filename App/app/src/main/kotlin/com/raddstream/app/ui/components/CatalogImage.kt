@@ -247,6 +247,18 @@ fun CatalogImage(
      * viewer's mobile data without the permission they did not grant.
      */
     forceLoad: Boolean = false,
+    /**
+     * Audit Q19 (Dec 2026): invoked exactly once when this tile has
+     * definitively failed to load — the immediate retries spent, or the
+     * loading deadline fired. Null (the default) keeps the old
+     * behaviour: the error slot stays. A caller with a fallback URL
+     * (the episode thumb's poster) passes one to try the fallback
+     * instead of leaving the error slot: a non-blank still that 403s
+     * used to strand the row on the retry icon while the live poster
+     * was never tried (One Piece S4 E92: still pool[9], an art-proxy
+     * URL to a dead imgbb.fit host; poster a live TMDb URL).
+     */
+    onLoadFailed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // P1 goldens (Nov 2026): Paparazzi/Layoutlib (and @Preview) have no
@@ -369,6 +381,22 @@ fun CatalogImage(
         delay(DELAYED_IMAGE_RETRY_MS)
         delayedAttempts++
         attempt++
+    }
+
+    // Audit Q19 (Dec 2026): report a definitive failure exactly once per
+    // URL, so a caller with a fallback can try it. [failed] is set both
+    // when the immediate retries are spent (onError below) and when the
+    // loading deadline fires — either way the tile is done trying this
+    // URL. The guard matters because the delayed retry above re-issues
+    // the fetch 20 s later: without it that second failure would report
+    // again, and a caller that already switched away would see a stale
+    // report for a URL it no longer shows.
+    var loadFailedReported by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(failed) {
+        if (failed && !loadFailedReported) {
+            loadFailedReported = true
+            onLoadFailed?.invoke()
+        }
     }
 
     // Screenshot pass 2, issue 6 (30 Nov 2026): the loading deadline.

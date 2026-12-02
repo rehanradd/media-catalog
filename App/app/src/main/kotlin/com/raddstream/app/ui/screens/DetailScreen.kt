@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.mediarouter.app.MediaRouteButton
+import coil3.ImageLoader
 import com.google.android.gms.cast.framework.CastButtonFactory
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -3432,6 +3433,10 @@ internal fun EpisodeListRow(
     // the solid glyph tile read as a missing image. Null when the work has
     // no poster; the row then keeps the glyph tile.
     posterUrl: String? = null,
+    /** Test-only seams, like [CatalogImage]'s own: a test hands its loader here. */
+    imageLoader: ImageLoader? = null,
+    /** Test-only seam, like [CatalogImage]'s own: force past the metered-data gate. */
+    forceLoad: Boolean = false,
 ) {
     // P1-8: EpisodeGroup carries no playable flag of its own — the
     // same derivation SeasonScreen's seasonTiles uses: any print that
@@ -3444,6 +3449,11 @@ internal fun EpisodeListRow(
         else -> "Episode ${episode.numberWithinSeason}"
     }
     val episodeSource = remember { MutableInteractionSource() }
+    // Audit Q19 (Dec 2026): set when the still's CatalogImage reports a
+    // definitive failure — the row then falls through to the poster
+    // instead of sitting on the still's error slot. Keyed on the still
+    // URL, so a new episode starts unfailed.
+    var stillFailed by remember(episode.stillUrl) { mutableStateOf(false) }
     PressHaptics(episodeSource)
     Row(
         modifier = modifier
@@ -3463,7 +3473,7 @@ internal fun EpisodeListRow(
                 .aspectRatio(CardGeometry.WIDE_ART_ASPECT),
             contentAlignment = Alignment.Center,
         ) {
-            if (!episode.stillUrl.isNullOrBlank()) {
+            if (!episode.stillUrl.isNullOrBlank() && !stillFailed) {
                 CatalogImage(
                     url = episode.stillUrl,
                     contentDescription = null,
@@ -3474,6 +3484,15 @@ internal fun EpisodeListRow(
                     // deadline, not 30 s, so a stalled still falls back
                     // to the "E1" tile while the viewer is still looking.
                     loadingDeadlineMs = 8_000L,
+                    // Audit Q19 (Dec 2026): a non-blank still that fails
+                    // to load used to strand the row on the error slot
+                    // while the live poster was never tried — the chain
+                    // branched on blankness, not on load outcome. When
+                    // the still has definitively failed, fall through to
+                    // the poster below instead.
+                    onLoadFailed = { stillFailed = true },
+                    imageLoader = imageLoader,
+                    forceLoad = forceLoad,
                 )
             } else if (!posterUrl.isNullOrBlank()) {
                 // Audit Q9 (Dec 2026): no still — the work's poster art is
@@ -3486,6 +3505,8 @@ internal fun EpisodeListRow(
                     modifier = Modifier.fillMaxSize(),
                     fallbackLabel = "E${episode.numberWithinSeason}",
                     loadingDeadlineMs = 8_000L,
+                    imageLoader = imageLoader,
+                    forceLoad = forceLoad,
                 )
             } else {
                 ImageFallbackCard(
