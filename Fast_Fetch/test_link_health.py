@@ -923,5 +923,49 @@ class StyleTests(unittest.TestCase):
         self.assertTrue(all(r.ok for r in out))
 
 
+class VerdictStateTests(unittest.TestCase):
+    """`verdict_state`: a sample with no HTTP evidence earns no verdict.
+
+    One Piece S04E92, 2026-12-02: the app's "Playback did not start"
+    (60 s client timeout, http_status 0, no protocol) folded link 75595
+    to dead while the URL itself answered 206. A free-text client string
+    carries zero endpoint evidence and must never kill a link on its own.
+    """
+
+    def test_client_timeout_string_with_no_http_evidence_is_no_verdict(self):
+        self.assertEqual(lh.verdict_state(
+            False, error="Playback did not start", http_status=0), "")
+        self.assertEqual(lh.verdict_state(
+            False, error="Playback did not start", http_status=0,
+            protocol="unusable"), "")
+
+    def test_a_measured_protocol_still_earns_dead(self):
+        # The guard is narrow: a sample that did measure a protocol keeps
+        # its verdict — only the no-evidence shape is excused.
+        self.assertEqual(lh.verdict_state(
+            False, error="Playback did not start", http_status=0,
+            protocol="hls"), "dead")
+
+    def test_stable_probe_codes_keep_their_verdict(self):
+        # Pinned behaviour: a probe timeout still folds to dead (the EWMA
+        # test in test_catalog_v2 pins the same), and a measured 404 stays
+        # dead. Only unrecognised errors are excused.
+        self.assertEqual(lh.verdict_state(False, error="timeout"), "dead")
+        self.assertEqual(lh.verdict_state(
+            False, error="http_404", http_status=404), "dead")
+        self.assertEqual(lh.verdict_state(
+            False, error="http_404", http_status=0), "dead")
+
+    def test_token_rot_still_expires(self):
+        self.assertEqual(lh.verdict_state(
+            False, error="http_403", http_status=0), "expired")
+        self.assertEqual(lh.verdict_state(
+            False, error="x", http_status=403), "expired")
+
+    def test_ok_and_no_verdict_unchanged(self):
+        self.assertEqual(lh.verdict_state(True, error=""), "active")
+        self.assertEqual(lh.verdict_state(False, error="blocklisted"), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

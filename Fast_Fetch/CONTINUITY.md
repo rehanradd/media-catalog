@@ -84,3 +84,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 ## 2026-12-01 - Deadart re-rebase5 onto c7de90bb (registry-hdri gate + re-pin landed; data gate landed first)
 - Rebased `sweep-catalog-deadart-20261130` (6cc22af3) onto main c7de90bb; `CONTINUITY.md` union + rotation into `20261201-continuity-rotation-deadart-rerebase5.md` (5 oldest rotation pointers out); count claim 292→295 / 289→292 dated (verified against `ls checkpoints/*.md` minus README; +2 was a stale claim — main's registry rotation files). Data gate LANDED 22:02 first (staging repair 752 works verified, swap attempt 5, live 0 dead-host posters, API PID 2640202); code landing follows (fresh Backend + Android CI on the new tip, then PATCH + ff, no API restart — script + tests + docs only). No workflow files touched.
+
+## 2026-12-02 - Verdict-state fix (backend-verdict-state-fix, unlanded)
+- verdict_state/classify: http_status 0 + no protocol + unrecognised error is now no-verdict, not dead (One Piece E92 link 75595 killed by one "Playback did not start" report). Stable codes keep verdicts. +8 tests, green locally. Stage-2 UA verified correct - no change.

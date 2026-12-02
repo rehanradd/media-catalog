@@ -243,6 +243,14 @@ class ClassifyTests(unittest.TestCase):
             (failed("https://a", error="conn_error:ValueError"), "unverified"),
             (failed("https://a", error="redirect_loop"), "dead"),
             (failed("https://a", error="empty_body"), "dead"),
+            # no HTTP answer, no protocol, an error no vocabulary
+            # recognises: nothing was measured — a client-side timeout
+            # string such as "Playback did not start" must never earn
+            # "dead" (One Piece S04E92, 2026-12-02)
+            (failed("https://a", error="Playback did not start"), "unverified"),
+            # ...but a sample that did measure a protocol keeps its verdict
+            (failed("https://a", error="Playback did not start",
+                    protocol="hls"), "dead"),
             # alive but not media: liveness is true, playability is the other axis
             (answered_but_not_media("https://a"), "active"),
             # we never looked, so we have no verdict and must not claim one

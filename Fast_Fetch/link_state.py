@@ -83,6 +83,15 @@ Status mapping (``classify()``, pure and network-free)
                                            excluded from dead-link deletion)
     blocked_target / blocklisted /
     invalid_url                           -> unverified (we never looked; not a verdict)
+    http_status 0 + no protocol +
+    an error no vocabulary
+    recognises                            -> unverified (nothing knocked on
+                                           the endpoint — a client-side
+                                           timeout string such as
+                                           "Playback did not start" is a
+                                           report about the player's
+                                           night, not the link; 2026-12-02,
+                                           One Piece S04E92)
 
 The ``not_media`` row is deliberate: ``status`` answers *"does this endpoint
 answer me?"*, ``playability``/``kind`` answer *"can the player open what it
@@ -398,6 +407,15 @@ def classify(payload) -> str:
         return STATUS_UNVERIFIED
     if error in _ERROR_CODES:
         return STATUS_DEAD
+    if status == 0 and not link_health.has_measured_protocol(
+            _field(payload, "protocol", "")):
+        # No HTTP answer, no measured protocol, and an error no vocabulary
+        # recognises (every recognised code was handled above): nothing was
+        # measured about this endpoint, so there is no verdict. A
+        # client-side timeout string such as "Playback did not start" is a
+        # report about the player's night, not the link — it must never
+        # earn "dead" (One Piece S04E92, 2026-12-02).
+        return STATUS_UNVERIFIED
     return STATUS_DEAD if error else STATUS_UNVERIFIED
 
 

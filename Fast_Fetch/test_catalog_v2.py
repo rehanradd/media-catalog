@@ -1287,6 +1287,27 @@ class EvidenceWriteBackTests(ProjectionTestCase):
         rebuilt = catalog_v2.apply_evidence(self.conn, link_ids=[link_id])
         self.assertEqual(rebuilt["links_updated"], 0)
 
+    def test_client_timeout_report_without_http_evidence_moves_no_state(self):
+        # One Piece S04E92, 2026-12-02: the app's "Playback did not start"
+        # (60 s timeout, no HTTP status, no protocol) folded a live link
+        # to dead. The report still moves timings, but it earns no state.
+        links = self.film("Timeout Film", [self.CDN + "TO"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "TO", ok=False, http_status=0,
+            error="Playback did not start", protocol="unusable",
+            latency_ms=60197, speed=0.0, accepts_ranges=False,
+            resumable=False, cors_open=False, checked_at=2000.0)])
+        row = self.link_row(link_id)
+        self.assertEqual(row["state"], "unchecked")
+        self.assertEqual(row["latency_ms"], 60197)
+        # ...and a later measured 404 still kills it: the guard excuses
+        # the no-evidence sample, it does not immunise the link.
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "TO", ok=False, http_status=404,
+            checked_at=3000.0)])
+        self.assertEqual(self.link_row(link_id)["state"], "dead")
+
     # ---- idempotency -------------------------------------------------------- #
     def test_re_running_the_write_back_is_a_no_op(self):
         links = self.film("Steady Film", [self.CDN + "ST", self.CDN + "ST2"])

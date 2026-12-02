@@ -1051,7 +1051,42 @@ def is_no_verdict(error) -> bool:
     return code in EVIDENCE_NO_VERDICT
 
 
-def verdict_state(ok, *, error: str = "", http_status: int = 0) -> str:
+#: Stable probe error codes — the vocabulary documented at the top of this
+#: module. A sample whose error is one of these (or an ``http_<status>``
+#: code) carries endpoint evidence even when no HTTP status was recorded
+#: alongside it. Anything else — notably the app's free-text client
+#: strings such as "Playback did not start", which `record_link_report`
+#: stores verbatim as `cat_link_evidence.error` — carries none.
+_STABLE_ERROR_CODES = frozenset((
+    "timeout", "dns", "tls", "conn_reset", "conn_error",
+    "redirect_loop", "redirect_limit", "empty_body", "not_media",
+    "head_unsupported",
+))
+
+
+def is_stable_error_code(error) -> bool:
+    """True when `error` is a stable probe code from the module vocabulary."""
+    code = str(error or "").strip()
+    if code in _STABLE_ERROR_CODES:
+        return True
+    if code.startswith("http_") and code[5:].isdigit():
+        return True
+    return code.startswith("conn_error:")
+
+
+def has_measured_protocol(protocol) -> bool:
+    """True when `protocol` names a protocol a probe actually measured.
+
+    ``ProbeResult.protocol`` defaults to ``"unusable"``: a sample that never
+    fetched anything records that, and an empty value means the same. Only
+    a real protocol (``hls``/``dash``/``progressive``/...) counts as
+    endpoint evidence.
+    """
+    return str(protocol or "").strip().lower() not in ("", "unusable")
+
+
+def verdict_state(ok, *, error: str = "", http_status: int = 0,
+                  protocol: str = "") -> str:
     """The ``cat_links.state`` one measured sample earns: active|dead|expired.
 
     ``ok`` is the probe's own verdict, so this never asks how *old* the sample
@@ -1059,6 +1094,16 @@ def verdict_state(ok, *, error: str = "", http_status: int = 0) -> str:
     is. Token rot (401/403) is ``expired`` — the file is there, the URL rotted —
     matching the ledger vocabulary; every other failure is ``dead``. A
     no-verdict code returns ``""`` because refusing to probe says nothing.
+
+    One exception to "every other failure is dead": a failure with no HTTP
+    status, no measured protocol, and an error no vocabulary recognises
+    earns no verdict at all (``""``). That is the shape of a client-side
+    report — the app's "Playback did not start" after a 60 s timeout —
+    which says the player gave up, not that the endpoint is gone (One
+    Piece S04E92, 2026-12-02: one such report folded link 75595 to dead
+    while the URL itself answered 206). A stable probe code keeps its
+    verdict: ``timeout``/``http_404``/``redirect_loop`` still earn dead,
+    and a sample that did measure a protocol still does too.
     """
     if is_no_verdict(error):
         return ""
@@ -1070,6 +1115,9 @@ def verdict_state(ok, *, error: str = "", http_status: int = 0) -> str:
         status = 0
     if status in TOKEN_ROT_STATUSES or str(error or "") in ("http_401", "http_403"):
         return "expired"
+    if status == 0 and not has_measured_protocol(protocol) \
+            and not is_stable_error_code(error):
+        return ""
     return "dead"
 
 

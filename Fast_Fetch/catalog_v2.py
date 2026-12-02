@@ -2964,8 +2964,10 @@ def _blend_link(link, rows, *, weight: float = EVIDENCE_EWMA_WEIGHT, cors_fact=N
       ``accepts_ranges`` and ``resumable`` (ranges + a file the client can keep)
       come from the row the score is built from, so the two always agree.
       Client reports (`POST /links/{id}/report` appends an `ok` plus a client-side
-      latency and no protocol) move state and timings but cannot invent a
-      protocol, and they never switch a link onto the measured scale.
+      latency and no protocol) move timings but cannot invent a protocol, and they
+      never switch a link onto the measured scale; a report with no HTTP status,
+      no protocol and an unrecognised error earns no state at all — a bare
+      client timeout must never kill a link (One Piece S04E92, 2026-12-02).
     * ``rank_score`` is `link_health.score_link` on that blended sample whenever
       the journal holds a probe that agrees with the newest verdict — so a
       measured-dead link scores 0 and drops below every live peer. A link the
@@ -2988,7 +2990,8 @@ def _blend_link(link, rows, *, weight: float = EVIDENCE_EWMA_WEIGHT, cors_fact=N
 
     values: dict = {}
     state = lh.verdict_state(newest_ok, error=newest_error,
-                             http_status=int(_pick_col(newest, "http_status", 0) or 0))
+                             http_status=int(_pick_col(newest, "http_status", 0) or 0),
+                             protocol=str(_pick_col(newest, "protocol", "") or ""))
     if state:
         values["state"] = state
     if record["latency_ms_ema"]:
