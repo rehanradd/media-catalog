@@ -132,6 +132,22 @@ class TestHostRegistryService(unittest.TestCase):
         self.assertEqual(res["hosts"][0]["current_domain"], "hubcloud.mov")
         self.assertEqual(res["hosts"][1]["status"], "dead")
 
+    def test_list_hosts_carries_health_flags(self):
+        """Block 4: the seeded 18 Nov mappings are stale by now, and
+        the dead mobilejsr mapping still holds rows. Flags are
+        display only — the mappings themselves are untouched."""
+        res = self.svc.list_hosts(self.owner)
+        by_old = {h["old_host"]: h for h in res["hosts"]}
+        codes = {k: [f["code"] for f in v.get("flags", [])]
+                 for k, v in by_old.items()}
+        self.assertIn("STALE", codes["hubcloud.ist"])
+        self.assertIn("STALE", codes["mobilejsr.com"])
+        self.assertIn("DEAD-WITH-ROWS", codes["mobilejsr.com"])
+        self.assertEqual(res["flagged_count"], 2)
+        # The flags changed nothing about the mappings.
+        self.assertEqual(by_old["hubcloud.ist"]["current_domain"], "hubcloud.mov")
+        self.assertEqual(by_old["mobilejsr.com"]["status"], "dead")
+
     def test_get_host_and_unknown_404(self):
         got = self.svc.get_host(self.owner, "hubcloud.ist")
         self.assertEqual(got["current_domain"], "hubcloud.mov")

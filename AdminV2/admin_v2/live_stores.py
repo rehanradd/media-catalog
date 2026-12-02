@@ -363,6 +363,39 @@ def _to_float(value):
         return None
 
 
+def _parse_catalog_ts(value):
+    """A catalog timestamp -> unix seconds, or None.
+
+    posts.created_at is written by SQLite as "YYYY-MM-DD HH:MM:SS"
+    (UTC); the ISO T-form is accepted too. A unix number passes
+    through. Anything else is unparseable, never an error — the
+    newest-post age simply reads unknown.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ",
+                    "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                return int(dt.replace(tzinfo=timezone.utc).timestamp())
+            except ValueError:
+                continue
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            return None
+    return None
+
+
 def _parse_openssl_not_after(text):
     """'notAfter=Jan 31 11:04:00 2027 GMT' -> the cert_expiry dict."""
     line = (text or "").strip()
@@ -1032,6 +1065,60 @@ class LiveStores:
                         out["links_by_state"] = json.loads(meta["links_by_state"])
                     except ValueError:
                         pass
+            return out
+        finally:
+            conn.close()
+
+    def catalog_stats(self, limit=10):
+        """Catalog stats for the Data health page (Block 4).
+
+        Posts / works / download_sources come from catalog_counts() —
+        the same source the Dashboard reads, so the two pages agree.
+        Newest-post age comes from the newest posts row (created_at,
+        "YYYY-MM-DD HH:MM:SS" as SQLite writes it); per-host counts
+        group download_sources by its `service` column, top `limit`
+        plus the total number of services. Read-only (mode=ro, short
+        timeout — never a plain cp of the WAL DB). A missing table or
+        column yields an honest None/empty, never an error.
+        """
+        counts = self.catalog_counts()
+        out = {"available": True,
+               "posts": counts.get("posts"),
+               "works": counts.get("works"),
+               "download_sources": counts.get("sources"),
+               "newest_post_id": None,
+               "newest_post_at": None,
+               "newest_post_age_h": None,
+               "per_host": [],
+               "per_host_total": 0}
+        conn = self._ro(self.catalog_path, "catalog")
+        try:
+            if _has_table(conn, "posts"):
+                row = conn.execute(
+                    "SELECT id, created_at FROM posts "
+                    "ORDER BY id DESC LIMIT 1").fetchone()
+                if row is not None and row["created_at"]:
+                    out["newest_post_id"] = row["id"]
+                    out["newest_post_at"] = str(row["created_at"])
+                    stamp = _parse_catalog_ts(row["created_at"])
+                    if stamp is not None:
+                        out["newest_post_age_h"] = round(
+                            (time.time() - stamp) / 3600.0, 1)
+            if _has_table(conn, "download_sources"):
+                cols = {r[1] for r in conn.execute(
+                    "PRAGMA table_info(download_sources)")}
+                if "service" in cols:
+                    out["per_host"] = [
+                        {"service": r["service"] or "(unknown)",
+                         "rows": r["n"]}
+                        for r in conn.execute(
+                            "SELECT service, COUNT(*) AS n FROM download_sources "
+                            "GROUP BY service ORDER BY n DESC, service ASC LIMIT ?",
+                            (max(1, int(limit)),)).fetchall()]
+                    total = conn.execute(
+                        "SELECT COUNT(DISTINCT service) AS n "
+                        "FROM download_sources").fetchone()
+                    out["per_host_total"] = total["n"] if total else 0
             return out
         finally:
             conn.close()
