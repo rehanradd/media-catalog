@@ -13,12 +13,14 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import good_checker, make_service, TEST_TOTP_KEY  # noqa: E402
 from admin_v2 import fixture_app, templates  # noqa: E402
 from admin_v2.live_stores import LiveStores, account_hint, fleet_command  # noqa: E402
 from admin_v2.server import AdminApp  # noqa: E402
+from admin_v2.services import Service  # noqa: E402
 
 CATALOG_DDL = """
 CREATE TABLE posts (id INTEGER PRIMARY KEY, url TEXT UNIQUE, slug TEXT,
@@ -1306,6 +1308,221 @@ class TestLiveUsage(LiveBase):
         self.assertEqual(st, 200)
         self.assertIn("nothing has been counted yet", payload.decode())
 
+
+
+# --- Block 4 (2026-12-02): catalog stats, serving-version
+# trace, Data health page. Merged here from
+# test_block4_health.py so CI runs these tests.
+
+BLOCK4_CATALOG_DDL = """
+CREATE TABLE posts (id INTEGER PRIMARY KEY, url TEXT UNIQUE,
+  title TEXT, is_18_plus INTEGER, created_at TEXT);
+CREATE TABLE cat_works (id INTEGER PRIMARY KEY, is_18_plus INTEGER);
+CREATE TABLE download_sources (id INTEGER PRIMARY KEY,
+  service TEXT, status TEXT, is_resumable INTEGER);
+"""
+
+
+class CatalogBase(unittest.TestCase):
+    def _catalog_service(self, seed=True):
+        self.tmp = tempfile.mkdtemp(prefix="adminv2-block4-")
+        self.catalog_path = os.path.join(self.tmp, "catalog.db")
+        conn = sqlite3.connect(self.catalog_path)
+        conn.executescript(BLOCK4_CATALOG_DDL)
+        if seed:
+            now = datetime.now(timezone.utc)
+            stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+            old = "2026-11-01 00:00:00"
+            conn.execute("INSERT INTO posts (id, url, title, created_at) "
+                         "VALUES (1, 'https://x/1', 'Old', ?)", (old,))
+            conn.execute("INSERT INTO posts (id, url, title, created_at) "
+                         "VALUES (2, 'https://x/2', 'New', ?)", (stamp,))
+            conn.execute("INSERT INTO cat_works (id, is_18_plus) VALUES (1, 0)")
+            for i, svc in enumerate(["hubcloud", "hubcloud", "vcloud",
+                                     "hubcloud", "gofile"]):
+                conn.execute(
+                    "INSERT INTO download_sources (id, service, status, is_resumable) "
+                    "VALUES (?, ?, 'active', 0)", (i + 1, svc))
+        conn.commit()
+        conn.close()
+        self.live = LiveStores(catalog_path=self.catalog_path)
+        self.svc = Service(os.path.join(self.tmp, "admin"),
+                           totp_key=TEST_TOTP_KEY, live=self.live)
+        owner_id = self.svc.create_owner("owner", "correct horse battery staple")
+        self.owner = {"id": owner_id, "username": "owner", "role": "owner"}
+        return self.svc
+
+
+class TestCatalogStats(CatalogBase):
+    def test_counts_newest_age_and_per_host(self):
+        self._catalog_service()
+        stats = self.live.catalog_stats()
+        self.assertTrue(stats["available"])
+        self.assertEqual(stats["posts"], 2)
+        self.assertEqual(stats["works"], 1)
+        self.assertEqual(stats["download_sources"], 5)
+        self.assertEqual(stats["newest_post_id"], 2)
+        self.assertIsNotNone(stats["newest_post_age_h"])
+        self.assertGreaterEqual(stats["newest_post_age_h"], 0)
+        self.assertLess(stats["newest_post_age_h"], 1)
+        self.assertEqual(stats["per_host"],
+                         [{"service": "hubcloud", "rows": 3},
+                          {"service": "gofile", "rows": 1},
+                          {"service": "vcloud", "rows": 1}])
+        self.assertEqual(stats["per_host_total"], 3)
+
+    def test_missing_tables_are_honest_empties(self):
+        self._catalog_service(seed=False)
+        stats = self.live.catalog_stats()
+        self.assertTrue(stats["available"])
+        self.assertEqual(stats["posts"], 0)
+        self.assertIsNone(stats["newest_post_id"])
+        self.assertIsNone(stats["newest_post_age_h"])
+        self.assertEqual(stats["per_host"], [])
+        self.assertEqual(stats["per_host_total"], 0)
+
+    def test_data_health_carries_catalog(self):
+        self._catalog_service()
+        out = self.svc.data_health(self.owner)
+        self.assertTrue(out["available"])
+        cat = out["catalog"]
+        self.assertTrue(cat["available"])
+        self.assertEqual(cat["posts"], 2)
+        self.assertEqual(cat["download_sources"], 5)
+        self.assertEqual(cat["newest_post_id"], 2)
+
+    def test_data_health_without_live_catalog(self):
+        svc, owner, _aud = make_service()
+        out = svc.data_health(owner)
+        self.assertFalse(out["available"])
+        self.assertEqual(out["catalog"], {"available": False})
+FULL_DDL = """
+CREATE TABLE app_remote_config (id INTEGER PRIMARY KEY CHECK (id = 1),
+  pak_till_id TEXT NOT NULL DEFAULT '', pak_jazzcash_number TEXT NOT NULL DEFAULT '',
+  pak_easypaisa_number TEXT NOT NULL DEFAULT '', pak_raast_id TEXT NOT NULL DEFAULT '',
+  vip_monthly_pkr INTEGER NOT NULL DEFAULT 200, vip_yearly_pkr INTEGER NOT NULL DEFAULT 1500,
+  monetag_zone_id TEXT NOT NULL DEFAULT '', adsterra_tag_id TEXT NOT NULL DEFAULT '',
+  shrinkme_api_token TEXT NOT NULL DEFAULT '', droplink_api_token TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0, maintenance_mode INTEGER NOT NULL DEFAULT 0,
+  apk_update_url TEXT NOT NULL DEFAULT '', feature_downloads INTEGER NOT NULL DEFAULT 1,
+  feature_pure_cinema INTEGER NOT NULL DEFAULT 1, feature_chromecast INTEGER NOT NULL DEFAULT 1,
+  feature_quality_gate INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+class LivePageBase(unittest.TestCase):
+    def _live_service(self):
+        self.tmp = tempfile.mkdtemp(prefix="adminv2-block4-live-")
+        self.catalog_path = os.path.join(self.tmp, "catalog.db")
+        conn = sqlite3.connect(self.catalog_path)
+        conn.executescript(FULL_DDL)
+        conn.execute("INSERT INTO app_remote_config (id) VALUES (1)")
+        conn.commit()
+        conn.close()
+        self.live = LiveStores(catalog_path=self.catalog_path)
+        self.svc = Service(os.path.join(self.tmp, "admin"),
+                           totp_key=TEST_TOTP_KEY, live=self.live)
+        owner_id = self.svc.create_owner("owner", "correct horse battery staple")
+        self.owner = {"id": owner_id, "username": "owner", "role": "owner"}
+        res = self.svc.login("owner", "correct horse battery staple")
+        self.app = AdminApp(self.svc)
+        self.session = res["session_token"]
+        self.csrf = res["csrf_token"]
+        return self.svc
+
+    def _get_page(self, path):
+        headers = {"Cookie": "admin_session=%s" % self.session,
+                   "Host": "127.0.0.1"}
+        return self.app.handle("GET", path, {}, headers, b"")
+
+    def _catalog_row(self):
+        conn = sqlite3.connect(self.catalog_path)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM app_remote_config WHERE id=1").fetchone()
+        conn.close()
+        return row
+
+
+class TestServingVersionTrace(LivePageBase):
+    def test_v3_published_but_live_row_v0_names_the_gap(self):
+        """The live state: panel history v3, live catalog row never
+        stamped (v0) — the pre-25-Nov publish wrote no live row."""
+        self._live_service()
+        self.svc._record_versioned_snapshot(self.owner["id"], expected_version=3)
+        row = self._catalog_row()
+        self.assertEqual(row["config_version"], 0)
+        live = self.svc.get_live(self.owner)
+        self.assertEqual(live["live"]["config_version"], 3)
+        self.assertEqual(live["live_catalog_version"], 0)
+        status, _ctype, payload, _cookie, _loc = self._get_page("/admin/live")
+        self.assertEqual(status, 200)
+        html = payload.decode()
+        self.assertIn("app serving v0", html)
+        self.assertIn("App serving v0, panel published v3", html)
+        self.assertIn("stamps the live row at v4", html)
+
+    def test_next_publish_stamps_the_live_row_and_closes_the_gap(self):
+        self._live_service()
+        self.svc._record_versioned_snapshot(self.owner["id"], expected_version=3)
+        out = self.svc.publish_remote_config(self.owner, {"confirm": True})
+        self.assertEqual(out["config_version"], 4)
+        self.assertEqual(self._catalog_row()["config_version"], 4)
+        live = self.svc.get_live(self.owner)
+        self.assertEqual(live["live_catalog_version"], 4)
+        self.assertEqual(live["live"]["config_version"], 4)
+        status, _ctype, payload, _cookie, _loc = self._get_page("/admin/live")
+        self.assertEqual(status, 200)
+        html = payload.decode()
+        self.assertIn("app serving v4", html)
+        self.assertNotIn("App serving v0, panel published v3", html)
+
+    def test_versions_in_agreement_show_no_gap_card(self):
+        self._live_service()
+        self.svc.publish_remote_config(self.owner, {"confirm": True})
+        live = self.svc.get_live(self.owner)
+        self.assertEqual(live["live_catalog_version"],
+                         live["live"]["config_version"])
+        _s, _c, payload, _k, _l = self._get_page("/admin/live")
+        self.assertNotIn("panel published v", payload.decode())
+
+class TestBlock4DataHealthPages(CatalogBase):
+    """Block 4: the Data health page renders the catalog stats."""
+
+    def _page_service(self):
+        self._catalog_service()
+        res = self.svc.login("owner", "correct horse battery staple")
+        self.app = AdminApp(self.svc)
+        self.session = res["session_token"]
+        return self.app
+
+    def _get_page(self, path):
+        headers = {"Cookie": "admin_session=%s" % self.session,
+                   "Host": "127.0.0.1"}
+        return self.app.handle("GET", path, {}, headers, b"")
+
+    def test_data_health_page_shows_catalog_stats(self):
+        self._page_service()
+        status, _ctype, payload, _cookie, _loc = self._get_page("/admin/data-health")
+        self.assertEqual(status, 200)
+        html = payload.decode()
+        self.assertIn("Catalog stats", html)
+        self.assertIn("Posts: 2", html)
+        self.assertIn("Download sources: 5", html)
+        self.assertIn("Newest post #2", html)
+        self.assertIn("hubcloud", html)
+        self.assertIn("3 services total", html)
+
+    def test_data_health_page_without_live_catalog(self):
+        svc, owner, _aud = make_service()
+        res = svc.login("owner", "correct horse battery staple")
+        app = AdminApp(svc)
+        headers = {"Cookie": "admin_session=%s" % res["session_token"],
+                   "Host": "127.0.0.1"}
+        status, _ctype, payload, _cookie, _loc = app.handle(
+            "GET", "/admin/data-health", {}, headers, b"")
+        self.assertEqual(status, 200)
+        self.assertIn("No live catalog or ledger is wired", payload.decode())
 
 if __name__ == "__main__":
     unittest.main()

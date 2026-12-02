@@ -23,12 +23,14 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import make_service  # noqa: E402
 from admin_v2.errors import ApiError  # noqa: E402
 from admin_v2.live_stores import LiveStores, LiveUnavailable  # noqa: E402
 from admin_v2.server import AdminApp  # noqa: E402
+from admin_v2.services import annotate_host_health  # noqa: E402
 
 
 def good_host_checker(old_host, new_host):
@@ -306,6 +308,128 @@ class TestHostRegistryRoutes(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("not available", data["_html"])
 
+
+
+# --- Block 4 (2026-12-02): host-health flags. Merged here
+# from test_block4_health.py so CI runs these tests.
+
+NOW = int(datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc).timestamp())
+
+# The audit-shape hosts (2 Dec 2026 audit): the 18 Nov 13:17 batch,
+# the audit-dead-sample still Active, the dead hosts holding rows,
+# the vcloud pair, the unverified Actives — plus one clean host.
+AUDIT_HOSTS = [
+    {"old_host": "embed.jiofiles.pics", "current_domain": "movienestbd.click",
+     "status": "active", "evidence": "audit-dead-sample",
+     "last_verified": "2026-11-18T13:17:00Z", "verified_by": "audit-20261118",
+     "rows_affected": 43158},
+    {"old_host": "mobilejsr.com", "current_domain": "",
+     "status": "dead", "evidence": "audit-dead",
+     "last_verified": "2026-11-18T13:17:00Z", "verified_by": "audit-20261118",
+     "rows_affected": 110092},
+    {"old_host": "uploadhub.dad", "current_domain": "",
+     "status": "dead", "evidence": "audit-dead",
+     "last_verified": "2026-11-18T13:17:00Z", "verified_by": "audit-20261118",
+     "rows_affected": 22853},
+    {"old_host": "vcloud.beer", "current_domain": "vcloud.my",
+     "status": "active", "evidence": "prober",
+     "last_verified": "2026-11-29T08:45:32Z", "verified_by": "domain-doctor-20261121",
+     "rows_affected": 237014},
+    {"old_host": "vcloud.my", "current_domain": "vcloud.beer",
+     "status": "active", "evidence": "parked-sweep",
+     "last_verified": "2026-11-29T08:45:32Z", "verified_by": "parked-sweep",
+     "rows_affected": 0},
+    {"old_host": "gofile.io", "current_domain": "",
+     "status": "active", "evidence": "",
+     "last_verified": "", "verified_by": "",
+     "rows_affected": 0},
+    {"old_host": "clean.example", "current_domain": "clean.new",
+     "status": "active", "evidence": "prober",
+     "last_verified": "2026-12-02T11:00:00Z", "verified_by": "prober",
+     "rows_affected": 100},
+]
+
+
+def _codes(host):
+    return [f["code"] for f in host.get("flags", [])]
+
+
+class TestHostHealthFlags(unittest.TestCase):
+    def test_all_five_audit_flags(self):
+        flagged = annotate_host_health(AUDIT_HOSTS, now=NOW)
+        by_old = {h["old_host"]: h for h in flagged}
+        self.assertEqual(_codes(by_old["embed.jiofiles.pics"]),
+                         ["STALE", "AUDIT-DEAD-ACTIVE"])
+        self.assertEqual(_codes(by_old["mobilejsr.com"]),
+                         ["STALE", "DEAD-WITH-ROWS"])
+        self.assertEqual(_codes(by_old["uploadhub.dad"]),
+                         ["STALE", "DEAD-WITH-ROWS"])
+        self.assertEqual(_codes(by_old["vcloud.beer"]), ["CIRCULAR"])
+        self.assertEqual(_codes(by_old["vcloud.my"]), ["CIRCULAR"])
+        self.assertEqual(_codes(by_old["gofile.io"]), ["UNVERIFIED-ACTIVE"])
+        self.assertEqual(_codes(by_old["clean.example"]), [])
+
+    def test_stale_boundary_is_seven_days(self):
+        host = {"old_host": "x.example", "current_domain": "y.example",
+                "status": "active", "evidence": "prober",
+                "last_verified": "2026-11-25T12:00:00Z", "rows_affected": 1}
+        self.assertEqual(_codes(annotate_host_health([host], now=NOW)[0]), [])
+        host["last_verified"] = "2026-11-25T11:59:59Z"
+        self.assertEqual(_codes(annotate_host_health([host], now=NOW)[0]),
+                         ["STALE"])
+
+    def test_unparseable_last_verified_earns_no_stale_flag(self):
+        host = {"old_host": "x.example", "current_domain": "y.example",
+                "status": "active", "evidence": "prober",
+                "last_verified": "not-a-date", "rows_affected": 1}
+        self.assertEqual(_codes(annotate_host_health([host], now=NOW)[0]), [])
+
+    def test_dead_with_zero_rows_is_not_flagged(self):
+        host = {"old_host": "x.example", "current_domain": "",
+                "status": "dead", "evidence": "audit-dead",
+                "last_verified": "2026-12-02T11:00:00Z", "rows_affected": 0}
+        self.assertEqual(_codes(annotate_host_health([host], now=NOW)[0]), [])
+
+    def test_flags_do_not_change_the_mapping(self):
+        before = json.dumps(AUDIT_HOSTS, sort_keys=True)
+        annotate_host_health(AUDIT_HOSTS, now=NOW)
+        self.assertEqual(json.dumps(AUDIT_HOSTS, sort_keys=True), before)
+
+class TestHostHealthPages(unittest.TestCase):
+    """Block 4: the Hosts page renders the health flags."""
+
+    def test_hosts_page_shows_flag_codes(self):
+        tmp = tempfile.mkdtemp(prefix="adminv2-block4-hosts-")
+        reg_path = os.path.join(tmp, "host_registry.json")
+        with open(reg_path, "w", encoding="utf-8") as fh:
+            json.dump({"version": "2.0", "hosts": {
+                h["old_host"]: {k: v for k, v in h.items() if k != "old_host"}
+                for h in AUDIT_HOSTS}}, fh)
+        svc, owner, _aud = make_service()
+        svc.live = LiveStores(host_registry_path=reg_path)
+        res = svc.list_hosts(owner)
+        self.assertEqual(res["count"], 7)
+        self.assertEqual(res["flagged_count"], 6)
+        self.assertEqual(res["flag_counts"]["STALE"], 3)
+        self.assertEqual(res["flag_counts"]["CIRCULAR"], 2)
+        login = svc.login("owner", "correct horse battery staple")
+        app = AdminApp(svc)
+        headers = {"Cookie": "admin_session=%s" % login["session_token"],
+                   "Host": "127.0.0.1"}
+        status, _ctype, payload, _cookie, _loc = app.handle(
+            "GET", "/admin/hosts", {}, headers, b"")
+        self.assertEqual(status, 200)
+        html = payload.decode()
+        self.assertIn("Host health", html)
+        self.assertIn("6 of 7 mappings flagged", html)
+        self.assertIn("STALE", html)
+        self.assertIn("CIRCULAR", html)
+        self.assertIn("UNVERIFIED-ACTIVE", html)
+        self.assertIn("audit-dead-sample", html)
+        # The validate/apply forms are untouched.
+        self.assertIn("Validate host", html)
+        self.assertIn("Apply host", html)
+        self.assertIn("Add a mapping", html)
 
 if __name__ == "__main__":
     unittest.main()
