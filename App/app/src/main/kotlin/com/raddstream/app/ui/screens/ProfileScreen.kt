@@ -59,7 +59,7 @@ import com.raddstream.app.ui.theme.RaddTokens
  * it, so the account cannot be reopened from a copy of the code.
  *
  * P0-1 (audit B-1/C-1): Profile is the hub tab ("You") — avatar + account,
- * VIP, Downloads, Watch history, Settings, Help, Kids Lock. Settings is a
+ * VIP, Downloads, My List, Watch history, Settings, Help, Kids Lock. Settings is a
  * push destination from here, not a tab. The old account screen is the
  * hub's account section (same membership line, same dates, same sign-out),
  * with the hub rows below it — the Dashboard stays a push destination
@@ -72,6 +72,7 @@ fun ProfileScreen(
     onOpenDashboard: () -> Unit,
     onOpenVipUpgrade: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenMyList: () -> Unit = {},
     onOpenWatchHistory: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
@@ -95,6 +96,7 @@ fun ProfileScreen(
         onOpenDashboard = onOpenDashboard,
         onOpenVipUpgrade = onOpenVipUpgrade,
         onOpenDownloads = onOpenDownloads,
+        onOpenMyList = onOpenMyList,
         onOpenWatchHistory = onOpenWatchHistory,
         onOpenSettings = onOpenSettings,
         onOpenHelp = onOpenHelp,
@@ -120,6 +122,7 @@ fun ProfileContent(
     onSignOut: () -> Unit,
     onOpenVipUpgrade: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenMyList: () -> Unit = {},
     onOpenWatchHistory: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
@@ -306,6 +309,18 @@ fun ProfileContent(
                         onClick = onOpenDownloads,
                     )
                 }
+                // Audit Q12 (Dec 2026): the saved list gets a door on the
+                // hub, not only inside Dashboard — same row pattern as
+                // Downloads / Watch history, with the live count from the
+                // same AccountOverviewUiState the Dashboard's Library door
+                // reads. A count of 0 reads as an empty list, not a broken
+                // one — the door is always there.
+                ProfileHubRow(
+                    label = "My List",
+                    iconRes = R.drawable.ic_tab_my_list,
+                    onClick = onOpenMyList,
+                    count = state.myList.size,
+                )
                 ProfileHubRow(
                     label = "Watch history",
                     iconRes = R.drawable.ic_action_history,
@@ -353,12 +368,13 @@ fun ProfileContent(
     }
 }
 
-/** One hub row: a leading house icon, a label, and a chevron — 56 dp min, full-width tap. */
+/** One hub row: a leading house icon, a label, an optional live count, and a chevron — 56 dp min, full-width tap. The count (when present) reads bodyMedium onSurfaceVariant, the Dashboard LibraryDoorRow pattern. */
 @Composable
 private fun ProfileHubRow(
     label: String,
     iconRes: Int,
     onClick: () -> Unit,
+    count: Int? = null,
 ) {
     Row(
         modifier = Modifier
@@ -381,6 +397,14 @@ private fun ProfileHubRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
+        if (count != null) {
+            Text(
+                count.toString(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Icon(
             painter = painterResource(R.drawable.ic_action_chevron_right),
             contentDescription = null,

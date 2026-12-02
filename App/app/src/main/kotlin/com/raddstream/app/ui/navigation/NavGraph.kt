@@ -1157,6 +1157,10 @@ fun RaddStreamNavGraph(
                             restoreState = true
                         }
                     },
+                    // Audit Q12 (Dec 2026): the hub's My List row opens the
+                    // full list — the same destination the Dashboard's My
+                    // List door already navigates to.
+                    onOpenMyList = { navController.navigate(Screen.MyList.route) },
                     onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
                     onOpenSettings = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },
                     onOpenHelp = { navController.navigate(Screen.Help.route) },
