@@ -1503,6 +1503,7 @@ internal fun DetailContent(
                                 isNext = nextEpisode == (selectedSeason.number to episode.numberWithinSeason),
                                 onPlay = { onPlayEpisode(selectedSeason.number, episode.numberWithinSeason) },
                                 onDownload = { onDownloadEpisode(selectedSeason.number, episode.numberWithinSeason) },
+                                posterUrl = post.posterUrl,
                             )
                         }
                     }
@@ -3402,6 +3403,11 @@ internal fun EpisodeListRow(
     onPlay: () -> Unit,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
+    // Audit Q9 (Dec 2026): the work's poster art, for the episode thumb when
+    // the episode carries no still — the poster reads as the episode, where
+    // the solid glyph tile read as a missing image. Null when the work has
+    // no poster; the row then keeps the glyph tile.
+    posterUrl: String? = null,
 ) {
     // P1-8: EpisodeGroup carries no playable flag of its own — the
     // same derivation SeasonScreen's seasonTiles uses: any print that
@@ -3443,6 +3449,18 @@ internal fun EpisodeListRow(
                     // are focal art like the hero — an 8 s loading
                     // deadline, not 30 s, so a stalled still falls back
                     // to the "E1" tile while the viewer is still looking.
+                    loadingDeadlineMs = 8_000L,
+                )
+            } else if (!posterUrl.isNullOrBlank()) {
+                // Audit Q9 (Dec 2026): no still — the work's poster art is
+                // the episode thumb instead of the solid glyph tile. Same
+                // 8 s deadline and the same "E1" fallback, so a dead poster
+                // still lands on the tile.
+                CatalogImage(
+                    url = posterUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    fallbackLabel = "E${episode.numberWithinSeason}",
                     loadingDeadlineMs = 8_000L,
                 )
             } else {

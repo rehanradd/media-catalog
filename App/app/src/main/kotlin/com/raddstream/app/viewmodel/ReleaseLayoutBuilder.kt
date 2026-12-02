@@ -268,7 +268,8 @@ data class EpisodeGroup(
     /**
      * Wide artwork for this episode, chosen from the work's own backdrop set (see
      * [ReleaseLayoutBuilder]). Null when the catalog carries no usable wide art — the row
-     * then paints the branded gradient card rather than repeating the series poster.
+     * then falls back to the work's poster art (Audit Q9, Dec 2026), and only to the
+     * branded gradient card when there is no poster either.
      */
     val stillUrl: String? = null,
 ) {
