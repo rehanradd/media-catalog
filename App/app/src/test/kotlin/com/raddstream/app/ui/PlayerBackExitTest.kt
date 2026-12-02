@@ -150,7 +150,12 @@ class PlayerBackExitTest {
         assertTrue(
             "GiveUpCard actions must scroll (verticalScroll) — on a landscape phone " +
                 "the stacked buttons otherwise run off the bottom edge",
-            giveUpCardBody.contains("verticalScroll(rememberScrollState())"),
+            // Audit Q8 (Dec 2026): the scroll state is hoisted into a named val
+            // so the "Scroll for more" cue can read canScrollForward off the same
+            // state the stack scrolls with — the behaviour is the same, the call
+            // form moved from inline to the hoisted val.
+            giveUpCardBody.contains(".verticalScroll(scrollState)") &&
+                giveUpCardBody.contains("val scrollState = rememberScrollState()"),
         )
         assertTrue(
             "GiveUpCard actions must be capped (heightIn max) so the scroll has " +

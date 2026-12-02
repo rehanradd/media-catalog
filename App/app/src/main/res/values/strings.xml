@@ -201,6 +201,7 @@
     <string name="player_close">Close</string>
     <string name="player_keep_waiting">Keep waiting</string>
     <string name="player_back_to_details">Back to details</string>
+    <string name="player_scroll_for_more">Scroll for more</string>
     <string name="player_subtitles_for_colour">%1$s subtitles</string>
     <string name="player_selected_suffix">, selected</string>
     <string name="player_start_over">Start over</string>

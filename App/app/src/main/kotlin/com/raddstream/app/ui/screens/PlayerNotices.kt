@@ -478,7 +478,7 @@ internal fun GiveUpCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "Scroll for more",
+                            stringResource(R.string.player_scroll_for_more),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.85f),
                         )
