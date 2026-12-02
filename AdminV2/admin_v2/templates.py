@@ -222,16 +222,14 @@ def fmt_mixed_datetime(value):
         text = value.strip()
         if not text:
             return "—"
-        try:
-            dt = datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
-            return dt.strftime("%d %b %Y, %H:%M")
-        except ValueError:
-            pass
-        try:
-            dt = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S")
-            return dt.strftime("%d %b %Y, %H:%M")
-        except ValueError:
-            return "—"
+        for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S",
+                    "%Y-%m-%d %H:%M:%S"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                return dt.strftime("%d %b %Y, %H:%M")
+            except ValueError:
+                continue
+        return "—"
     return "—"
 
 

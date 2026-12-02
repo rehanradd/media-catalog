@@ -855,6 +855,34 @@ def _page_live(self, user, sess, query):
             templates.fmt_datetime(lv["published_at"]),
             templates.esc(lv.get("published_by_name") or "system"),
             templates.esc(lv["sections"]))
+    # Block 4 v0/v3 trace: the app reads the live catalog row
+    # (GET /api/v1/app/remote-config on the API), not the panel's
+    # published snapshot — so when the row still carries an older
+    # version than the snapshot, the app serves the older one. A
+    # publish that predates the 25 Nov publish change never stamped
+    # the live row at all, which is how the row can sit at v0 while
+    # the panel published v3. This card names the gap; the fix is
+    # the next publish, which stamps the live row in the same write
+    # (an owner publish decision — nothing here publishes).
+    # The opposite direction (live ahead of the panel) is the drift
+    # card below, so this fires only when the row is BEHIND.
+    if (live["live"] is not None and live.get("live_catalog_version") is not None
+            and live["live_catalog_version"] < live["live"]["config_version"]):
+        next_v = max(live["live_catalog_version"],
+                     live["draft"]["config_version"]) + 1
+        body += ('<div class="card"><h3>App serving v%s, panel published v%s</h3>'
+                 '<p>The app serves the live catalog row, which still carries v%s — '
+                 'no panel publish has stamped this row with v%s yet. Until the next '
+                 'publish stamps it, the app serves the row&rsquo;s stored values at v%s.</p>'
+                 '<p>Publishing the current draft stamps the live row at v%s in the same '
+                 'write. That publish is an owner decision — use the Publish button below '
+                 'when the draft is ready to go out.</p></div>') % (
+            templates.esc(live["live_catalog_version"]),
+            templates.esc(live["live"]["config_version"]),
+            templates.esc(live["live_catalog_version"]),
+            templates.esc(live["live"]["config_version"]),
+            templates.esc(live["live_catalog_version"]),
+            templates.esc(next_v))
     # PNL-01 §0A N2/F6: the live row ahead of the panel means something
     # wrote it outside a panel publish (a v1 /admin edit, or a crashed
     # publish). Surfaced, never silently adopted — the next publish
@@ -1153,12 +1181,25 @@ def _page_hosts(self, user, sess, query):
         body = ('<div class="card"><h3>Hosts</h3>'
                 '<p>Host registry is not available: %s</p></div>') % templates.esc(str(exc))
         return templates.layout("Hosts", body, active="hosts")
+    # Block 4 host health (audit fix-list item 5): flags are warnings
+    # for the operator — they change nothing. Deactivation is a
+    # crack-or-delete gate decision, never a side effect of viewing.
+    flagged = res.get("flagged_count", 0)
+    flag_counts = res.get("flag_counts") or {}
+    breakdown = " · ".join("%s ×%d" % (code, n)
+                           for code, n in sorted(flag_counts.items()))
+    body = ("<div class='card'><h3>Host health</h3><p>%s of %s mappings flagged%s</p>"
+            "<p>Flags are warnings only — viewing them deactivates nothing. "
+            "A flagged mapping needs a crack-or-delete verdict.</p></div>") % (
+        templates.esc(flagged), templates.esc(res.get("count", len(hosts))),
+        (": %s" % templates.esc(breakdown)) if breakdown else "")
     rows = [[h["old_host"], h["current_domain"] or "—",
              templates.Raw(templates.badge(h["status"])),
              h["evidence"] or "—",
              templates.fmt_mixed_datetime(h.get("last_verified")),
-             str(h.get("rows_affected") or 0)] for h in hosts]
-    body = templates.table(["Old host", "Current domain", "Status", "Evidence", "Last verified", "Rows"], rows, "No host mappings yet")
+             str(h.get("rows_affected") or 0),
+             ", ".join(f["code"] for f in (h.get("flags") or [])) or "—"] for h in hosts]
+    body += templates.table(["Old host", "Current domain", "Status", "Evidence", "Last verified", "Rows", "Flags"], rows, "No host mappings yet")
     body += ("<p>Applies write host_registry.json (a backup is taken before the first live write). "
              "Only active mappings rewrite a URL at serve time; validate before apply. "
              "A force-saved mapping is recorded unverified and is never applied.</p>")
@@ -1174,7 +1215,11 @@ def _page_hosts(self, user, sess, query):
     for h in hosts:
         old = templates.esc(h["old_host"])
         cur = templates.esc(h["current_domain"] or "")
-        body += """<div class="card"><h3>%s</h3>
+        flags_html = ""
+        if h.get("flags"):
+            flags_html = ("<p><b>Flags:</b> %s</p>" % templates.esc(
+                " ".join(f["text"] for f in h["flags"])))
+        body += """<div class="card"><h3>%s</h3>%s
 <form method="post" action="/admin/api/v2/hosts/%s/validate">%s
 <label for="host-validate-%s">New host to validate (domain only, no scheme or path)</label>
 <input id="host-validate-%s" name="new_host" value="%s" required>
@@ -1184,7 +1229,7 @@ def _page_hosts(self, user, sess, query):
 <input id="host-apply-%s" name="new_host" value="%s" required>
 <label class="check"><input type="checkbox" name="force"> <span>Force: record unverified without validation</span></label>
 <div class="stickybar"><button type="submit">Apply host</button></div></form></div>""" % (
-            old, old, hid, old, old, cur, old, hid, old, old, cur)
+            old, flags_html, old, hid, old, old, cur, old, hid, old, old, cur)
     return templates.layout("Hosts", body, active="hosts")
 
 
@@ -1626,6 +1671,35 @@ def _page_data_health(self, user, sess, query):
         templates.esc(drift.get("ledger_posts")),
         templates.esc(drift.get("projected_posts")
                       if drift.get("projected_posts") is not None else "unknown"))
+    # Catalog stats (Block 4): posts / works / download_sources from
+    # the same catalog_counts() the Dashboard reads, so the two pages
+    # agree; newest-post age, which the panel never showed; and
+    # per-host download_sources counts.
+    cat = data.get("catalog") or {}
+    if not cat.get("available"):
+        body += ("<div class='card'><h3>Catalog stats</h3>"
+                 "<p>No live catalog wired — catalog stats unavailable.</p></div>")
+    else:
+        if cat.get("newest_post_age_h") is not None:
+            newest = ("Newest post #%s, created %s — %s h ago." % (
+                templates.esc(cat.get("newest_post_id")),
+                templates.esc(templates.fmt_mixed_datetime(cat.get("newest_post_at"))),
+                templates.esc(cat.get("newest_post_age_h"))))
+        elif cat.get("newest_post_at"):
+            newest = ("Newest post #%s, created %s — age unknown." % (
+                templates.esc(cat.get("newest_post_id")),
+                templates.esc(cat.get("newest_post_at"))))
+        else:
+            newest = "Newest post: unknown (no posts timestamp)."
+        body += ("<div class='card'><h3>Catalog stats</h3><p>Posts: %s. Works: %s. "
+                 "Download sources: %s. (Same counts as the Dashboard.)</p><p>%s</p></div>") % (
+            templates.esc(cat.get("posts")), templates.esc(cat.get("works")),
+            templates.esc(cat.get("download_sources")), newest)
+        host_rows = [[r.get("service"), templates.esc(f"{r.get('rows') or 0:,}")]
+                     for r in (cat.get("per_host") or [])]
+        body += "<h3>Download sources per host</h3>" + templates.table(
+            ["Service", "Rows"], host_rows, "No download sources")
+        body += "<p>%s services total.</p>" % templates.esc(cat.get("per_host_total") or 0)
     # Review queue.
     rq = data.get("review_queue") or []
     rq_rows = [[r.get("id"), r.get("kind"), r.get("work_id"),

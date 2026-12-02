@@ -189,6 +189,118 @@ def _row(d):
     return dict(d) if d is not None else None
 
 
+def _parse_host_verified(value):
+    """A registry last_verified stamp -> unix seconds, or None.
+
+    Accepts unix seconds and the ISO forms the registry actually
+    carries ("2026-11-18T13:17:00Z", with or without the Z). Anything
+    else is unparseable, never an error — an unparseable stamp simply
+    earns no STALE flag, because staleness must be proven, not guessed.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S",
+                    "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%z",
+                    "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp())
+            except ValueError:
+                continue
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            return None
+    return None
+
+
+def _norm_host(name):
+    return (name or "").strip().lower().rstrip(".")
+
+
+def annotate_host_health(hosts, now=None, stale_days=7):
+    """Attach audit flags to host mappings (Block 4, display only).
+
+    Returns copies of `hosts`, each with a "flags" list of
+    {"code", "text"} — empty when the mapping is clean. Flags:
+    STALE (last_verified over `stale_days` old — the audit found 24
+    rows sharing 18 Nov 13:17), AUDIT-DEAD-ACTIVE (evidence says the
+    host is dead yet status is Active), DEAD-WITH-ROWS (a dead mapping
+    still holding catalog rows), CIRCULAR (two mappings pointing at
+    each other, e.g. vcloud.beer <-> vcloud.my), UNVERIFIED-ACTIVE
+    (Active with no current domain, no evidence and 0 rows). Nothing
+    here changes a mapping: it only names what the operator must
+    decide under crack-or-delete.
+    """
+    if now is None:
+        now = NOW()
+    by_old = {}
+    for h in hosts or []:
+        by_old[_norm_host(h.get("old_host"))] = _norm_host(h.get("current_domain"))
+    out = []
+    for h in hosts or []:
+        host = dict(h)
+        flags = []
+        old = _norm_host(host.get("old_host"))
+        current = _norm_host(host.get("current_domain"))
+        status = (host.get("status") or "active").strip().lower()
+        evidence = (host.get("evidence") or "").strip()
+        rows = host.get("rows_affected") or 0
+        try:
+            rows = int(rows)
+        except (TypeError, ValueError):
+            rows = 0
+        verified = _parse_host_verified(host.get("last_verified"))
+        if verified is not None:
+            age_days = (now - verified) // 86400
+            if now - verified > stale_days * 86400:
+                flags.append({
+                    "code": "STALE",
+                    "text": ("Stale: last verified %s (%d days ago — over %d days). "
+                             "Re-verify before trusting this mapping."
+                             % (datetime.fromtimestamp(verified, tz=timezone.utc).strftime("%d %b %Y"),
+                                age_days, stale_days))})
+        if status == "active" and "audit-dead" in evidence.lower():
+            flags.append({
+                "code": "AUDIT-DEAD-ACTIVE",
+                "text": ("Evidence says dead (%s) but status is Active with %s rows. "
+                         "Needs a crack-or-delete verdict — do not trust the Active badge."
+                         % (evidence, f"{rows:,}"))})
+        if status == "dead" and rows > 0:
+            flags.append({
+                "code": "DEAD-WITH-ROWS",
+                "text": ("Dead but still holds %s catalog rows. "
+                         "The rows are not served (only Active mappings rewrite a URL), "
+                         "but the mapping needs a verdict, not silence."
+                         % f"{rows:,}")})
+        if current and by_old.get(current) == old and current != old:
+            flags.append({
+                "code": "CIRCULAR",
+                "text": ("Circular mapping: %s points at %s and %s points back at %s. "
+                         "A resolve here can only bounce between the two."
+                         % (host.get("old_host"), host.get("current_domain"),
+                            host.get("current_domain"), host.get("old_host")))})
+        if (status == "active" and not current and not evidence and rows == 0):
+            flags.append({
+                "code": "UNVERIFIED-ACTIVE",
+                "text": ("Active but unverified: no current domain, no evidence, 0 rows. "
+                         "Nothing proves this host was ever checked.")})
+        host["flags"] = flags
+        out.append(host)
+    return out
+
+
 def _public_user(row):
     return {"id": row["id"], "username": row["username"], "role": row["role"],
             "is_active": bool(row["is_active"]),
@@ -3627,6 +3739,12 @@ class Service:
         return {"items": [_row(r) for r in rows]}
 
     # -- hosts (download-host registry) -------------------------------------
+    # Block 4 host health (audit fix-list item 5, display only): the
+    # flags below SURFACE what the 2 Dec audit found — they never
+    # deactivate, delete or rewrite a mapping. Deactivation is a
+    # crack-or-delete gate decision, not a view decision.
+    HOST_HEALTH_STALE_DAYS = 7
+
     def list_hosts(self, actor):
         """Download-host mappings from host_registry.json. The JSON is
         the source of truth — no admin-DB table: the prober and the
@@ -3635,7 +3753,17 @@ class Service:
         self.require_role(actor, write=False)
         if self.live is None:
             raise LiveUnavailable("No host registry file is configured here.")
-        return self.live.list_host_mappings()
+        res = self.live.list_host_mappings()
+        res["hosts"] = annotate_host_health(
+            res["hosts"], stale_days=self.HOST_HEALTH_STALE_DAYS)
+        flagged = [h for h in res["hosts"] if h.get("flags")]
+        counts = {}
+        for h in flagged:
+            for f in h["flags"]:
+                counts[f["code"]] = counts.get(f["code"], 0) + 1
+        res["flagged_count"] = len(flagged)
+        res["flag_counts"] = counts
+        return res
 
     def get_host(self, actor, old_host):
         self.require_role(actor, write=False)
@@ -3919,13 +4047,20 @@ class Service:
         live_led = self._live_ledger()
         out = {"available": False, "link_health": {}, "review_queue_count": 0,
                "review_queue": [], "projection": {}, "drift": {}, "adult": {},
-               "fleet": []}
+               "fleet": [], "catalog": {"available": False}}
         if live_cat is not None:
             out["available"] = True
             try:
                 counts = live_cat.catalog_counts()
             except Exception:
                 counts = {}
+            try:
+                # Block 4: catalog stats, from the same catalog_counts()
+                # the Dashboard reads, so the two pages can never disagree
+                # about posts / works / download_sources.
+                out["catalog"] = live_cat.catalog_stats()
+            except Exception:
+                out["catalog"] = {"available": False}
             out["projection"] = {
                 "rev": counts.get("projection_rev"),
                 "age_h": counts.get("projection_age_h"),
