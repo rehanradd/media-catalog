@@ -13,7 +13,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -429,8 +428,12 @@ class SegmentedDownloadTest {
         val started = CountDownLatch(1)
         val released = CountDownLatch(1)
         val bytes = ByteArray(1024) { (it % 251).toByte() }
+        // Declared before the client: the fake body polls this — the
+        // call the fetcher tracked, the one the service's pause
+        // cancels — not the interceptor chain's copy, whose identity
+        // is OkHttp-internal.
+        val tracked = AtomicReference<Call?>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val call = chain.call()
             val body = object : ResponseBody() {
                 override fun contentType() = "video/mp4".toMediaType()
                 override fun contentLength() = bytes.size.toLong()
@@ -440,7 +443,7 @@ class SegmentedDownloadTest {
                         override fun read(sink: Buffer, byteCount: Long): Long {
                             started.countDown()
                             while (!released.await(50, TimeUnit.MILLISECONDS)) {
-                                if (call.isCanceled()) throw IOException("Canceled")
+                                if (tracked.get()?.isCanceled() == true) throw IOException("Canceled")
                             }
                             if (served) return -1
                             served = true
@@ -462,17 +465,29 @@ class SegmentedDownloadTest {
                 .body(body)
                 .build()
         }.build()
-        val tracked = AtomicReference<Call?>()
         val fetcher = OkHttpSegmentFetcher(client) { call, active ->
             if (active) tracked.set(call)
         }
         var written = 0L
+        // The fetch's terminal state, captured by the coroutine
+        // itself: asserting on this — not on job.join() timing — is
+        // what makes the test deterministic (the Q19 lesson:
+        // join/timing pins are unobservable under a test executor).
+        val outcome = AtomicReference<Result<Long>?>(null)
+        val done = CountDownLatch(1)
         // IO, not the runBlocking event loop: the test thread blocks in
         // started.await() below, and an undispatched child on the same
         // event loop could never start until that await timed out.
         val job = launch(Dispatchers.IO) {
-            fetcher.fetch("https://host.test/file", SegmentRange(0, 0, 1024), 0) { _, _, length ->
-                written += length
+            try {
+                val result = fetcher.fetch("https://host.test/file", SegmentRange(0, 0, 1024), 0) { _, _, length ->
+                    written += length
+                }
+                outcome.set(Result.success(result))
+            } catch (e: Throwable) {
+                outcome.set(Result.failure(e))
+            } finally {
+                done.countDown()
             }
         }
         assertTrue(started.await(5, TimeUnit.SECONDS))
@@ -482,13 +497,16 @@ class SegmentedDownloadTest {
         // cancel the in-flight call, then cancel the job.
         tracked.get()?.cancel()
         job.cancel()
-        try {
-            withTimeout(5_000) { job.join() }
-            fail("a paused fetch must end cancelled, not complete")
-        } catch (e: CancellationException) {
-            // A timeout here means the pause did NOT abort the read.
-            assertFalse(e is TimeoutCancellationException)
-        }
+        assertTrue("the fetch must terminate after a pause", done.await(5, TimeUnit.SECONDS))
+        val result = outcome.get()
+        assertNotNull("the fetch must record an outcome", result)
+        val failure = result!!.exceptionOrNull()
+        assertNotNull("a paused fetch must end cancelled, not complete", failure)
+        assertTrue(
+            "a paused fetch must end with CancellationException, not ${failure?.javaClass?.simpleName}",
+            failure is CancellationException,
+        )
+        assertFalse(failure is TimeoutCancellationException)
         assertTrue(job.isCancelled)
         assertTrue(tracked.get()?.isCanceled() == true)
         assertEquals(0L, written)

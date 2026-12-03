@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -504,6 +505,14 @@ class OkHttpSegmentFetcher(
             .build()
         val call = client.newCall(request)
         callTracker?.onCall(call, true)
+        // The execute() phase already dies with its coroutine
+        // (executeCancellable). The body reads below run outside that
+        // continuation, so wire the coroutine's cancellation to the
+        // call here too — otherwise a pause that cancels the job but
+        // misses the tracker leaves a blocked socket read hanging.
+        // (3 Dec 2026, Doraemon: the read phase had no cancellation
+        // wiring of its own; the tracker was the only abort path.)
+        val cancelCallOnJobCancel = coroutineContext.job.invokeOnCancellation { call.cancel() }
         try {
             call.executeCancellable().use { response ->
                 when (response.code) {
@@ -567,6 +576,7 @@ class OkHttpSegmentFetcher(
             if (call.isCanceled()) throw CancellationException("Segment fetch cancelled", e)
             throw e
         } finally {
+            cancelCallOnJobCancel.dispose()
             callTracker?.onCall(call, false)
         }
     }
