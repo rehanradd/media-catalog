@@ -7454,6 +7454,21 @@ def _plain_stream_error(error: str) -> dict:
                 error, "That copy didn't play. Try another quality.")}
 
 
+# 1-16: the measured Content-Types that are proven not to be a stream.
+# A .zip archive (and an HTML page) is a real file to download but can
+# never play, so the watch route refuses it while the download route
+# still serves it. Deliberately a denylist, not an allowlist: a
+# missing or generic mime (application/octet-stream, None) still
+# serves, because some hosts serve real video under a generic type.
+_NON_MEDIA_MIMES = frozenset({"application/x-zip", "application/zip"})
+
+
+def _is_non_media_mime(mime) -> bool:
+    ct = (mime or "").lower().split(";")[0].strip()
+    return (ct in _NON_MEDIA_MIMES or ct.startswith("text/")
+            or ct == "application/xhtml+xml")
+
+
 def _preresolve_is_warm(source_id: int, conn=None) -> bool | None:
     """True when the resolved cache already holds a servable answer.
 
@@ -9569,6 +9584,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             conn, int(source_id), res)
                 except Exception:      # noqa: BLE001
                     pass
+
+            # 1-16: a resolve answer whose measured mime is a known
+            # non-media type (a .zip archive, an HTML page) is not a
+            # stream. The bank just refused it (record_resolved_cache
+            # returns False for non-media), but the serve decision below
+            # only reads success+url, so without this it would 302 the
+            # player at a file it can never play and the player stalls
+            # ~50 s. Refuse it here instead: the else below answers 404
+            # no_playable_source and the client's failover ladder moves
+            # to the next source. Download is unaffected — a .zip is a
+            # real file to download; only the watch route refuses it.
+            if res.get("success") and _is_non_media_mime(res.get("mime_type")):
+                res = dict(res, success=False)
 
             if res.get("success") and res.get("url"):
                 location = redact.safe_location_url(res["url"])

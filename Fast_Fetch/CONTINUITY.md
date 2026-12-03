@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 302 session files (299 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 303 session files (300 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -77,13 +77,14 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-03 — rotated out:** the two oldest session entries (Stream-404 recheck-refresh backfill; Stream-slowness fail-open serve) — verbatim in `checkpoints/20261203-continuity-rotation-e92-warm-fix.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (E92 187s stream stall; Title-variant fold rule) — verbatim in `checkpoints/20261203-continuity-rotation-press-honest-409.md`.
 - **2026-12-03 — rotated out:** the oldest session entry (Press-honest-409) — verbatim in `checkpoints/20261203-continuity-rotation-press-rank-1-19.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Press-rank-1-19) — verbatim in `checkpoints/20261204-continuity-rotation-stream-nonmedia-1-16.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-03 - Press-rank-1-19 (backend-press-rank-1-19, unlanded)
-- Press ranked dead/expired copies ahead of a valid banked copy: the app plays `stream_candidates` in order, never re-ranks, but `_sort_links` knew only the projected state — Doraemon 1080p pressed dead pixeldrain (cat 7977 / ledger 8012663, stale `active`) first, the valid dl copy (cat 7974 / ledger 8012660, banked to 20:22 PKT) only via the tier winner, 63 s after the press, past the 50 s watchdog.
-- Fix in `catalog_api.play_bundle` (option b): new `_stream_live_rank`: 0 servable banked (`lookup_cache`), 2 known-dead (fresh failure at the current resolver version, no servable bank), 1 cold/unchecked (fail-open). `stream_candidates` re-orders by (live rank, `_sort_links` place); a rank-0 resolve copy joins the streamable set. Dead links stay in `candidates`. 409 logic, 12 h TTL untouched.
-- Live check, new code: `stream_candidates` [7974, 7977, 7975], `recommended_link_id` 7974 (was 7977); ranks 8012663→2, 8012661→2, 8012660→0, 8012667→2.
-- Tests: 7 new in `PressRankLiveEvidenceTests` + `drive_page` builder. Local OK: catalog_api 208, bundle_handles 8, tiers 69, resolved_cache 134, api_v2 132 (one transient failure, green on re-runs), docs_invariants 22.
+
+## 2026-12-04 - Stream-nonmedia-1-16 (backend-stream-nonmedia-1-16, unlanded)
+- The stream route 302'd the player at a known non-media target: link 6340419 is a 1.2 GB .zip (HubCloud drive, mime application/x-zip) — the bank refuses it as non-media (no resolved_cache row), the Stage-2 gate accepts kind "file" for watch, and the serve decision read only success+url, so the player stalled ~50 s on a file it can never play.
+- Fix in `viewer.py` (/api/v1/stream only): `_is_non_media_mime` denylist (application/x-zip, application/zip, text/*, application/xhtml+xml) applied between the bank block and the 302 decision — a non-media resolve answer becomes success=False and falls through to the existing 404 no_playable_source branch. Download untouched (a .zip is a real file to download). Known gap, not this fix: a .zip served as application/octet-stream still banks and 302s (a verify_media_bytes gap).
+- Tests: new `test_stream_refuses_to_302_a_zip_archive` in `test_download_endpoint.py` (proves 302 pre-fix, 404 + no Location post-fix, and the same link still 302s on /api/v1/download). Local OK: test_download_endpoint 32, TestBankRefusesNonMedia 3.
 - Backend CI pending on the exact tip. Do NOT merge - parent gates.

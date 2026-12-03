@@ -47,7 +47,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _ingest(conn, title, *, is_18_plus, direct_url, quality="720p"):
+def _ingest(conn, title, *, is_18_plus, direct_url, quality="720p",
+            mime_type="video/mp4"):
     # The fixture is a free-tier print on purpose: the server-side quality
     # gate (audit critical 5) 402s 1080p/2160p for a free viewer when it is
     # on, so a 1080p fixture would 402 every ordinary download test below
@@ -84,8 +85,8 @@ def _ingest(conn, title, *, is_18_plus, direct_url, quality="720p"):
         "SELECT id FROM download_sources ORDER BY id DESC LIMIT 1").fetchone()
     conn.execute(
         "UPDATE download_sources SET final_url = ?, status = 'active', "
-        "is_temporary = 0, is_resumable = 1, mime_type = 'video/mp4' WHERE id = ?",
-        (direct_url, row[0]))
+        "is_temporary = 0, is_resumable = 1, mime_type = ? WHERE id = ?",
+        (direct_url, mime_type, row[0]))
     conn.commit()
     return row[0]
 
@@ -101,6 +102,14 @@ def _stage2_probe_stub(url):
     `no_playable_source` instead of being stubbed alive.
     """
     if str(url or "").startswith("https://media.example.test/"):
+        # 1-16: a .zip fixture answers with the measured non-media mime
+        # the real HubCloud .zip carries (application/x-zip), so the
+        # stream route must refuse it while the download route still
+        # serves it as a file.
+        if str(url or "").endswith(".zip"):
+            return {"ok": True, "kind": "file", "mime": "application/x-zip",
+                    "size": None, "resumable": True, "renditions": [],
+                    "failure": None}
         return {"ok": True, "kind": "file", "mime": "video/mp4",
                 "size": None, "resumable": True, "renditions": [],
                 "failure": None}
@@ -702,6 +711,38 @@ class DownloadEndpointTests(unittest.TestCase):
                     self.public_url, f"/api/v1/stream?id={token}&redirect=0")
             self.assertEqual(status, 404, verdict)
             self.assertEqual(json.loads(raw)["error"], "no_playable_source")
+
+    # ---- 1-16: a known non-media target is never a stream ------------ #
+    def test_stream_refuses_to_302_a_zip_archive(self):
+        """The stream route must not 302 the player at a file it can never
+        play. The fixture is the real case: a HubCloud drive holding a
+        .zip archive (the .mkv is inside it) — the resolver answers
+        success with the measured mime application/x-zip, the bank
+        refuses it as non-media, and the old serve decision read only
+        success+url, so the player was 302'd at the archive and stalled
+        ~50 s. The fix turns that answer into a failure here, so the
+        route answers 404 no_playable_source and the client's failover
+        ladder moves to the next source. The download route is
+        unaffected: a .zip is a real file to download."""
+        zip_url = "https://media.example.test/film.zip"
+        zip_id = _ingest(self.conn, "Zip Film", is_18_plus=0,
+                         direct_url=zip_url, mime_type="application/x-zip")
+        token = self.token(zip_id)
+        status, headers, raw = self.fetch(
+            self.public_url, f"/api/v1/stream?id={token}&redirect=1",
+            follow=False)
+        self.assertEqual(status, 404, raw)
+        self.assertEqual(json.loads(raw),
+                         {"success": False, "error": "no_playable_source",
+                          "message": "That copy didn't play. Try another quality."})
+        self.assertNotIn("Location", headers)
+
+        # Stream-only: the same link still downloads as a file.
+        status, headers, _body = self.fetch(
+            self.public_url, f"/api/v1/download?id={token}", follow=False)
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], zip_url)
+        self.assertIn("attachment", headers["Content-Disposition"])
 
 
 if __name__ == "__main__":
