@@ -19,6 +19,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -31,6 +32,7 @@ import fast_fetch
 import fts_search
 import link_health
 import redact
+import resolved_cache
 import viewer
 
 
@@ -73,6 +75,19 @@ def embed_resolve(tag="vidrift-embed"):
     return {"source_name": "VidRift", "service": "vidrift", "resource_id": tag,
             "source_url": url, "final_url": url, "playback_type": "embed",
             "is_temporary": 0, "status": "active"}
+
+
+def drive_page(tag):
+    # A drive/host page the player cannot open directly: the projection
+    # files it as kind `cloud_page` with playability `resolve_required`
+    # (group 1) — the Doraemon 2026 shape live 2026-12-03 (cat_links 7974,
+    # the dl copy whose servable banked row the press must rank first).
+    # Service `uploadflix` falls through to `cloud_page` /
+    # `resolve_required` by shape (`catalog_v2._classify_link_kind`).
+    url = f"https://uploadflix.test/drive/{tag}"
+    return {"source_name": "Drive", "service": "uploadflix", "resource_id": tag,
+            "source_url": url, "final_url": url, "playback_type": "direct",
+            "is_temporary": 1, "status": "active"}
 
 
 def bridge(tag="abc"):
@@ -1828,6 +1843,180 @@ class LegacyReleaseTranslationTests(CatalogApiTestCase):
         self.assertTrue(bundle["ok"], bundle)
         self.assertEqual(bundle["release_id"], int(target["id"]))
         self.assertTrue(bundle["playable"], bundle)
+
+
+class PressRankLiveEvidenceTests(CatalogApiTestCase):
+    """1-19: the press's failover order (`stream_candidates`) must rank by
+    live evidence, not by the projected state alone.
+
+    The app plays `stream_candidates` in server order and never re-ranks,
+    so a stale-active dead copy sorted first burns the player's 50 s
+    watchdog before the valid copy is reached (live 2026-12-03: Doraemon
+    1080p pressed the dead pixeldrain copy first, the valid dl copy only
+    via the tier winner, 63 s after the press). The fix ranks a servable
+    banked copy first — admitting a resolve copy with a banked row into
+    the streamable set, since its resolve step is already done — and a
+    known-dead copy (fresh negative-cache failure, no servable bank) last.
+    Cold/unchecked copies keep their `_sort_links` place: fail-open, as
+    the press-honest-409 fix serves an unchecked copy with a 200."""
+
+    def _rank_print(self):
+        """One print in the Doraemon 1080p shape: a streamable copy the
+        ledger already proved dead (added first, so it wins the
+        `_sort_links` tiebreak), a resolve copy with a servable banked
+        row, and a cold streamable copy with no evidence either way."""
+        self.add_post("site-rank", "https://rank.test/rank-probe/",
+                      clean_title="Rank Probe", year=2024,
+                      releases=[{"release_title": "Rank Probe 1080p",
+                                 "quality": "1080p",
+                                 "sources": [cdn("RANK-DEAD"),
+                                             drive_page("RANK-BANKED"),
+                                             cdn("RANK-COLD")]}])
+        self.project(rev=2)
+        # The projection ran while every copy was active; the failure below
+        # is recorded after it, exactly as the stream route records one —
+        # so `cat_links` still says active for the dead copy (stale).
+        self.assertEqual(self.link_of["RANK-BANKED"]["kind"], "cloud_page")
+        self.assertEqual(self.link_of["RANK-BANKED"]["playability"],
+                         "resolve_required")
+        return self.print_by_fragment("Rank Probe", "1080p")
+
+    def _mark_failure(self, tag, *, version=None, age_seconds=0):
+        """Stamp a negative-cache record on one ledger row, the way
+        `fast_fetch._record_resolve_failure` writes it after a failed
+        press. `age_seconds` backdates the failure; `version` defaults
+        to the current resolver version."""
+        if version is None:
+            version = fast_fetch.RESOLVER_VERSION
+        rowcount = self.conn.execute(
+            "UPDATE download_sources SET last_failed_at = ?, failure_class = ?,"
+            " failure_resolver_v = ? WHERE resource_id = ?",
+            (time.time() - age_seconds, "unwrap_failed", version, tag)).rowcount
+        self.conn.commit()
+        self.assertEqual(rowcount, 1, f"no ledger download_sources row for tag {tag}")
+
+    def _bank_row(self, tag, *, reverify_after_offset=600, fail_count=0):
+        """Bank a `resolved_cache` row for one ledger link, the way the
+        stream route banks a resolution. `reverify_after_offset` is
+        seconds from now: negative means the row is already past
+        re-verify."""
+        ledger_id = self.link_of[tag]["ledger_link_id"]
+        now = time.time()
+        # The stream route's bank path ensures the cache schema on first
+        # use; the fixture DB has no `resolved_cache` table until then.
+        resolved_cache.init_resolved_cache(self.conn)
+        self.conn.execute(
+            "INSERT INTO resolved_cache (link_id, url, category, kind,"
+            " resolved_at, expires_at, reverify_after, fail_count, ip_bound)"
+            " VALUES (?, ?, 'A', 'file', ?, ?, ?, ?, 0)",
+            (ledger_id,
+             "https://video-downloads.googleusercontent.com/" + tag,
+             now, now + 3600, now + reverify_after_offset, fail_count))
+        self.conn.commit()
+
+    def _bundle(self, release):
+        bundle = catalog_api.play_bundle(self.conn, release_id=release["id"],
+                                         legacy_release_id=False)
+        self.assertTrue(bundle["ok"], bundle)
+        self.assertTrue(bundle["playable"], bundle)
+        return bundle
+
+    def _stream_ids(self, bundle):
+        return [c["link_id"] for c in bundle["stream_candidates"]]
+
+    def test_servable_banked_resolve_copy_leads_stream_candidates(self):
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD")
+        self._bank_row("RANK-BANKED")
+        bundle = self._bundle(release)
+        banked = self.link_of["RANK-BANKED"]["id"]
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [banked, cold, dead],
+                         "the servable banked copy plays first, the cold copy"
+                         " next, the known-dead copy last")
+        self.assertEqual(bundle["recommended_link_id"], banked)
+        banked_view = next(c for c in bundle["candidates"]
+                           if c["link_id"] == banked)
+        self.assertEqual(banked_view["group"], 1,
+                         "the winner is a resolve copy — admitted to the"
+                         " failover order because its banked row proves the"
+                         " resolve step is already done")
+        self.assertTrue(banked_view["playable"])
+        self.assertIn(dead, [c["link_id"] for c in bundle["candidates"]],
+                      "a dead link is ranked last, never hidden")
+
+    def test_known_dead_copy_sorts_last_without_a_banked_copy(self):
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD")
+        bundle = self._bundle(release)
+        banked = self.link_of["RANK-BANKED"]["id"]
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [cold, dead])
+        self.assertNotIn(banked, self._stream_ids(bundle),
+                         "a resolve copy with no banked row stays out of the"
+                         " streamable set — it still needs a live unwrap")
+
+    def test_stale_failure_does_not_demote(self):
+        release = self._rank_print()
+        self._mark_failure(
+            "RANK-DEAD",
+            age_seconds=fast_fetch.NEGATIVE_CACHE_TTL_SECONDS + 3600)
+        bundle = self._bundle(release)
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [dead, cold],
+                         "a failure older than the negative-cache TTL is not"
+                         " 'known dead' — the copy keeps its sort place")
+
+    def test_old_resolver_failure_does_not_demote(self):
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD",
+                           version=fast_fetch.RESOLVER_VERSION - 1)
+        bundle = self._bundle(release)
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [dead, cold],
+                         "a failure from an older resolver is not 'known"
+                         " dead' — a new unwrapper may have landed since")
+
+    def test_expired_banked_row_does_not_promote(self):
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD")
+        self._bank_row("RANK-BANKED", reverify_after_offset=-10)
+        bundle = self._bundle(release)
+        banked = self.link_of["RANK-BANKED"]["id"]
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [cold, dead])
+        self.assertNotIn(banked, self._stream_ids(bundle),
+                         "a banked row past re-verify is not servable")
+
+    def test_fail_budget_banked_row_does_not_promote(self):
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD")
+        self._bank_row("RANK-BANKED",
+                       fail_count=resolved_cache.MAX_FAIL_COUNT)
+        bundle = self._bundle(release)
+        banked = self.link_of["RANK-BANKED"]["id"]
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [cold, dead])
+        self.assertNotIn(banked, self._stream_ids(bundle),
+                         "a banked row over the fail budget is not servable")
+
+    def test_banked_row_for_recently_failed_link_does_not_promote(self):
+        # The banked row and the failure are on the SAME streamable copy:
+        # `lookup_cache` refuses a recently-failed row, so the copy must
+        # sort last even though a banked row exists for it.
+        release = self._rank_print()
+        self._mark_failure("RANK-DEAD")
+        self._bank_row("RANK-DEAD")
+        bundle = self._bundle(release)
+        dead = self.link_of["RANK-DEAD"]["id"]
+        cold = self.link_of["RANK-COLD"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [cold, dead])
 
 
 # ── entitlements ─────────────────────────────────────────────────────────────

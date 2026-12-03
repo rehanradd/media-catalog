@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 301 session files (298 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 302 session files (299 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -76,13 +76,14 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-03 — rotated out:** the 2026-12-02 stream-404 diagnostics entry — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-diag.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (Stream-404 recheck-refresh backfill; Stream-slowness fail-open serve) — verbatim in `checkpoints/20261203-continuity-rotation-e92-warm-fix.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (E92 187s stream stall; Title-variant fold rule) — verbatim in `checkpoints/20261203-continuity-rotation-press-honest-409.md`.
+- **2026-12-03 — rotated out:** the oldest session entry (Press-honest-409) — verbatim in `checkpoints/20261203-continuity-rotation-press-rank-1-19.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-03 - Press-honest-409 (backend-press-honest-409, unlanded)
-- /api/v2/play now 409s (no_playable_source) when every playable tier's copies carry a fresh negative-cache failure and no servable banked row exists to fail open to — the Doraemon post 38280 shape (press returned 200 with dead HubCloud tiers; the player then got 45x stream 404 all_siblings_negative_cached). The 409 names the tried tier links (link_id + state + reason all_siblings_negative_cached) + candidate_count, matching the existing 409 format.
-- New helpers _press_has_live_tier / _negative_cached_tried in api_v2.py, reusing the Session 113 walk law (_release_has_unfailed_candidate) + the fail-open banked check (_release_has_servable_banked_candidate). Fail-open: cold titles, uncheckable tiers and read errors still answer 200. TTL untouched (12 h). Gated/download-only answers untouched (the gate fires only on a 200 that would carry playable tiers).
-- Tests: V2PlayCacheAwareFallbackTests (e) now expects the 409 (was: named bundle stands with 200); new (g) work_id all-failed -> 409. The 200-preservation cases (one unfailed copy, stale version, expired failure, live sibling) still pass.
-- Local OK: api_v2 132, database OK (skipped=1).
+## 2026-12-03 - Press-rank-1-19 (backend-press-rank-1-19, unlanded)
+- Press ranked dead/expired copies ahead of a valid banked copy: the app plays `stream_candidates` in order, never re-ranks, but `_sort_links` knew only the projected state — Doraemon 1080p pressed dead pixeldrain (cat 7977 / ledger 8012663, stale `active`) first, the valid dl copy (cat 7974 / ledger 8012660, banked to 20:22 PKT) only via the tier winner, 63 s after the press, past the 50 s watchdog.
+- Fix in `catalog_api.play_bundle` (option b): new `_stream_live_rank`: 0 servable banked (`lookup_cache`), 2 known-dead (fresh failure at the current resolver version, no servable bank), 1 cold/unchecked (fail-open). `stream_candidates` re-orders by (live rank, `_sort_links` place); a rank-0 resolve copy joins the streamable set. Dead links stay in `candidates`. 409 logic, 12 h TTL untouched.
+- Live check, new code: `stream_candidates` [7974, 7977, 7975], `recommended_link_id` 7974 (was 7977); ranks 8012663→2, 8012661→2, 8012660→0, 8012667→2.
+- Tests: 7 new in `PressRankLiveEvidenceTests` + `drive_page` builder. Local OK: catalog_api 208, bundle_handles 8, tiers 69, resolved_cache 134, api_v2 132 (one transient failure, green on re-runs), docs_invariants 22.
 - Backend CI pending on the exact tip. Do NOT merge - parent gates.

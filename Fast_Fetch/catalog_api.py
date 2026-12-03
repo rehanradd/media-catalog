@@ -1202,6 +1202,61 @@ def _link_view(row, evidence: dict | None, secret: str = "") -> dict:
     return view
 
 
+def _stream_live_rank(conn, ledger_link_id, *, now=None) -> int:
+    """Live rank for one candidate in the press's failover order (1-19).
+
+    The app plays `stream_candidates` in server order and never re-ranks
+    (`V2Wire.toDomain`: the renditions ARE the stream candidates), so this
+    order IS the failover order — and `_sort_links` only knows the
+    projected state. A copy the ledger already proved dead keeps a stale
+    `active` in `cat_links` and still sorts first when its group is
+    streamable, while a resolve copy with a servable banked row never
+    enters `stream_candidates` at all: live 2026-12-03, Doraemon 1080p
+    pressed the dead pixeldrain copy (cat 7977 / ledger 8012663) first
+    and the valid dl copy (cat 7974 / ledger 8012660, banked to 20:22
+    PKT) only via the tier winner, 63 s after the press — past the
+    app's 50 s watchdog. The rank is the same law the stream route
+    serves by, so the two cannot disagree:
+
+    * 0 — servable banked: `resolved_cache.lookup_cache` accepts this
+      link right now (the stream route would 302 it with no unwrap).
+      A resolve copy at rank 0 is already resolved — its group says
+      "needs a resolve step", but the step is done.
+    * 2 — known-dead: no servable banked row and the ledger carries a
+      fresh negative-cache failure at the current resolver version
+      (`resolved_cache._ledger_recently_failed`, the same predicate
+      `lookup_cache` refuses on). The copy stays in the order — a dead
+      link is never hidden — at the tail, after every copy that might
+      play.
+    * 1 — everything else: cold, unchecked, stale-failure, old-version
+      failure. Deliberately fail-open: no evidence of failure means the
+      copy keeps its `_sort_links` place, exactly as the
+      press-honest-409 fix serves an unchecked copy with a 200.
+
+    Fail-open throughout: no ledger id, a cache fault, or any lookup
+    error answers 1 — a ranking hint must never turn a press into an
+    error.
+    """
+    if ledger_link_id is None:
+        return 1
+    import resolved_cache
+    moment = float(now if now is not None else time.time())
+    try:
+        hit = resolved_cache.lookup_cache(
+            conn, int(ledger_link_id), want="watch", now=moment)
+    except Exception:  # noqa: BLE001 — a cache fault is "unknown", rank 1
+        hit = None
+    if hit:
+        return 0
+    try:
+        if resolved_cache._ledger_recently_failed(
+                conn, int(ledger_link_id), now=moment):
+            return 2
+    except Exception:  # noqa: BLE001 — a lookup fault is "unknown", rank 1
+        pass
+    return 1
+
+
 def _sort_links(links: list[dict]) -> list[dict]:
     """Deterministic candidate order: live before dead, then group, then rank_score,
     then measured speed desc, then measured latency asc, then id asc.
@@ -3590,7 +3645,39 @@ def play_bundle(conn, *, release_id, episode_id=None, include_adult=False,
             offset_block["needs_offset_calibration"] = True
             offset_block["pack_warning"] = "This print covers more than one episode"
 
-    stream_candidates = [l for l in candidates if l["group"] == _GROUP_STREAMABLE]
+    # 1-19: the app plays `stream_candidates` in server order and never
+    # re-ranks, so this order IS the failover order — and `_sort_links`
+    # above only knows the projected state. Rank by live evidence
+    # (`_stream_live_rank`): a servable banked copy first (its resolve
+    # step is already done, so a resolve copy with a banked row joins
+    # the streamable set), then the unfailed/cold copies in their
+    # `_sort_links` order, then the known-dead copies last. A dead link
+    # is never hidden — it is ranked last, with `state` set, so the
+    # client can still see it. `candidates` keeps the `_sort_links`
+    # order: only the failover order changes, not the list itself.
+    # The views carry no ledger id (provenance stops at the edge), so
+    # the ledger ids come from one indexed read over this print's links.
+    now = time.time()
+    try:
+        ledger_by_link = {
+            row["id"]: row["ledger_link_id"]
+            for row in conn.execute(
+                "SELECT id, ledger_link_id FROM cat_links WHERE release_id = ?",
+                (int(print_view["release_id"]),)).fetchall()
+        }
+    except Exception:  # noqa: BLE001 — an unreadable ledger means "unknown"
+        ledger_by_link = {}
+    live_rank = {
+        link["link_id"]: _stream_live_rank(
+            conn, ledger_by_link.get(link["link_id"]), now=now)
+        for link in candidates
+    }
+    stream_candidates = [
+        link for link in candidates
+        if link["group"] == _GROUP_STREAMABLE
+        or (link["group"] == _GROUP_RESOLVE and live_rank[link["link_id"]] == 0)
+    ]
+    stream_candidates.sort(key=lambda link: (live_rank[link["link_id"]], link["rank"]))
     alternates = [l for l in candidates if l["group"] in (_GROUP_RESOLVE, _GROUP_WEBVIEW)]
     download_options = [l for l in candidates
                         if l["group"] == _GROUP_DOWNLOAD or l["playability"] == "download"]
