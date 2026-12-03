@@ -38,6 +38,11 @@ hilt                = "2.59.2"
 hilt-navigation     = "1.2.0"
 hilt-work           = "1.2.0"
 room                = "2.7.2"
+# androidx.sqlite tracks Room 2.7.2 (sqlite 2.5.2): declared explicitly
+# because DatabaseModule.kt imports FrameworkSQLiteOpenHelperFactory
+# directly — the 1-23 corruption factory delegates to it — so the
+# artifact must be on the app's own compile classpath, not merely
+# Room's transitive one.
 # Paging 3 (feel-instant S6): one version for the whole paging-* group —
 # runtime, compose and testing are released together, and mixing versions
 # across them breaks (3.3.6 is the stable line the S6 research found in
@@ -149,6 +154,10 @@ hilt-navigation-compose = { group = "androidx.hilt",     name = "hilt-navigation
 room-runtime            = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx                = { group = "androidx.room", name = "room-ktx",     version.ref = "room" }
 room-compiler           = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+# 1-23: the Room corruption factory (DatabaseModule.kt) delegates to
+# FrameworkSQLiteOpenHelperFactory, so sqlite-framework is a direct
+# dependency, not a transitive one.
+sqlite-framework        = { group = "androidx.sqlite", name = "sqlite-framework", version.ref = "sqlite" }
 
 # Coil (image loading) — Coil 3 since the 2026-11-23 library bump:
 # io.coil-kt.coil3, and network loading is a separate artifact now

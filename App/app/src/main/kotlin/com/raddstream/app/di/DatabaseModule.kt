@@ -2,8 +2,9 @@ package com.raddstream.app.di
 
 import android.content.Context
 import androidx.room.Room
-import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import com.raddstream.app.data.cache.ByteRangeManifestDao
 import com.raddstream.app.data.cache.CacheFileDao
 import com.raddstream.app.data.cache.CacheTaskDao
@@ -35,24 +36,85 @@ import javax.inject.Singleton
  * three unguarded Room Flow collects in HomeViewModel.init. Room has no
  * corruption fallback (fallbackToDestructiveMigration fires only on
  * migration failures, never on corruption), so a corrupt DB threw on
- * open and the app died. This callback deletes the corrupt files so the
+ * open and the app died. This factory deletes the corrupt files so the
  * framework's open retry recreates an empty database — a wiped library
  * beats a bricked app. It is the Room-side equivalent of the 1-22
  * DataStore handler.
  *
- * The callback is a top-level internal val (not a private method) so the
+ * Why a factory, not a RoomDatabase.Callback: onCorruption does NOT
+ * exist on RoomDatabase.Callback (Room 2.7.2) — it lives on
+ * SupportSQLiteOpenHelper.Callback (androidx.sqlite.db), which Room
+ * only reaches through the SupportSQLiteOpenHelper.Factory. The first
+ * 1-23 attempt put the override on RoomDatabase.Callback and CI
+ * refused it ("onCorruption overrides nothing"). So this factory wraps
+ * Room's own callback (RoomOpenHelper — the one that runs migrations
+ * and the identity-hash check) in a delegating callback that overrides
+ * ONLY onCorruption, and hands the wrapped configuration to
+ * FrameworkSQLiteOpenHelperFactory, the default factory Room would
+ * have used. Every other lifecycle event (onCreate / onUpgrade /
+ * onDowngrade / onConfigure / onOpen) is delegated untouched, so
+ * migrations and schema creation behave exactly as before.
+ * (API verified against the androidx.sqlite reference + AOSP source:
+ * SupportSQLiteOpenHelper.Callback(version), open
+ * onCorruption(db: SupportSQLiteDatabase); Factory.create(Configuration);
+ * Configuration.builder(context).name().callback().noBackupDirectory().
+ * allowDataLossOnRecovery().build(); RoomDatabase.Builder
+ * .openHelperFactory(factory).)
+ *
+ * The factory is a top-level internal val (not a private method) so the
  * corruption test can build a scratch DB with exactly the production
- * callback, mirroring ServerSettingsCorruptionTest. The path comes from
+ * factory, mirroring ServerSettingsCorruptionTest. The path comes from
  * the database itself, so no Context is needed here.
  */
-internal val appDatabaseCorruptionCallback = object : RoomDatabase.Callback() {
+internal val appDatabaseOpenHelperFactory: SupportSQLiteOpenHelper.Factory =
+    object : SupportSQLiteOpenHelper.Factory {
+        private val delegate = FrameworkSQLiteOpenHelperFactory()
+
+        override fun create(
+            configuration: SupportSQLiteOpenHelper.Configuration,
+        ): SupportSQLiteOpenHelper {
+            val wrapped = SupportSQLiteOpenHelper.Configuration.builder(configuration.context)
+                .name(configuration.name)
+                .callback(CorruptionDeletingCallback(configuration.callback))
+                .noBackupDirectory(configuration.useNoBackupDirectory)
+                .allowDataLossOnRecovery(configuration.allowDataLossOnRecovery)
+                .build()
+            return delegate.create(wrapped)
+        }
+    }
+
+/**
+ * Wraps Room's own SupportSQLiteOpenHelper.Callback (RoomOpenHelper)
+ * and adds corruption recovery: on corruption, delete the corrupt
+ * files so the framework's open retry recreates an empty database.
+ * Every other lifecycle event is delegated verbatim — this class must
+ * never decide schema or migration behavior, only delete on
+ * corruption.
+ */
+private class CorruptionDeletingCallback(
+    private val delegate: SupportSQLiteOpenHelper.Callback,
+) : SupportSQLiteOpenHelper.Callback(delegate.version) {
+
+    override fun onConfigure(db: SupportSQLiteDatabase) = delegate.onConfigure(db)
+
+    override fun onCreate(db: SupportSQLiteDatabase) = delegate.onCreate(db)
+
+    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+        delegate.onUpgrade(db, oldVersion, newVersion)
+
+    override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+        delegate.onDowngrade(db, oldVersion, newVersion)
+
+    override fun onOpen(db: SupportSQLiteDatabase) = delegate.onOpen(db)
+
     override fun onCorruption(db: SupportSQLiteDatabase) {
+        // Default behavior: delete the corrupt database file (and its
+        // sidecars, via SQLiteDatabase.deleteDatabase).
         super.onCorruption(db)
-        // Delete the corrupt files (main + sidecars) so the open retry
-        // recreates an empty database instead of failing again on the
-        // same torn file.
+        // Belt-and-braces: drop any rollback-journal / WAL sidecars
+        // that survive, so the open retry cannot trip over them.
         val path = db.path ?: return
-        listOf(path, "$path-journal", "$path-wal", "$path-shm").forEach { candidate ->
+        listOf("$path-journal", "$path-wal", "$path-shm").forEach { candidate ->
             runCatching { File(candidate).delete() }
         }
     }
@@ -92,9 +154,9 @@ object DatabaseModule {
             // included. (Flow-audit #25: the 2 → 3 gap used to make that fallback the plan.)
             .fallbackToDestructiveMigration()
             // 1-23: a corrupt DB file must be deleted and recreated, never
-            // brick the app — see appDatabaseCorruptionCallback above.
+            // brick the app — see appDatabaseOpenHelperFactory above.
             // (fallbackToDestructiveMigration never fires for corruption.)
-            .addCallback(appDatabaseCorruptionCallback)
+            .openHelperFactory(appDatabaseOpenHelperFactory)
             .build()
     }
 

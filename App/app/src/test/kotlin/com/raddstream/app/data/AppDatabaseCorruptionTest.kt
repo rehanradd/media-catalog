@@ -5,7 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.raddstream.app.data.local.AppDatabase
 import com.raddstream.app.data.local.FavoritePost
-import com.raddstream.app.di.appDatabaseCorruptionCallback
+import com.raddstream.app.di.appDatabaseOpenHelperFactory
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,20 +24,20 @@ import org.robolectric.RobolectricTestRunner
  * corruption fallback (fallbackToDestructiveMigration fires only on
  * migration failures, never on corruption), so a corrupt DB threw on
  * open and the app died. These tests pin the durable fix: the production
- * corruption callback deletes a corrupt DB file so Room recreates an
- * empty database, and the launch-path collects degrade to empty instead
- * of throwing.
+ * open-helper factory's corruption callback deletes a corrupt DB file so
+ * Room recreates an empty database, and the launch-path collects degrade
+ * to empty instead of throwing.
  *
  * Why a scratch DB, not the production one: the production database is
  * a Hilt singleton over the shared file, and a test that corrupts the
  * shared file would poison every other test in the CI JVM. Each test
  * here therefore builds its own Room database over its own scratch
- * file, wired with exactly the production callback
- * ([appDatabaseCorruptionCallback]) — the callback itself is what does
- * the deleting, and the builder passes that same value to the database.
- * A test that corrupts the shared database file through the repository
- * would fail for the same reason the 1-22 DataStore test had to be
- * hermetic, so do not reintroduce one.
+ * file, wired with exactly the production open-helper factory
+ * ([appDatabaseOpenHelperFactory]) — the factory's corruption callback
+ * is what does the deleting, and the builder passes that same value to
+ * the database. A test that corrupts the shared database file through
+ * the repository would fail for the same reason the 1-22 DataStore test
+ * had to be hermetic, so do not reintroduce one.
  */
 @RunWith(RobolectricTestRunner::class)
 class AppDatabaseCorruptionTest {
@@ -60,14 +60,14 @@ class AppDatabaseCorruptionTest {
     }
 
     /**
-     * A Room database over [file], wired with the production callback.
-     * allowMainThreadQueries is test-only: Robolectric runs the test on
-     * the main looper thread, and Room refuses main-thread queries
-     * without it.
+     * A Room database over [file], wired with the production
+     * open-helper factory. allowMainThreadQueries is test-only:
+     * Robolectric runs the test on the main looper thread, and Room
+     * refuses main-thread queries without it.
      */
     private fun dbFor(context: Context, file: File): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, file.name)
-            .addCallback(appDatabaseCorruptionCallback)
+            .openHelperFactory(appDatabaseOpenHelperFactory)
             .fallbackToDestructiveMigration()
             .allowMainThreadQueries()
             .build()

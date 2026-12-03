@@ -712,6 +712,10 @@ dependencies {
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
     kapt(libs.room.compiler)
+    // 1-23: DatabaseModule's corruption factory delegates to
+    // FrameworkSQLiteOpenHelperFactory — a direct dependency, not
+    // Room's transitive one.
+    implementation(libs.sqlite.framework)
 
     // ── Paging 3 (feel-instant S6) ────────────────────────────────────────
     // Network-only PagingSource for browse/search lists; RemoteMediator +
