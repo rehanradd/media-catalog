@@ -2,8 +2,10 @@ package com.raddstream.app.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -12,7 +14,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
 
-private val Context.localResumeDataStore by preferencesDataStore(name = "local_resume_positions")
+// 1-22 (Dec 2026): same guard as the settings store — a torn resume
+// file resets to "no resume" instead of throwing. This store is only
+// read when a local file opens (never at launch), but a hard kill at
+// player exit can tear it the same way, and a throw here would kill the
+// playback that just opened. No migration, no schema change.
+private val Context.localResumeDataStore by preferencesDataStore(
+    name = "local_resume_positions",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** How many local files keep a resume position before the oldest ones are pruned. */
 const val MAX_LOCAL_RESUMES = 100

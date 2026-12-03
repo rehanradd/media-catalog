@@ -231,7 +231,14 @@ class MainActivity : ComponentActivity() {
             val effectiveDisclaimer = disclaimer.effective()
             var disclaimerSeenVersion by remember { mutableStateOf<Int?>(null) }
             LaunchedEffect(Unit) {
-                serverSettingsRepository.disclaimerSeenVersion.collect { disclaimerSeenVersion = it }
+                serverSettingsRepository.disclaimerSeenVersion
+                    // 1-22: a DataStore read that throws (corrupt file, disk
+                    // failure) must not kill the activity mid-setContent —
+                    // same guard as the seven flows above. A torn file reads
+                    // as "never seen", so the disclaimer shows once, exactly
+                    // as on a fresh install.
+                    .catch { emit(-1) }
+                    .collect { disclaimerSeenVersion = it }
             }
             val activityScope = rememberCoroutineScope()
 
@@ -255,15 +262,24 @@ class MainActivity : ComponentActivity() {
             var consentSkippedThisLaunch by rememberSaveable { mutableStateOf(false) }
             var analyticsConsentSkippedAt by remember { mutableStateOf<Long?>(null) }
             LaunchedEffect(Unit) {
-                serverSettingsRepository.analyticsConsent.collect { answer ->
-                    analyticsConsent = answer
-                    analyticsConsentKnown = true
-                }
+                serverSettingsRepository.analyticsConsent
+                    // 1-22: same guard as above — a torn file reads as
+                    // "never asked", so the totals dialog shows once,
+                    // exactly as on a fresh install.
+                    .catch { emit(null) }
+                    .collect { answer ->
+                        analyticsConsent = answer
+                        analyticsConsentKnown = true
+                    }
             }
             LaunchedEffect(Unit) {
-                serverSettingsRepository.analyticsConsentSkippedAt.collect { at ->
-                    analyticsConsentSkippedAt = at
-                }
+                serverSettingsRepository.analyticsConsentSkippedAt
+                    // 1-22: same guard as above — a torn file reads as
+                    // "never skipped".
+                    .catch { emit(null) }
+                    .collect { at ->
+                        analyticsConsentSkippedAt = at
+                    }
             }
 
             // F26 (Batch B): the status-bar and navigation-bar icons follow

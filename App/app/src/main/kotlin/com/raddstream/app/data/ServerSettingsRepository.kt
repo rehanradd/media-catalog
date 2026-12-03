@@ -2,10 +2,12 @@ package com.raddstream.app.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -33,7 +35,20 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private val Context.serverSettingsDataStore by preferencesDataStore(name = "radd_stream_settings")
+// 1-22 (Dec 2026): a torn settings file resets to defaults instead of
+// killing the app on launch. Build 2661 crashed on EVERY launch after the
+// first local-file playback — splash, then "Radd keeps stopping" — because
+// a hard kill at player exit, plausibly mid-write, tore this file, and the
+// three MainActivity collects had no guard. The handler replaces a corrupt
+// file with empty preferences, so every reader sees the fresh-install
+// defaults instead of a CorruptionException. No migration, no schema change.
+// (The logcat was never captured — Revyl has no terminal/adb — so this
+// pins the investigator's hypothesis, which fits every observed fact, not
+// a log-confirmed stack.)
+private val Context.serverSettingsDataStore by preferencesDataStore(
+    name = "radd_stream_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 @Singleton
 class ServerSettingsRepository @Inject constructor(

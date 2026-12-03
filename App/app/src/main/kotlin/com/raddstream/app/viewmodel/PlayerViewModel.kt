@@ -1777,14 +1777,22 @@ class PlayerViewModel @Inject constructor(
             // The progress report still rides to the server (resume depends
             // on it), but the finish-watch coin grant is gone with coins:
             // the server answers coins_earned 0 and no toast is shown.
-            syncAccountRepository.reportProgress(
-                workRef = scope.workRef,
-                season = scope.season,
-                episode = scope.episode,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                forced = forced,
-            )
+            // 1-22 (precaution, not a proven fix): reportProgress can throw
+            // outside its network try/catch — the Room mirror write after
+            // the attempt is unguarded — and this launch runs on onCleared,
+            // so a throw here is a hard kill at player exit, the event that
+            // most likely tore the settings file. A failed report is already
+            // silent by design; a thrown one must be too.
+            runCatching {
+                syncAccountRepository.reportProgress(
+                    workRef = scope.workRef,
+                    season = scope.season,
+                    episode = scope.episode,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    forced = forced,
+                )
+            }
         }
     }
 
