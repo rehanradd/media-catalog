@@ -346,6 +346,40 @@ class TestFillLinks(unittest.TestCase):
         self.assertEqual(
             prefetch_worker.fill_links_for_post(conn, tiers, 1), [])
 
+    def test_huge_post_scans_at_most_fill_max_releases(self):
+        """E92 (2026-12-03): a series post with thousands of releases must
+        not pay a ladder per release — the fill scans at most
+        FILL_MAX_RELEASES and still warms the start + auto rungs."""
+        conn = _make_conn()
+        _add_post(conn, 1, "Huge Series")
+        for i in range(250):
+            _add_release(conn, 1, 10 + i, 100 + i,
+                         ("480p", "720p", "1080p")[i % 3])
+        calls = []
+        real_for_release = tiers.for_release
+
+        def _counted(release, links):
+            calls.append(1)
+            return real_for_release(release, links)
+
+        with mock.patch.object(tiers, "for_release",
+                               side_effect=_counted):
+            links = prefetch_worker.fill_links_for_post(conn, tiers, 1)
+        self.assertEqual(links, [100, 102])
+        self.assertEqual(len(calls), prefetch_worker.FILL_MAX_RELEASES)
+
+    def test_best_band_past_the_cap_is_a_missed_warm_not_an_error(self):
+        """When the best band lives past the cap, the fill warms the best
+        band among the scanned releases — a missed warm, never a crash
+        or a wrong link."""
+        conn = _make_conn()
+        _add_post(conn, 1, "Huge Series")
+        for i in range(250):
+            quality = "480p" if i < 200 else "1080p"
+            _add_release(conn, 1, 10 + i, 100 + i, quality)
+        self.assertEqual(
+            prefetch_worker.fill_links_for_post(conn, tiers, 1), [100])
+
 
 class TestFillSweep(unittest.TestCase):
     def _run(self, conn, calls, **over):

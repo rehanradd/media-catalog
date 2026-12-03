@@ -7771,6 +7771,12 @@ def _log_stream_slow(*, source_id, client_ip, timing, started_at,
     which step ate the time. Emitted only past the threshold — a fast
     press logs nothing. Never raises: a logging fault must never break
     the answer.
+
+    ``warm_ms`` is the cost of DISPATCHING the sibling warm (E92,
+    2026-12-03): the warm itself runs in a daemon thread off the
+    response path, so a big value here means the dispatch blocked, not
+    that the fill scan ran inline — the scan must never appear in this
+    line's total again.
     """
     try:
         if started_at is None or timing is None:
@@ -7781,12 +7787,13 @@ def _log_stream_slow(*, source_id, client_ip, timing, started_at,
         timing["total_ms"] = total_ms
         _STREAM_404_LOGGER.warning(
             "[stream-slow] source_id=%s client_ip=%s outcome=%s "
-            "total_ms=%s lookup_ms=%s recheck_ms=%s resolve_ms=%s bank_ms=%s",
+            "total_ms=%s lookup_ms=%s recheck_ms=%s resolve_ms=%s bank_ms=%s warm_ms=%s",
             source_id, client_ip, outcome, total_ms,
             _timing_ms(timing, "lookup_ms"),
             _timing_ms(timing, "recheck_ms"),
             _timing_ms(timing, "resolve_ms"),
-            _timing_ms(timing, "bank_ms"))
+            _timing_ms(timing, "bank_ms"),
+            _timing_ms(timing, "warm_ms"))
     except Exception:      # noqa: BLE001 — logging never breaks the answer
         pass
 
@@ -8034,7 +8041,12 @@ def _note_shared_demand(conn, source_id: int) -> None:
 
 
 def _warm_sibling_bands(source_id: int) -> None:
-    """Warm the pressed title's other bands in the background. Never raises.
+    """Warm the pressed title's other bands. Never raises.
+
+    SYNCHRONOUS: the fill scan can take tens of seconds on a series
+    post, so request-path callers must go through `_start_sibling_warm`,
+    which runs this in a daemon thread — never call this inline between
+    a bank and a response (E92, 2026-12-03).
 
     The siblings are exactly the fill's links for the title (start rung +
     auto rung, at most two — see `prefetch_worker.fill_links_for_post`),
@@ -8069,6 +8081,44 @@ def _warm_sibling_bands(source_id: int) -> None:
             _start_preresolve(link_id)
         except Exception:      # noqa: BLE001 — one sibling's failure skips it
             continue
+
+
+def _start_sibling_warm(source_id: int):
+    """Dispatch the sibling-band warm to a daemon thread; never blocks.
+
+    The fill scan inside `_warm_sibling_bands` can take tens of seconds
+    on a series post with thousands of releases (E92, 2026-12-03: 8,316
+    releases, ~90 s measured, 187 s on the request path under load — the
+    player gave up at 50 s and nginx at 60 s), so the scan AND the
+    sibling spawns run here, in a daemon thread, and the press answers
+    as soon as the bank lands. Returns the thread, or None when the
+    process-wide warm budget is full or the thread cannot start — a
+    skipped warm only means the next press pays live (the same
+    fail-closed shape as `_start_preresolve`, whose semaphore bounds
+    warm threads process-wide). Request-path callers must use this, never
+    `_warm_sibling_bands` directly: that function is synchronous by
+    design, for the tests and the fill worker's own use.
+    """
+    source_id = int(source_id)
+    if not _PRERESOLVE_SEMAPHORE.acquire(blocking=False):
+        return None
+
+    def _run():
+        try:
+            _warm_sibling_bands(source_id)
+        except Exception:      # noqa: BLE001 — a warm never breaks the answer
+            pass
+        finally:
+            _PRERESOLVE_SEMAPHORE.release()
+
+    try:
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="sibling-warm")
+        thread.start()
+    except Exception:      # noqa: BLE001 — no thread budget left: skip the warm
+        _PRERESOLVE_SEMAPHORE.release()
+        return None
+    return thread
 
 
 def _split_audio_param(value) -> tuple:
@@ -9491,7 +9541,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     _bank_with_locked_retry(_do_bank)
                     stream_timing["bank_ms"] = round(
                         (time.monotonic() - _bank_started) * 1000, 1)
-                    _warm_sibling_bands(int(source_id))
+                    # E92 (2026-12-03): the sibling warm ran here, between
+                    # the bank and the 302 — its fill scan took ~90 s on a
+                    # series post (8,316 releases) and the player gave up
+                    # at 50 s. It now runs in a daemon thread; warm_ms is
+                    # the dispatch cost only, so a future slow press names
+                    # the step that actually held the response.
+                    _warm_started = time.monotonic()
+                    _start_sibling_warm(int(source_id))
+                    stream_timing["warm_ms"] = round(
+                        (time.monotonic() - _warm_started) * 1000, 1)
                 except Exception:      # noqa: BLE001
                     pass
 
@@ -9747,7 +9806,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 _note_shared_demand(conn, int(source_id))
 
                         _bank_with_locked_retry(_do_bank)
-                        _warm_sibling_bands(int(source_id))
+                        # Same E92 rule as the stream route above: the warm
+                        # must never hold the descriptor/302.
+                        _start_sibling_warm(int(source_id))
                     except Exception:      # noqa: BLE001
                         pass
                 elif not full:

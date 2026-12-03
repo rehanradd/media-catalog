@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 299 session files (296 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 300 session files (297 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -74,19 +74,13 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-02 — rotated out:** the two oldest session entries (Verdict-state fix; Legacy-id identity fallback) — verbatim in `checkpoints/20261202-continuity-rotation-stream-404-fix.md`.
 - **2026-12-03 — rotated out:** the five oldest rotation pointers — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-recheck-backfill.md`.
 - **2026-12-03 — rotated out:** the 2026-12-02 stream-404 diagnostics entry — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-diag.md`.
+- **2026-12-03 — rotated out:** the two oldest session entries (Stream-404 recheck-refresh backfill; Stream-slowness fail-open serve) — verbatim in `checkpoints/20261203-continuity-rotation-e92-warm-fix.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-03 - Stream-404 recheck-refresh backfill (backend-stream-404-recheck-backfill, unlanded)
-- recheck_banked refresh backfills expires_at: a temporary (is_temporary) row with expires_at NULL gets resolved_at + cache_ttl_h (6h) on a successful re-probe; permanent rows keep NULL, an existing expiry is never overwritten. The 403 carve-out now applies to pre-fix banked rows on their next refresh. reverify_after is unchanged by the backfill (same horizon either way).
-- 3 new tests in RecheckRefreshBackfillTests (temporary NULL -> ceiling; permanent NULL stays NULL; existing expiry kept). Local OK: serve_verify 77, resolved_cache 134, hubcloud_oneround 20, bundle_handles 8, expiry_bank 36.
-- Backend CI pending on the exact tip. Do NOT merge - parent gates.
-
-## 2026-12-03 - Stream-slowness fail-open serve (backend-stream-slow-serve, unlanded)
-- Fail-open serve: aging banked row on want="watch" serves at once; the re-probe runs in a background daemon thread. A refused row is invalidated so the next press misses. Fresh rows unchanged; download still blocks.
-- Timing: [stream-404] carries lookup/recheck/resolve/bank/total ms; a successful press past 5s emits [stream-slow]. Coalescing wait 12s -> 25s (under the 50s watchdog, 60s nginx timeout).
-- Nginx: /api/v1/stream already runs proxy_read_timeout 60s in both vhosts (measured; the 15s figure was wrong) — NO change. The 5x 504s were full 60s upstream timeouts — the resolve stalling under lock; the fail-open serve is the fix.
-- Download: failover answers carry failover_release_id/quality; want="download" gets no cross-release siblings; a winner banks under its own row; descriptors carry failover + resolved_quality + resolved_stream_id (opaque). App-side refusal is the sibling app lane's job.
-- 17 new tests. Local OK: serve_verify 89, resolved_cache 134, bundle_handles 8, expiry_bank 36, fast_fetch 43, api_v2 131.
+## 2026-12-03 - E92 187s stream stall: warm off the critical path (backend-e92-warm-off-path, unlanded)
+- `_warm_sibling_bands` ran synchronously between the bank and the 302; its fill scan took ~90 s on One Piece (8,316 releases) → 187 s press, player gave up at 50 s. Now dispatched to a daemon thread (`_start_sibling_warm`, preresolve-semaphore bounded, fail-closed); stream + download routes both use it.
+- `fill_links_for_post` capped at FILL_MAX_RELEASES=200 releases (was unbounded): 8,316-release fill 21.1 s → 0.21 s locally, same links. Small posts unchanged.
+- `[stream-slow]` gains warm_ms (dispatch cost only). 7 new tests (fill cap x2, dispatcher x4, slow-line warm_ms x1). Local OK: prefetch_worker 30, shared_cache 37, serve_verify 89.
 - Backend CI pending on the exact tip. Do NOT merge - parent gates.

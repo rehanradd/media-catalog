@@ -1894,7 +1894,7 @@ class StreamTimingLogTests(unittest.TestCase):
 
     def test_slow_line_emitted_only_past_five_seconds(self):
         timing = {"lookup_ms": 10.0, "recheck_ms": 0.0,
-                  "resolve_ms": 6100.0, "bank_ms": 5.0}
+                  "resolve_ms": 6100.0, "bank_ms": 5.0, "warm_ms": 0.5}
         slow = self._capture(lambda: viewer._log_stream_slow(
             source_id=77, client_ip="127.0.0.1", timing=dict(timing),
             started_at=time.monotonic() - 6.2, outcome="302"))
@@ -1903,6 +1903,9 @@ class StreamTimingLogTests(unittest.TestCase):
         self.assertIn("[stream-slow]", line)
         self.assertIn("outcome=302", line)
         self.assertIn("resolve_ms=6100.0", line)
+        # E92 (2026-12-03): the warm dispatch cost is on the line so a
+        # future slow press names the step that held the response.
+        self.assertIn("warm_ms=0.5", line)
         fast = self._capture(lambda: viewer._log_stream_slow(
             source_id=77, client_ip="127.0.0.1", timing=dict(timing),
             started_at=time.monotonic() - 0.1, outcome="302"))

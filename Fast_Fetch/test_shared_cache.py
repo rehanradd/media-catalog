@@ -44,6 +44,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -424,6 +425,52 @@ class TestWarmSiblingBands(unittest.TestCase):
         with mock.patch.object(viewer, "get_db",
                                side_effect=RuntimeError("boom")):
             viewer._warm_sibling_bands(100)  # must not raise
+
+
+class TestStartSiblingWarm(unittest.TestCase):
+    """E92 (2026-12-03): the sibling warm must never run on the request
+    path — `_start_sibling_warm` dispatches it to a daemon thread, and
+    the press answers as soon as the bank lands."""
+
+    def test_dispatches_to_a_daemon_thread(self):
+        ran = []
+        with mock.patch.object(viewer, "_warm_sibling_bands",
+                               side_effect=ran.append):
+            thread = viewer._start_sibling_warm(100)
+            self.assertIsNotNone(thread)
+            self.assertTrue(thread.daemon)
+            thread.join(timeout=10)
+        self.assertEqual(ran, [100])
+
+    def test_returns_without_waiting_for_the_warm(self):
+        started = threading.Event()
+        done = threading.Event()
+
+        def _slow(source_id):
+            started.set()
+            done.wait(timeout=10)
+
+        with mock.patch.object(viewer, "_warm_sibling_bands",
+                               side_effect=_slow):
+            thread = viewer._start_sibling_warm(100)
+            self.assertIsNotNone(thread)
+            self.assertTrue(started.wait(timeout=5),
+                            "dispatch must not wait for the warm")
+            done.set()
+            thread.join(timeout=10)
+
+    def test_budget_full_returns_none_without_warming(self):
+        sem = mock.Mock()
+        sem.acquire.return_value = False
+        with mock.patch.object(viewer, "_PRERESOLVE_SEMAPHORE", sem), \
+             mock.patch.object(viewer, "_warm_sibling_bands") as warm:
+            self.assertIsNone(viewer._start_sibling_warm(100))
+            warm.assert_not_called()
+
+    def test_thread_start_failure_returns_none(self):
+        with mock.patch.object(threading, "Thread",
+                               side_effect=RuntimeError("boom")):
+            self.assertIsNone(viewer._start_sibling_warm(100))
 
 
 class TestDemandPins(unittest.TestCase):

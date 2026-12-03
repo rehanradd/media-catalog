@@ -181,6 +181,15 @@ FILL_START_BAND = "480p"
 #: measured, not this one. The top-up service passes no --limit, so this
 #: constant is what the live 21:00 run actually warms.
 FILL_TOPUP_LIMIT = 100
+#: Cap on the releases one fill scans per post (E92, 2026-12-03): a series
+#: post can hold thousands of releases (One Piece: 8,316) and building a
+#: ladder per release took ~90 s on the live box. The fill only needs two
+#: links (start rung + auto rung), so scanning past a few hundred releases
+#: buys nothing — a post with more warms the best bands among the first
+#: ones scanned, and the press re-verifies cold tiers live, so a missed
+#: band is a missed warm, never a wrong answer. Small posts (fewer
+#: releases than the cap) are unchanged.
+FILL_MAX_RELEASES = 200
 #: Services whose unwrap can mint the short-lived hubcloud-family URLs
 #: (FSL ~5 h, FSLv2 ~5 h — the shortest banked lives in the catalog;
 #: corrected 2026-11-24 DOC-01: fresh mints measure 18000s, not 28800s).
@@ -434,9 +443,18 @@ def fill_links_for_post(conn: sqlite3.Connection, tiers, post_id: int) -> list[i
     matter when the winner fails). Download-only titles warm nothing.
     Reuses `tiers.for_release` + `tiers.merge`, so there is still exactly
     one definition of "best copy" in the repo.
+
+    The ladder build is CAPPED at ``FILL_MAX_RELEASES`` releases (E92,
+    2026-12-03): a series post can hold thousands of releases and the
+    per-release ladder took ~90 s on the live box. A post with more
+    releases warms the best bands among the first ones scanned; a missed
+    band is a missed warm, never a wrong answer, because the press
+    re-verifies cold tiers live. Small posts are unchanged.
     """
     ladders = []
-    for release in conn.execute("SELECT * FROM releases WHERE post_id = ?", (post_id,)):
+    for release in conn.execute(
+            "SELECT * FROM releases WHERE post_id = ? LIMIT ?",
+            (post_id, FILL_MAX_RELEASES)):
         links = [dict(row) for row in conn.execute(
             "SELECT * FROM download_sources WHERE release_id = ?", (release["id"],))]
         if not links:
