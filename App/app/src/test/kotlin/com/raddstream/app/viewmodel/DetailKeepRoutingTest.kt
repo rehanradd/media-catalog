@@ -2,7 +2,10 @@ package com.raddstream.app.viewmodel
 
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
+import com.raddstream.app.network.models.StreamResponse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -119,5 +122,165 @@ class DetailKeepRoutingTest {
             downloadWorkTitle(PostDetail(id = 1, title = "Doraemon (2023) 720p", cleanTitle = "")),
         )
         assertEquals("Stream", downloadWorkTitle(null as PostDetail?))
+    }
+
+    // ── 3 Dec 2026 (inventory 1-21): deterministic playlist detection ───
+    //
+    // The descriptor's kind means different things on the server's two
+    // paths: a banked hit names the link's kind ("playlist"), a live
+    // resolve names the resolve method ("url"). Mime + size are the
+    // reliable signals, so they decide before the file-kind short-circuit.
+
+    @Test
+    fun `an hls mime with a playlist sized total goes to the keep engine whatever kind says`() {
+        assertEquals(
+            KeepTarget.EngineHls,
+            keepTargetFor("application/vnd.apple.mpegurl", "url", 1_157L),
+        )
+        assertEquals(
+            KeepTarget.EngineHls,
+            keepTargetFor("application/vnd.apple.mpegurl", null, 1_157L),
+        )
+        assertEquals(
+            KeepTarget.EngineHls,
+            keepTargetFor("application/x-mpegURL", "download", 1_157L),
+        )
+        // A file-sized total still wins — the 1-20 rule stands.
+        assertEquals(
+            KeepTarget.DeviceFile,
+            keepTargetFor("application/vnd.apple.mpegurl", "url", 1_045_590_762L),
+        )
+        // A genuinely unknown total stays a device file — the 1-20 rule stands.
+        assertEquals(
+            KeepTarget.DeviceFile,
+            keepTargetFor("application/vnd.apple.mpegurl", "url", null),
+        )
+    }
+
+    // ── 3 Dec 2026 (inventory 1-21): the backup-substitution decision ───
+
+    private fun playlistMeta(handle: String) = StreamResponse(
+        success = true,
+        streamHandle = handle,
+        kind = "playlist",
+        mimeType = "application/vnd.apple.mpegurl",
+        fileSizeBytes = 1_157L,
+    )
+
+    private fun fileMeta(handle: String, size: Long = 1_045_590_762L) = StreamResponse(
+        success = true,
+        streamHandle = handle,
+        kind = "url",
+        mimeType = "application/octet-stream",
+        fileSizeBytes = size,
+    )
+
+    @Test
+    fun `a playlist primary with a file backup substitutes the file handle`() {
+        // The 2656 case: the 720p tier's winner is the playlist link
+        // 8012672 and its first backup is the file link 8012674 — the
+        // download is the file, on the device-file path, in MediaStore.
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf("8012674" to fileMeta("8012674")),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(1_045_590_762L, choice.sizeBytes)
+        assertEquals(emptyList<String>(), choice.remainingBackups)
+        assertFalse(choice.primaryResolveFailed)
+    }
+
+    @Test
+    fun `a live-resolved playlist primary still substitutes its file backup`() {
+        // The live resolve answers kind "url" for the playlist (no
+        // playback_type) — the 1-20 guard's non-determinism. The
+        // substitution still fires, because mime + size decide.
+        val livePlaylist = StreamResponse(
+            success = true,
+            streamHandle = "8012672",
+            kind = "url",
+            mimeType = "application/vnd.apple.mpegurl",
+            fileSizeBytes = 1_157L,
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = livePlaylist,
+            backups = listOf("8012674" to fileMeta("8012674")),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+    }
+
+    @Test
+    fun `the first file backup wins and later backups ride along`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf(
+                "8012673" to playlistMeta("8012673"),
+                "8012674" to fileMeta("8012674"),
+                "8012675" to fileMeta("8012675", size = 900_000_000L),
+            ),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("8012675"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `a playlist primary with no file backup stays on the keep engine`() {
+        // Genuine HLS-only: the keep engine is the unchanged fallback,
+        // and no backup rides along — the engine has no retry failover.
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf("8012673" to playlistMeta("8012673")),
+        )
+        assertEquals("8012672", choice.handle)
+        assertEquals(KeepTarget.EngineHls, choice.target)
+        assertEquals(emptyList<String>(), choice.remainingBackups)
+        assertFalse(choice.primaryResolveFailed)
+    }
+
+    @Test
+    fun `a backup that substitutes a different file is skipped`() {
+        // The 1-2 rule: a backup whose descriptor names a different file
+        // than the one asked for is never fetched — the viewer picked
+        // this rung, not the server's replacement.
+        val substituted = fileMeta("8012674").copy(resolvedStreamId = "some-other-handle")
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf("8012674" to substituted),
+        )
+        assertEquals("8012672", choice.handle)
+        assertEquals(KeepTarget.EngineHls, choice.target)
+    }
+
+    @Test
+    fun `a file primary stands and every backup rides along`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012674",
+            primaryMeta = fileMeta("8012674"),
+            backups = listOf("8012675" to fileMeta("8012675", size = 900_000_000L)),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("8012675"), choice.remainingBackups)
+        assertFalse(choice.primaryResolveFailed)
+    }
+
+    @Test
+    fun `a failed primary ask falls through to the device file and says so`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = null,
+            backups = emptyList(),
+        )
+        assertEquals("8012672", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertTrue(choice.primaryResolveFailed)
     }
 }

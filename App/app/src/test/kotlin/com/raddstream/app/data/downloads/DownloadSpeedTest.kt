@@ -35,4 +35,20 @@ class DownloadSpeedTest {
         assertEquals("about 30 sec left", DownloadSpeed.formatEta(30L))
         assertNull(DownloadSpeed.formatEta(null))
     }
+
+    @Test
+    fun etaFromTotalIsHiddenWhenTheTotalCannotBeATitle() {
+        // 3 Dec 2026 (inventory 1-21): the Doraemon 720p card read
+        // "almost done" from its very first reading (755 KB) because the
+        // playlist-sized total (1,157 B) made the remaining bytes zero.
+        // A total that cannot be a title hides the ETA instead of lying.
+        assertNull(DownloadSpeed.etaSeconds(1_157L, 755_000L, 500_000L))
+        assertNull(DownloadSpeed.etaSeconds(null, 755_000L, 500_000L))
+        assertNull(DownloadSpeed.etaSeconds(0L, 0L, 500_000L))
+        // A real total still divides the remaining bytes by the speed.
+        assertEquals(40L, DownloadSpeed.etaSeconds(4_000_000L, 0L, 100_000L))
+        assertEquals(20L, DownloadSpeed.etaSeconds(4_000_000L, 2_000_000L, 100_000L))
+        // A finished file is done, not "almost done".
+        assertEquals(0L, DownloadSpeed.etaSeconds(4_000_000L, 4_000_000L, 100_000L))
+    }
 }

@@ -168,4 +168,30 @@ class HlsKeepDownloadStateTest {
             ).isPlayable,
         )
     }
+
+    // ── 3 Dec 2026 (inventory 1-21): completion must not regress ───────
+    //
+    // The serveUri fallback trusts the Room task row when the Media3 index
+    // entry is gone, and it trusts the index when the row has not caught
+    // up — so a completed download must stay COMPLETED whatever stop
+    // reason is recorded. A pause applied after completion must not
+    // regress the keep to PAUSED and strand a finished title.
+
+    @Test
+    fun `a completed download stays completed even with a stop reason set`() {
+        assertEquals(
+            HlsKeepDownloadState.COMPLETED,
+            HlsKeepDownloader.mapHlsKeepState(
+                Download.STATE_COMPLETED,
+                HlsKeepDownloader.STOP_REASON_USER_PAUSED,
+            ),
+        )
+        assertEquals(
+            HlsKeepDownloadState.COMPLETED,
+            HlsKeepDownloader.mapHlsKeepState(
+                Download.STATE_COMPLETED,
+                Download.STOP_REASON_NONE,
+            ),
+        )
+    }
 }

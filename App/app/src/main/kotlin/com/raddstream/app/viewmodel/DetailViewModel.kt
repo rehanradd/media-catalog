@@ -31,6 +31,7 @@ import com.raddstream.app.network.friendlyNetworkError
 import com.raddstream.app.network.models.LinkState
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
+import com.raddstream.app.network.models.StreamResponse
 import com.raddstream.app.network.models.parseCastNames
 import com.raddstream.app.network.streamRedirectUrl
 import com.raddstream.app.network.withVipPass
@@ -376,6 +377,15 @@ data class PendingKeep(
      * a fetched or invented poster.
      */
     val posterUrl: String? = null,
+    /**
+     * 3 Dec 2026 (inventory 1-21): the rung's runner-up handles that were
+     * not yet tried, for the device-file path's retry failover — a retry
+     * after a transport stall fails over to the next copy for this quality
+     * instead of re-trying the same stalled one. Empty when the primary
+     * handle is the only copy, or when the keep went to the engine (which
+     * has no backup failover).
+     */
+    val backupHandles: List<String> = emptyList(),
 )
 
 /**
@@ -1992,18 +2002,21 @@ class DetailViewModel @Inject constructor(
                     refused++
                     continue
                 }
-                val meta = runCatching { catalogRepository.resolveStream(option.streamId) }.getOrNull()
-                val targetKind = if (meta != null && meta.success) keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes) else KeepTarget.DeviceFile
                 val title = downloadWorkTitle(_uiState.value.post)
-                if (targetKind == KeepTarget.EngineHls) {
-                    if (keepViaEngine(option.streamId, option.title, title, option.sizeBytes, meta?.resumable ?: false, quiet = true)) {
+                // 1-21: the same one-ask decision keep() makes per copy —
+                // a playlist primary is substituted with the first runner-up
+                // that resolves to a file, so the episode lands in
+                // MediaStore instead of the keep engine.
+                val choice = resolveKeepChoice(option.streamId, option.backupHandles)
+                if (choice.target == KeepTarget.EngineHls) {
+                    if (keepViaEngine(choice.handle, option.title, title, choice.sizeBytes, choice.resumable, quiet = true)) {
                         started++
                     } else {
                         refused++
                     }
                     continue
                 }
-                when (val room = deviceFileRoom(option.sizeBytes)) {
+                when (val room = deviceFileRoom(choice.sizeBytes)) {
                     is FreeSpaceVerdict.NotEnough -> {
                         if (spaceBlocked == null) spaceBlocked = room
                         refused++
@@ -2016,10 +2029,10 @@ class DetailViewModel @Inject constructor(
                 // runner-ups ride along too (3 Dec 2026): a retry after a
                 // transport stall fails over to the next copy for this
                 // quality instead of re-trying the same stalled one.
-                when (deviceDownloads.enqueue(option.streamId, title, option.title, _uiState.value.post?.posterUrl, option.backupHandles)) {
+                when (deviceDownloads.enqueue(choice.handle, title, option.title, _uiState.value.post?.posterUrl, choice.remainingBackups)) {
                     is DeviceDownloadResult.Enqueued -> {
                         started++
-                        if (firstStarted == null) firstStarted = option.streamId to option.title
+                        if (firstStarted == null) firstStarted = choice.handle to option.title
                     }
                     is DeviceDownloadResult.NeedsPermission -> {
                         _navEvents.emit(DetailNavigationEvent.DownloadNeedsPermission)
@@ -2724,6 +2737,9 @@ class DetailViewModel @Inject constructor(
         keep(
             handle = option.streamId,
             printLabel = option.title,
+            // 1-21: the rung's runner-ups, so a playlist winner can be
+            // substituted with the first runner-up that resolves to a file.
+            backupHandles = option.backupHandles,
         )
     }
 
@@ -2754,13 +2770,22 @@ class DetailViewModel @Inject constructor(
      * goes to the keep engine, which fetches the segments and plays them back
      * offline in-app. A page is neither and is refused before either is asked.
      *
+     * 3 Dec 2026 (inventory 1-21): when the primary descriptor is a playlist
+     * but the rung has runner-ups ([backupHandles]), the first runner-up that
+     * resolves to a real file is substituted — the download then lands in
+     * MediaStore as a device file instead of app-private HLS segments the
+     * Local library never sees and the player cannot open. When no runner-up
+     * names a file, the keep engine is the unchanged fallback (genuine
+     * HLS-only). The substitution decision is the pure [chooseKeepDownload];
+     * this function only resolves the handles for it.
+     *
      * Every branch answers out loud: an accepted download routes to the Downloads
      * screen where its row is already moving; a legacy device learns it must grant
      * storage first, because a button that quietly does nothing is worse than one
      * that says no. The address handed to either system is our own redirector —
      * the server verified the handle, and the upstream location never enters this app.
      */
-    private fun keep(handle: String, printLabel: String) {
+    private fun keep(handle: String, printLabel: String, backupHandles: List<String> = emptyList()) {
         lastDownload = handle to printLabel
         if (!downloadsEnabled) {
             lastDownload = null
@@ -2788,26 +2813,72 @@ class DetailViewModel @Inject constructor(
             // always used — no new failure shape for a server that cannot answer.
             // 2-button detail (Nov 2026): the sheet row IS the confirmation —
             // there is no second dialog, so the download starts here.
-            val meta = runCatching { catalogRepository.resolveStream(handle) }.getOrNull()
-            val target = if (meta != null && meta.success) {
-                keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes)
-            } else {
-                KeepTarget.DeviceFile
+            // 1-21: a failed ask is never silent — the viewer hears it now, even if
+            // the device-file path's own refusal is lost on the way.
+            val choice = resolveKeepChoice(handle, backupHandles)
+            if (choice.primaryResolveFailed) {
+                _uiState.update { it.copy(actionMessage = "Couldn't reach the server just now — try again.") }
+            }
+            if (choice.handle != handle) {
+                // A file runner-up was substituted for the playlist primary:
+                // the retry and the banner track the handle that actually lands.
+                lastDownload = choice.handle to printLabel
             }
             startKeep(
                 PendingKeep(
-                    handle = handle,
+                    handle = choice.handle,
                     printLabel = printLabel,
                     title = workTitle,
-                    sizeBytes = meta?.fileSizeBytes?.takeIf { it > 0 },
-                    resumable = meta?.resumable ?: false,
-                    target = target,
+                    sizeBytes = choice.sizeBytes,
+                    resumable = choice.resumable,
+                    target = choice.target,
                     // D10: the detail post's own poster rides along, so the
                     // device-file row paints real art.
                     posterUrl = _uiState.value.post?.posterUrl,
+                    backupHandles = choice.remainingBackups,
                 ),
             )
         }
+    }
+
+    /**
+     * Resolve the download choice for one tap: the primary descriptor, plus
+     * the runner-ups when the primary is a playlist. Backups resolve one at
+     * a time and stop at the first file — a playlist primary never pays for
+     * resolves it will not use. The decision itself is the pure
+     * [chooseKeepDownload]; this function only fetches the descriptors.
+     */
+    private suspend fun resolveKeepChoice(
+        handle: String,
+        backupHandles: List<String>,
+    ): KeepDownloadChoice {
+        val primaryMeta = runCatching { catalogRepository.resolveStream(handle) }.getOrNull()
+        val primaryTarget = if (primaryMeta != null && primaryMeta.success) {
+            keepTargetFor(primaryMeta.mimeType, primaryMeta.kind, primaryMeta.fileSizeBytes)
+        } else {
+            KeepTarget.DeviceFile
+        }
+        if (primaryTarget != KeepTarget.EngineHls) {
+            // A file primary stands: every runner-up rides along, untried,
+            // for the device-file path's retry failover (the batch path
+            // passed them to enqueue before 1-21, and still does).
+            return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null })
+        }
+        if (backupHandles.isEmpty()) {
+            return chooseKeepDownload(handle, primaryMeta, emptyList())
+        }
+        val tried = mutableListOf<Pair<String, StreamResponse?>>()
+        for ((index, backup) in backupHandles.take(MAX_KEEP_BACKUP_RESOLVES).withIndex()) {
+            val meta = runCatching { catalogRepository.resolveStream(backup) }.getOrNull()
+            tried += backup to meta
+            val choice = chooseKeepDownload(handle, primaryMeta, tried)
+            if (choice.target == KeepTarget.DeviceFile) {
+                // The runner-ups after the winner ride along too — tried
+                // or not — for the device-file path's retry failover.
+                return choice.copy(remainingBackups = backupHandles.drop(index + 1))
+            }
+        }
+        return chooseKeepDownload(handle, primaryMeta, tried)
     }
 
     /**
@@ -2849,8 +2920,11 @@ class DetailViewModel @Inject constructor(
                 is FreeSpaceVerdict.Ok -> Unit
             }
             // D10: the pending keep carries the detail post's poster, so
-            // the device-file row paints real art.
-            when (val outcome = deviceDownloads.enqueue(pending.handle, pending.title, pending.printLabel, pending.posterUrl)) {
+            // the device-file row paints real art. The runner-ups ride
+            // along too (1-21): a retry after a transport stall fails over
+            // to the next copy for this quality instead of re-trying the
+            // same stalled one.
+            when (val outcome = deviceDownloads.enqueue(pending.handle, pending.title, pending.printLabel, pending.posterUrl, pending.backupHandles)) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
                     // Frame-audit D1: the live banner owns the progress
@@ -3426,7 +3500,9 @@ class DetailViewModel @Inject constructor(
                 // saying so is the honest answer to a tap on a picture we cannot stream here.
                 // Nothing plays, so the Play tap ends here.
                 endPlayResolve()
-                keep(effective.streamId, effective.title)
+                // 1-21: the rung's runner-ups ride along, so a playlist
+                // winner can be substituted with a file copy.
+                keep(effective.streamId, effective.title, effective.backupHandles)
             }
         }
     }
@@ -3850,6 +3926,11 @@ class DetailViewModel @Inject constructor(
         keep(
             handle = link.streamId,
             printLabel = print.qualityLabel.orEmpty(),
+            // 1-21: the print's other copies, so a playlist first link can
+            // be substituted with the first other copy that resolves to a file.
+            backupHandles = print.links
+                .filter { it.streamId.isNotBlank() && !it.isPageLink && it.streamId != link.streamId }
+                .map { it.streamId },
         )
     }
 
@@ -3911,6 +3992,88 @@ class DetailViewModel @Inject constructor(
             }
         }
     }
+}
+
+/** How many runner-ups a playlist primary may resolve while looking for a file (1-21). */
+internal const val MAX_KEEP_BACKUP_RESOLVES = 3
+
+/**
+ * Which handle a download tap actually downloads, and on which system.
+ * [handle] is the primary handle, or the first runner-up that resolved to
+ * a real file; [remainingBackups] are the runner-ups not yet tried, for the
+ * device-file path's retry failover. [primaryResolveFailed] is true when
+ * the primary metadata ask itself failed, so the caller can say so out
+ * loud instead of leaving a dead first tap silent.
+ */
+internal data class KeepDownloadChoice(
+    val handle: String,
+    val target: KeepTarget,
+    val sizeBytes: Long?,
+    val resumable: Boolean,
+    val remainingBackups: List<String>,
+    val primaryResolveFailed: Boolean,
+)
+
+/**
+ * The backup-substitution decision (1-21), pure so a unit test pins every
+ * branch without a ViewModel. A user download must land in MediaStore —
+ * the keep engine is the wrong engine for a user tap — so when the primary
+ * descriptor is a playlist and a runner-up resolves to a real file, the
+ * file runner-up wins: the download is that handle, on the device-file
+ * path, with its own size and resumable flag, and the runner-ups after it
+ * ride along for retry failover. A runner-up only counts when its
+ * descriptor routes to DeviceFile AND names no failover substitution
+ * (`resolvedStreamId` absent, or equal to the runner-up's own handle —
+ * the 1-2 rule: never fetch a different file than the viewer picked).
+ * When no runner-up names a file, the playlist primary stands and the
+ * keep engine is the unchanged fallback; when the primary is already a
+ * file, it stands and every runner-up rides along for retry failover; a
+ * failed primary ask falls through to the device path exactly as before.
+ */
+internal fun chooseKeepDownload(
+    primaryHandle: String,
+    primaryMeta: StreamResponse?,
+    backups: List<Pair<String, StreamResponse?>>,
+): KeepDownloadChoice {
+    val primaryTarget = if (primaryMeta != null && primaryMeta.success) {
+        keepTargetFor(primaryMeta.mimeType, primaryMeta.kind, primaryMeta.fileSizeBytes)
+    } else {
+        KeepTarget.DeviceFile
+    }
+    val primaryFailed = primaryMeta == null
+    if (primaryTarget != KeepTarget.EngineHls) {
+        return KeepDownloadChoice(
+            handle = primaryHandle,
+            target = KeepTarget.DeviceFile,
+            sizeBytes = primaryMeta?.fileSizeBytes?.takeIf { it > 0 },
+            resumable = primaryMeta?.resumable ?: false,
+            remainingBackups = backups.map { it.first },
+            primaryResolveFailed = primaryFailed,
+        )
+    }
+    for ((index, backup) in backups.withIndex()) {
+        val (backupHandle, backupMeta) = backup
+        if (backupMeta == null || !backupMeta.success || backupMeta.streamId == null) continue
+        if (keepTargetFor(backupMeta.mimeType, backupMeta.kind, backupMeta.fileSizeBytes) != KeepTarget.DeviceFile) continue
+        val resolved = backupMeta.resolvedStreamId
+        if (resolved != null && resolved != backupHandle) continue
+        return KeepDownloadChoice(
+            handle = backupHandle,
+            target = KeepTarget.DeviceFile,
+            sizeBytes = backupMeta.fileSizeBytes?.takeIf { it > 0 },
+            resumable = backupMeta.resumable ?: false,
+            remainingBackups = backups.drop(index + 1).map { it.first },
+            primaryResolveFailed = primaryFailed,
+        )
+    }
+    return KeepDownloadChoice(
+        handle = primaryHandle,
+        target = KeepTarget.EngineHls,
+        sizeBytes = primaryMeta?.fileSizeBytes?.takeIf { it > 0 },
+        resumable = primaryMeta?.resumable ?: false,
+        remainingBackups = emptyList(),
+        primaryResolveFailed = primaryFailed,
+    )
 }
 
 /** Which download system owns a copy. */

@@ -1,5 +1,6 @@
 package com.raddstream.app.data.downloads
 
+import com.raddstream.app.data.cache.KeepIdentity
 import java.util.Locale
 
 /**
@@ -31,6 +32,20 @@ object DownloadSpeed {
         if (remainingBytes <= 0L) return 0L
         if (bytesPerSec <= 0L) return null
         return remainingBytes / bytesPerSec
+    }
+
+    /**
+     * Seconds until a download finishes, from its TOTAL — null when the
+     * total is unknown or playlist-sized. (3 Dec 2026, inventory 1-21: a
+     * playlist-sized total makes the remaining bytes zero from the first
+     * tick, so the row read "almost done" at 755 KB. A total that cannot
+     * be a title hides the ETA instead of lying about it.) A total of zero
+     * or less is unknown, never a finished download. [formatEta] itself
+     * is unchanged.
+     */
+    fun etaSeconds(totalBytes: Long?, downloadedBytes: Long, bytesPerSec: Long): Long? {
+        if (totalBytes == null || totalBytes <= 0L || KeepIdentity.isPlaylistSized(totalBytes)) return null
+        return etaSeconds((totalBytes - downloadedBytes).coerceAtLeast(0L), bytesPerSec)
     }
 
     /** "1.2 MB/s", "850 KB/s", "0 B/s" — the unit the viewer already reads. */

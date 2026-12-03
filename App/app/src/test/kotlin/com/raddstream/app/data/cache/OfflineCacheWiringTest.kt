@@ -504,6 +504,99 @@ class OfflineCacheWiringTest {
         )
     }
 
+    // ── 3 Dec 2026 (inventory 1-21): the serveUri HLS fallback ─────────
+    //
+    // serveUri hands the player the manifest URL for a completed HLS
+    // keep. "Complete" is the Media3 index OR the durable Room row — the
+    // index entry can be lost across a service restart while the row
+    // still says COMPLETED. These pin the pure decision behind serveUri;
+    // no test constructs an OfflineCacheEngine (its KeepTtlHolder needs
+    // a DataStore-backed ServerSettingsRepository), so the helper carries
+    // the behaviour.
+
+    private fun hlsTask(
+        handle: String,
+        state: CacheTaskState,
+        url: String = "https://raddstream.duckdns.org/api/v1/stream?id=$handle",
+    ) = CacheTaskEntity(
+        id = 1L,
+        sourceKey = KeepIdentity.sourceKeyFor(handle),
+        releaseId = KeepIdentity.KEEP_RELEASE_ID,
+        linkKind = CacheCoordinator.KIND_HLS,
+        currentUrl = url,
+        resourceId = handle,
+        state = state.name,
+    )
+
+    @Test
+    fun `a completed HLS keep serves its manifest URL`() {
+        val task = hlsTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            "https://example.test/manifest.m3u8",
+            hlsServeUrl(task, isComplete = true, manifestUrl = "https://example.test/manifest.m3u8", redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `a row-completed HLS keep serves its own URL when the index entry is gone`() {
+        // The Media3 index lost the entry across a service restart; the
+        // Room row still says COMPLETED, so the keep still plays — through
+        // the task's own URL, not a null.
+        val task = hlsTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            task.currentUrl,
+            hlsServeUrl(task, isComplete = false, manifestUrl = null, redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `a row-completed HLS keep prefers the rebuilt redirector over the stored URL`() {
+        val task = hlsTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            "https://raddstream.duckdns.org/api/v1/stream?id=8012672",
+            hlsServeUrl(
+                task,
+                isComplete = false,
+                manifestUrl = null,
+                redirectorUrl = "https://raddstream.duckdns.org/api/v1/stream?id=8012672",
+            ),
+        )
+    }
+
+    @Test
+    fun `an incomplete HLS keep with an unfinished row serves nothing`() {
+        val task = hlsTask("8012672", CacheTaskState.DOWNLOADING)
+        assertNull(
+            hlsServeUrl(task, isComplete = false, manifestUrl = "https://example.test/manifest.m3u8", redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `a progressive task never serves through the HLS helper`() {
+        val task = newTask("HDL-9", id = 900L, state = CacheTaskState.COMPLETED, url = "https://example.test/file.mp4", downloaded = 1000, total = 1000)
+        assertNull(
+            hlsServeUrl(task, isComplete = true, manifestUrl = "https://example.test/manifest.m3u8", redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `a blank manifest URL falls through to the next candidate`() {
+        val task = hlsTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            task.currentUrl,
+            hlsServeUrl(task, isComplete = true, manifestUrl = "", redirectorUrl = null),
+        )
+        assertEquals(
+            "https://raddstream.duckdns.org/api/v1/stream?id=8012672",
+            hlsServeUrl(
+                task,
+                isComplete = true,
+                manifestUrl = "",
+                redirectorUrl = "https://raddstream.duckdns.org/api/v1/stream?id=8012672",
+            ),
+        )
+    }
+
     // ── (d) TTL / auto-delete fires against real store wiring ───────────────────
 
     @Test

@@ -1,6 +1,9 @@
 package com.raddstream.app.data.cache
 
+import android.util.Log
 import com.raddstream.app.di.CacheScope
+import com.raddstream.app.network.ApiProvider
+import com.raddstream.app.network.streamRedirectUrl
 import com.raddstream.app.player.AdoptRequest
 import com.raddstream.app.player.CacheSessionKey
 import com.raddstream.app.player.CacheSnapshot
@@ -63,6 +66,13 @@ class OfflineCacheEngine @Inject constructor(
      * (which, without a file row, is not at all).
      */
     private val hlsKeepDownloader: HlsKeepDownloader? = null,
+    /**
+     * 3 Dec 2026 (inventory 1-21): the server address, so a completed HLS
+     * keep whose Media3 index entry is gone can still be served through its
+     * redirector URL, rebuilt from the task's own handle. Null in tests —
+     * then the task row's own URL is the fallback.
+     */
+    private val apiProvider: ApiProvider? = null,
 ) : ProgressiveCacheEngine {
 
     private val observed = ConcurrentHashMap<String, StateFlow<CacheSnapshot?>>()
@@ -232,10 +242,23 @@ class OfflineCacheEngine @Inject constructor(
      */
     private suspend fun serveUri(sourceKey: String): String? {
         val task = taskDao.getBySourceKey(sourceKey)
-        if (task != null && task.linkKind == CacheCoordinator.KIND_HLS &&
-            hlsKeepDownloader?.isComplete(sourceKey) == true
-        ) {
-            return hlsKeepDownloader?.manifestUrlFor(sourceKey) ?: task.currentUrl
+        if (task != null && task.linkKind == CacheCoordinator.KIND_HLS) {
+            val indexComplete = hlsKeepDownloader?.isComplete(sourceKey) == true
+            val rowComplete = task.stateEnum == CacheTaskState.COMPLETED
+            if (indexComplete || rowComplete) {
+                return hlsServeUrl(
+                    task = task,
+                    isComplete = indexComplete,
+                    manifestUrl = hlsKeepDownloader?.manifestUrlFor(sourceKey),
+                    redirectorUrl = redirectorUrlFor(task.resourceId),
+                )
+            }
+            // 3 Dec 2026 (inventory 1-21): name the failing condition, so
+            // the next device test can say whether the Media3 index lost
+            // the entry or the Room row never reached COMPLETED — a bare
+            // null cannot. (Progressive keeps take the file path below
+            // without logging: that is their normal route, not a failure.)
+            Log.d(TAG, "HLS keep not servable: indexComplete=$indexComplete, rowComplete=$rowComplete")
         }
         val files = fileDao.getBySourceKey(sourceKey)
         return when (val choice = selectServeFile(files)) {
@@ -273,6 +296,19 @@ class OfflineCacheEngine @Inject constructor(
             }
             ServeFileChoice.None -> null
         }
+    }
+
+    /**
+     * Our own redirector address for a keep's handle, rebuilt from the
+     * task's stored identity — the same address the manager fetched, so
+     * the shared cache hits it. Null when there is no handle, no server
+     * address, or the rebuild does not name our stream route. (The
+     * [CacheSeeds.refreshUrl] shape, for a task that already exists.)
+     */
+    private suspend fun redirectorUrlFor(handle: String?): String? {
+        val clean = handle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val baseUrl = runCatching { apiProvider?.currentBaseUrl() }.getOrNull() ?: return null
+        return streamRedirectUrl(baseUrl, clean).takeIf { it.contains("/api/v1/stream") }
     }
 
     private fun proxyFor(
@@ -384,11 +420,37 @@ class OfflineCacheEngine @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "OfflineCacheEngine"
+
         private const val PRESSURE_NEAR_FULL_BYTES = 1L * 1024 * 1024 * 1024
 
         /** Loopback servers kept alive at once; the player opens one work at a time. */
         private const val MAX_LIVE_PROXIES = 4
     }
+}
+
+/**
+ * The address an HLS keep plays through (3 Dec 2026, inventory 1-21),
+ * pure so a unit test pins it without a DownloadManager. A completed HLS
+ * keep serves its manifest URL: the manager's request URI when the index
+ * still has it, else the redirector URL rebuilt from the task's own
+ * handle, else the task row's own URL. "Complete" is the Media3 index OR
+ * the durable Room row — the index entry can be lost across a service
+ * restart while the row still says COMPLETED, and a keep that finished is
+ * still a keep. A blank address is no address: the next candidate is
+ * tried instead of opening the player on an empty string.
+ */
+internal fun hlsServeUrl(
+    task: CacheTaskEntity,
+    isComplete: Boolean,
+    manifestUrl: String?,
+    redirectorUrl: String?,
+): String? {
+    if (task.linkKind != CacheCoordinator.KIND_HLS) return null
+    if (!isComplete && task.stateEnum != CacheTaskState.COMPLETED) return null
+    return manifestUrl?.takeIf { it.isNotBlank() }
+        ?: redirectorUrl?.takeIf { it.isNotBlank() }
+        ?: task.currentUrl.takeIf { it.isNotBlank() }
 }
 
 /** What [OfflineCacheEngine] may serve for one source key. */

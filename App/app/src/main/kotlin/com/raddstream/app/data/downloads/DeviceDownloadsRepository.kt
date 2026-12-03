@@ -636,7 +636,7 @@ class DeviceDownloadsRepository @Inject constructor(
         while (samples.size > 5) samples.removeFirst()
         val speed = DownloadSpeed.estimateBytesPerSec(samples.toList())
         liveRates[id] = speed to DownloadSpeed.etaSeconds(
-            (total - downloaded).coerceAtLeast(0L), speed,
+            total.takeIf { it > 0 }, downloaded, speed,
         )
         // D11: the stall clock — the last instant this download's byte count
         // actually moved. A tick that arrives with the same count does not

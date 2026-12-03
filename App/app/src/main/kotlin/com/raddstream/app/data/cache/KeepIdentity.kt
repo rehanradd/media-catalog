@@ -96,6 +96,19 @@ object KeepIdentity {
         val mime = mimeType?.lowercase().orEmpty()
         val urlPath = playUrl?.lowercase().orEmpty()
         val descriptorKind = kind?.lowercase().orEmpty()
+        // 3 Dec 2026 (inventory 1-21): the descriptor's `kind` is
+        // NON-DETERMINISTIC — a banked hit names the LINK's kind
+        // ("playlist") while a live resolve names the resolve method
+        // ("url"), so the same playlist link routes to the keep engine
+        // when banked and to the device file when live (where `videoMime`
+        // then refuses its mpegurl mime). Mime + size are the reliable
+        // signals, so they are checked FIRST: a playlist-sized total with
+        // an HLS mime is a manifest, never a title, whatever `kind` says.
+        // A file-sized total still wins over a playlist kind (1-20),
+        // because a manifest is never that large.
+        val playlistSizedManifest = isPlaylistSized(fileSizeBytes) &&
+            (mime.contains("mpegurl") || mime.contains("mp2t") || urlPath.contains(".m3u8"))
+        if (playlistSizedManifest) return CacheCoordinator.KIND_HLS
         val namesAFile = descriptorKind in FILE_KINDS ||
             (fileSizeBytes != null && fileSizeBytes >= PLAYLIST_SIZE_CEILING_BYTES)
         if (namesAFile) return KIND_PROGRESSIVE

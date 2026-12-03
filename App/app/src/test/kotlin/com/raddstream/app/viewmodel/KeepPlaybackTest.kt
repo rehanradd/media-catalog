@@ -48,4 +48,34 @@ class KeepPlaybackTest {
         assertEquals(KeepRoute.NothingPlayable, KeepPlayback.route(localUri = null, streamHandle = null, playable = false))
         assertEquals(KeepRoute.NothingPlayable, KeepPlayback.route(localUri = null, streamHandle = "opaque-handle", playable = false))
     }
+
+    @Test
+    fun `a completed HLS keep plays its manifest URL locally`() {
+        // 3 Dec 2026 (inventory 1-21): serveUri hands the player the
+        // manager's manifest URL for a completed HLS keep. That URL looks
+        // like our redirector address — but it names bytes already on the
+        // device, so the route is Local, never a stream through the
+        // playlist handle.
+        val manifestUrl = "https://raddstream.duckdns.org/api/v1/stream?id=8012672"
+        val route = KeepPlayback.route(
+            localUri = manifestUrl,
+            streamHandle = "8012672",
+            playable = true,
+        )
+        assertEquals(KeepRoute.Local(manifestUrl), route)
+    }
+
+    @Test
+    fun `a playlist descriptor for a user download routes to the device file`() {
+        // 3 Dec 2026 (inventory 1-21): the substituted file handle is
+        // what the download tap carries — the playlist handle never
+        // reaches the device-file path, and the play route for the
+        // finished file is its local address, not the playlist.
+        val route = KeepPlayback.route(
+            localUri = "content://media/external/video/media/42",
+            streamHandle = "8012674",
+            playable = true,
+        )
+        assertEquals(KeepRoute.Local("content://media/external/video/media/42"), route)
+    }
 }

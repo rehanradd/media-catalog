@@ -798,6 +798,10 @@ class CatalogRepository @Inject constructor(
      */
     suspend fun reportLink(handle: String, event: String, latencyMs: Int? = null, error: String? = null, failureClass: String? = null): Boolean {
         if (handle.isBlank()) return false
+        // 3 Dec 2026 (inventory 1-21): "local" is the literal streamId a
+        // local file's rendition carries, not a server handle — it can
+        // never be reported, so refuse it here as well as at the call site.
+        if (handle == "local") return false
         return try {
             val response = apiProvider.current().reportLink(
                 handle = handle,

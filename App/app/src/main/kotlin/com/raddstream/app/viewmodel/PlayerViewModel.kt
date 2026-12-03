@@ -1090,9 +1090,16 @@ class PlayerViewModel @Inject constructor(
 
     // ── Link reports (Session 123) ────────────────────────────────────────────
 
-    /** The handle this playback is streaming through, or null for local files. */
+    /**
+     * The handle this playback is streaming through, or null for local files.
+     * A local file's rendition carries the literal streamId "local"
+     * ([startLocalUri]) — that is not a server handle, so it never reaches
+     * the link-report endpoint (3 Dec 2026, inventory 1-21: reporting it
+     * answered 400).
+     */
     private fun currentReportHandle(): String? =
-        store.activeRendition()?.playback?.streamId?.takeIf { it.isNotBlank() }
+        store.activeRendition()?.playback?.streamId
+            ?.takeIf { it.isNotBlank() && it != "local" }
 
     /**
      * One `played` report per handle: the first frame is the proof the link

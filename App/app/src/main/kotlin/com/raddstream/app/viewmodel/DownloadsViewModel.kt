@@ -131,7 +131,10 @@ data class KeptItem(
     /** Seconds until this keep finishes at the live rate, or null while calculating. */
     val etaSeconds: Long?
         get() = if (bytesPerSec > 0) {
-            DownloadSpeed.etaSeconds((bytesTotal - bytesDownloaded).coerceAtLeast(0L), bytesPerSec)
+            // 1-21: the total decides — a playlist-sized or unknown total
+            // hides the ETA instead of reading "almost done" from the
+            // first tick.
+            DownloadSpeed.etaSeconds(bytesTotal.takeIf { it > 0 }, bytesDownloaded, bytesPerSec)
         } else {
             null
         }
