@@ -177,6 +177,13 @@ enum class SegmentFailureKind {
     HTTP_429,
     /** Any other non-2xx — retry with backoff. */
     HTTP_OTHER,
+    /**
+     * 3 Dec 2026 (inventory 1-18): the server answered 206 but its
+     * Content-Range is not the range that was requested — the bytes it
+     * sent are not the bytes this segment holds, so they must never be
+     * stitched in. Retried, then the segment is Missing (→ Partial).
+     */
+    RANGE_MISMATCH,
     /** The server answered 200 to a Range request — it ignored the range. */
     NO_RANGE,
 }
@@ -381,7 +388,8 @@ class SegmentedDownloader(
                     SegmentFailureKind.HTTP_403 -> return SegmentResult.HostRefusedParallel
                     SegmentFailureKind.HTTP_404, SegmentFailureKind.HTTP_410 -> return SegmentResult.SourceDead
                     SegmentFailureKind.NO_RANGE -> return SegmentResult.NoRange
-                    SegmentFailureKind.HTTP_429, SegmentFailureKind.IO, SegmentFailureKind.HTTP_OTHER -> {
+                    SegmentFailureKind.HTTP_429, SegmentFailureKind.IO, SegmentFailureKind.HTTP_OTHER,
+                    SegmentFailureKind.RANGE_MISMATCH -> {
                         if (++attempt > maxRetriesPerSegment) {
                             return SegmentResult.Missing(segment.range.index, done)
                         }
@@ -438,6 +446,32 @@ internal suspend fun Call.executeCancellable(): Response = suspendCancellableCor
         if (cont.isCancelled) cont.resumeWithException(CancellationException("Call cancelled", e))
         else cont.resumeWithException(e)
     }
+}
+
+/**
+ * 3 Dec 2026 (inventory 1-18): whether a 206's Content-Range is exactly
+ * the range that was requested — "bytes <start>-<end>/<total>" with the
+ * start and end matching the request. An absent or malformed header never
+ * counts as a match: a 206 that will not say which bytes it carries is
+ * not trusted. The total after the slash is NOT checked here — the
+ * fetcher does not know the file total, and the probe owns the
+ * "file changed" verdict; the start and end are the bytes' identity.
+ * Pure, so a unit test pins it.
+ */
+internal fun contentRangeMatchesRange(header: String?, start: Long, end: Long): Boolean {
+    if (header.isNullOrBlank()) return false
+    // The slash and the total are part of the form — a header without
+    // them ("bytes 250-499") is malformed and never counts as a match,
+    // even when the bounds happen to look right.
+    val slash = header.indexOf('/')
+    if (slash < 0) return false
+    val range = header.substring(0, slash).trim()
+    if (!range.startsWith("bytes ")) return false
+    val bounds = range.removePrefix("bytes ").trim().split("-")
+    if (bounds.size != 2) return false
+    val gotStart = bounds[0].toLongOrNull() ?: return false
+    val gotEnd = bounds[1].toLongOrNull() ?: return false
+    return gotStart == start && gotEnd == end
 }
 
 /** The real [SegmentFetcher]: OkHttp Range requests against our own redirector URL. */
@@ -523,6 +557,24 @@ class OkHttpSegmentFetcher(
                             SegmentFailureKind.IO,
                             message = "Empty response body.",
                         )
+                        // 3 Dec 2026 (inventory 1-18): a 206 carrying the
+                        // wrong byte range must never be stitched in — a
+                        // stale proxy or a host that serves from byte 0
+                        // would otherwise poison the merged file while the
+                        // byte counts still add up. The header must name
+                        // exactly the range that was requested; an absent
+                        // or malformed header never counts as a match.
+                        if (!contentRangeMatchesRange(
+                                response.header("Content-Range"),
+                                start,
+                                range.endExclusive - 1,
+                            )
+                        ) {
+                            throw SegmentFetchException(
+                                SegmentFailureKind.RANGE_MISMATCH,
+                                message = "Content-Range does not match the requested range.",
+                            )
+                        }
                         var written = 0L
                         val buffer = ByteArray(CHUNK_BYTES)
                         body.byteStream().use { input ->

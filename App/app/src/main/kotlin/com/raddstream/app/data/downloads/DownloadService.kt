@@ -359,7 +359,49 @@ class DownloadService : Service() {
             repo.entity(id)?.let { notifyFailed(it, total, total) }
             return
         }
-        finalizeOutput(target.uri, entry.mimeType)
+        // 3 Dec 2026 (inventory 1-18): the merged file must be the whole
+        // file — a stale temp file can carry the right byte count on paper
+        // while the copy lands short. A measurable mismatch is a failed
+        // save, never READY; an unmeasurable length is trusted (see
+        // savedLengthMismatch).
+        val savedLength = outputLength(target)
+        if (savedLengthMismatch(savedLength, total)) {
+            clearSegmentState(id)
+            repo.markFailed(
+                id, total, total,
+                "Saved file is $savedLength of $total bytes.",
+                errorKind = DeviceDownloadErrorKind.SAVE_FAILED,
+            )
+            repo.entity(id)?.let { repo.deleteOutput(it) }
+            repo.entity(id)?.let { notifyFailed(it, total, total) }
+            return
+        }
+        // 3 Dec 2026 (inventory 1-18): the bytes must be a video container
+        // — a stale/corrupt temp file can pass the byte-count gate and
+        // still be unparseable by ExoPlayer on local Play. Never READY on
+        // a mismatch; the output is deleted so a resume starts clean.
+        if (!containerHeadLooksLikeVideo(readHeadBytes(target.uri))) {
+            clearSegmentState(id)
+            repo.markFailed(
+                id, total, total,
+                "Saved file is not a playable video.",
+                errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE,
+            )
+            repo.entity(id)?.let { repo.deleteOutput(it) }
+            repo.entity(id)?.let { notifyFailed(it, total, total) }
+            return
+        }
+        if (!finalizeOutput(target.uri, entry.mimeType)) {
+            clearSegmentState(id)
+            repo.markFailed(
+                id, total, total,
+                "The download could not be saved.",
+                errorKind = DeviceDownloadErrorKind.SAVE_FAILED,
+            )
+            repo.entity(id)?.let { repo.deleteOutput(it) }
+            repo.entity(id)?.let { notifyFailed(it, total, total) }
+            return
+        }
         repo.markReady(id, total, total, target.uri.toString())
         tempFile.delete()
         repo.clearSegmentJournal(id)
@@ -492,7 +534,33 @@ class DownloadService : Service() {
                 repo.entity(id)?.let { notifyFailed(it, downloaded, total) }
                 return@withContext
             }
-            finalizeOutput(target.uri, entry.mimeType)
+            // 3 Dec 2026 (inventory 1-18): the bytes must be a video
+            // container — same gate as the segmented merge (see
+            // mergeSegmented). A file that passed the byte-count gate but
+            // is not a container is never READY; the output is deleted so
+            // a resume starts clean.
+            if (!containerHeadLooksLikeVideo(readHeadBytes(target.uri))) {
+                repo.markFailed(
+                    id, downloaded, total,
+                    "Saved file is not a playable video.",
+                    errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE,
+                )
+                repo.entity(id)?.let { repo.deleteOutput(it) }
+                repo.resetResume(id)
+                repo.entity(id)?.let { notifyFailed(it, downloaded, total) }
+                return@withContext
+            }
+            if (!finalizeOutput(target.uri, entry.mimeType)) {
+                repo.markFailed(
+                    id, downloaded, total,
+                    "The download could not be saved.",
+                    errorKind = DeviceDownloadErrorKind.SAVE_FAILED,
+                )
+                repo.entity(id)?.let { repo.deleteOutput(it) }
+                repo.resetResume(id)
+                repo.entity(id)?.let { notifyFailed(it, downloaded, total) }
+                return@withContext
+            }
             repo.markReady(id, downloaded, total, target.uri.toString())
             notifyCompleted(entry.title)
         } catch (cancelled: CancellationException) {
@@ -585,20 +653,52 @@ class DownloadService : Service() {
         return FileOutputStream(file, append)
     }
 
-    private fun finalizeOutput(uri: Uri, mime: String) {
+    /**
+     * Clear IS_PENDING (or scan the file) so the download is visible in the
+     * Local library. Returns true when the entry was made visible. 3 Dec
+     * 2026 (inventory 1-18): this used to swallow the update in runCatching
+     * and return Unit, so a silent finalize failure left the row pending
+     * and invisible while the download was marked READY; a failed update
+     * (no row matched, or the update threw) is now a failed save. The
+     * pre-Q scan path has no success signal, so it stays best-effort and
+     * returns true.
+     */
+    private fun finalizeOutput(uri: Uri, mime: String): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
-            runCatching { contentResolver.update(uri, values, null, null) }
+            val updated = runCatching { contentResolver.update(uri, values, null, null) }.getOrDefault(-1)
+            return updated > 0
         } else {
             uri.path?.let { path ->
                 runCatching {
                     MediaScannerConnection.scanFile(this, arrayOf(path), arrayOf(mime), null)
                 }
             }
+            return true
         }
     }
+
+    /**
+     * The first bytes of a saved destination, for the container sniff
+     * ([containerHeadLooksLikeVideo]) — empty when the file is unreadable,
+     * which the sniff treats as "not a video container". A few KB only,
+     * never the whole file.
+     */
+    private fun readHeadBytes(uri: Uri, maxBytes: Int = CONTAINER_HEAD_BYTES): ByteArray =
+        runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val head = ByteArray(maxBytes)
+                var read = 0
+                while (read < maxBytes) {
+                    val n = input.read(head, read, maxBytes - read)
+                    if (n < 0) break
+                    read += n
+                }
+                head.copyOf(read)
+            } ?: ByteArray(0)
+        }.getOrDefault(ByteArray(0))
 
     private fun publicFile(fileName: String): File = File(
         File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), SUBDIR),
@@ -878,6 +978,13 @@ class DownloadService : Service() {
         private const val SUBDIR = "RaddStream"
         private const val SEGMENT_DIR = "segmented"
         private const val CHUNK_BYTES = 64 * 1024
+
+        /**
+         * How many head bytes the container sniff reads — 12 covers every
+         * magic below (EBML 4, ftyp at offset 4, RIFF + "AVI " at offset 8);
+         * 16 leaves room for a longer magic later.
+         */
+        private const val CONTAINER_HEAD_BYTES = 16
         // D8: the progress tick is 250 ms, not 750 — the row and the
         // notification track a moving download instead of jumping in
         // three-quarter-second steps.
@@ -931,6 +1038,56 @@ class DownloadService : Service() {
                     "Unexpected content type: ${contentType.ifBlank { "none" }}."
                 else -> null
             }
+
+        /**
+         * 3 Dec 2026 (inventory 1-18): whether the first bytes of a saved
+         * file are a video container. The completion gate used to trust byte
+         * counts and the Content-Type header only, so a stale/corrupt temp
+         * file resumed from a persisted journal was marked READY and
+         * ExoPlayer failed to parse it on local Play ("Playback failed.
+         * Retry, or try another version."). The check accepts ANY known
+         * video container and is never keyed off the filename extension:
+         * the filename is mime-derived (an octet-stream .mkv is saved as
+         * ".mp4" — see the 1-17 note in [isPlayableContentType]), so an
+         * extension-keyed check would reject the very file 1-17 fixed.
+         * Pure, so a unit test pins it.
+         */
+        internal fun containerHeadLooksLikeVideo(head: ByteArray): Boolean {
+            // EBML: Matroska (.mkv) and WebM — the 1A 45 DF A3 magic.
+            if (head.size >= 4 &&
+                head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+                head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
+            ) return true
+            // ISO base media file format: .mp4 / .mov — "ftyp" (or the
+            // "wide" box some .mov files start with) at offset 4, after a
+            // 4-byte box size.
+            if (head.size >= 8 &&
+                head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
+                head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
+            ) return true
+            if (head.size >= 8 &&
+                head[4] == 'w'.code.toByte() && head[5] == 'i'.code.toByte() &&
+                head[6] == 'd'.code.toByte() && head[7] == 'e'.code.toByte()
+            ) return true
+            // AVI: "RIFF" + 4-byte size + "AVI ".
+            if (head.size >= 12 &&
+                head[0] == 'R'.code.toByte() && head[1] == 'I'.code.toByte() &&
+                head[2] == 'F'.code.toByte() && head[3] == 'F'.code.toByte() &&
+                head[8] == 'A'.code.toByte() && head[9] == 'V'.code.toByte() &&
+                head[10] == 'I'.code.toByte() && head[11] == ' '.code.toByte()
+            ) return true
+            return false
+        }
+
+        /**
+         * 3 Dec 2026 (inventory 1-18): whether a saved file's measured
+         * length disagrees with the expected total. An unmeasurable length
+         * (-1) is trusted — the same rule the resume path already uses —
+         * so only a known mismatch fails the save. Pure, so a unit test
+         * pins it.
+         */
+        internal fun savedLengthMismatch(savedLength: Long, total: Long): Boolean =
+            savedLength >= 0 && savedLength != total
 
         /**
          * The total a download reports and proves coverage against: the

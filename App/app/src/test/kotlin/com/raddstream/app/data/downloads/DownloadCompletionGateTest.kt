@@ -185,4 +185,72 @@ class DownloadCompletionGateTest {
         // Nothing downloaded: no restart decision to make.
         assertFalse(DownloadService.resumeNeedsRestart(0L, 1_000L, -1L))
     }
+
+    // ── 3 Dec 2026 (inventory 1-18): the container sniff ──
+    //
+    // The completion gate trusted byte counts and the Content-Type header
+    // only, so a stale/corrupt temp file resumed from a persisted journal
+    // was marked READY and ExoPlayer failed to parse it on local Play
+    // (build 2652, Doraemon 720p). The saved file's first bytes must be a
+    // video container. The sniff accepts ANY known container and is never
+    // keyed off the filename extension — the filename is mime-derived, so
+    // the real Doraemon file is a Matroska file saved as ".mp4".
+
+    @Test
+    fun `an EBML head passes — a Matroska file named dot-mp4 included`() {
+        // Matroska (.mkv) and WebM share the 1A 45 DF A3 magic. The sniff
+        // takes only the bytes, never the filename: the real Doraemon file
+        // is a Matroska file saved as ".mp4" (octet-stream → extensionFor
+        // "mp4"), and an extension-keyed check would reject it — the very
+        // file 1-17 fixed.
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        assertTrue(DownloadService.containerHeadLooksLikeVideo(ebml))
+    }
+
+    @Test
+    fun `an ftyp head passes for mp4 and mov`() {
+        // ISO base media file format: a 4-byte box size, then "ftyp".
+        val mp4 = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray()
+        assertTrue(DownloadService.containerHeadLooksLikeVideo(mp4))
+        // Some .mov files start with a "wide" box instead of "ftyp".
+        val mov = byteArrayOf(0, 0, 0, 8) + "wide".toByteArray()
+        assertTrue(DownloadService.containerHeadLooksLikeVideo(mov))
+    }
+
+    @Test
+    fun `a RIFF AVI head passes`() {
+        val avi = "RIFF".toByteArray() + byteArrayOf(0, 0, 0, 0) + "AVI ".toByteArray()
+        assertTrue(DownloadService.containerHeadLooksLikeVideo(avi))
+    }
+
+    @Test
+    fun `an HTML ZIP empty short or random head fails the sniff`() {
+        assertFalse(DownloadService.containerHeadLooksLikeVideo("<!DOCTYPE html>".toByteArray()))
+        assertFalse(DownloadService.containerHeadLooksLikeVideo("<html><head>".toByteArray()))
+        // A .zip served as a download is not a video container.
+        assertFalse(DownloadService.containerHeadLooksLikeVideo(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+        // Empty and too-short heads prove nothing.
+        assertFalse(DownloadService.containerHeadLooksLikeVideo(byteArrayOf()))
+        assertFalse(DownloadService.containerHeadLooksLikeVideo(byteArrayOf(0x1A, 0x45, 0xDF.toByte())))
+        // Random bytes, and a head that only looks like a container in the wrong place.
+        assertFalse(
+            DownloadService.containerHeadLooksLikeVideo(
+                byteArrayOf(0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0, 0, 0, 0, 0),
+            ),
+        )
+        assertFalse(DownloadService.containerHeadLooksLikeVideo("ftypisom".toByteArray()))
+    }
+
+    @Test
+    fun `a saved length that disagrees with the total fails the save`() {
+        assertTrue(DownloadService.savedLengthMismatch(1_000L, 1_045_590_762L))
+        assertTrue(DownloadService.savedLengthMismatch(0L, 1_000L))
+        assertFalse(DownloadService.savedLengthMismatch(1_045_590_762L, 1_045_590_762L))
+        // Unmeasurable (-1) is trusted — the same rule the resume path uses.
+        assertFalse(DownloadService.savedLengthMismatch(-1L, 1_045_590_762L))
+    }
 }

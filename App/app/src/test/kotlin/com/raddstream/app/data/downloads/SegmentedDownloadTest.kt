@@ -297,6 +297,12 @@ class SegmentedDownloadTest {
         private val bytes: ByteArray,
         private val supportRange: Boolean = true,
         private val forbidden: Boolean = false,
+        // 3 Dec 2026 (inventory 1-18): when true, the 206 still serves the
+        // right slice but its Content-Range names a range no segment ever
+        // asks for ("bytes 0-99") — the wrong-range case, isolated from
+        // the body. The probe still parses the total after the slash, so
+        // the probe succeeds and only the segment fetch is refused.
+        private val wrongContentRange: Boolean = false,
     ) {
         val client: OkHttpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -325,7 +331,11 @@ class SegmentedDownloadTest {
                 Response.Builder()
                     .request(request).protocol(Protocol.HTTP_1_1).code(206)
                     .message("Partial Content")
-                    .header("Content-Range", "bytes $start-$end/${bytes.size}")
+                    .header(
+                        "Content-Range",
+                        if (wrongContentRange) "bytes 0-99/${bytes.size}"
+                        else "bytes $start-$end/${bytes.size}",
+                    )
                     .header("Content-Type", "video/mp4")
                     .body(slice.toResponseBody(null))
                     .build()
@@ -372,6 +382,63 @@ class SegmentedDownloadTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    // ── Content-Range validation (3 Dec 2026, inventory 1-18) ──────────
+
+    @Test
+    fun `a 206 whose Content-Range does not match the requested range ends partial never complete`() = runBlocking {
+        // The host serves the right slice but lies about which bytes it
+        // is — a stale proxy serving from byte 0 would otherwise poison
+        // the merged file while the byte counts still add up. Every
+        // segment is retried (backoff is 0 in tests) then declared
+        // missing, so the download ends Partial with nothing stitched.
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = OkHttpSegmentFetcher(RangeClient(fileBytes, wrongContentRange = true).client)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a wrong Content-Range must never complete", outcome is SegmentedOutcome.Partial)
+            val partial = outcome as SegmentedOutcome.Partial
+            assertEquals(listOf(0, 1, 2, 3), partial.missingSegments)
+            assertEquals(0L, partial.journal.bytesDownloaded())
+            assertFalse("no wrong bytes may be stitched in", temp.readBytes().contentEquals(fileBytes))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a 206 whose Content-Range matches the requested range completes through the real fetcher`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = OkHttpSegmentFetcher(RangeClient(fileBytes).client)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue(outcome is SegmentedOutcome.Complete)
+            assertEquals(fileBytes.toList(), temp.readBytes().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `contentRangeMatchesRange only accepts the exact requested range`() {
+        assertTrue(contentRangeMatchesRange("bytes 250-499/1048576", 250, 499))
+        assertTrue(contentRangeMatchesRange("bytes 0-0/1048576", 0, 0))
+        // A different total is the probe's job, not the fetch's — the
+        // range still matches.
+        assertTrue(contentRangeMatchesRange("bytes 250-499/999999", 250, 499))
+        assertFalse(contentRangeMatchesRange("bytes 0-99/1048576", 250, 499))
+        assertFalse(contentRangeMatchesRange("bytes 250-498/1048576", 250, 499))
+        assertFalse(contentRangeMatchesRange("bytes 251-499/1048576", 250, 499))
+        assertFalse(contentRangeMatchesRange(null, 250, 499))
+        assertFalse(contentRangeMatchesRange("", 250, 499))
+        assertFalse(contentRangeMatchesRange("bytes */1048576", 250, 499))
+        assertFalse(contentRangeMatchesRange("bytes 250-499", 250, 499))
+        assertFalse(contentRangeMatchesRange("garbage", 250, 499))
     }
 
     // ── pause actually pauses (3 Dec 2026, Doraemon) ───────────────────
