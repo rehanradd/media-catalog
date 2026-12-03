@@ -614,6 +614,35 @@ class TestApply(unittest.TestCase):
                          .fetchone()[0], 1)
         self.assertEqual(verify_fold(c, [(1, 2, "lang")]), [])
 
+    def test_verify_second_fold_with_prior_journal_passes(self):
+        # The journal is cumulative across folds. Verifying fold B must
+        # not flag fold A's journal entries: only fold B's own members
+        # have to be journaled.
+        c = self.conn
+        add_work(c, 1, "Film A", 2020, release_count=1)
+        add_work(c, 2, "Film A", 2020, release_count=1)
+        insert_row(c, "cat_releases", work_id=2, resolution="720p")
+        apply_fold(c, [(1, 2, "lang")], folded_at=1000.0,
+                   bridge="invalidate")
+        add_work(c, 3, "Film B", 2021, release_count=1)
+        add_work(c, 4, "Film B", 2021, release_count=1)
+        insert_row(c, "cat_releases", work_id=4, resolution="480p")
+        apply_fold(c, [(3, 4, "lang")], folded_at=2000.0,
+                   bridge="invalidate")
+        self.assertEqual(verify_fold(c, [(3, 4, "lang")]), [])
+
+    def test_verify_catches_unjournaled_member(self):
+        c = self.conn
+        add_work(c, 1, "Film", 2020, release_count=1)
+        add_work(c, 2, "Film", 2020, release_count=1)
+        insert_row(c, "cat_releases", work_id=2, resolution="720p")
+        apply_fold(c, [(1, 2, "lang")], folded_at=1000.0,
+                   bridge="invalidate")
+        c.execute("DELETE FROM dedup_fold_journal WHERE merged_id=2")
+        self.assertEqual(
+            verify_fold(c, [(1, 2, "lang")]),
+            ["journal covers 0 of 1 merged members"])
+
     def test_apply_rejects_stale_pairs(self):
         c = self.conn
         add_work(c, 1, "Film", 2020, release_count=1)

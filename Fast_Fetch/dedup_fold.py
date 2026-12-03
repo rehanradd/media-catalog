@@ -1753,10 +1753,16 @@ def verify_fold(conn, pairs, *, works_before=None):
         return problems
     journaled = {r[0] for r in conn.execute(
         "SELECT merged_id FROM dedup_fold_journal")}
-    if journaled != merged:
+    # The journal is cumulative across folds, so it always holds more
+    # than this fold's members. Only this fold's own members have to
+    # be journaled; extra entries from earlier folds are expected.
+    # (An equality check here false-positives on every DB with a
+    # prior fold, e.g. "journal covers 5 of 5 merged members".)
+    missing = merged - journaled
+    if missing:
         problems.append(
             "journal covers %d of %d merged members"
-            % (len(journaled & merged), len(merged)))
+            % (len(merged) - len(missing), len(merged)))
     if works_before is not None:
         now = conn.execute("SELECT COUNT(*) FROM cat_works").fetchone()[0]
         if now != works_before - len(merged):
