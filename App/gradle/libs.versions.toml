@@ -43,6 +43,7 @@ room                = "2.7.2"
 # directly — the 1-23 corruption factory delegates to it — so the
 # artifact must be on the app's own compile classpath, not merely
 # Room's transitive one.
+sqlite              = "2.5.2"
 # Paging 3 (feel-instant S6): one version for the whole paging-* group —
 # runtime, compose and testing are released together, and mixing versions
 # across them breaks (3.3.6 is the stable line the S6 research found in
