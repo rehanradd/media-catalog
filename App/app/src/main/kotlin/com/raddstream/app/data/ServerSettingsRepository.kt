@@ -45,9 +45,14 @@ import kotlinx.coroutines.launch
 // (The logcat was never captured — Revyl has no terminal/adb — so this
 // pins the investigator's hypothesis, which fits every observed fact, not
 // a log-confirmed stack.)
+// The handler is a named value (not an inline lambda) so
+// ServerSettingsCorruptionTest can pin it: the test builds a fresh
+// DataStore over a corrupted scratch file with exactly this handler.
+internal val settingsCorruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+
 private val Context.serverSettingsDataStore by preferencesDataStore(
     name = "radd_stream_settings",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+    corruptionHandler = settingsCorruptionHandler,
 )
 
 @Singleton
@@ -1284,8 +1289,12 @@ class ServerSettingsRepository @Inject constructor(
         private val DISCLAIMER_TEXT_KEY = stringPreferencesKey("disclaimer_text")
         private val DISCLAIMER_VERSION_KEY = intPreferencesKey("disclaimer_version")
         private val DISCLAIMER_EMAIL_KEY = stringPreferencesKey("disclaimer_email")
-        private val DISCLAIMER_SEEN_VERSION_KEY = intPreferencesKey("disclaimer_seen_version")
-        private val ANALYTICS_CONSENT_KEY = stringPreferencesKey("analytics_consent")
+        // 1-22: these three are internal (not private) so
+        // ServerSettingsCorruptionTest can reference the exact keys instead
+        // of duplicating their names — a renamed key must fail the test
+        // at compile time, not silently test the old name.
+        internal val DISCLAIMER_SEEN_VERSION_KEY = intPreferencesKey("disclaimer_seen_version")
+        internal val ANALYTICS_CONSENT_KEY = stringPreferencesKey("analytics_consent")
 
         /**
          * Frame-audit O1: the gap before a skipped totals dialog may ask
@@ -1293,7 +1302,7 @@ class ServerSettingsRepository @Inject constructor(
          * next launch, warm start, or same-day revisit.
          */
         const val ANALYTICS_SKIP_REASK_DELAY_MS = 3L * 24 * 60 * 60 * 1000
-        private val ANALYTICS_CONSENT_SKIPPED_AT_KEY = longPreferencesKey("analytics_consent_skipped_at")
+        internal val ANALYTICS_CONSENT_SKIPPED_AT_KEY = longPreferencesKey("analytics_consent_skipped_at")
         private val INSTALL_UUID_KEY = stringPreferencesKey("install_uuid")
         private val FREE_QUALITY_CAP_KEY = stringPreferencesKey("free_quality_cap")
         private val THEME_ACCENT_KEY = stringPreferencesKey("theme_accent")
