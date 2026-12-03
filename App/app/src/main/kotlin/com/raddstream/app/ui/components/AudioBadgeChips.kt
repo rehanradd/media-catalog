@@ -25,7 +25,7 @@ enum class TileAudioBadge(val label: String, val a11y: String) {
     HINDI_DUBBED("Hindi Dubbed", "Hindi dub of a work originally in another language"),
     URDU_DUBBED("Urdu Dubbed", "Urdu dub of a work originally in another language"),
     DUAL_AUDIO("Dual Audio", "More than one audio language on this work"),
-    SUBTITLED("Subtitled", "At least one release of this work carries subtitles"),
+    SUBTITLED("Subtitled", "At least one release of this work carries subtitles");
 
     /**
      * Whether this badge already names [language] — a dub badge names its
