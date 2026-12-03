@@ -17,6 +17,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -165,16 +166,29 @@ class AccountViewModel @Inject constructor(
                     continueWatching = resumeTiles,
                     watchedMs = watched,
                 )
-            }.collect { counts ->
-                _uiState.update {
-                    it.copy(
-                        downloadsCount = counts.downloadsCount,
-                        historyCount = counts.historyCount,
-                        continueWatching = counts.continueWatching,
-                        watchedMs = counts.watchedMs,
+            }
+                // 1-23: a corrupt Room DB throws on the first query — a
+                // torn file must zero the counts, never crash the launch.
+                .catch {
+                    emit(
+                        DashboardCounts(
+                            downloadsCount = 0,
+                            historyCount = 0,
+                            continueWatching = emptyList(),
+                            watchedMs = 0L,
+                        ),
                     )
                 }
-            }
+                .collect { counts ->
+                    _uiState.update {
+                        it.copy(
+                            downloadsCount = counts.downloadsCount,
+                            historyCount = counts.historyCount,
+                            continueWatching = counts.continueWatching,
+                            watchedMs = counts.watchedMs,
+                        )
+                    }
+                }
         }
         viewModelScope.launch {
             syncAccountRepository.signedIn.collect { signedIn ->

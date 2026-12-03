@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -735,6 +736,9 @@ class SearchViewModel @Inject constructor(
                     refusedOf = { it.postId in refused },
                 )
             }
+                // 1-23: a corrupt Room DB throws on the first query — a
+                // torn file must empty the rail, never crash the launch.
+                .catch { emit(emptyList()) }
                 .collect { rows ->
                     val items = rows.mapNotNull { ResumeTile.of(it) }
                     _uiState.update { it.copy(continueWatching = items) }

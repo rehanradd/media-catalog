@@ -41,6 +41,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -994,6 +995,9 @@ class HomeViewModel @Inject constructor(
                     refusedOf = { it.postId in refused },
                 ) to local.isNotEmpty()
             }
+                // 1-23: a corrupt Room DB throws on the first query — a
+                // torn file must empty the rail, never crash the launch.
+                .catch { emit(emptyList<WatchHistoryEntity>() to false) }
                 .collect { (rows, hasHistory) ->
                     val items = rows.mapNotNull { ResumeTile.of(it) }
                     _uiState.update { it.copy(continueWatching = items, hasWatchHistory = hasHistory) }
@@ -1160,9 +1164,13 @@ class HomeViewModel @Inject constructor(
      */
     private fun observeDownloadsForYou() {
         viewModelScope.launch {
-            downloadsForYouDao.observeAll().collect {
-                rebuildDownloadsForYouRow()
-            }
+            // 1-23: a corrupt Room DB throws on the first query — degrade
+            // to an empty rail, never crash the launch.
+            downloadsForYouDao.observeAll()
+                .catch { emit(emptyList()) }
+                .collect {
+                    rebuildDownloadsForYouRow()
+                }
         }
     }
 
@@ -1187,26 +1195,30 @@ class HomeViewModel @Inject constructor(
      */
     private fun observeFavorites() {
         viewModelScope.launch {
-            favoritesRepository.getAllFavorites().collect { favorites ->
-                latestFavorites = favorites
-                _uiState.update {
-                    it.copy(
-                        favoriteIds = favorites.map { fav -> fav.id }.toSet(),
-                        favoriteWorkRefs = favorites.mapNotNull { fav -> fav.workRef }.toSet(),
-                        // H11: the My List strip reads the same saved rows
-                        // the My List screen shows, through the same
-                        // title-suffix stripping.
-                        savedPosts = favorites.map { myListDisplayPost(it) },
-                    )
+            // 1-23: a corrupt Room DB throws on the first query — degrade
+            // to an empty My List, never crash the launch.
+            favoritesRepository.getAllFavorites()
+                .catch { emit(emptyList()) }
+                .collect { favorites ->
+                    latestFavorites = favorites
+                    _uiState.update {
+                        it.copy(
+                            favoriteIds = favorites.map { fav -> fav.id }.toSet(),
+                            favoriteWorkRefs = favorites.mapNotNull { fav -> fav.workRef }.toSet(),
+                            // H11: the My List strip reads the same saved rows
+                            // the My List screen shows, through the same
+                            // title-suffix stripping.
+                            savedPosts = favorites.map { myListDisplayPost(it) },
+                        )
+                    }
+                    refreshForYou()
+                    // Gap A6: the third pick completes the card — the viewer has
+                    // a My List now, so the first-run card retires itself instead
+                    // of asking for a fourth pick.
+                    if (favorites.size >= 3 && !_uiState.value.pickThreeDone) {
+                        setPickThreeDone()
+                    }
                 }
-                refreshForYou()
-                // Gap A6: the third pick completes the card — the viewer has
-                // a My List now, so the first-run card retires itself instead
-                // of asking for a fourth pick.
-                if (favorites.size >= 3 && !_uiState.value.pickThreeDone) {
-                    setPickThreeDone()
-                }
-            }
         }
     }
 

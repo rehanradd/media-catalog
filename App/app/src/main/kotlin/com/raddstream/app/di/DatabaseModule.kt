@@ -2,6 +2,8 @@ package com.raddstream.app.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.raddstream.app.data.cache.ByteRangeManifestDao
 import com.raddstream.app.data.cache.CacheFileDao
 import com.raddstream.app.data.cache.CacheTaskDao
@@ -22,7 +24,39 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.io.File
 import javax.inject.Singleton
+
+/**
+ * 1-23 (Dec 2026): build 2669 still crashed on EVERY cold start after the
+ * first local-file playback — splash, then "Radd keeps stopping" — even
+ * after the 1-22 DataStore corruption handler. The diagnosis: the Room
+ * file radd_stream_local.db (torn by a force-stop mid-write) read by
+ * three unguarded Room Flow collects in HomeViewModel.init. Room has no
+ * corruption fallback (fallbackToDestructiveMigration fires only on
+ * migration failures, never on corruption), so a corrupt DB threw on
+ * open and the app died. This callback deletes the corrupt files so the
+ * framework's open retry recreates an empty database — a wiped library
+ * beats a bricked app. It is the Room-side equivalent of the 1-22
+ * DataStore handler.
+ *
+ * The callback is a top-level internal val (not a private method) so the
+ * corruption test can build a scratch DB with exactly the production
+ * callback, mirroring ServerSettingsCorruptionTest. The path comes from
+ * the database itself, so no Context is needed here.
+ */
+internal val appDatabaseCorruptionCallback = object : RoomDatabase.Callback() {
+    override fun onCorruption(db: SupportSQLiteDatabase) {
+        super.onCorruption(db)
+        // Delete the corrupt files (main + sidecars) so the open retry
+        // recreates an empty database instead of failing again on the
+        // same torn file.
+        val path = db.path ?: return
+        listOf(path, "$path-journal", "$path-wal", "$path-shm").forEach { candidate ->
+            runCatching { File(candidate).delete() }
+        }
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -57,6 +91,10 @@ object DatabaseModule {
             // planned into it — a destructive migration drops every table, `favorite_posts`
             // included. (Flow-audit #25: the 2 → 3 gap used to make that fallback the plan.)
             .fallbackToDestructiveMigration()
+            // 1-23: a corrupt DB file must be deleted and recreated, never
+            // brick the app — see appDatabaseCorruptionCallback above.
+            // (fallbackToDestructiveMigration never fires for corruption.)
+            .addCallback(appDatabaseCorruptionCallback)
             .build()
     }
 

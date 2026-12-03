@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -51,6 +52,9 @@ class WatchHistoryViewModel @Inject constructor(
                     refusedOf = { it.postId in refused },
                 )
             }
+                // 1-23: a corrupt Room DB throws on the first query — a
+                // torn file must empty the list, never crash the launch.
+                .catch { emit(emptyList()) }
                 .collect { merged ->
                     _rows.value = merged.map { WatchHistoryRow.of(it) }
                 }

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -317,13 +318,17 @@ class DownloadsViewModel @Inject constructor(
             _uiState.update { it.copy(storage = readStorage()) }
         }
         viewModelScope.launch {
-            cacheRepository.tasksFlow().collect { rows ->
-                lastTasks = rows
-                val items = rows.mapNotNull(::toKeptItem)
-                _uiState.update { it.copy(items = items, isLoading = false) }
-                noteReady()
-                sweepWatched(items)
-            }
+            // 1-23: a corrupt Room DB throws on the first query — degrade
+            // to an empty list, never crash the launch.
+            cacheRepository.tasksFlow()
+                .catch { emit(emptyList()) }
+                .collect { rows ->
+                    lastTasks = rows
+                    val items = rows.mapNotNull(::toKeptItem)
+                    _uiState.update { it.copy(items = items, isLoading = false) }
+                    noteReady()
+                    sweepWatched(items)
+                }
         }
         viewModelScope.launch {
             deviceDownloads.downloads.collect { rows ->
