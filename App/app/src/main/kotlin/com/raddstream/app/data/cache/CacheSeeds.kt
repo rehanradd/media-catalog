@@ -83,7 +83,7 @@ class RedirectorSourceResolver @Inject constructor(
         val knownSize = sizeBytes?.takeIf { it > 0 }
             ?: meta?.fileSizeBytes?.takeIf { it > 0 }
             ?: 0L
-        val kind = KeepIdentity.linkKindFor(meta?.mimeType, null)
+        val kind = KeepIdentity.linkKindFor(meta?.mimeType, null, meta?.kind, meta?.fileSizeBytes)
         return KeepSeed(
             sourceKey = KeepIdentity.sourceKeyFor(clean),
             handle = clean,

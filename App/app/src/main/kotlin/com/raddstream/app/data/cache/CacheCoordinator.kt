@@ -221,6 +221,12 @@ class CacheCoordinator(
                     handleGated(task)
                     return
                 }
+                FetchOutcome.FAILED -> {
+                    // The pass already marked the task FAILED with its
+                    // reason (the 1-20 completion gate): nothing to retry,
+                    // nothing to re-resolve.
+                    return
+                }
             }
         }
     }
@@ -325,7 +331,12 @@ class CacheCoordinator(
                     task.id,
                     outcome.bytesDownloaded,
                     outcome.bytesDownloaded,
-                    task.totalSizeBytes.takeIf { it > 0 } ?: outcome.bytesDownloaded,
+                    // 3 Dec 2026 (inventory 1-20): a playlist-sized stored
+                    // total is the manifest's size, not the title's — the
+                    // drive stamps the real total (the bytes that actually
+                    // landed) instead of keeping "1 KB" on a 1.2 GB keep.
+                    task.totalSizeBytes.takeIf { it > 0 && !KeepIdentity.isPlaylistSized(it) }
+                        ?: outcome.bytesDownloaded,
                     "",
                     task.currentUrl,
                 )
@@ -334,6 +345,12 @@ class CacheCoordinator(
             is HlsKeepDriveOutcome.Failed -> FetchOutcome.RETRY_LATER
             HlsKeepDriveOutcome.SourceDead -> FetchOutcome.NEEDS_RERESOLVE
             HlsKeepDriveOutcome.Gated -> FetchOutcome.GATED
+            HlsKeepDriveOutcome.CompletionGateFailed -> {
+                // 1-20: the keep is proven unplayable — fail it outright.
+                // A retry would only re-download the same husk.
+                failKeep(task.id, ERR_COMPLETION_GATE)
+                FetchOutcome.FAILED
+            }
         }
     }
 
@@ -573,6 +590,23 @@ class CacheCoordinator(
         }
     }
 
+    /**
+     * Fail a task outright, with no retry: the keep is proven bad (the 1-20
+     * completion gate found no playable bytes), so re-driving it would only
+     * re-download the same husk. Mirrors the exhausted branch of
+     * [recordRetry]: LOADING → FAILED with the reason stamped and the
+     * far-future retry gate, so the 3-second tick leaves it alone until the
+     * viewer taps Retry.
+     */
+    private suspend fun failKeep(taskId: Long, reason: String) {
+        val cur = taskDao.getById(taskId)?.stateEnum ?: return
+        if (CacheTaskStateMachine.canTransition(cur, CacheTaskState.FAILED)) {
+            taskDao.transition(taskId, cur.name, CacheTaskState.FAILED.name)
+        }
+        val attempt = taskDao.getById(taskId)?.attempt ?: 0
+        taskDao.recordRetryState(taskId, CacheTaskState.FAILED.name, attempt, PARKED_NEXT_RETRY_AT, reason)
+    }
+
     private fun isActiveJob(id: Long): Boolean = jobs[id]?.isActive == true
 
     private suspend fun remainingBytes(task: CacheTaskEntity): Long {
@@ -592,6 +626,9 @@ class CacheCoordinator(
 
         /** Stable park-reason token for a rung the server refused (quality gate 402). Never UI text. */
         const val ERR_GATED = "gated"
+
+        /** Stable failure token for a keep the completion gate proved unplayable (1-20). Never UI text. */
+        const val ERR_COMPLETION_GATE = "hls_completion_gate"
 
         /** Stable park-reason token for a keep the viewer paused. Never UI text. */
         const val ERR_USER_PAUSED = "user_paused"

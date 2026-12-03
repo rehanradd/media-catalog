@@ -264,7 +264,7 @@ class SmartDownloadsRunner @Inject constructor(
         val resolved = runCatching { catalogRepository.resolveStream(candidate.handle) }.getOrNull()
             ?: return SeriesOutcome.Skipped
         if (!resolved.success) return SeriesOutcome.Skipped
-        return if (KeepIdentity.linkKindFor(resolved.mimeType, null) == CacheCoordinator.KIND_HLS) {
+        return if (KeepIdentity.linkKindFor(resolved.mimeType, null, resolved.kind, resolved.fileSizeBytes) == CacheCoordinator.KIND_HLS) {
             when (val outcome = cacheRepository.keepAuto(
                 handle = candidate.handle,
                 title = rowTitle,

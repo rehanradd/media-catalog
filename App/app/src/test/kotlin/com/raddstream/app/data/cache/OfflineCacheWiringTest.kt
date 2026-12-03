@@ -484,6 +484,26 @@ class OfflineCacheWiringTest {
         assertNull("a non-redirector address seeds nothing", KeepIdentity.handleFromRedirectorUrl("https://other-host.example/media.mp4"))
     }
 
+    @Test
+    fun `linkKindFor with a file kind stays progressive even for an hls mime`() {
+        // 3 Dec 2026 (inventory 1-20): the descriptor names a file, so the
+        // mpegurl mime must not push it to the keep engine — the device-file
+        // path's gates run there instead.
+        assertEquals(
+            KeepIdentity.KIND_PROGRESSIVE,
+            KeepIdentity.linkKindFor("application/vnd.apple.mpegurl", null, "file", null),
+        )
+        assertEquals(
+            KeepIdentity.KIND_PROGRESSIVE,
+            KeepIdentity.linkKindFor("application/vnd.apple.mpegurl", null, null, 1_045_590_762L),
+        )
+        // A genuine playlist still goes to the engine.
+        assertEquals(
+            CacheCoordinator.KIND_HLS,
+            KeepIdentity.linkKindFor("application/vnd.apple.mpegurl", null, "playlist", 1_157L),
+        )
+    }
+
     // ── (d) TTL / auto-delete fires against real store wiring ───────────────────
 
     @Test

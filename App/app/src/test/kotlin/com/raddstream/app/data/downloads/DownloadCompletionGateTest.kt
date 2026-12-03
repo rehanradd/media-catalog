@@ -253,4 +253,64 @@ class DownloadCompletionGateTest {
         // Unmeasurable (-1) is trusted — the same rule the resume path uses.
         assertFalse(DownloadService.savedLengthMismatch(-1L, 1_045_590_762L))
     }
+
+    // ── 3 Dec 2026 (inventory 1-20): the single path's saved-length check ──
+    //
+    // The segmented merge already verified the saved length (1-18); the single
+    // path trusted its byte counter, so a file that landed short on disk could
+    // still read READY. The single path now runs the same check as one pure
+    // decision, in order: byte-count/content-type, container sniff, saved length.
+
+    @Test
+    fun `a single download whose saved length disagrees with the total fails the save`() {
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        val total = 1_045_590_762L
+        val failure = DownloadService.singlePathGateFailure(
+            downloaded = total, total = total, contentType = "video/mp4",
+            fileName = "Doraemon [720p].mp4", headBytes = ebml, savedLength = 1_000L,
+        )
+        assertNotNull(failure)
+        assertEquals(DeviceDownloadErrorKind.SAVE_FAILED, failure?.kind)
+        assertEquals("Saved file is 1000 of 1045590762 bytes.", failure?.message)
+    }
+
+    @Test
+    fun `a single download whose saved length matches the total passes the gate`() {
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        val total = 1_045_590_762L
+        assertNull(
+            DownloadService.singlePathGateFailure(
+                downloaded = total, total = total, contentType = "video/mp4",
+                fileName = "Doraemon [720p].mp4", headBytes = ebml, savedLength = total,
+            ),
+        )
+        // An unmeasurable saved length is trusted, as in the merge.
+        assertNull(
+            DownloadService.singlePathGateFailure(
+                downloaded = total, total = total, contentType = "video/mp4",
+                fileName = "Doraemon [720p].mp4", headBytes = ebml, savedLength = -1L,
+            ),
+        )
+    }
+
+    @Test
+    fun `the single path gate still refuses a bad container before the length check`() {
+        // The sniff outranks the length check: a non-video head fails as
+        // INCOMPLETE_FILE even when the saved length also disagrees.
+        val failure = DownloadService.singlePathGateFailure(
+            downloaded = 1_000L, total = 1_000L, contentType = "video/mp4",
+            fileName = "Title.mp4", headBytes = "not a video".toByteArray(), savedLength = 500L,
+        )
+        assertNotNull(failure)
+        assertEquals(DeviceDownloadErrorKind.INCOMPLETE_FILE, failure?.kind)
+        assertEquals("Saved file is not a playable video.", failure?.message)
+    }
 }

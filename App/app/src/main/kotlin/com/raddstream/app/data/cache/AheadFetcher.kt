@@ -44,6 +44,7 @@ enum class FetchOutcome {
     RETRY_LATER,       // transient IO/HTTP error — retry with backoff
     ALREADY_COMPLETE,  // nothing to do
     GATED,             // our redirector refused this rung (402) — not this copy, not retryable
+    FAILED,            // terminal failure the pass already recorded — do not retry, do not re-resolve
 }
 
 /**

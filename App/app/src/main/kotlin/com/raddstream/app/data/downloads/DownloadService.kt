@@ -522,29 +522,17 @@ class DownloadService : Service() {
             output?.flush()
             output?.close()
             output = null
-            // Audit critical 9: never mark a partial or empty file READY. OkHttp's final
-            // response carries the Content-Type after redirects, so this judges what actually
-            // arrived, not what the catalog claimed. An unknown total cannot prove coverage,
-            // so it fails too.
-            val defect = completionDefect(downloaded, total, contentType, entry.fileName)
-            if (defect != null) {
-                repo.markFailed(id, downloaded, total, defect, errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE)
-                repo.entity(id)?.let { repo.deleteOutput(it) }
-                repo.resetResume(id)
-                repo.entity(id)?.let { notifyFailed(it, downloaded, total) }
-                return@withContext
-            }
-            // 3 Dec 2026 (inventory 1-18): the bytes must be a video
-            // container — same gate as the segmented merge (see
-            // mergeSegmented). A file that passed the byte-count gate but
-            // is not a container is never READY; the output is deleted so
-            // a resume starts clean.
-            if (!containerHeadLooksLikeVideo(readHeadBytes(target.uri))) {
-                repo.markFailed(
-                    id, downloaded, total,
-                    "Saved file is not a playable video.",
-                    errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE,
-                )
+            // Audit critical 9: never mark a partial or empty file READY — the post-write gate
+            // (see singlePathGateFailure) judges what actually arrived, in order: byte-count /
+            // content-type, then the container sniff, then the saved length the segmented merge
+            // already checked (1-18 / 1-20). Any failure deletes the output so a resume starts
+            // clean; an unknown total cannot prove coverage, so it fails too.
+            val gateFailure = singlePathGateFailure(
+                downloaded, total, contentType, entry.fileName,
+                readHeadBytes(target.uri), outputLength(target),
+            )
+            if (gateFailure != null) {
+                repo.markFailed(id, downloaded, total, gateFailure.message, errorKind = gateFailure.kind)
                 repo.entity(id)?.let { repo.deleteOutput(it) }
                 repo.resetResume(id)
                 repo.entity(id)?.let { notifyFailed(it, downloaded, total) }
@@ -1088,6 +1076,38 @@ class DownloadService : Service() {
          */
         internal fun savedLengthMismatch(savedLength: Long, total: Long): Boolean =
             savedLength >= 0 && savedLength != total
+
+        /**
+         * 3 Dec 2026 (inventory 1-20): the single path's post-write gate, as one pure decision —
+         * the same sequence [downloadSingle] runs after the write loop, so a unit test pins the
+         * order: the byte-count/content-type defect first, then the container sniff, then the
+         * saved-length check the segmented merge already had (1-18). A measurable mismatch
+         * between the file on disk and the total is a failed save, never READY — the byte
+         * counter can claim the total while the file lands short. Null means the file may be
+         * finalised and marked READY. (finalizeOutput stays in the service: it is a MediaStore
+         * write, not a decision.)
+         */
+        internal data class SinglePathGateFailure(val message: String, val kind: String)
+
+        internal fun singlePathGateFailure(
+            downloaded: Long,
+            total: Long,
+            contentType: String,
+            fileName: String,
+            headBytes: ByteArray,
+            savedLength: Long,
+        ): SinglePathGateFailure? {
+            completionDefect(downloaded, total, contentType, fileName)?.let {
+                return SinglePathGateFailure(it, DeviceDownloadErrorKind.INCOMPLETE_FILE)
+            }
+            if (!containerHeadLooksLikeVideo(headBytes)) {
+                return SinglePathGateFailure("Saved file is not a playable video.", DeviceDownloadErrorKind.INCOMPLETE_FILE)
+            }
+            if (savedLengthMismatch(savedLength, total)) {
+                return SinglePathGateFailure("Saved file is $savedLength of $total bytes.", DeviceDownloadErrorKind.SAVE_FAILED)
+            }
+            return null
+        }
 
         /**
          * The total a download reports and proves coverage against: the

@@ -30,6 +30,39 @@ sealed interface HlsKeepDriveOutcome {
     data object SourceDead : HlsKeepDriveOutcome
     /** Our own redirector refused the rung (quality gate 402) — not retryable. */
     data object Gated : HlsKeepDriveOutcome
+    /**
+     * The manager called this COMPLETED, but the keep has no playable bytes
+     * or manifest (1-20) — the partial keep was removed; do not retry.
+     */
+    data object CompletionGateFailed : HlsKeepDriveOutcome
+}
+
+/**
+ * The evidence a Media3 download is a keep the player can actually open.
+ * (1-20) A download the manager calls COMPLETED with no bytes, no manifest
+ * URL, or fewer bytes than the manifest declared is not a keep — it is a
+ * playlist pointer that never landed, and marking it READY is the "1 KB"
+ * row that plays nothing. Pure, so a unit test pins it.
+ */
+data class HlsKeepCompletionEvidence(
+    val isComplete: Boolean,
+    val bytesDownloaded: Long,
+    val contentLength: Long,
+    val manifestUrl: String?,
+) {
+    /**
+     * True when the keep holds real media and an address the player can
+     * open: complete, with bytes, with a manifest URL, and — when the
+     * manifest declared a total — with at least that many bytes stored.
+     * A manifest is text and never reaches
+     * [KeepIdentity.PLAYLIST_SIZE_CEILING_BYTES]; a keep at or below that
+     * holds no media, only the playlist.
+     */
+    val isPlayable: Boolean
+        get() = isComplete &&
+            bytesDownloaded > KeepIdentity.PLAYLIST_SIZE_CEILING_BYTES &&
+            !manifestUrl.isNullOrBlank() &&
+            (contentLength < 0L || bytesDownloaded >= contentLength)
 }
 
 /**
@@ -125,6 +158,10 @@ class HlsKeepDownloader(private val context: Context) {
     fun manifestUrlFor(sourceKey: String): String? =
         manager.downloadIndex.getDownload(sourceKey)?.request?.uri?.toString()
 
+    /** The completion evidence for one keep's Media3 download — blank (unplayable) when there is none. */
+    fun completionEvidence(sourceKey: String): HlsKeepCompletionEvidence =
+        evidenceFor(manager.downloadIndex.getDownload(sourceKey))
+
     /** Stop one keep's download, keeping its bytes for a later resume. */
     fun pause(sourceKey: String) {
         runCatching {
@@ -192,7 +229,7 @@ class HlsKeepDownloader(private val context: Context) {
                 }
             }
             existing.state == Download.STATE_COMPLETED -> {
-                return HlsKeepDriveOutcome.Completed(existing.bytesDownloaded)
+                return gatedCompleted(id, existing)
             }
         }
         var notStartedPolls = 0
@@ -204,7 +241,7 @@ class HlsKeepDownloader(private val context: Context) {
                     ?: HlsKeepDownloadState.NOT_STARTED
                 when (state) {
                     HlsKeepDownloadState.COMPLETED -> {
-                        return HlsKeepDriveOutcome.Completed(download!!.bytesDownloaded)
+                        return gatedCompleted(id, download!!)
                     }
                     HlsKeepDownloadState.FAILED -> {
                         return classifyFailure(id, download!!)
@@ -230,6 +267,29 @@ class HlsKeepDownloader(private val context: Context) {
             throw cancelled
         }
     }
+
+    /**
+     * The 1-20 completion gate, at the moment Media3 reports COMPLETED: a
+     * download with no playable bytes or no manifest is a playlist pointer,
+     * not a keep. Remove the husk so it never reads READY, and fail
+     * outright — a retry would only re-download the same husk.
+     */
+    private fun gatedCompleted(id: String, download: Download): HlsKeepDriveOutcome {
+        val evidence = evidenceFor(download)
+        if (!evidence.isPlayable) {
+            remove(id)
+            return HlsKeepDriveOutcome.CompletionGateFailed
+        }
+        return HlsKeepDriveOutcome.Completed(download.bytesDownloaded)
+    }
+
+    private fun evidenceFor(download: Download?): HlsKeepCompletionEvidence =
+        HlsKeepCompletionEvidence(
+            isComplete = download?.state == Download.STATE_COMPLETED,
+            bytesDownloaded = download?.bytesDownloaded ?: 0L,
+            contentLength = download?.contentLength ?: -1L,
+            manifestUrl = download?.request?.uri?.toString(),
+        )
 
     /**
      * Classify a failed download from the exception the listener recorded.

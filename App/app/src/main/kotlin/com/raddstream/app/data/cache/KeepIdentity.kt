@@ -71,17 +71,61 @@ object KeepIdentity {
     }
 
     /**
-     * Map a resolved media type onto the engine's two fetch branches. Only the exact HLS
+     * Map a resolved descriptor onto the engine's two fetch branches. Only the exact HLS
      * [CacheCoordinator.KIND_HLS] value routes to the segment buffer; everything else is treated
      * as a progressive byte-range file. Unknown or absent types are progressive, the safe default.
+     *
+     * 3 Dec 2026 (inventory 1-20): a mime alone cannot decide this. The redirector can answer a
+     * file link with an mpegurl mime — the Doraemon 720p tap resolved to a playlist link whose
+     * mime said mpegurl while the only real copy was a single file — and routing that to the
+     * keep engine stores HLS segments the player cannot open as a local file, while the
+     * device-file path's container/length gates never run. So a descriptor that names a single
+     * file — a file kind, or a file-sized file_size_bytes — stays progressive even when the mime
+     * says mpegurl. EngineHls is only for a genuine playlist: kind "playlist", an mpegurl mime
+     * with no file signal, or a .m3u8 URL. When the descriptor contradicts itself (a playlist
+     * kind with a file-sized total), the device-file path wins: it has the completion gates,
+     * and a file-kind resolve with an mpegurl mime is honestly refused there instead of
+     * silently becoming a fake download.
      */
-    fun linkKindFor(mimeType: String?, playUrl: String?): String {
+    fun linkKindFor(
+        mimeType: String?,
+        playUrl: String?,
+        kind: String? = null,
+        fileSizeBytes: Long? = null,
+    ): String {
         val mime = mimeType?.lowercase().orEmpty()
         val urlPath = playUrl?.lowercase().orEmpty()
-        val hls = mime.contains("mpegurl") || mime.contains("vnd.apple.mpegurl") || urlPath.contains(".m3u8")
+        val descriptorKind = kind?.lowercase().orEmpty()
+        val namesAFile = descriptorKind in FILE_KINDS ||
+            (fileSizeBytes != null && fileSizeBytes >= PLAYLIST_SIZE_CEILING_BYTES)
+        if (namesAFile) return KIND_PROGRESSIVE
+        val hls = descriptorKind == KIND_PLAYLIST ||
+            mime.contains("mpegurl") || mime.contains("vnd.apple.mpegurl") || urlPath.contains(".m3u8")
         return if (hls) CacheCoordinator.KIND_HLS else KIND_PROGRESSIVE
     }
 
+    /**
+     * Whether a resolve's file_size_bytes is a playlist manifest, not a title: a manifest is
+     * text and never reaches [PLAYLIST_SIZE_CEILING_BYTES], while a kept title always does.
+     * (1-20: the Doraemon 720p playlist was 1,157 bytes; carrying that as a keep's total
+     * painted "1 KB" on a 1.2 GB download.)
+     */
+    fun isPlaylistSized(fileSizeBytes: Long?): Boolean =
+        fileSizeBytes != null && fileSizeBytes > 0 && fileSizeBytes < PLAYLIST_SIZE_CEILING_BYTES
+
     /** The default progressive kind stored on a task when nothing marks it as HLS. */
     const val KIND_PROGRESSIVE = "progressive"
+
+    /** The descriptor kind for a genuine playlist link. */
+    const val KIND_PLAYLIST = "playlist"
+
+    /** Descriptor kinds that name a single file (the server's own classification). */
+    val FILE_KINDS = setOf("file", "url", "direct", "resolve", "download", "external")
+
+    /**
+     * A resolve file_size_bytes at or above this is a file, never a playlist manifest.
+     * (1 MiB: a manifest is a text file of a few KB at most — the Doraemon one was 1,157
+     * bytes — while a kept title is hundreds of MB.)
+     */
+    const val PLAYLIST_SIZE_CEILING_BYTES = 1_048_576L
 }

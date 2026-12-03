@@ -1993,7 +1993,7 @@ class DetailViewModel @Inject constructor(
                     continue
                 }
                 val meta = runCatching { catalogRepository.resolveStream(option.streamId) }.getOrNull()
-                val targetKind = if (meta != null && meta.success) keepTargetFor(meta.mimeType) else KeepTarget.DeviceFile
+                val targetKind = if (meta != null && meta.success) keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes) else KeepTarget.DeviceFile
                 val title = downloadWorkTitle(_uiState.value.post)
                 if (targetKind == KeepTarget.EngineHls) {
                     if (keepViaEngine(option.streamId, option.title, title, option.sizeBytes, meta?.resumable ?: false, quiet = true)) {
@@ -2790,7 +2790,7 @@ class DetailViewModel @Inject constructor(
             // there is no second dialog, so the download starts here.
             val meta = runCatching { catalogRepository.resolveStream(handle) }.getOrNull()
             val target = if (meta != null && meta.success) {
-                keepTargetFor(meta.mimeType)
+                keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes)
             } else {
                 KeepTarget.DeviceFile
             }
@@ -2937,7 +2937,7 @@ class DetailViewModel @Inject constructor(
                 // The same one-ask decision keep() makes per copy:
                 // the metadata answer decides which system owns it.
                 val meta = runCatching { catalogRepository.resolveStream(item.handle) }.getOrNull()
-                val target = if (meta != null && meta.success) keepTargetFor(meta.mimeType) else KeepTarget.DeviceFile
+                val target = if (meta != null && meta.success) keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes) else KeepTarget.DeviceFile
                 if (target == KeepTarget.EngineHls) {
                     if (keepViaEngine(item.handle, item.printLabel, item.title, item.sizeBytes, meta?.resumable ?: false, quiet = true)) {
                         started++
@@ -3049,7 +3049,12 @@ class DetailViewModel @Inject constructor(
             positionMs = 0L,
             bufferedMs = 0L,
             durationMs = 0L,
-            expectedTotalBytes = sizeBytes?.takeIf { it > 0 },
+            // 3 Dec 2026 (inventory 1-20): never carry a playlist-sized
+            // file_size as the keep's total — it is the manifest's size (the
+            // Doraemon 720p playlist was 1,157 bytes), and the row would read
+            // "1 KB" on a 1.2 GB keep. Leave it unknown; the drive stamps the
+            // real total at completion (see driveMedia3Hls).
+            expectedTotalBytes = sizeBytes?.takeIf { it > 0 && !KeepIdentity.isPlaylistSized(it) },
             resumable = resumable,
             printLabel = printLabel,
             // Frame-audit D3 (29 Nov 2026): never store the quality label
@@ -3912,13 +3917,18 @@ class DetailViewModel @Inject constructor(
 enum class KeepTarget { DeviceFile, EngineHls }
 
 /**
- * Which download system owns a copy, from its resolved mime alone. A segmented
- * playlist goes to the keep engine, which fetches segments; everything else stays
+ * Which download system owns a copy, from its resolved descriptor — not its mime alone.
+ * (1-20: a mime-only rule routed a file link with an mpegurl mime to the keep engine.)
+ * A segmented playlist goes to the keep engine, which fetches segments; everything else stays
  * a device file. The rule is the engine's own [KeepIdentity.linkKindFor], so the
  * detail screen and the engine can never disagree about what HLS is.
  */
-internal fun keepTargetFor(mimeType: String?): KeepTarget =
-    if (KeepIdentity.linkKindFor(mimeType, null) == CacheCoordinator.KIND_HLS) {
+internal fun keepTargetFor(
+    mimeType: String?,
+    kind: String? = null,
+    fileSizeBytes: Long? = null,
+): KeepTarget =
+    if (KeepIdentity.linkKindFor(mimeType, null, kind, fileSizeBytes) == CacheCoordinator.KIND_HLS) {
         KeepTarget.EngineHls
     } else {
         KeepTarget.DeviceFile

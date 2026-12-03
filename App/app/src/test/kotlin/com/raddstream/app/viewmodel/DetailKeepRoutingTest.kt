@@ -35,6 +35,41 @@ class DetailKeepRoutingTest {
         assertEquals(KeepTarget.DeviceFile, keepTargetFor("text/html"))
     }
 
+    // ── 3 Dec 2026 (inventory 1-20): the routing guard ──────────────────
+    //
+    // A mime alone routed a file link with an mpegurl mime to the keep
+    // engine, which stored HLS segments the player cannot open as a local
+    // file while the device-file path's gates never ran. The descriptor's
+    // kind and file_size now decide: a file stays a device file even when
+    // the mime says mpegurl; only a genuine playlist goes to the engine.
+
+    @Test
+    fun `hls mime with a file kind stays a device file`() {
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", "file", null))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", "url", null))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/x-mpegURL", "download", null))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", "direct", null))
+    }
+
+    @Test
+    fun `playlist kind with mpegurl goes to the keep engine`() {
+        // The Doraemon 720p playlist link: kind "playlist", 1,157 bytes.
+        assertEquals(KeepTarget.EngineHls, keepTargetFor("application/vnd.apple.mpegurl", "playlist", 1_157L))
+        assertEquals(KeepTarget.EngineHls, keepTargetFor("application/vnd.apple.mpegurl", "playlist", null))
+    }
+
+    @Test
+    fun `hls mime with a large file size stays a device file`() {
+        // The Doraemon 720p file is 1,045,590,762 bytes; a playlist manifest
+        // is never that large, so a file-sized total names a file even when
+        // the mime says mpegurl.
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", null, 1_045_590_762L))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", "file", 1_045_590_762L))
+        // A playlist kind with a file-sized total is contradictory data —
+        // the content is a file, so the gated device-file path wins.
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/vnd.apple.mpegurl", "playlist", 1_045_590_762L))
+    }
+
     @Test
     fun `download work title prefers the cleaned title`() {
         assertEquals(

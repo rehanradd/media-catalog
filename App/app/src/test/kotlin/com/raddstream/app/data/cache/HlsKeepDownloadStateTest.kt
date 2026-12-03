@@ -2,6 +2,8 @@ package com.raddstream.app.data.cache
 
 import androidx.media3.exoplayer.offline.Download
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -72,6 +74,98 @@ class HlsKeepDownloadStateTest {
         assertEquals(
             HlsKeepDownloadState.NOT_STARTED,
             HlsKeepDownloader.mapHlsKeepState(Download.STATE_STOPPED, Download.STOP_REASON_NONE),
+        )
+    }
+
+    // ── 3 Dec 2026 (inventory 1-20): the keep completion gate ───────────
+    //
+    // Media3 calling a download COMPLETED is not enough: a playlist pointer
+    // that never landed any segments would read READY with a "1 KB" total
+    // and play nothing. A keep is only playable when it is complete, holds
+    // real media (more than a manifest), and has a manifest URL the player
+    // can open — and, when the manifest declared a total, holds at least
+    // that many bytes.
+
+    @Test
+    fun `a completed download with no nameable local file never claims ready`() {
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 1_200_000_000L,
+                contentLength = -1L,
+                manifestUrl = null,
+            ).isPlayable,
+        )
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 1_200_000_000L,
+                contentLength = -1L,
+                manifestUrl = "",
+            ).isPlayable,
+        )
+    }
+
+    @Test
+    fun `a completed download with zero stored bytes never claims ready`() {
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 0L,
+                contentLength = -1L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
+        )
+        // A playlist-sized store is the manifest alone, not the title.
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 1_157L,
+                contentLength = -1L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
+        )
+    }
+
+    @Test
+    fun `a completed download with real bytes and a manifest is playable`() {
+        assertTrue(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 1_200_000_000L,
+                contentLength = -1L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
+        )
+        // A declared total the store meets is consistent.
+        assertTrue(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 1_045_590_762L,
+                contentLength = 1_045_590_762L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
+        )
+        // Fewer stored bytes than the manifest declared is not consistent.
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = true,
+                bytesDownloaded = 500_000_000L,
+                contentLength = 1_045_590_762L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
+        )
+    }
+
+    @Test
+    fun `a download that is not complete never claims ready`() {
+        assertFalse(
+            HlsKeepCompletionEvidence(
+                isComplete = false,
+                bytesDownloaded = 1_200_000_000L,
+                contentLength = -1L,
+                manifestUrl = "https://example.test/api/v1/stream?id=abc",
+            ).isPlayable,
         )
     }
 }
