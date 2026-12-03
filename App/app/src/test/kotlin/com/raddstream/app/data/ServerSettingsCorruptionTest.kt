@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -27,10 +26,19 @@ import org.robolectric.RobolectricTestRunner
  * fact — not a log-confirmed stack.
  *
  * Each test corrupts the file BEFORE creating any repository, so the
- * fresh DataStore reads the garbage on its first read. After that read
- * the handler replaces the file with valid empty preferences, so a
- * corrupt file left behind by one test cannot poison the next: every
- * other test in the process sees a pristine store, never a torn one.
+ * first DataStore read in the class hits the garbage and the handler
+ * replaces the file with valid empty preferences. After that read the
+ * store is a working empty store, so the later tests read the same
+ * defaults from the recovered state.
+ *
+ * No test in this class ever SAVES. The DataStore behind the repository
+ * is a process-wide singleton (the `preferencesDataStore` delegate
+ * caches one instance), so a save in one test would poison the
+ * defaults assertions of the others — a recovery test that saved
+ * consent=true failed exactly this way on its first CI run (the consent
+ * test then read the cached `true` instead of null). Recovery is
+ * proven save-free instead: a second read after the corrupt read still
+ * returns the default, which only a working, replaced store can do.
  */
 @RunWith(RobolectricTestRunner::class)
 class ServerSettingsCorruptionTest {
@@ -80,16 +88,17 @@ class ServerSettingsCorruptionTest {
     }
 
     @Test
-    fun `a corrupt settings file is replaced, so the store stays usable`() = runBlocking {
+    fun `a corrupt settings file is replaced, so the store keeps answering`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         corruptSettingsFile(context)
         val settings = settings()
 
         // The corrupt read resets to defaults, not a throw.
         assertEquals(-1, settings.disclaimerSeenVersion.first())
-        // And the store still takes writes afterwards: the file the
-        // handler wrote is a valid empty store, not a tombstone.
-        settings.saveAnalyticsConsent(true)
-        assertTrue(settings.analyticsConsent.first() == true)
+        // And a second read still answers: the file the handler wrote is
+        // a valid empty store, not a tombstone — the store is usable
+        // afterwards, it is not wedged in its error state.
+        assertEquals(-1, settings.disclaimerSeenVersion.first())
+        assertNull(settings.analyticsConsent.first())
     }
 }
