@@ -411,4 +411,100 @@ class DeviceDownloadRefreshTest {
         // as nowhere to fail over to — it keeps the old behaviour.
         assertTrue(entries[0].backupHandles.isEmpty())
     }
+
+    // ── 3 Dec 2026 (inventory 1-1): the download tap that could never start ──
+    //
+    // The 720p stream descriptor returns kind='url', mime=application/octet-stream
+    // — the common uploadflix shape — but videoMime only accepted octet-stream
+    // for kinds direct/resolve/download, so every such tap refused as "a web page
+    // or a segmented playlist" and never reached /api/v1/download. A banked row
+    // stores kind='file' for the same byte endpoint.
+
+    @Test
+    fun `a url kind octet-stream descriptor enqueues instead of refusing as a web page`() = runBlocking {
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "url",
+            mimeType = "application/octet-stream", fileSizeBytes = 1_045_590_762L,
+        )
+        val result = repo.enqueue("handle-1", "Doraemon", "720p")
+        assertTrue(result is DeviceDownloadResult.Enqueued)
+        val id = (result as DeviceDownloadResult.Enqueued).download.id
+        assertEquals(1_045_590_762L, repo.entity(id)!!.bytesTotal)
+        drainStartedServices()
+    }
+
+    @Test
+    fun `a file kind octet-stream descriptor enqueues too`() = runBlocking {
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "file",
+            mimeType = "application/octet-stream", fileSizeBytes = 1_045_590_762L,
+        )
+        assertTrue(repo.enqueue("handle-1", "Doraemon", "720p") is DeviceDownloadResult.Enqueued)
+        drainStartedServices()
+    }
+
+    @Test
+    fun `a playlist mime still refuses honestly whatever the kind`() = runBlocking {
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "url",
+            mimeType = "application/x-mpegURL", fileSizeBytes = 1_045_590_762L,
+        )
+        val result = repo.enqueue("handle-1", "Doraemon", "720p")
+        assertTrue(result is DeviceDownloadResult.Refused)
+        assertTrue(repo.downloads.value.isEmpty())
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    // ── 3 Dec 2026 (inventory 1-2): never fetch a different file than picked ──
+    //
+    // A 720p press banked a 25.59 GB 1080p BluRay under the 720p link. When the
+    // descriptor names a failover substitution — resolved_stream_id is the
+    // winner's handle, not the pressed one — the tap refuses before any byte
+    // moves, and a re-resolve that substitutes leaves the row failed as it was.
+
+    @Test
+    fun `a failover substitution refuses before any byte moves`() = runBlocking {
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "direct",
+            mimeType = "video/mp4", fileSizeBytes = 1_000_000_000L,
+            failover = true, resolvedStreamId = "winner-handle", resolvedQuality = "1080p",
+        )
+        val result = repo.enqueue("handle-1", "Doraemon", "720p")
+        assertTrue(result is DeviceDownloadResult.Refused)
+        assertTrue((result as DeviceDownloadResult.Refused).message.contains("different file"))
+        // No row, no service: the refusal happened before anything was stored or started.
+        assertTrue(repo.downloads.value.isEmpty())
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun `a descriptor naming the pressed handle itself still enqueues`() = runBlocking {
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "direct",
+            mimeType = "video/mp4", fileSizeBytes = 1_000_000_000L,
+            failover = false, resolvedStreamId = "handle-1",
+        )
+        assertTrue(repo.enqueue("handle-1", "Doraemon", "720p") is DeviceDownloadResult.Enqueued)
+        drainStartedServices()
+    }
+
+    @Test
+    fun `a re-resolve that substitutes a different file leaves the row failed`() = runBlocking {
+        val id = seed("handle-1")
+        repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        provider.resolveAnswer = StreamResponse(
+            success = true, streamHandle = "handle-1", kind = "direct",
+            mimeType = "video/mp4", fileSizeBytes = 1_000_000_000L,
+            failover = true, resolvedStreamId = "winner-handle", resolvedQuality = "1080p",
+        )
+        val callsBefore = provider.resolveCalls
+        drainStartedServices()
+
+        repo.requestResume(id)
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.FAILED, entry.state)
+        assertEquals(callsBefore + 1, provider.resolveCalls)
+        assertNull(shadowOf(app).nextStartedService)
+    }
 }

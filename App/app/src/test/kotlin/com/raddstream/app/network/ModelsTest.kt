@@ -370,6 +370,45 @@ class ModelsTest {
     }
 
     @Test
+    fun `stream response names a failover substitution opaquely`() {
+        // Stream-slowness fix, 3 Dec 2026 (inventory 1-2): when the descriptor's
+        // file is a substitution for the pressed copy, the wire names the winner's
+        // handle and quality — never a ledger row id — so the app can refuse it
+        // instead of downloading the wrong file.
+        val json = """
+            {
+              "success": true,
+              "stream_id": "s1.pressed",
+              "kind": "direct",
+              "mime_type": "video/mp4",
+              "file_size_bytes": 1045590762,
+              "failover": true,
+              "resolved_stream_id": "s1.winner",
+              "resolved_quality": "1080p"
+            }
+        """.trimIndent()
+
+        val response = gson.fromJson(json, StreamResponse::class.java)
+
+        assertTrue(response.success)
+        assertEquals("s1.pressed", response.streamId)
+        assertEquals(true, response.failover)
+        assertEquals("s1.winner", response.resolvedStreamId)
+        assertEquals("1080p", response.resolvedQuality)
+    }
+
+    @Test
+    fun `stream response without failover fields names the pressed copy only`() {
+        val response = gson.fromJson(
+            """{"success": true, "stream_id": "s1.plain", "kind": "direct"}""",
+            StreamResponse::class.java,
+        )
+        assertNull(response.failover)
+        assertNull(response.resolvedStreamId)
+        assertNull(response.resolvedQuality)
+    }
+
+    @Test
     fun `live tv channels response maps snake case names and the signed handle`() {
         val json = """
             {

@@ -157,6 +157,15 @@ class PlaybackService : MediaSessionService() {
     private var rungStallJob: Job? = null
     private var rungStallGeneration = 0
 
+    /**
+     * A delayed failover hop (3 Dec 2026, inventory 1-5): hops wait — the
+     * backoff grows per hop — so the job that will load the next copy is
+     * held here until its delay elapses. One at a time: scheduling a new hop
+     * cancels the old one, and a fresh load, a handoff or the service dying
+     * cancels it too, so a hop can never land after the viewer moved on.
+     */
+    private var pendingHopJob: Job? = null
+
     /** Resume target for the rendition currently being loaded (seek once READY). */
     private var pendingResumeMs: Long? = null
     private var lastKnownPositionMs: Long = 0
@@ -839,6 +848,10 @@ class PlaybackService : MediaSessionService() {
         countAsAttempt: Boolean = true,
         isLocalCopy: Boolean = false,
     ) {
+        // A fresh load supersedes any hop still waiting out its backoff —
+        // the hop's copy is no longer the next load. (A hop's own load is
+        // safe: scheduleHop cleared the job before calling here.)
+        cancelPendingHop()
         disarmStartWatchdog()
         val exo = player ?: return
         rendition ?: return
@@ -1020,6 +1033,31 @@ class PlaybackService : MediaSessionService() {
         rungStallJob = null
     }
 
+    /**
+     * Run [load] after [delayMs], as the one pending hop. A new hop cancels
+     * the old one; [cancelPendingHop] kills it when the viewer moves on.
+     * The job clears itself before loading, so the load it performs is never
+     * cancelled by its own entry (see [loadRenditionOf]).
+     */
+    private fun scheduleHop(delayMs: Long, load: () -> Unit) {
+        pendingHopJob?.cancel()
+        if (delayMs <= 0L) {
+            load()
+            return
+        }
+        pendingHopJob = scope.launch {
+            delay(delayMs)
+            pendingHopJob = null
+            load()
+        }
+    }
+
+    /** A hop must never land after the viewer moved on: kill it, if any. */
+    private fun cancelPendingHop() {
+        pendingHopJob?.cancel()
+        pendingHopJob = null
+    }
+
     private fun applyDecision(
         bundle: PlaybackBundle,
         decision: FailoverDecision,
@@ -1028,10 +1066,10 @@ class PlaybackService : MediaSessionService() {
         when (decision) {
             is FailoverDecision.RetrySame -> {
                 store.appendFailover(listOf(decision.record))
-                scope.launch {
-                    delay(decision.backoffMs)
-                    loadRendition(bundle, decision.index)
-                }
+                // The failed load's timers are moot — the load already
+                // errored — and must not double-fire during the wait.
+                disarmStartWatchdog()
+                scheduleHop(decision.backoffMs) { loadRendition(bundle, decision.index) }
             }
             is FailoverDecision.RetryWithSoftwareDecoder -> {
                 // MX idea #1: same rendition, same position, fresh prepare —
@@ -1066,18 +1104,30 @@ class PlaybackService : MediaSessionService() {
                     playback = active.playback.copy(playUrl = decision.playUrl, streamId = decision.streamId),
                 )
                 pendingResumeMs = preservePositionMs.takeIf { it > 0 }
-                loadRenditionOf(bundle, hopped)
+                // 3 Dec 2026 (inventory 1-5): the hop waits out its growing
+                // backoff instead of re-pressing at once, and the failed load's
+                // timers are moot — they must not double-fire during the wait.
+                disarmStartWatchdog()
+                scheduleHop(decision.backoffMs) { loadRenditionOf(bundle, hopped) }
             }
 
             is FailoverDecision.Advance -> {
                 store.appendFailover(listOf(decision.record))
                 pendingResumeMs = preservePositionMs.takeIf { it > 0 }
                 store.setActiveIndex(decision.index, announceSettled = true)
-                loadRendition(bundle, decision.index)
+                // Same growing wait as a backup hop (inventory 1-5), and the
+                // same disarm: the failed load's timers must not double-fire.
+                disarmStartWatchdog()
+                scheduleHop(decision.backoffMs) { loadRendition(bundle, decision.index) }
             }
 
             is FailoverDecision.Handoff -> {
                 decision.record?.let { store.appendFailover(listOf(it)) }
+                // No hop may land after the give-up card, and the failed
+                // load's watchdog must not re-fire under it either: a handoff
+                // ends this press's loads, so both are disarmed here.
+                cancelPendingHop()
+                disarmStartWatchdog()
                 store.markGaveUp(decision.detail ?: "Playback stopped", decision.why)
             }
         }
@@ -1669,6 +1719,7 @@ class PlaybackService : MediaSessionService() {
         // failed if an error was recorded, abandoned otherwise. Anything
         // still pending rides the next progress write from the store.
         beaconRecorder.finishCurrent()?.let { PlaybackBeacons.record(it) }
+        cancelPendingHop()
         scope.cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             thermalListener?.let { listener ->

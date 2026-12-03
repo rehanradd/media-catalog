@@ -422,8 +422,25 @@ class DownloadService : Service() {
                     val body = answer.body ?: throw IOException("empty body")
                     contentType = answer.header("Content-Type").orEmpty()
                     if (downloaded > 0 && answer.code != 206) downloaded = 0L
-                    total = totalBytes(answer.header("Content-Range"), body.contentLength(), downloaded)
-                    if (total <= 0L) total = entry.bytesTotal
+                    val transportTotal = totalBytes(answer.header("Content-Range"), body.contentLength(), downloaded)
+                    if (transportTotalMismatch(entry.bytesTotal, transportTotal)) {
+                        // The file the server is sending is not the one the descriptor
+                        // described — never download a different file under the pressed
+                        // entry's name. The segmented path makes the same call at its
+                        // probe ("The file changed on the server..."). Fail as
+                        // link_expired so the retry re-resolves and restarts from zero.
+                        repo.markFailed(id, downloaded, entry.bytesTotal, "The file changed on the server; the saved parts no longer match it.", errorKind = DeviceDownloadErrorKind.LINK_EXPIRED)
+                        repo.entity(id)?.let { repo.deleteOutput(it) }
+                        repo.resetResume(id)
+                        repo.entity(id)?.let { notifyFailed(it, downloaded, entry.bytesTotal) }
+                        return@withContext
+                    }
+                    // 3 Dec 2026 (inventory 1-2): the descriptor's total wins — a
+                    // fetched file's Content-Range must never override it (the 3 Dec
+                    // re-test: a 25.59 GB BluRay's Content-Range produced a 27.5 GB
+                    // total for a ~997 MB file). The transport total is only the
+                    // fallback when the resolve named no size.
+                    total = effectiveDownloadTotal(entry.bytesTotal, transportTotal)
                     // Some providers refuse append mode. A Range response starts at the old
                     // offset, so the only correct restart is a fresh request from zero.
                     val stream = try {
@@ -876,6 +893,24 @@ class DownloadService : Service() {
                     "Unexpected content type: ${contentType.ifBlank { "none" }}."
                 else -> null
             }
+
+        /**
+         * The total a download reports and proves coverage against: the
+         * descriptor's `file_size_bytes` when the resolve named one, the
+         * transport's total otherwise. A fetched file's Content-Range must
+         * never override the descriptor — the 3 Dec re-test showed a 25.59 GB
+         * BluRay's Content-Range producing a 27.5 GB total for a ~997 MB file.
+         */
+        internal fun effectiveDownloadTotal(descriptorTotal: Long, transportTotal: Long): Long =
+            if (descriptorTotal > 0) descriptorTotal else transportTotal
+
+        /**
+         * True when the fetched file provably differs from the descriptor's
+         * file: both totals known and unequal. The segmented path makes the
+         * same call at its probe.
+         */
+        internal fun transportTotalMismatch(descriptorTotal: Long, transportTotal: Long): Boolean =
+            descriptorTotal > 0 && transportTotal > 0 && transportTotal != descriptorTotal
 
         fun start(context: Context, id: String) {
             val intent = Intent(context, DownloadService::class.java)

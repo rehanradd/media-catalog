@@ -293,6 +293,14 @@ data class PlaybackFailurePolicy(
     @SerializedName("max_ranks") val maxRanks: Int = 3,
     @SerializedName("report_url") val reportUrl: String? = null,
     @SerializedName("backoff_ms") val backoffMs: Long = 800L,
+    /**
+     * 3 Dec 2026 (inventory 1-5): how many same-rung runner-ups one press may
+     * walk before stepping down a rank. The ladder is long — one dead link
+     * burned ~22 stream presses in ~8 s — so the walk is capped and the next
+     * rank (or the honest give-up) follows. Server-sent someday; absent today,
+     * so the default rules.
+     */
+    @SerializedName("max_backups_per_rung") val maxBackupsPerRung: Int = 3,
 )
 
 data class SessionInfo(

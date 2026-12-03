@@ -288,4 +288,65 @@ class RenditionFailoverStartTest {
         val retry = subject.onFailure("HTTP 403", beforeFirstFrame = false)
         assertTrue(retry is FailoverDecision.RetrySame)
     }
+
+    // ── 3 Dec 2026 (inventory 1-5): the retry storm ──────────────────────
+    //
+    // One dead link burned ~45 stream presses in ~90 s: the machine walked
+    // the whole backup list at once (~1/sec) and the server's per-minute
+    // bucket 429'd the session. A press now walks at most three runner-ups
+    // per rung, and each hop waits — the wait doubling per hop — instead of
+    // re-pressing at once.
+
+    @Test
+    fun `a rung stops after three runner-ups and steps down instead of walking the whole list`() {
+        val subject = machine(
+            rung(1, "h-a", backups = listOf("b-a1", "b-a2", "b-a3", "b-a4", "b-a5")),
+            rung(2, "h-b"),
+        )
+        assertEquals(0, subject.selectInitial())
+
+        repeat(3) { i ->
+            val hop = subject.onFailure(
+                "Response code: 404", beforeFirstFrame = true, isDeadHandle = true,
+            )
+            hop as FailoverDecision.AdvanceBackup
+            assertEquals("b-a${i + 1}", hop.streamId)
+        }
+
+        // The 4th and 5th runner-ups exist but are never walked: the press
+        // steps down a rank instead of burning the rest of the rung.
+        val advance = subject.onFailure(
+            "Response code: 404", beforeFirstFrame = true, isDeadHandle = true,
+        )
+        advance as FailoverDecision.Advance
+        assertEquals(1, advance.index)
+    }
+
+    @Test
+    fun `each hop waits longer than the last, up to the cap`() {
+        val subject = machine(
+            rung(1, "h-a", backups = listOf("b-a1", "b-a2", "b-a3")),
+            rung(2, "h-b", backups = listOf("b-b1", "b-b2")),
+        )
+        assertEquals(0, subject.selectInitial())
+
+        fun fail(): FailoverDecision = subject.onFailure(
+            "Response code: 404", beforeFirstFrame = true, isDeadHandle = true,
+        )
+
+        // Policy backoff is 500 ms: 500, 1000, 2000, 4000, then the 6.4 s cap
+        // (500 * 16 = 8000, capped) — the wait doubles per hop, never past it.
+        assertEquals(500L, (fail() as FailoverDecision.AdvanceBackup).backoffMs)
+        assertEquals(1_000L, (fail() as FailoverDecision.AdvanceBackup).backoffMs)
+        assertEquals(2_000L, (fail() as FailoverDecision.AdvanceBackup).backoffMs)
+        assertEquals(4_000L, (fail() as FailoverDecision.Advance).backoffMs)
+        assertEquals(6_400L, (fail() as FailoverDecision.AdvanceBackup).backoffMs)
+        assertEquals(6_400L, (fail() as FailoverDecision.AdvanceBackup).backoffMs)
+    }
+
+    @Test
+    fun `the backup cap defaults to three when the server sends no policy field`() {
+        assertEquals(3, PlaybackFailurePolicy().maxBackupsPerRung)
+        assertEquals(800L, PlaybackFailurePolicy().backoffMs)
+    }
 }

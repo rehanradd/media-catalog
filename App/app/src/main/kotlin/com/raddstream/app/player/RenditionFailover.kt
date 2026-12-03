@@ -185,17 +185,30 @@ sealed class FailoverDecision {
      * Switch to another copy of the SAME rung, [streamId], at [playUrl] (our own
      * redirector, one handle swapped for another). Silent by contract: same quality,
      * same position, no banner, no dialog — the viewer keeps watching while a
-     * different server answers.
+     * different server answers. [backoffMs] is the wait before the hop loads
+     * (3 Dec 2026, inventory 1-5): hops used to fire at once, ~1/sec, until the
+     * server's per-minute bucket 429'd the session — the wait grows per hop.
      */
     data class AdvanceBackup(
         val index: Int,
         val streamId: String,
         val playUrl: String,
         val record: FailoverRecord,
+        val backoffMs: Long = 0L,
     ) : FailoverDecision()
 
-    /** Switch to rendition [index]; [settledLabel] is what the top-bar chip must show. */
-    data class Advance(val index: Int, val settledLabel: String, val record: FailoverRecord) : FailoverDecision()
+    /**
+     * Switch to rendition [index]; [settledLabel] is what the top-bar chip must show.
+     * [backoffMs] is the wait before the step loads (3 Dec 2026, inventory 1-5):
+     * the same growing wait as [AdvanceBackup], so a rank step never re-presses
+     * the redirector at once either.
+     */
+    data class Advance(
+        val index: Int,
+        val settledLabel: String,
+        val record: FailoverRecord,
+        val backoffMs: Long = 0L,
+    ) : FailoverDecision()
 
     /** Nothing else the native player can try — surface [why] to the user. */
     data class Handoff(val why: HandoffWhy, val detail: String?, val record: FailoverRecord?) : FailoverDecision()
@@ -290,6 +303,15 @@ class FailoverStateMachine(
     private val policy: PlaybackFailurePolicy,
 ) {
 
+    companion object {
+        /**
+         * Cap on one hop's wait (3 Dec 2026, inventory 1-5): a hop must never
+         * wait so long the 50 s start watchdog fires first. 6.4 s is the
+         * fourth doubling of the 800 ms policy backoff.
+         */
+        const val MAX_HOP_BACKOFF_MS: Long = 6_400L
+    }
+
     private val attemptsByIndex = HashMap<Int, Int>()
     private val backupsUsedByIndex = HashMap<Int, Int>()
     /** Renditions whose one software-decoder retry is already spent (MX idea #1). */
@@ -297,6 +319,13 @@ class FailoverStateMachine(
     /** Renditions whose one other-decoder-mode retry is already spent (MX idea #3). */
     private val modeFallbackUsedByIndex = HashSet<Int>()
     private var ranksBurned = 0
+    /**
+     * 3 Dec 2026 (inventory 1-5): hops issued in this press. The wait before a
+     * hop doubles per hop — the first waits the policy's backoff, the next twice
+     * that, and so on — so a dead ladder re-presses at a slowing cadence instead
+     * of ~1/sec until the server's per-minute bucket 429s the session.
+     */
+    private var hops = 0
     private val _log = ArrayList<FailoverRecord>()
 
     val log: List<FailoverRecord> get() = _log.toList()
@@ -306,16 +335,33 @@ class FailoverStateMachine(
      * when this rung has none left. A backup only ever replaces a URL on our own
      * redirector ([streamUrlForHandle]), so a hop can never aim the player at an
      * address the app was not given.
+     *
+     * 3 Dec 2026 (inventory 1-5): capped at [PlaybackFailurePolicy.maxBackupsPerRung]
+     * per rung — a rung with seven backups used to burn the whole list in ~8 s on
+     * one dead link. Past the cap the machine steps down a rank instead.
      */
     private fun nextBackupFor(index: Int): Pair<String, String>? {
         val rendition = renditions.getOrNull(index) ?: return null
         val used = backupsUsedByIndex[index] ?: 0
+        if (used >= policy.maxBackupsPerRung) return null
         for (handle in rendition.playback.backupStreamIds.drop(used)) {
             val url = streamUrlForHandle(rendition.playback.playUrl, handle) ?: continue
             backupsUsedByIndex[index] = used + 1
             return handle to url
         }
         return null
+    }
+
+    /**
+     * The wait before the next hop: the policy's backoff, doubling per hop in
+     * this press, capped at [MAX_HOP_BACKOFF_MS]. The cap keeps a late hop
+     * inside the 50 s start watchdog — a hop must never wait so long the
+     * watchdog fires first. Hop 1 waits backoffMs, hop 2 twice that, and so on.
+     */
+    private fun nextHopBackoffMs(): Long {
+        hops += 1
+        val multiplier = 1L shl minOf(hops - 1, 4)
+        return minOf(policy.backoffMs * multiplier, MAX_HOP_BACKOFF_MS)
     }
 
     /** Index chosen at bundle load time, or null when no candidate is directly playable. */
@@ -579,6 +625,7 @@ class FailoverStateMachine(
                         streamId = backup.first,
                         playUrl = backup.second,
                         record = record.copy(action = "hopped to a runner-up of this rung"),
+                        backoffMs = nextHopBackoffMs(),
                     )
                 }
                 advanceToNextRank(index, displaySummary, record)
@@ -613,7 +660,7 @@ class FailoverStateMachine(
             probe != null && ranksBurned < policy.maxRanks -> {
                 activeIndex = probe
                 val target = renditions[probe]
-                FailoverDecision.Advance(probe, target.displayLabel(), record)
+                FailoverDecision.Advance(probe, target.displayLabel(), record, backoffMs = nextHopBackoffMs())
             }
             probe != null && ranksBurned >= policy.maxRanks -> {
                 // §5: never beyond max_ranks, even if a later rank looks alive.

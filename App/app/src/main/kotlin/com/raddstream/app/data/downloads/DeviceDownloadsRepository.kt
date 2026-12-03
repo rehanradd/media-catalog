@@ -365,6 +365,18 @@ class DeviceDownloadsRepository @Inject constructor(
                 "The server could not verify this copy just now. Try another version.",
             )
         }
+        // 3 Dec 2026 (inventory 1-2): the descriptor may name a failover
+        // substitution — `resolved_stream_id` is the winner's handle, a
+        // different file than the one the viewer picked (the 3 Dec re-test:
+        // a 720p press banked a 25.59 GB 1080p BluRay). Never fetch a
+        // different file than the user picked: refuse before any byte moves.
+        // Absent when the pressed copy served, so a plain descriptor passes.
+        val resolved = meta.resolvedStreamId
+        if (resolved != null && resolved != handle) {
+            return@withContext DeviceDownloadResult.Refused(
+                "This copy is no longer available; the server offered a different file instead. Try another version.",
+            )
+        }
         val mime = videoMime(meta.mimeType, meta.kind)
             ?: return@withContext DeviceDownloadResult.Refused(
                 "This copy is a web page or a segmented playlist, not one downloadable video file.",
@@ -517,6 +529,14 @@ class DeviceDownloadsRepository @Inject constructor(
     private suspend fun reResolveAndRequeue(id: String, handle: String, remainingBackups: List<String>) {
         val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
         if (meta == null || !meta.success || meta.streamId == null) {
+            return
+        }
+        // Same refusal as enqueue (inventory 1-2): a re-resolve that
+        // substitutes a different file must not re-queue the row against
+        // it. Leave the row FAILED exactly as it was — it already says so
+        // in viewer words. Do not start the service, do not loop.
+        val resolved = meta.resolvedStreamId
+        if (resolved != null && resolved != handle) {
             return
         }
         val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return
@@ -880,7 +900,13 @@ class DeviceDownloadsRepository @Inject constructor(
         if (mime.isBlank() || mime == "application/octet-stream") {
             // A direct/resolve/download handle is a byte endpoint; "external" without a video
             // mime is a landing page, and saving HTML under a video name helps nobody.
-            return if (kind in setOf("direct", "resolve", "download")) "video/mp4" else null
+            // 3 Dec 2026 (inventory 1-1): the stream descriptor speaks "url" — and a
+            // banked row stores "file" — for the same byte endpoint, so both join
+            // the set. Without them every octet-stream download tap refused with
+            // "a web page or a segmented playlist" and never reached /api/v1/download.
+            // The refusal still holds for anything outside this set, and the
+            // completion gate still judges the actual Content-Type after redirects.
+            return if (kind in setOf("direct", "resolve", "download", "url", "file")) "video/mp4" else null
         }
         return null
     }

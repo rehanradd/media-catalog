@@ -651,7 +651,9 @@ data class SourceDetail(
  * structural: [streamHandle] + our base URL, never a served media address.
  *
  * `redirect=0` keys (verified against the served view): `success, stream_id, kind, mime_type,
- * file_size_bytes, resumable, expires_in`, and `error` on the failure paths.
+ * file_size_bytes, resumable, expires_in`, `failover, resolved_stream_id, resolved_quality`
+ * when the descriptor's file is a substitution for the pressed copy, and `error` on the
+ * failure paths.
  */
 data class StreamResponse(
     val success: Boolean = false,
@@ -680,6 +682,19 @@ data class StreamResponse(
     val cached: Boolean? = null,
     val refreshed: Boolean? = null,
     val error: String? = null,
+    /**
+     * Failover identity (stream-slowness fix, 3 Dec 2026): present only when the
+     * descriptor's file is a substitution for the pressed copy. [resolvedStreamId]
+     * is the opaque handle of the row that actually served — a different file than
+     * the one the viewer picked — and [resolvedQuality] names its quality. Absent
+     * when the pressed copy served: the descriptor already names it via
+     * `stream_id` + `file_size_bytes`.
+     */
+    val failover: Boolean? = null,
+    @SerializedName("resolved_stream_id")
+    val resolvedStreamId: String? = null,
+    @SerializedName("resolved_quality")
+    val resolvedQuality: String? = null,
 ) {
     /**
      * The answer is usable when the redirector handed back a handle of ours. There is no URL
