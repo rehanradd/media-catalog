@@ -26,6 +26,21 @@ enum class TileAudioBadge(val label: String, val a11y: String) {
     URDU_DUBBED("Urdu Dubbed", "Urdu dub of a work originally in another language"),
     DUAL_AUDIO("Dual Audio", "More than one audio language on this work"),
     SUBTITLED("Subtitled", "At least one release of this work carries subtitles"),
+
+    /**
+     * Whether this badge already names [language] — a dub badge names its
+     * dub language, so a tile carrying it says that language twice if the
+     * meta line paints it too (audit 3-13: "Hindi Dubbed" pill + "Hindi"
+     * line). Dual Audio and Subtitled name no language.
+     */
+    fun namesLanguage(language: String): Boolean {
+        val lang = language.trim().lowercase()
+        return when (this) {
+            HINDI_DUBBED -> lang in TileAudioBadges.HINDI
+            URDU_DUBBED -> lang in TileAudioBadges.URDU
+            DUAL_AUDIO, SUBTITLED -> false
+        }
+    }
 }
 
 /**
@@ -50,8 +65,9 @@ object TileAudioBadges {
     /** Max chips on one tile: past two, the grid's rows stop lining up. */
     const val MAX_ON_TILE = 2
 
-    private val HINDI = setOf("hindi", "hin")
-    private val URDU = setOf("urdu", "urd")
+    /** Visible to [TileAudioBadge.namesLanguage]: a dub badge names its dub language. */
+    internal val HINDI = setOf("hindi", "hin")
+    internal val URDU = setOf("urdu", "urd")
 
     /** Languages a work of this industry was originally produced in. */
     private val originalsOf: List<Pair<List<String>, Set<String>>> = listOf(

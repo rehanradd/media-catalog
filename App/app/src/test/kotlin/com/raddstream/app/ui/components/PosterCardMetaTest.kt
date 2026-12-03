@@ -22,6 +22,7 @@ class PosterCardMetaTest {
         contentType: String? = "series",
         rating: String? = "8.6",
         language: String? = "Hindi",
+        industry: String? = null,
     ) = Post(
         id = 1,
         title = title,
@@ -30,6 +31,7 @@ class PosterCardMetaTest {
         contentType = contentType,
         imdbRating = rating,
         language = language,
+        industry = industry,
     )
 
     @Test
@@ -73,6 +75,53 @@ class PosterCardMetaTest {
     @Test
     fun `no match percent means the line is exactly as before`() {
         assertEquals("Hindi", posterMetaLine(post(), matchPercent = null))
+    }
+
+    // ── Audit 3-13: a dub badge naming the language drops it from the line ──
+
+    @Test
+    fun `dubbed title drops the language the pill already names`() {
+        // Doraemon: anime in Hindi — the tile carries the "Hindi Dubbed"
+        // pill, so the meta line must not also say "Hindi".
+        val dubbed = post(language = "Hindi", industry = "Anime")
+        assertEquals(listOf(TileAudioBadge.HINDI_DUBBED), TileAudioBadges.forPost(dubbed))
+        assertEquals("", posterMetaLine(dubbed, badges = TileAudioBadges.forPost(dubbed)))
+    }
+
+    @Test
+    fun `dubbed title keeps the match percent when the language drops`() {
+        val dubbed = post(language = "Hindi", industry = "Anime")
+        assertEquals(
+            "97% Match",
+            posterMetaLine(dubbed, matchPercent = 97, badges = TileAudioBadges.forPost(dubbed)),
+        )
+    }
+
+    @Test
+    fun `urdu dub drops urdu but keeps the line for a different language`() {
+        val urduDub = post(language = "Urdu", industry = "Anime")
+        assertEquals(listOf(TileAudioBadge.URDU_DUBBED), TileAudioBadges.forPost(urduDub))
+        assertEquals("", posterMetaLine(urduDub, badges = TileAudioBadges.forPost(urduDub)))
+        // An Urdu dub of a Hindi original: the pill says Urdu, the line
+        // says Hindi — two facts, not one, so the line stays.
+        val hindiOriginal = post(language = "Hindi + Urdu", industry = "Bollywood")
+        assertEquals(
+            listOf(TileAudioBadge.URDU_DUBBED, TileAudioBadge.DUAL_AUDIO),
+            TileAudioBadges.forPost(hindiOriginal),
+        )
+        assertEquals(
+            "Hindi",
+            posterMetaLine(hindiOriginal, badges = TileAudioBadges.forPost(hindiOriginal)),
+        )
+    }
+
+    @Test
+    fun `dual audio without a dub badge keeps the language line`() {
+        // Bollywood in Hindi + English: Dual Audio only, no dub badge —
+        // the pill names no language, so "Hindi" still paints.
+        val dual = post(language = "Hindi + English", industry = "Bollywood")
+        assertEquals(listOf(TileAudioBadge.DUAL_AUDIO), TileAudioBadges.forPost(dual))
+        assertEquals("Hindi", posterMetaLine(dual, badges = TileAudioBadges.forPost(dual)))
     }
 
     // ── Word-safe trim for the meta line ───────────────────────────────

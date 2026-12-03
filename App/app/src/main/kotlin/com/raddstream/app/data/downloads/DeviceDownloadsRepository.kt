@@ -186,19 +186,40 @@ data class DeviceDownload(
      * against the stored title the label would hide and the rank would
      * appear nowhere — against the painted title it is new information
      * and paints once.
+     *
+     * Audit 3-16 (Dec 2026): the unknown-quality fallback ("Standard
+     * quality", displayLabel's answer when a print names no quality at
+     * all) also hides — it is the absence of a quality dressed as one,
+     * and old rows wear it as a vague "Standard" pill. The stored label
+     * stays in the DB; only the paint drops it. A real label ("1080p ·
+     * High bitrate", "Rank #1") still paints.
      */
     internal fun shownPrintLabel(displayTitle: String = title): String? =
-        printLabel.takeIf { it.isNotBlank() && it != displayTitle }
+        printLabel.takeIf { it.isNotBlank() && it != displayTitle && !isUnknownQualityLabel(it) }
 
     /**
      * The row's spoken print label. The title rides along so two files that
      * share a quality label never speak identically — the painted text stays
      * the short label, the spoken line names the title too (the run-6
      * printSpokenLabel pattern). Same display-title rule as
-     * [shownPrintLabel]: the spoken title is the painted one.
+     * [shownPrintLabel]: the spoken title is the painted one, and a label
+     * the row does not paint is not spoken either.
      */
-    internal fun printLabelDescription(displayTitle: String = title): String = "$displayTitle — $printLabel"
+    internal fun printLabelDescription(displayTitle: String = title): String =
+        shownPrintLabel(displayTitle)?.let { "$displayTitle — $it" } ?: displayTitle
 }
+
+/**
+ * Audit 3-16 (Dec 2026): the displayLabel() fallback — a print that names
+ * no quality at all is labelled "Standard quality", and old download rows
+ * stored that fallback as their print label. It is not a quality claim,
+ * so the row paints (and speaks) nothing for it. Shared by the device
+ * rows and the keep rows, which carry the same stored fallback.
+ */
+internal const val UNKNOWN_QUALITY_LABEL: String = "Standard quality"
+
+internal fun isUnknownQualityLabel(label: String): Boolean =
+    label.trim().equals(UNKNOWN_QUALITY_LABEL, ignoreCase = true)
 
 /** What one enqueue attempt did, so the caller can say something true to the viewer. */
 sealed interface DeviceDownloadResult {

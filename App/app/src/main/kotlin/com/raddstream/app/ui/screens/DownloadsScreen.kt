@@ -843,20 +843,23 @@ internal fun DeviceDownloadRow(
             horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Audit 3-15 (Dec 2026): one affordance for the row's primary
+            // action — the outlined pill the keep rows already use for
+            // Resume/Retry. The finished row's dark play circle and the
+            // paused row's bare play icon were different shapes for the
+            // same job (play / resume / retry), and the circle read as a
+            // dark blob against the row. Pause stays an icon: it is a
+            // secondary action while the file is moving, same as the
+            // keep rows.
             if (item.playing) {
-                IconButton(
+                OutlinedButton(
                     onClick = onPlay,
                     interactionSource = playSource,
                     modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        .heightIn(min = 48.dp)
                         .pressScale(playSource)
                         .semantics { contentDescription = "Play $cleanTitle" },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_player_play_filled),
-                        contentDescription = null,
-                    )
-                }
+                ) { Text("Play") }
             }
             if (item.canPause) {
                 IconButton(
@@ -873,18 +876,18 @@ internal fun DeviceDownloadRow(
                 }
             }
             if (item.canResume) {
-                IconButton(
+                // A failed row retries; a paused or partial row resumes —
+                // the keep rows' convention, so the label says what the
+                // tap does.
+                val resumeLabel = if (item.state == DeviceDownloadState.FAILED) "Retry" else "Resume"
+                OutlinedButton(
                     onClick = onResume,
                     interactionSource = resumeSource,
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .pressScale(resumeSource)
-                        .semantics { contentDescription = "Resume $cleanTitle" },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_player_play_filled),
-                        contentDescription = null,
-                    )
-                }
+                        .semantics { contentDescription = "$resumeLabel $cleanTitle" },
+                ) { Text(resumeLabel) }
             }
             IconButton(
                 onClick = onRemove,
@@ -1276,20 +1279,18 @@ internal fun KeptItemRow(
             horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Audit 3-15 (Dec 2026): the playable keep's primary action is
+            // the same outlined pill as Resume/Retry below — not the dark
+            // play circle the device rows used to wear.
             if (item.playable) {
-                IconButton(
+                OutlinedButton(
                     onClick = onPlay,
                     interactionSource = playSource,
                     modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        .heightIn(min = 48.dp)
                         .pressScale(playSource)
                         .semantics { contentDescription = "Play $cleanTitle" },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_player_play_filled),
-                        contentDescription = null,
-                    )
-                }
+                ) { Text("Play") }
             }
             when (item.state) {
                 KeepState.FAILED, KeepState.NO_SPACE -> {

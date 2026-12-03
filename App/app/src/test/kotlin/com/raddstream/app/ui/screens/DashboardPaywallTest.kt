@@ -44,7 +44,9 @@ class DashboardPaywallTest {
             }
         }
         compose.onNodeWithText("See VIP options").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Your profile").performScrollTo().assertIsDisplayed()
+        // Audit 3-17: the empty state's single way out is "Browse Titles" —
+        // "Your profile" no longer sits under it.
+        compose.onNodeWithText("Browse Titles").performScrollTo().assertIsDisplayed()
         // Removed, not hidden: no coins or check-in surface exists even
         // with the gate ON.
         compose.onNodeWithText("Coins").assertDoesNotExist()
@@ -73,7 +75,9 @@ class DashboardPaywallTest {
         compose.onNodeWithText("Coins and history").assertDoesNotExist()
         compose.onNodeWithText("Premium").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("All qualities and downloads included.").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Your profile").performScrollTo().assertIsDisplayed()
+        // Audit 3-17: the empty state's single way out is "Browse Titles" —
+        // "Your profile" no longer sits under it.
+        compose.onNodeWithText("Browse Titles").performScrollTo().assertIsDisplayed()
     }
 
     @Test

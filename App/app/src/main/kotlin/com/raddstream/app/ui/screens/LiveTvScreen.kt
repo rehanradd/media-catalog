@@ -759,6 +759,15 @@ internal fun channelMetaLine(channel: LiveTvChannel): String =
         .distinctBy { it.lowercase() }
         .joinToString(" · ")
 
+/**
+ * Audit 3-14/3-19 (Dec 2026): the share of the logo plate the logo may
+ * fill. 60% (was 50%): small wordmarks were drowning in the tall 16:9
+ * plate. See the comment at the use site for the clearance math — the
+ * zone stays bottom-anchored so the logo's top edge clears the LIVE
+ * badge, and the plate stays 16:9.
+ */
+internal const val LiveTvLogoSafeZone: Float = 0.6f
+
 @Composable
 internal fun LiveTvChannelCard(
     channel: LiveTvChannel,
@@ -845,13 +854,26 @@ internal fun LiveTvChannelCard(
                     // used to sit over the logo's top-right corner too —
                     // video-audit #15 moved it to the name row below, so
                     // nothing overlaps the logo now.
+                    // Audit 3-14/3-19 (Dec 2026): 50% left small wordmarks
+                    // (Eurosport, ABC News) drowning in a tall 16:9 plate.
+                    // 60% grows square logos ~20% and wide wordmarks ~20%
+                    // wider, and the plate reads as a logo plate, not a
+                    // dark void. The zone stays bottom-anchored, so the
+                    // logo's top edge stays at ~23dp on a 3-column plate
+                    // (57dp tall) — inside the clearance the 50% zone was
+                    // chosen for, and Fit-centring keeps real logo pixels
+                    // below it. No larger: 65% would push a full-bleed
+                    // square logo's top-left corner ~6dp under the badge.
+                    // The plate stays 16:9 (the shared WIDE_ART_ASPECT,
+                    // pinned for backdrops and stills): a shorter plate
+                    // would shrink square logos at the same zone fraction.
                     fallbackLarge = true,
                     // A4-F1: the short monogram beside the mark — the full
                     // name under a 48dp mark overflowed the ~64dp-tall
                     // plate, so the Robo capture showed the mark with no
                     // text at all. The card below already prints the name.
                     monogram = channelMonogram(channel.name),
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxSize(0.5f),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxSize(LiveTvLogoSafeZone),
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

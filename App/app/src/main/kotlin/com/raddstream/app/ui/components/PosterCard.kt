@@ -242,7 +242,15 @@ fun PosterCard(
     // OFF home cards (they live on Detail, and rating in Search too);
     // the type word never paints either. It stays in the spoken
     // sentence and on Detail.
-    val details = posterMetaLine(post, matchPercent)
+    // Robo run 2: the badge pills announced their a11y labels as separate
+    // nodes, so every tile with the same badge repeated the same words ("Hindi
+    // dub of a work originally in another language" on dozens of tiles). The
+    // tile speaks one sentence — badges included — and the painted row below
+    // is paint-only, so a screen reader hears each tile once.
+    // Audit 3-13: the meta line also reads the badges — a dub badge naming
+    // the first language drops it from the line, so the pill says it once.
+    val tileBadges = TileAudioBadges.forPost(post)
+    val details = posterMetaLine(post, matchPercent, tileBadges)
     val showDetails = details.isNotBlank()
     // The spoken sentence keeps the old shape — "2024 · Movie" — and the
     // rating arrives once, as "rating 8.6 out of 10" below, so a screen
@@ -251,12 +259,6 @@ fun PosterCard(
         post.yearLabel,
         typeLabel,
     ).joinToString(" · ")
-    // Robo run 2: the badge pills announced their a11y labels as separate
-    // nodes, so every tile with the same badge repeated the same words ("Hindi
-    // dub of a work originally in another language" on dozens of tiles). The
-    // tile speaks one sentence — badges included — and the painted row below
-    // is paint-only, so a screen reader hears each tile once.
-    val tileBadges = TileAudioBadges.forPost(post)
     val a11y = buildString {
         if (rank != null && rank in 1..10) append("Rank ").append(rank).append(", ")
         append(title)
@@ -867,12 +869,26 @@ internal fun progressLabelForFontScale(label: String, fontScale: Float): String 
  * Hindi" — and alone when nothing else paints ("97% Match",
  * never "97% Match · " with a dangling separator). Null means no match
  * to paint: the line is exactly as before.
+ *
+ * Audit 3-13 (Dec 2026): when [badges] carries a dub badge naming the
+ * first language ("Hindi Dubbed" pill + "Hindi" line), the language
+ * drops — the pill already says it, and the line would say it twice.
+ * The match percent still paints ("97% Match"), and a dub badge naming
+ * a DIFFERENT language leaves the line alone (an Urdu dub of a Hindi
+ * original: the pill says Urdu, the line says Hindi — two facts, not one).
+ * A Dual Audio or Subtitled badge names no language, so the line stays.
  */
-internal fun posterMetaLine(post: Post, matchPercent: Int? = null): String {
+internal fun posterMetaLine(
+    post: Post,
+    matchPercent: Int? = null,
+    badges: List<TileAudioBadge> = emptyList(),
+): String {
     val match = matchPercent?.let { "$it% Match" }
+    val firstLanguage = WireText.listOf(post.language).firstOrNull()
+    val language = firstLanguage?.takeUnless { lang -> badges.any { it.namesLanguage(lang) } }
     return listOfNotNull(
         match,
-        WireText.listOf(post.language).firstOrNull(),
+        language,
     ).joinToString(" · ")
 }
 

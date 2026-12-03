@@ -169,6 +169,39 @@ class DownloadsRulesTest {
     }
 
     @Test
+    fun `the unknown-quality fallback label never paints or speaks`() {
+        // Audit 3-16: old rows stored displayLabel's fallback ("Standard
+        // quality") as their print label — the absence of a quality
+        // dressed as one. The row paints nothing for it, and TalkBack
+        // hears only the title. The stored label is untouched; only the
+        // paint drops it.
+        val keep = KeptItem(
+            id = "7",
+            title = "Fall",
+            printLabel = "Standard quality",
+            bytesDownloaded = 0L,
+            bytesTotal = 0L,
+            state = KeepState.READY,
+            expiresAtMillis = null,
+        )
+        assertEquals(null, keep.shownPrintLabel())
+        assertEquals("Fall", keep.printLabelDescription())
+        val file = DeviceDownload(
+            id = "d7",
+            title = "Fall",
+            printLabel = "Standard quality",
+            state = DeviceDownloadState.READY,
+            bytesDownloaded = 0L,
+            bytesTotal = 0L,
+            localUri = "content://media/fall.mp4",
+            mimeType = "video/mp4",
+            fileName = "fall.mp4",
+        )
+        assertEquals(null, file.shownPrintLabel())
+        assertEquals("Fall", file.printLabelDescription())
+    }
+
+    @Test
     fun `two rows sharing a rank label speak differently`() {
         val fall = KeptItem(
             id = "7",

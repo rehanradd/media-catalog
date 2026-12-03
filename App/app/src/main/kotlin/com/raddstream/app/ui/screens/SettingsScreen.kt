@@ -731,51 +731,6 @@ internal fun SettingsContent(
                             }
                         }
 
-                        account.revealedKey?.let { key ->
-                            OutlinedTextField(
-                                value = key,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Your account code") },
-                                textStyle = MaterialTheme.typography.bodySmall,
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                trailingIcon = {
-                                    val clipboard = LocalClipboardManager.current
-                                    // D2: copying is the end of the reveal — the
-                                    // code hides the moment it is copied, so it is
-                                    // never left on screen after the viewer has it.
-                                    TextButton(onClick = {
-                                        clipboard.setText(AnnotatedString(key))
-                                        actions.onHideRevealedKey()
-                                    },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) {
-                                        Text("Copy")
-                                    }
-                                },
-                            )
-                            // Honest, and it must stay honest: the warning names the transport the
-                            // catalog in use actually speaks — plain HTTP in the clear, or TLS for
-                            // the shipped default — instead of implying a protection the transport
-                            // does not provide.
-                            // Audit Q7 (Dec 2026): the warning is the most important text on
-                            // the screen and was the hardest to read — 11sp in the dim error
-                            // red. Brighter coral (RaddCoral400, 7.8:1) and one size up, so it
-                            // reads at a glance. Coral here is warning text, not a destructive
-                            // action (that stays Danger).
-                            Text(
-                                SettingsViewModel.revealWarning(state.serverUrl),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RaddCoral400,
-                            )
-                            TextButton(
-                                onClick = actions.onHideRevealedKey,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text("Done showing this code")
-                            }
-                        }
 
                         // UI-fix P1-T1: progressive disclosure. A guest sees "Sign in"
                         // and "Sign up" only — the key field, the label and the
@@ -964,6 +919,59 @@ internal fun SettingsContent(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
+                        }
+                    }
+                    // Audit 3-18 (Dec 2026): the revealed account code is its
+                    // own card now, not a section inside the Account mega-card.
+                    // The Account card held the nav row, the free-days text,
+                    // sign in/out, the code field + warning, and the details —
+                    // the whole screen, with Playback and the rest below the
+                    // fold. The code card only exists while a key is revealed.
+                    state.account.revealedKey?.let { key ->
+                        SettingsCard(title = "Your account code") {
+                            OutlinedTextField(
+                                value = key,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Your account code") },
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                trailingIcon = {
+                                    val clipboard = LocalClipboardManager.current
+                                    // D2: copying is the end of the reveal — the
+                                    // code hides the moment it is copied, so it is
+                                    // never left on screen after the viewer has it.
+                                    TextButton(onClick = {
+                                        clipboard.setText(AnnotatedString(key))
+                                        actions.onHideRevealedKey()
+                                    },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text("Copy")
+                                    }
+                                },
+                            )
+                            // Honest, and it must stay honest: the warning names the transport the
+                            // catalog in use actually speaks — plain HTTP in the clear, or TLS for
+                            // the shipped default — instead of implying a protection the transport
+                            // does not provide.
+                            // Audit Q7 (Dec 2026): the warning is the most important text on
+                            // the screen and was the hardest to read — 11sp in the dim error
+                            // red. Brighter coral (RaddCoral400, 7.8:1) and one size up, so it
+                            // reads at a glance. Coral here is warning text, not a destructive
+                            // action (that stays Danger).
+                            Text(
+                                SettingsViewModel.revealWarning(state.serverUrl),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RaddCoral400,
+                            )
+                            TextButton(
+                                onClick = actions.onHideRevealedKey,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Done showing this code")
+                            }
                         }
                     }
                 }

@@ -17,6 +17,7 @@ import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
 import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.downloads.SmartDownloadsRunner
+import com.raddstream.app.data.downloads.isUnknownQualityLabel
 import com.raddstream.app.data.local.WatchHistoryDao
 import com.raddstream.app.data.local.WatchHistoryEntity
 import com.raddstream.app.repository.CacheRepository
@@ -151,16 +152,18 @@ data class KeptItem(
      * and paints once.
      */
     internal fun shownPrintLabel(displayTitle: String = title): String? =
-        printLabel.takeIf { it.isNotBlank() && it != displayTitle }
+        printLabel.takeIf { it.isNotBlank() && it != displayTitle && !isUnknownQualityLabel(it) }
 
     /**
      * The row's spoken print label. The title rides along so two keeps that
      * share a rank label ("Rank #1") never speak identically — the painted
      * text stays the short label, the spoken line names the title too (the
      * run-6 printSpokenLabel pattern). Same display-title rule as
-     * [shownPrintLabel]: the spoken title is the painted one.
+     * [shownPrintLabel]: the spoken title is the painted one, and a label
+     * the row does not paint is not spoken either.
      */
-    internal fun printLabelDescription(displayTitle: String = title): String = "$displayTitle — $printLabel"
+    internal fun printLabelDescription(displayTitle: String = title): String =
+        shownPrintLabel(displayTitle)?.let { "$displayTitle — $it" } ?: displayTitle
 
     /** Whole-file percent for the downloading line; null when the size was never learned. */
     val percent: Int?
