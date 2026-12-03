@@ -888,7 +888,7 @@ class DownloadService : Service() {
 
         /**
          * 3 Dec 2026 (inventory 1-17): a completed download is playable media when the
-         * transport says video/*, or when it says the generic binary type
+         * transport reports a video MIME type, or when it says the generic binary type
          * (application/octet-stream — what real file hosts serve for .mkv) AND the
          * filename names a video file. The filename check is what keeps a .zip served
          * as octet-stream out (inventory 1-16): a .zip is never a playable download.
