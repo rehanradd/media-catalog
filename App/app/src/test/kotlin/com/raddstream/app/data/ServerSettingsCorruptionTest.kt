@@ -8,7 +8,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -47,7 +52,10 @@ import org.robolectric.RobolectricTestRunner
  * itself is what does the resetting, and the builder passes that same
  * value to the store. A test that corrupts the shared settings file
  * through the repository would fail again for the same reason, so do not
- * reintroduce one.
+ * reintroduce one. A second DataStore on the SAME file also throws while
+ * the first is still active (DataStore counts a store as active as long
+ * as its scope is active) — a test that reopens a file must pass its own
+ * scope, cancel it, and join it first.
  */
 @RunWith(RobolectricTestRunner::class)
 class ServerSettingsCorruptionTest {
@@ -69,10 +77,23 @@ class ServerSettingsCorruptionTest {
         file.writeBytes(ByteArray(64) { 0xFF.toByte() })
     }
 
-    /** A DataStore over [file], wired with the production settings handler. */
-    private fun storeFor(file: File): DataStore<Preferences> =
+    /**
+     * A DataStore over [file], wired with the production settings handler.
+     *
+     * The [scope] is the store's lifetime: DataStore counts a store as
+     * active as long as its scope is active, and refuses a second store on
+     * the same file while the first is still active. A test that reopens a
+     * file must therefore pass its own scope, cancel it, and join it
+     * before creating the second store (see `the handler leaves a valid
+     * file alone`).
+     */
+    private fun storeFor(
+        file: File,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    ): DataStore<Preferences> =
         PreferenceDataStoreFactory.create(
             corruptionHandler = settingsCorruptionHandler,
+            scope = scope,
             produceFile = { file },
         )
 
@@ -106,9 +127,16 @@ class ServerSettingsCorruptionTest {
     @Test
     fun `the handler leaves a valid file alone`() = runBlocking {
         val file = scratchFile(context(), "corrupt_probe_valid")
-        val store = storeFor(file)
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val store = storeFor(file, scope)
         val probe = booleanPreferencesKey("probe")
         store.edit { prefs -> prefs[probe] = true }
+
+        // Release the file before reopening it: a second DataStore on
+        // the same file throws while the first is still active. Cancelling
+        // and joining the scope guarantees the store's close has run.
+        scope.cancel()
+        scope.coroutineContext.job.join()
 
         // A fresh reader over the same valid file sees the saved value:
         // the handler only fires on corruption, never on a good file.
