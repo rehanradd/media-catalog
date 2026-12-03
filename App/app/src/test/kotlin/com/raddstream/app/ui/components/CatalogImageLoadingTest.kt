@@ -173,28 +173,34 @@ class CatalogImageLoadingTest {
         // documents this: it queries the fallback with
         // useUnmergedTree = true. This test does the same.
         //
-        // V2 (run 47027309050, 3 Dec 2026 — the FOURTH failure) kept
-        // the state-based pin and the interceptor + waitUntil loop but
-        // ran under the v2 compose rule, and failed at the failed=1
-        // assertion: the suite ran 55.2 s, i.e. all twelve 5 s
-        // waitUntil calls timed out, so the interceptor never
-        // recorded an error — the fetch never completed on Coil's
-        // side. The "MC" assertion passing proves nothing: the
-        // loading slot paints the fallback card from the first frame,
-        // before any fetch runs. Root suspect: the v2 rule itself —
-        // this file was the ONLY v2 user in the whole test tree, and
-        // its runTest wrapping never ran the painter's request
-        // coroutine: advanceTimeBy(0) composed, but waitUntil's
-        // real-time waits never pumped the test scheduler, so the
-        // fetch never started. V3 goes back to the v1 rule and to the
-        // DeadlineTest probe's exact pattern (waitForIdle, then
-        // waitUntil on a Coil-side signal), which is the only pattern
-        // in this codebase proven in CI to observe a Coil-side side
-        // effect — and records TWO signals (factory calls + errors)
-        // so a failure localises the layer it died on: 0 factory
-        // calls = fetch never started; factory calls but 0 errors =
-        // started, never errored; errors but hook 0 = errored, never
-        // delivered to onError.
+        // V3 (run 47029531110, 3 Dec 2026 — the FIFTH failure) went
+        // back to the v1 rule and the DeadlineTest probe's exact
+        // pattern (waitForIdle, then waitUntil on a Coil-side
+        // signal), and recorded TWO signals — and this time the
+        // failure localised itself: "hook calls (factory=1 errors=1
+        // hook=0 virtualElapsed=1344 ms)". The fetch STARTED (the
+        // factory was consulted once) and ERRORED (the interceptor
+        // recorded one ErrorResult), but the error never reached
+        // onError: no retry was ever issued (factory stayed 1) and
+        // the hook never fired. Coil 3.4.0's own source says why the
+        // delivery is the fragile step: AsyncImagePainter launches
+        // the request with launchWithDeferredDispatch, whose
+        // resumption after the fetch is Unconfined — so updateState
+        // and CatalogImage's onError run on COIL'S thread, and the
+        // retry depends on a snapshot-state write from that
+        // background thread (attempt++) becoming a recomposition on
+        // the composition's frame clock. Every attempt so far froze
+        // that clock (autoAdvance = false, the shimmer's infinite
+        // transition) and drove it by hand — and no test in this
+        // codebase has EVER observed a Coil fetch result delivered
+        // to a composable under Robolectric. V4 is the one clock
+        // regime never tried: let the clock RUN (autoAdvance = true)
+        // and wait for the state to settle, instead of freezing it
+        // and pumping it. The error path completes in milliseconds
+        // once the frame clock runs, far inside the 30 s deadline
+        // the guard pins — and if the deadline fires first instead,
+        // the guard still fails the test, so a pass still proves
+        // the error path, not the deadline path.
         //
         // STATE-BASED PIN (the Q19 lesson: hook-timing assertions are
         // unobservable under Robolectric — assert the resulting UI
@@ -208,7 +214,19 @@ class CatalogImageLoadingTest {
         // error chain settles to the fallback with the hook fired
         // once — and the deadline guard below still proves it fired
         // on the error path, not on the loading deadline.
-        compose.mainClock.autoAdvance = false
+        // V4: the clock RUNS. autoAdvance = true from the start, so
+        // the frame clock advances in real time and the recomposition
+        // that a background-thread snapshot write schedules actually
+        // executes — the frozen clock is the one thing all five
+        // failures shared. No waitForIdle (the shimmer's infinite
+        // transition never idles) and no hand-pumped loop: a single
+        // bounded waitUntil on the settled STATE (failedCount == 1).
+        // The error path completes in milliseconds once frames run,
+        // far inside the 30 s deadline; if the deadline fires first
+        // instead, waitUntil returns at ~30 s and the guard below
+        // still fails the test — so a pass proves the error path,
+        // not the deadline path.
+        compose.mainClock.autoAdvance = true
         val context = ApplicationProvider.getApplicationContext<Context>()
         val errorInterceptor = RecordingErrorInterceptor()
         val failingFactory = RecordingFailingFactory()
@@ -237,37 +255,16 @@ class CatalogImageLoadingTest {
                 }
             }
         }
-        // Drive the chain explicitly, interleaving the two clocks the
-        // way the DeadlineTest probe does: waitForIdle after setContent
-        // runs the initial composition AND the painter's request
-        // coroutine, so the first fetch is actually issued — a bare
-        // advanceTimeBy(0) under the v2 rule composed without ever
-        // starting it (run 47027309050: all twelve waitUntil calls
-        // timed out, errors stayed 0). Each iteration then waits
-        // (real time, bounded) for the next fetch failure to be
-        // recorded on Coil's dispatcher, waits for idle to deliver
-        // that error to onError on the main thread — the bump of
-        // attempt and the recomposition that issues the following
-        // attempt — and advances the virtual clock 100 ms. Three
-        // failures spend the retries and fire the hook once. If a
-        // resumption has not been posted yet when the clock advances,
-        // the next iteration's waitUntil absorbs it (the wait returns
-        // at once once the failure is recorded) — the loop
-        // self-corrects instead of stalling. 12 iterations is 4x the
-        // 3 failures the chain needs; virtual time advanced by the
-        // loop itself is at most 1.2 s, far under the 30 s deadline
-        // the guard below pins.
-        compose.waitForIdle()
-        var recordedErrors = 0
-        for (step in 1..12) {
-            if (failedCount == 1) break
-            runCatching {
-                compose.waitUntil(5_000) { errorInterceptor.errors.size > recordedErrors }
-            }
-            recordedErrors = errorInterceptor.errors.size
-            compose.waitForIdle()
-            compose.mainClock.advanceTimeBy(100)
-        }
+        // One bounded wait on the settled state: the three fetch
+        // failures spend the retries and fire the hook once, and the
+        // running frame clock turns each background-thread onError
+        // into the recomposition that issues the next attempt.
+        // waitUntil polls and returns the moment the condition holds;
+        // it is not a wall-clock wait. The 30 s bound is the
+        // deadline itself: if the chain never settles, the deadline
+        // fires the hook instead at ~30 s, and the guard below fails
+        // the test for firing on the wrong path.
+        runCatching { compose.waitUntil(30_000) { failedCount == 1 } }
         // The diagnostic assert runs FIRST, so if the chain never
         // settled CI prints the layer it died on — factory calls
         // (fetch started?), errors (fetch errored?), hook, virtual
@@ -288,7 +285,9 @@ class CatalogImageLoadingTest {
         compose.onNode(hasText("failed=1")).assertExists()
         // The hook must have fired on the error path, not on the
         // loading deadline: the deadline is 30 s of virtual time, and
-        // the loop above advances at most 1.2 s of it.
+        // the error path settles in milliseconds once frames run —
+        // a hook at ~30 s is the deadline firing instead, and this
+        // guard fails it.
         Assert.assertTrue(
             "hook fired past the deadline ($diagnosis)",
             compose.mainClock.currentTime - startMs < IMAGE_LOADING_DEADLINE_MS,
