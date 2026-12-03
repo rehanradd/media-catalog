@@ -322,7 +322,7 @@ class DownloadService : Service() {
         total: Long,
         contentType: String,
     ) {
-        val defect = completionDefect(total, total, contentType)
+        val defect = completionDefect(total, total, contentType, entry.fileName)
         if (defect != null) {
             clearSegmentState(id)
             repo.markFailed(id, total, total, defect, errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE)
@@ -397,13 +397,13 @@ class DownloadService : Service() {
             // A kill mid-write can leave the file ahead of the last persisted figure (append
             // would then duplicate the difference inside the video) or behind it (a gap). The
             // same rule as a provider's append refusal: the only correct restart is a fresh
-            // request from zero. An unmeasurable length is trusted and proceeds.
-            if (downloaded > 0) {
-                val onDisk = outputLength(target)
-                if (onDisk >= 0 && onDisk != downloaded) {
-                    repo.resetResume(id)
-                    downloaded = 0L
-                }
+            // request from zero. An unmeasurable length is trusted and proceeds — unless the
+            // offset is already at the total (3 Dec 2026, inventory 1-17): then there is no
+            // remainder left to fetch, and sending an empty Range ("bytes=<total>-") earns a
+            // 416, so the only correct restart is from zero.
+            if (downloaded > 0 && resumeNeedsRestart(downloaded, total, outputLength(target))) {
+                repo.resetResume(id)
+                downloaded = 0L
             }
 
             val builder = Request.Builder()
@@ -484,7 +484,7 @@ class DownloadService : Service() {
             // response carries the Content-Type after redirects, so this judges what actually
             // arrived, not what the catalog claimed. An unknown total cannot prove coverage,
             // so it fails too.
-            val defect = completionDefect(downloaded, total, contentType)
+            val defect = completionDefect(downloaded, total, contentType, entry.fileName)
             if (defect != null) {
                 repo.markFailed(id, downloaded, total, defect, errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE)
                 repo.entity(id)?.let { repo.deleteOutput(it) }
@@ -883,13 +883,51 @@ class DownloadService : Service() {
         // three-quarter-second steps.
         private const val NOTIFY_INTERVAL_MS = 250L
 
+        /** Video filename extensions a generic-binary download may carry. */
+        private val VIDEO_FILE_EXTENSIONS = setOf("mkv", "mp4", "webm", "avi", "mov")
+
+        /**
+         * 3 Dec 2026 (inventory 1-17): a completed download is playable media when the
+         * transport says video/*, or when it says the generic binary type
+         * (application/octet-stream — what real file hosts serve for .mkv) AND the
+         * filename names a video file. The filename check is what keeps a .zip served
+         * as octet-stream out (inventory 1-16): a .zip is never a playable download.
+         * Parameters on the Content-Type ("; charset=…") are ignored; an empty type
+         * proves nothing and is refused. Pure, so a unit test pins it.
+         */
+        internal fun isPlayableContentType(contentType: String, fileName: String): Boolean {
+            if (contentType.startsWith("video/", ignoreCase = true)) return true
+            val base = contentType.substringBefore(';').trim()
+            if (!base.equals("application/octet-stream", ignoreCase = true)) return false
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            return ext in VIDEO_FILE_EXTENSIONS
+        }
+
+        /**
+         * 3 Dec 2026 (inventory 1-17): whether a resume must restart from zero
+         * instead of sending a Range. A stored offset that is not the
+         * destination's exact length is a mismatch (append would duplicate or
+         * gap the bytes); an offset already at or past the total has no
+         * remainder left to fetch, so sending "bytes=<total>-" earns a 416 —
+         * restart from zero whether the destination verifies or not. An
+         * unmeasurable length (-1) is still trusted for a partial download.
+         * Pure, so a unit test pins it.
+         */
+        internal fun resumeNeedsRestart(downloaded: Long, total: Long, onDisk: Long): Boolean =
+            when {
+                downloaded <= 0L -> false
+                downloaded >= total && total > 0 -> true
+                onDisk >= 0 && onDisk != downloaded -> true
+                else -> false
+            }
+
         /** Null when the transfer provably completed as video; otherwise the failure reason. */
-        internal fun completionDefect(downloaded: Long, total: Long, contentType: String): String? =
+        internal fun completionDefect(downloaded: Long, total: Long, contentType: String, fileName: String = ""): String? =
             when {
                 downloaded <= 0L -> "Downloaded nothing."
                 total <= 0L -> "Server did not report a size, so completeness cannot be verified."
                 downloaded < total -> "Incomplete: $downloaded of $total bytes."
-                !contentType.startsWith("video/", ignoreCase = true) ->
+                !isPlayableContentType(contentType, fileName) ->
                     "Unexpected content type: ${contentType.ifBlank { "none" }}."
                 else -> null
             }

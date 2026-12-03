@@ -89,4 +89,100 @@ class DownloadCompletionGateTest {
         assertFalse(DownloadService.transportTotalMismatch(0L, 1_000L))
         assertFalse(DownloadService.transportTotalMismatch(1_000L, 0L))
     }
+
+    // ── 3 Dec 2026 (inventory 1-17): the completion gate rejected octet-stream ──
+    //
+    // Uploadflix serves .mkv files as application/octet-stream, so a 720p download
+    // that arrived complete (1,045,590,762 of 1,045,590,762 bytes) was thrown away
+    // at 100% — "Unexpected content type: application/octet-stream." The enqueue
+    // gate already treats octet-stream as video (inventory 1-1); the completion
+    // gate must agree, but only when the filename names a video file, so a .zip
+    // served as octet-stream is still refused (inventory 1-16).
+
+    @Test
+    fun `octet-stream passes when the filename names a video file`() {
+        val total = 1_045_590_762L
+        assertNull(
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Doraemon the Movie 2026 [720p].mkv"),
+        )
+        assertNull(
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Doraemon the Movie 2026 [720p].mp4"),
+        )
+        assertNull(
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Title [1080p].webm"),
+        )
+        assertNull(
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Title [480p].avi"),
+        )
+        assertNull(
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Title [720p].mov"),
+        )
+    }
+
+    @Test
+    fun `octet-stream with parameters still passes for a video filename`() {
+        assertNull(
+            DownloadService.completionDefect(
+                1_000, 1_000, "application/octet-stream; charset=binary", "Title [720p].mkv",
+            ),
+        )
+    }
+
+    @Test
+    fun `octet-stream is refused when the filename is not a video file`() {
+        val total = 1_045_590_762L
+        assertEquals(
+            "Unexpected content type: application/octet-stream.",
+            DownloadService.completionDefect(total, total, "application/octet-stream", "Doraemon the Movie 2026 [720p].zip"),
+        )
+        assertEquals(
+            "Unexpected content type: application/octet-stream.",
+            DownloadService.completionDefect(total, total, "application/octet-stream", "video"),
+        )
+        assertEquals(
+            "Unexpected content type: application/octet-stream.",
+            DownloadService.completionDefect(total, total, "application/octet-stream", ""),
+        )
+    }
+
+    @Test
+    fun `a video filename does not rescue a non-video content type`() {
+        assertEquals(
+            "Unexpected content type: text/html.",
+            DownloadService.completionDefect(1_000, 1_000, "text/html", "Title [720p].mkv"),
+        )
+        assertEquals(
+            "Unexpected content type: application/x-mpegURL.",
+            DownloadService.completionDefect(1_000, 1_000, "application/x-mpegURL", "Title [720p].mkv"),
+        )
+    }
+
+    // ── 3 Dec 2026 (inventory 1-17): the empty-range trap ──
+    //
+    // A failed download can leave the row claiming bytesDownloaded == total with
+    // the output deleted. Resuming it sent an empty Range ("bytes=<total>-") and
+    // the host answered 416. The resume must restart from zero instead.
+
+    @Test
+    fun `a resume at the total restarts instead of sending an empty range`() {
+        // The observed trap: complete offset, unmeasurable (deleted) destination.
+        assertTrue(DownloadService.resumeNeedsRestart(1_045_590_762L, 1_045_590_762L, -1L))
+        // The verified-complete edge: nothing left to fetch either way.
+        assertTrue(DownloadService.resumeNeedsRestart(1_000L, 1_000L, 1_000L))
+        // Past the total is the same empty remainder.
+        assertTrue(DownloadService.resumeNeedsRestart(1_001L, 1_000L, -1L))
+    }
+
+    @Test
+    fun `a partial resume still trusts an exact or unmeasurable destination`() {
+        // Exact length: resume from the offset.
+        assertFalse(DownloadService.resumeNeedsRestart(500L, 1_000L, 500L))
+        // Unmeasurable length on a partial download: trusted, proceeds.
+        assertFalse(DownloadService.resumeNeedsRestart(500L, 1_000L, -1L))
+        // A mismatch still restarts.
+        assertTrue(DownloadService.resumeNeedsRestart(500L, 1_000L, 400L))
+        assertTrue(DownloadService.resumeNeedsRestart(500L, 1_000L, 600L))
+        // Nothing downloaded: no restart decision to make.
+        assertFalse(DownloadService.resumeNeedsRestart(0L, 1_000L, -1L))
+    }
 }
