@@ -79,6 +79,38 @@ and never its own (the discriminator against a genuine remake).
 Applying a misfile fold also resolves those mooted year_conflict
 reviews, so the survivor does not inherit the flag.
 
+The title-variant rule (2-1, 2026-12-03)
+-----------------------------------------
+The classic and misfile rules both need exactly-matching titles, so
+they can never fold the Doraemon 2026 quartet: four works for one
+film whose posts word the title four ways ("Doraemon the Movie 2026:
+New Nobita and the Castle of the Undersea Devil", "Doraemon the
+Movie: New Nobita and the Castle of the Undersea Devil", "Doraemon
+Nobita and the New Castle of the Undersea Devil", "Doraemon the
+Movie"), split because ``work_key_for`` prefers an IMDb id when present
+and otherwise keys on the normalized title. The search dedupe hides
+the cheapest of them (work 52, 10 releases, the only one with live
+file links) behind the representative rule, so the film is
+unfindable-by-search on its working copy.
+
+``plan_title_variant_folds`` derives those pairs
+(``TITLE_VARIANT_RULE``); ``apply_fold`` validates them with
+``_validate_title_variant_pairs``. The pair test IS the search
+dedupe's own grouping (``title_clean.group_work_rows``): the two rows
+must land in one group — same family, token cores where one is a
+subset of the other — AND the years must be exactly equal (the
+dedupe's <=1-year tolerance is for search display; a fold needs the
+same year so a same-title remake a year apart never folds). No shared
+language/industry/cast/imdb/tmdb token is required: the grouping
+itself is the evidence (work 52 shares none with its siblings). The
+survivor must be id-keyed (the anchor — the same discipline as the
+misfile rule), so a bare ``movie:`` group never folds on title alone;
+the survivor is the richest id-carrying work, never the default
+most-releases pick (which would crown the 15-release moviesdrive
+twin whose key is a bare ambiguous title). The other guards are the
+usual ones: same work_type, same is_18_plus, no conflicting external
+id, and a suspect flag explained by the fold itself.
+
 Rollback CSV (``--rollback-csv``)
 ----------------------------------
 On apply, a pre-fold snapshot of every member-scoped row is diffed
@@ -104,6 +136,11 @@ try:
 except ImportError:  # pragma: no cover - works.py ships beside this module
     _works = None
 
+try:
+    import title_clean as _title_clean
+except ImportError:  # pragma: no cover - title_clean ships beside this module
+    _title_clean = None
+
 FOLD_RULE = "dedup-fold-20261120"
 
 #: Rule tag for year-misfile folds (T3): an id-keyed survivor absorbs
@@ -111,6 +148,9 @@ FOLD_RULE = "dedup-fold-20261120"
 MISFILE_RULE = "imdb-year-misfile-20261129"
 #: A misfiled-year member may sit at most this far from its survivor.
 MISFILE_YEAR_GAP = 2
+#: Rule tag for title-variant folds (2-1): an id-keyed survivor
+#: absorbs same-year twins whose titles are variants of one film.
+TITLE_VARIANT_RULE = "title-variant-20261203"
 #: 4-digit years named on a release label or origin URL.
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
@@ -578,6 +618,244 @@ def plan_misfile_folds(conn, *, year_gap=MISFILE_YEAR_GAP):
     return pairs, held
 
 
+def _title_variant_candidate(row):
+    """A ``group_work_rows`` candidate dict for a cat_works row."""
+    return {
+        "id": row["id"],
+        "title": row["title"] or "",
+        "year": row["year"],
+        # work_type doubles as the dedupe's content_type: "series"
+        # (and its season spellings) is the series family, everything
+        # else is the movie family.
+        "content_type": row["work_type"] or "",
+        "release_count": row["release_count"] or 0,
+        # Search items carry only prints; source_count is hardcoded
+        # to 0 there too, and it only orders groups, never forms them.
+        "source_count": 0,
+    }
+
+
+def _title_variant_pair(survivor_row, member_row):
+    """True when two cat_works rows are title-variants of one film.
+
+    The pair test IS the search dedupe's own grouping
+    (``title_clean.group_work_rows``): the two rows must land in one
+    group — same family, token cores where one is a subset of the
+    other — AND the years must be exactly equal. The dedupe's
+    <=1-year tolerance is for search display; a fold needs the same
+    year, so a same-title remake a year apart never folds in.
+    """
+    if _title_clean is None:
+        raise ValueError("title_clean is unavailable")
+    if (survivor_row["year"] is None or member_row["year"] is None
+            or survivor_row["year"] != member_row["year"]):
+        return False
+    groups = _title_clean.group_work_rows([
+        _title_variant_candidate(survivor_row),
+        _title_variant_candidate(member_row),
+    ])
+    return len(groups) == 1
+
+
+def _title_variant_group_ids(conn, survivor_row):
+    """Ids of every work that is a title-variant of the given row.
+
+    The suspect-explained check's own scope: the fold's group, not
+    the exact-title group (the four titles differ, so the exact-title
+    scope would hold only the survivor). The check is the pair test's
+    own relation written directly — same family, same year, token
+    cores where one is a subset of the other — which is exactly what
+    ``group_work_rows`` decides for a two-row input; the direct form
+    keeps a full-catalog scan cheap (no grouping call per row).
+    """
+    if _title_clean is None:
+        raise ValueError("title_clean is unavailable")
+    s_core = set(_title_clean.work_core(survivor_row["title"] or "")
+                 .split())
+    s_family = _title_clean.work_family(survivor_row["work_type"] or "")
+    s_year = survivor_row["year"]
+    if not s_core or s_year is None:
+        return {survivor_row["id"]}
+    ids = set()
+    for wid, title, year, work_type in conn.execute(
+            "SELECT id, title, year, work_type FROM cat_works"):
+        if year != s_year:
+            continue
+        if _title_clean.work_family(work_type or "") != s_family:
+            continue
+        core = set(_title_clean.work_core(title or "").split())
+        if core and (core <= s_core or s_core <= core):
+            ids.add(wid)
+    return ids
+
+
+def plan_title_variant_folds(conn):
+    """Title-variant fold pairs: an id-keyed survivor + same-year
+    twins whose titles are variants of one film.
+
+    The classic and misfile planners both bucket by the exact
+    normalized title, so they can never see the Doraemon 2026
+    quartet. This planner buckets by the search dedupe's token core
+    instead — (family, sorted significant tokens, year) — then merges
+    buckets whose cores are subsets of a larger core in the same
+    family and year, via a token inverted index (the same subset
+    merge ``group_work_rows`` does, but over the whole catalog
+    instead of one search page). A member folds only when ALL of
+    these hold:
+    - the survivor is id-keyed (an imdb_id or tmdb_id — the anchor;
+      a bare ``movie:`` group never folds on title alone) and is the
+      richest id-carrying work in the group;
+    - same work_type, same is_18_plus, same year (exact);
+    - no conflicting external id (blank, or the survivor's own);
+    - the pair test itself (``_title_variant_pair`` — the planner's
+      merge proposes, the dedupe's grouping disposes);
+    - a suspect flag explained by the fold itself (see
+      ``_suspect_explained``).
+
+    One guard is group-level, not per-member: if the id-carrying
+    works disagree on an external id, no survivor can be trusted, so
+    the whole group is held ("id-conflict") instead of letting the
+    richest twin win the anchor. An explicit ``--pairs`` fold can
+    still proceed on human review; auto-discovery must not pick a
+    side. (The misfile planner refuses a conflicting member
+    per-member; that is safe there because the exact title is the
+    anchor. Here the id IS the anchor, so a conflict voids it.)
+
+    No shared language/industry/cast/imdb/tmdb token is required:
+    the grouping itself is the evidence. Returns (pairs, held):
+    pairs is [(survivor, member, TITLE_VARIANT_RULE), ...]; held
+    counts the members each refusal reason held back.
+    """
+    if _title_clean is None:
+        raise ValueError("title_clean is unavailable")
+    rows = conn.execute(
+        "SELECT id, work_key, title, year, work_type, languages,"
+        " industry, imdb_id, tmdb_id, is_18_plus, identity_suspect,"
+        " release_count, site_count FROM cat_works").fetchall()
+    cols = ("id", "work_key", "title", "year", "work_type", "languages",
+            "industry", "imdb_id", "tmdb_id", "is_18_plus",
+            "identity_suspect", "release_count", "site_count")
+    works = [dict(zip(cols, row)) for row in rows]
+    buckets = defaultdict(list)
+    for work in works:
+        year = work["year"]
+        if year is None:
+            continue  # no year, no same-year claim: not a candidate
+        core = tuple(_title_clean.work_core(work["title"] or "").split())
+        if not core:
+            continue  # no significant tokens: grouping it is a guess
+        family = _title_clean.work_family(work["work_type"] or "")
+        buckets[(family, core, year)].append(work)
+    # Token inverted index, split by (family, year) so each list
+    # stays small: token -> the cores in that family+year holding it.
+    posting = defaultdict(set)
+    for family, core, year in buckets:
+        for token in core:
+            posting[(family, year, token)].add(core)
+    parent = {key: key for key in buckets}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(x, y):
+        rx, ry = find(x), find(y)
+        if rx != ry:
+            parent[ry] = rx
+
+    # Largest cores first, so a core merges into the smallest larger
+    # core containing it (the dedupe's rule); a proper superset is
+    # strictly larger, so it was already processed.
+    for key in sorted(buckets, key=lambda k: (-len(k[1]), k)):
+        family, core, year = key
+        lists = [posting.get((family, year, token), set())
+                 for token in core]
+        lists.sort(key=len)
+        cands = set(lists[0]) if lists else set()
+        for other in lists[1:]:
+            cands &= other
+            if not cands:
+                break
+        supers = [c for c in cands if len(c) > len(core)]
+        if not supers:
+            continue
+        best = min(supers, key=lambda c: (len(c) - len(core), c))
+        union(key, (family, best, year))
+    groups = defaultdict(list)
+    for key, members in buckets.items():
+        groups[find(key)].extend(members)
+    pairs = []
+    held = Counter()
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        keyed = [w for w in group
+                 if _norm_ext_id(w["imdb_id"])
+                 or _norm_ext_id(w["tmdb_id"])]
+        if not keyed:
+            held["no-id-survivor"] += len(group)
+            continue
+        # Conflicting anchors: if the id-carrying works disagree on
+        # an external id, no survivor can be trusted — hold the whole
+        # group (see the docstring). A keyed twin whose own id
+        # conflicts is refused per member below ("imdb" / "tmdb") only
+        # when the anchors agree, so it must not veto the group's
+        # other twins.
+        imdb_ids = {_norm_ext_id(w["imdb_id"]) for w in keyed} - {""}
+        tmdb_ids = {_norm_ext_id(w["tmdb_id"]) for w in keyed} - {""}
+        if len(imdb_ids) > 1 or len(tmdb_ids) > 1:
+            held["id-conflict"] += len(group)
+            continue
+        # The richest id-carrying work is the survivor; a keyed twin
+        # whose own id conflicts is refused per member below ("imdb" /
+        # "tmdb") — it must not veto the group's other twins.
+        survivor = sorted(
+            keyed,
+            key=lambda w: (-(w["release_count"] or 0),
+                           -(w["site_count"] or 0), w["id"]))[0]
+        survivor_ev = _evidence_from_work_row(survivor)
+        candidates = []
+        for member in group:
+            if member["id"] == survivor["id"]:
+                continue
+            reason = None
+            member_ev = _evidence_from_work_row(member)
+            if (member_ev.work_type or "") != (survivor_ev.work_type or ""):
+                reason = "type"
+            elif (member_ev.imdb_id and survivor_ev.imdb_id
+                    and member_ev.imdb_id != survivor_ev.imdb_id):
+                reason = "imdb"
+            elif (member_ev.tmdb_id and survivor_ev.tmdb_id
+                    and member_ev.tmdb_id != survivor_ev.tmdb_id):
+                reason = "tmdb"
+            elif bool(member_ev.is_18_plus) != bool(survivor_ev.is_18_plus):
+                reason = "flag"
+            elif not _title_variant_pair(survivor, member):
+                reason = "not-variant"
+            if reason is not None:
+                held[reason] += 1
+            else:
+                candidates.append(member)
+        group_ids = {w["id"] for w in group}
+        for member in candidates:
+            explained = True
+            for work_id in (survivor["id"], member["id"]):
+                work = next(w for w in group if w["id"] == work_id)
+                if work["identity_suspect"] and not _suspect_explained(
+                        conn, work_id, group_ids):
+                    explained = False
+                    break
+            if not explained:
+                held["suspect"] += 1
+            else:
+                pairs.append((survivor["id"], member["id"],
+                              TITLE_VARIANT_RULE))
+    pairs.sort()
+    return pairs, held
+
+
 # ── apply ───────────────────────────────────────────────────────────────────
 
 #: Metadata fields filled on the survivor from its merged members,
@@ -739,13 +1017,89 @@ def _validate_misfile_pairs(conn, pairs, *, year_gap=MISFILE_YEAR_GAP):
                         % (member_id, survivor_id, wid))
 
 
+def _validate_title_variant_pairs(conn, pairs):
+    """Gate-time re-validation of title-variant pairs against current
+    data.
+
+    Same checks as the planner, re-run on the staging copy at apply
+    time: a stale plan must not apply. The exact title+year match of
+    the classic validator is replaced by the title-variant rule —
+    same family, token cores where one is a subset of the other
+    (``_title_variant_pair``, the search dedupe's own grouping),
+    exactly the same year, same work_type and is_18_plus, no
+    conflicting external id, an id-keyed survivor, and a suspect flag
+    explained by the fold itself.
+    """
+    for survivor_id, member_id, rule in pairs:
+        rows = conn.execute(
+            "SELECT id, title, year, work_type, is_18_plus,"
+            " identity_suspect, imdb_id, tmdb_id, release_count,"
+            " site_count FROM cat_works WHERE id IN (?, ?)",
+            (survivor_id, member_id)).fetchall()
+        by_id = {r[0]: r for r in rows}
+        if survivor_id not in by_id or member_id not in by_id:
+            raise ValueError(
+                "title-variant pair (%d -> %d): work row missing"
+                % (member_id, survivor_id))
+        s, m = by_id[survivor_id], by_id[member_id]
+        cols = ("id", "title", "year", "work_type", "is_18_plus",
+                "identity_suspect", "imdb_id", "tmdb_id", "release_count",
+                "site_count")
+        s_row, m_row = dict(zip(cols, s)), dict(zip(cols, m))
+        if (s_row["work_type"] or "") != (m_row["work_type"] or ""):
+            raise ValueError(
+                "title-variant pair (%d -> %d): work_type no longer"
+                " matches" % (member_id, survivor_id))
+        if bool(s_row["is_18_plus"]) != bool(m_row["is_18_plus"]):
+            raise ValueError(
+                "title-variant pair (%d -> %d): is_18_plus no longer"
+                " agrees" % (member_id, survivor_id))
+        s_imdb, m_imdb = (_norm_ext_id(s_row["imdb_id"]),
+                          _norm_ext_id(m_row["imdb_id"]))
+        s_tmdb, m_tmdb = (_norm_ext_id(s_row["tmdb_id"]),
+                          _norm_ext_id(m_row["tmdb_id"]))
+        if s_imdb and m_imdb and s_imdb != m_imdb:
+            raise ValueError(
+                "title-variant pair (%d -> %d): conflicting imdb_id"
+                % (member_id, survivor_id))
+        if s_tmdb and m_tmdb and s_tmdb != m_tmdb:
+            raise ValueError(
+                "title-variant pair (%d -> %d): conflicting tmdb_id"
+                % (member_id, survivor_id))
+        if not s_imdb and not s_tmdb:
+            raise ValueError(
+                "title-variant pair (%d -> %d): survivor has no"
+                " external id" % (member_id, survivor_id))
+        if (s_row["year"] is None or m_row["year"] is None
+                or s_row["year"] != m_row["year"]):
+            raise ValueError(
+                "title-variant pair (%d -> %d): years no longer match"
+                % (member_id, survivor_id))
+        if not _title_variant_pair(s_row, m_row):
+            raise ValueError(
+                "title-variant pair (%d -> %d): titles are no longer"
+                " variants" % (member_id, survivor_id))
+        if s_row["identity_suspect"] or m_row["identity_suspect"]:
+            group_ids = _title_variant_group_ids(conn, s_row)
+            for wid in (survivor_id, member_id):
+                if not _suspect_explained(conn, wid, group_ids):
+                    raise ValueError(
+                        "title-variant pair (%d -> %d): identity_suspect"
+                        " on %d is not explained by this fold"
+                        % (member_id, survivor_id, wid))
+
+
 def validate_pairs(conn, pairs):
     """Validate a mixed pair list: classic pairs by ``_validate_pairs``,
-    misfile-rule pairs by ``_validate_misfile_pairs``."""
-    classic = [(s, m, r) for s, m, r in pairs if r != MISFILE_RULE]
+    misfile-rule pairs by ``_validate_misfile_pairs``, title-variant
+    pairs by ``_validate_title_variant_pairs``."""
+    classic = [(s, m, r) for s, m, r in pairs
+               if r not in (MISFILE_RULE, TITLE_VARIANT_RULE)]
     misfile = [(s, m, r) for s, m, r in pairs if r == MISFILE_RULE]
+    variant = [(s, m, r) for s, m, r in pairs if r == TITLE_VARIANT_RULE]
     _validate_pairs(conn, classic)
     _validate_misfile_pairs(conn, misfile)
+    _validate_title_variant_pairs(conn, variant)
 
 
 def _dict_rows(conn, sql, params=()):
@@ -1489,6 +1843,10 @@ def main(argv=None):
     parser.add_argument("--plan-misfile", action="store_true",
                         help="derive misfile-fold pairs from --db and print"
                         " them as plan JSON (dry-run, nothing written)")
+    parser.add_argument("--plan-title-variant", action="store_true",
+                        help="derive title-variant fold pairs from --db and"
+                        " print them as plan JSON (dry-run, nothing"
+                        " written)")
     parser.add_argument("--apply", action="store_true",
                         help="apply the fold (default is report-only)")
     parser.add_argument("--bridge", default="rebuild",
@@ -1498,14 +1856,23 @@ def main(argv=None):
                         help="on --apply, write the row-level rollback CSV"
                         " to this path")
     args = parser.parse_args(argv)
-    if args.plan_misfile and args.pairs:
-        parser.error("--plan-misfile derives its own pairs; drop --pairs")
-    if not args.plan_misfile and not args.pairs:
-        parser.error("one of --pairs or --plan-misfile is required")
+    plan_flags = [args.plan_misfile, args.plan_title_variant]
+    if sum(bool(f) for f in plan_flags) > 1:
+        parser.error("only one of --plan-misfile and --plan-title-variant")
+    if any(plan_flags) and args.pairs:
+        parser.error("a --plan-* flag derives its own pairs; drop --pairs")
+    if not any(plan_flags) and not args.pairs:
+        parser.error("one of --pairs, --plan-misfile or"
+                     " --plan-title-variant is required")
     conn = sqlite3.connect(args.db)
     try:
         if args.plan_misfile:
             pairs, held = plan_misfile_folds(conn)
+            print(json.dumps({"pairs": [list(p) for p in pairs],
+                              "held": dict(held)}, indent=2))
+            return 0
+        if args.plan_title_variant:
+            pairs, held = plan_title_variant_folds(conn)
             print(json.dumps({"pairs": [list(p) for p in pairs],
                               "held": dict(held)}, indent=2))
             return 0

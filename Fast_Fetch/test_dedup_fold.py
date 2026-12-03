@@ -12,14 +12,17 @@ disagreement, or an identity-suspect member; different years never
 merge — except under the year-misfile rule, which folds an id-keyed
 survivor's same-title twins across a <=2-year gap on release-year
 evidence, and only when a suspect flag is explained by the fold's own
-year_conflict reviews), survivor choice, transitive components and
-transitive conflicts, the apply (re-pointing, collision-safe merges for
-aliases/sites/seasons/episodes/parts/segments, warm-demand summing,
-work_key re-keying, blank-metadata fill, roll-ups, journal
-idempotency, stale-plan rejection, bridge rebuild/invalidate, the
-misfile end-to-end fold and its rollback CSV), the
-verification queries, and parity between apply_fold and the
-standalone fold.sql.
+year_conflict reviews — and except under the title-variant rule,
+which folds an id-keyed survivor's same-year twins whose titles are
+variants of one film, grouped by the search dedupe's token-core
+grouping, with no shared token required), survivor choice, transitive
+components and transitive conflicts, the apply (re-pointing,
+collision-safe merges for aliases/sites/seasons/episodes/parts/
+segments, warm-demand summing, work_key re-keying, blank-metadata
+fill, roll-ups, journal idempotency, stale-plan rejection, bridge
+rebuild/invalidate, the misfile end-to-end fold and its rollback CSV,
+the title-variant end-to-end fold), the verification queries, and
+parity between apply_fold and the standalone fold.sql.
 """
 from __future__ import annotations
 
@@ -33,9 +36,12 @@ from pathlib import Path
 
 import catalog_v2
 import dedup_fold
-from dedup_fold import (MISFILE_RULE, Evidence, Member, apply_fold,
-                        pair_evidence, plan_components,
-                        plan_misfile_folds, validate_pairs, verify_fold)
+import title_clean
+from dedup_fold import (MISFILE_RULE, TITLE_VARIANT_RULE, Evidence, Member,
+                        _title_variant_group_ids, _title_variant_pair,
+                        apply_fold, pair_evidence, plan_components,
+                        plan_misfile_folds, plan_title_variant_folds,
+                        validate_pairs, verify_fold)
 
 try:
     import analyze_fold  # the analysis script; only in the work dir
@@ -1031,6 +1037,269 @@ class TestMisfileFold(unittest.TestCase):
             [("cat_releases", 72556), ("cat_releases", 193102)])
         self.assertEqual(len(by_action["journal"]), 2)
         self.assertEqual(len(by_action["resolve_review"]), 2)
+
+
+class TestTitleVariantFold(unittest.TestCase):
+    """The title-variant rule (2-1): an imdb-keyed survivor absorbs
+    its same-year twins whose titles are variants of one film."""
+
+    def setUp(self):
+        self.conn = fresh_db()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def build_quartet(self, conn=None, *, member_86648_imdb=None,
+                      member_127031_type="movie", member_52_flag=0):
+        """The live Doraemon 2026 shape, at fixture scale: the
+        imdb-keyed survivor 3959, three same-year twins whose titles
+        word the film three other ways, and the 1983 original, which
+        must never fold in. Work 52 shares no language/industry/
+        imdb/tmdb token with the survivor — the grouping itself is
+        the evidence, so it still folds."""
+        c = conn if conn is not None else self.conn
+        add_work(c, 3959,
+                 "Doraemon the Movie: New Nobita and the Castle of the"
+                 " Undersea Devil (2026)", 2026,
+                 languages="English", industry="Hollywood",
+                 imdb_id="tt38201958", tmdb_id=1542261,
+                 work_key="imdb:tt38201958", release_count=13, site_count=3)
+        add_work(c, 52,
+                 "Doraemon the Movie 2026: New Nobita and the Castle of"
+                 " the Undersea Devil (2026)", 2026,
+                 languages="Hindi", industry="Tollywood",
+                 is_18_plus=member_52_flag,
+                 work_key="movie:doraemon the movie 2026 new nobita and"
+                 " the castle of the undersea devil:2026",
+                 release_count=10, site_count=4)
+        add_work(c, 86648,
+                 "Doraemon Nobita and the New Castle of the Undersea"
+                 " Devil (2026)", 2026,
+                 languages="Hindi", industry="Bollywood",
+                 imdb_id=member_86648_imdb,
+                 work_key="movie:doraemon nobita and the new castle of"
+                 " the undersea devil:2026",
+                 release_count=14, site_count=5)
+        add_work(c, 127031, "Doraemon the Movie (2026)", 2026,
+                 languages="English", industry="Hollywood",
+                 work_type=member_127031_type,
+                 work_key="movie:doraemon the movie:2026",
+                 release_count=15, site_count=1)
+        add_work(c, 74822,
+                 "Doraemon the Movie: Nobita and the Castle of the"
+                 " Undersea Devil (1983)", 1983,
+                 languages="English", industry="Hollywood",
+                 imdb_id="tt1147509",
+                 work_key="imdb:tt1147509", release_count=6, site_count=1)
+        r1 = insert_row(c, "cat_releases", work_id=3959,
+                        label="Doraemon the Movie (2026) 1080p",
+                        origin_url="https://multimovies.example/"
+                        "doraemon-2026/",
+                        resolution="1080p", quality_score=80,
+                        streamable_count=1)
+        r2 = insert_row(c, "cat_releases", work_id=52,
+                        label="Doraemon the Movie 2026 720p",
+                        origin_url="https://ssrmovies.example/"
+                        "doraemon-2026/",
+                        resolution="720p", quality_score=60,
+                        streamable_count=1)
+        r3 = insert_row(c, "cat_releases", work_id=86648,
+                        label="Doraemon Nobita (2026) 1080p",
+                        origin_url="https://moviesflix.example/"
+                        "doraemon-2026/",
+                        resolution="1080p", quality_score=70,
+                        streamable_count=1)
+        r4 = insert_row(c, "cat_releases", work_id=127031,
+                        label="Doraemon the Movie (2026) 720p",
+                        origin_url="https://moviesdrive.example/"
+                        "doraemon-2026/",
+                        resolution="720p", quality_score=50,
+                        streamable_count=1)
+        return c, (r1, r2, r3, r4)
+
+    def test_planner_folds_doraemon_quartet(self):
+        c, _ = self.build_quartet()
+        pairs, held = plan_title_variant_folds(c)
+        self.assertEqual(pairs, [(3959, 52, TITLE_VARIANT_RULE),
+                                 (3959, 86648, TITLE_VARIANT_RULE),
+                                 (3959, 127031, TITLE_VARIANT_RULE)])
+        self.assertEqual(dict(held), {})
+
+    def test_planner_excludes_1983_original(self):
+        # The 1983 original's core is a subset of the 2026 core, but
+        # its year differs: it is not a candidate at all.
+        c, _ = self.build_quartet()
+        pairs, held = plan_title_variant_folds(c)
+        self.assertNotIn(74822, {m for _s, m, _r in pairs})
+        self.assertNotIn(74822, {s for s, _m, _r in pairs})
+        self.assertEqual(dict(held), {})
+
+    def test_planner_holds_group_on_conflicting_imdb(self):
+        # A conflicting id voids the anchor: the richest twin must
+        # not win it, so auto-discovery holds the whole group (an
+        # explicit --pairs fold can still proceed on human review).
+        c, _ = self.build_quartet(member_86648_imdb="tt9999999")
+        pairs, held = plan_title_variant_folds(c)
+        self.assertEqual(pairs, [])
+        self.assertEqual(held["id-conflict"], 4)
+
+    def test_planner_excludes_series_twin(self):
+        # A series twin with the same title variant is excluded by
+        # family at bucketing — the two families never dedupe
+        # together — so it is not a candidate at all (and not counted
+        # as held). The type guard in the validator is the backstop
+        # for an explicit pair naming it.
+        c, _ = self.build_quartet(member_127031_type="series")
+        pairs, held = plan_title_variant_folds(c)
+        self.assertEqual(pairs, [(3959, 52, TITLE_VARIANT_RULE),
+                                 (3959, 86648, TITLE_VARIANT_RULE)])
+        self.assertNotIn(127031, {m for _s, m, _r in pairs})
+        self.assertEqual(dict(held), {})
+
+    def test_planner_refuses_flag_disagreement(self):
+        c, _ = self.build_quartet(member_52_flag=1)
+        pairs, held = plan_title_variant_folds(c)
+        self.assertEqual(pairs, [(3959, 86648, TITLE_VARIANT_RULE),
+                                 (3959, 127031, TITLE_VARIANT_RULE)])
+        self.assertEqual(held["flag"], 1)
+
+    def test_planner_refuses_no_id_survivor(self):
+        # Two bare-title same-year variants with no id anywhere: no
+        # anchor, so nothing folds — but the Doraemon quartet still
+        # does.
+        c, _ = self.build_quartet()
+        add_work(c, 900001, "Example Film", 2020, release_count=4)
+        add_work(c, 900002, "Example Film: The Return", 2020,
+                 release_count=2)
+        pairs, held = plan_title_variant_folds(c)
+        self.assertEqual(pairs, [(3959, 52, TITLE_VARIANT_RULE),
+                                 (3959, 86648, TITLE_VARIANT_RULE),
+                                 (3959, 127031, TITLE_VARIANT_RULE)])
+        self.assertEqual(held["no-id-survivor"], 2)
+
+    def test_pair_test_matches_search_grouping(self):
+        # The pair test IS the search dedupe's grouping: the four
+        # 2026 titles form one group_work_rows group, the 1983 title
+        # its own — and _title_variant_pair agrees on every pair.
+        c, _ = self.build_quartet()
+        rows = {r[0]: r for r in c.execute(
+            "SELECT id, title, year, work_type, release_count"
+            " FROM cat_works").fetchall()}
+        cols = ("id", "title", "year", "work_type", "release_count")
+        by_id = {wid: dict(zip(cols, row)) for wid, row in rows.items()}
+
+        def cand(wid):
+            row = dict(by_id[wid])
+            row["content_type"] = row.pop("work_type")
+            row["source_count"] = 0
+            return row
+
+        groups = title_clean.group_work_rows(
+            [cand(wid) for wid in (52, 3959, 86648, 127031, 74822)])
+        self.assertEqual([[g["id"] for g in grp] for grp in groups],
+                         [[52, 3959, 86648, 127031], [74822]])
+        for member in (52, 86648, 127031):
+            self.assertTrue(_title_variant_pair(by_id[3959],
+                                                by_id[member]))
+        self.assertFalse(_title_variant_pair(by_id[3959], by_id[74822]))
+        self.assertEqual(
+            _title_variant_group_ids(c, by_id[3959]),
+            {52, 3959, 86648, 127031})
+
+    def test_title_variant_validation(self):
+        c, _ = self.build_quartet()
+        pairs = [(3959, 52, TITLE_VARIANT_RULE),
+                 (3959, 86648, TITLE_VARIANT_RULE),
+                 (3959, 127031, TITLE_VARIANT_RULE)]
+        validate_pairs(c, pairs)
+        # The same pairs under the classic rule still refuse: the
+        # titles do not match exactly.
+        with self.assertRaises(ValueError):
+            validate_pairs(c, [(3959, 52, "lang")])
+        # And the 1983 original refuses under the variant rule: the
+        # years differ.
+        with self.assertRaises(ValueError):
+            validate_pairs(c, [(3959, 74822, TITLE_VARIANT_RULE)])
+        # And a type-mismatched pair refuses under the variant rule
+        # (the planner excludes a series twin by family; the
+        # validator is the backstop for an explicit pair naming it).
+        c2 = fresh_db()
+        try:
+            self.build_quartet(c2, member_127031_type="series")
+            with self.assertRaises(ValueError):
+                validate_pairs(c2, [(3959, 127031, TITLE_VARIANT_RULE)])
+        finally:
+            c2.close()
+
+    def test_apply_title_variant_fold_end_to_end(self):
+        c, (r1, r2, r3, r4) = self.build_quartet()
+        insert_row(c, "cat_work_sites", work_id=3959,
+                   source_site="multimovies", post_id=38280,
+                   page_url="https://multimovies.example/1")
+        insert_row(c, "cat_work_sites", work_id=3959,
+                   source_site="hdhub4u", post_id=38280,
+                   page_url="https://hdhub4u.example/2")
+        insert_row(c, "cat_work_sites", work_id=52,
+                   source_site="hdhub4u", post_id=54,
+                   page_url="https://hdhub4u.example/2")  # collides
+        insert_row(c, "cat_work_sites", work_id=52,
+                   source_site="ssrmovies", post_id=54,
+                   page_url="https://ssrmovies.example/3")
+        insert_row(c, "cat_work_sites", work_id=86648,
+                   source_site="moviesflix", post_id=153623,
+                   page_url="https://moviesflix.example/4")
+        insert_row(c, "cat_work_sites", work_id=127031,
+                   source_site="moviesdrive", post_id=158567,
+                   page_url="https://moviesdrive.example/5")
+        for release_id in (r1, r2, r3, r4):
+            work_id = c.execute(
+                "SELECT work_id FROM cat_releases WHERE id = ?",
+                (release_id,)).fetchone()[0]
+            insert_row(c, "cat_links", release_id=release_id,
+                       work_id=work_id,
+                       url="https://cdn.example/%d.mkv" % release_id)
+        for work_id in (3959, 52, 86648, 127031):
+            insert_row(c, "cat_seasons", work_id=work_id, number=0)
+        stats = apply_fold(c, [(3959, 52, TITLE_VARIANT_RULE),
+                               (3959, 86648, TITLE_VARIANT_RULE),
+                               (3959, 127031, TITLE_VARIANT_RULE)],
+                           folded_at=1000.0, bridge="invalidate")
+        self.assertEqual((stats["applied"], stats["survivors"]), (3, 1))
+        row = c.execute(
+            "SELECT work_key, year, release_count, episode_count,"
+            " site_count, max_resolution, best_quality_score,"
+            " available_stream, available_download, identity_suspect,"
+            " imdb_id, tmdb_id FROM cat_works WHERE id = 3959").fetchone()
+        self.assertEqual(row, ("imdb:tt38201958", 2026, 4, 0, 5, "1080p",
+                               80, 1, 0, 0, "tt38201958", 1542261))
+        # The 1983 original survives untouched beside the survivor.
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM cat_works")
+                         .fetchone()[0], 2)
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT work_id FROM cat_releases").fetchall()), [3959] * 4)
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT work_id FROM cat_links").fetchall()), [3959] * 4)
+        self.assertEqual(c.execute(
+            "SELECT work_id, number FROM cat_seasons").fetchall(),
+            [(3959, 0)])
+        self.assertEqual(sorted(r[0] for r in c.execute(
+            "SELECT page_url FROM cat_work_sites").fetchall()),
+            ["https://hdhub4u.example/2",
+             "https://moviesdrive.example/5",
+             "https://moviesflix.example/4",
+             "https://multimovies.example/1",
+             "https://ssrmovies.example/3"])
+        journal = c.execute(
+            "SELECT survivor_id, merged_id, rule FROM dedup_fold_journal"
+            " ORDER BY merged_id").fetchall()
+        self.assertEqual(journal, [(3959, 52, TITLE_VARIANT_RULE),
+                                   (3959, 86648, TITLE_VARIANT_RULE),
+                                   (3959, 127031, TITLE_VARIANT_RULE)])
+        self.assertEqual(verify_fold(
+            c, [(3959, 52, TITLE_VARIANT_RULE),
+                (3959, 86648, TITLE_VARIANT_RULE),
+                (3959, 127031, TITLE_VARIANT_RULE)],
+            works_before=5), [])
 
 
 if __name__ == "__main__":
