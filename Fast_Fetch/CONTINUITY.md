@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 300 session files (297 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 301 session files (298 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -75,17 +75,14 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-03 — rotated out:** the five oldest rotation pointers — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-recheck-backfill.md`.
 - **2026-12-03 — rotated out:** the 2026-12-02 stream-404 diagnostics entry — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-diag.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (Stream-404 recheck-refresh backfill; Stream-slowness fail-open serve) — verbatim in `checkpoints/20261203-continuity-rotation-e92-warm-fix.md`.
+- **2026-12-03 — rotated out:** the two oldest session entries (E92 187s stream stall; Title-variant fold rule) — verbatim in `checkpoints/20261203-continuity-rotation-press-honest-409.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-03 - E92 187s stream stall: warm off the critical path (backend-e92-warm-off-path, unlanded)
-- `_warm_sibling_bands` ran synchronously between the bank and the 302; its fill scan took ~90 s on One Piece (8,316 releases) → 187 s press, player gave up at 50 s. Now dispatched to a daemon thread (`_start_sibling_warm`, preresolve-semaphore bounded, fail-closed); stream + download routes both use it.
-- `fill_links_for_post` capped at FILL_MAX_RELEASES=200 releases (was unbounded): 8,316-release fill 21.1 s → 0.21 s locally, same links. Small posts unchanged.
-- `[stream-slow]` gains warm_ms (dispatch cost only). 7 new tests (fill cap x2, dispatcher x4, slow-line warm_ms x1). Local OK: prefetch_worker 30, shared_cache 37, serve_verify 89.
+## 2026-12-03 - Press-honest-409 (backend-press-honest-409, unlanded)
+- /api/v2/play now 409s (no_playable_source) when every playable tier's copies carry a fresh negative-cache failure and no servable banked row exists to fail open to — the Doraemon post 38280 shape (press returned 200 with dead HubCloud tiers; the player then got 45x stream 404 all_siblings_negative_cached). The 409 names the tried tier links (link_id + state + reason all_siblings_negative_cached) + candidate_count, matching the existing 409 format.
+- New helpers _press_has_live_tier / _negative_cached_tried in api_v2.py, reusing the Session 113 walk law (_release_has_unfailed_candidate) + the fail-open banked check (_release_has_servable_banked_candidate). Fail-open: cold titles, uncheckable tiers and read errors still answer 200. TTL untouched (12 h). Gated/download-only answers untouched (the gate fires only on a 200 that would carry playable tiers).
+- Tests: V2PlayCacheAwareFallbackTests (e) now expects the 409 (was: named bundle stands with 200); new (g) work_id all-failed -> 409. The 200-preservation cases (one unfailed copy, stale version, expired failure, live sibling) still pass.
+- Local OK: api_v2 132, database OK (skipped=1).
 - Backend CI pending on the exact tip. Do NOT merge - parent gates.
-
-## 2026-12-03 - Title-variant fold rule, Doraemon 2026 (backend-title-variant-fold)
-- `TITLE_VARIANT_RULE` (`dedup_fold.py`): id-keyed survivor absorbs same-year title-variant twins via the search dedupe's `group_work_rows` token cores (exact same year; no shared token needed; conflicting ids hold the group). New `--plan-title-variant` planner + validator.
-- Live-verified read-only: 52/86648/127031 validate into 3959; posts 44980/72615 belong too (40949/63998) — five members; the 1983 original (65798/130697) refuses.
-- 9 new tests. Local OK: test_dedup_fold 57 passed, 2 skipped (pre-existing). Backend CI pending; parent lands (ff, no restart) then runs the fold gate.

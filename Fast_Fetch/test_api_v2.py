@@ -1482,19 +1482,61 @@ class V2PlayCacheAwareFallbackTests(V2WireFixture):
         self.assertEqual(reply.json["release_id"], best)
         self.assertTrue(reply.json["playable"])
 
-    def test_release_id_with_every_print_cache_failed_returns_the_named_print(self):
-        # (e) Named failed AND sibling failed: nothing verifies, so the
-        # named print's bundle stands — the honest answer, same as today,
-        # on the print the caller asked for.
+    def test_release_id_with_every_print_cache_failed_answers_409(self):
+        # (e) Press-honest-409 (2026-12-03): named failed AND sibling
+        # failed — nothing verifies and no banked row exists to fail
+        # open to, so the press answers 409 instead of the old 200
+        # with dead tiers. Live: Doraemon post 38280 pressed 200 with
+        # HubCloud tiers whose links had all failed to unwrap, and the
+        # player then got fast 404s on every stream press. The 409
+        # names the playable tier links (the merged ladder's winners)
+        # with the stream route's refusal reason, so the player shows
+        # the honest "nothing playable" message instead of a 50 s
+        # timeout.
         best, _sibling = self._twin_prints("Cache Twins")
         self._map_legacy_release(500005, best)
         self._mark_resolve_failure("CT-CDN")
         self._mark_resolve_failure("CT-CDN2")
         self._mark_resolve_failure("CT-SIBLING")
         reply = self.post("/api/v2/play", {"release_id": 500005})
-        self.assertEqual(reply.status, 200, reply.json)
-        self.assertEqual(reply.json["release_id"], best)
-        self.assertTrue(reply.json["playable"])
+        self.assert_problem(reply, code="no_playable_source", status=409,
+                            instance="/api/v2/play")
+        tried = reply.json["details"]["tried"]
+        self.assertEqual(reply.json["details"]["reason"],
+                         "all_siblings_negative_cached")
+        self.assertNotEqual(reply.json["details"]["candidate_count"], 0)
+        failed_ids = {
+            self._one("SELECT id FROM cat_links WHERE resource_id = 'CT-CDN'"),
+            self._one("SELECT id FROM cat_links WHERE resource_id = 'CT-CDN2'"),
+            self._one("SELECT id FROM cat_links WHERE resource_id = 'CT-SIBLING'"),
+        }
+        self.assertTrue(
+            {entry["link_id"] for entry in tried} <= failed_ids,
+            "the 409 names only links the negative cache just failed")
+        self.assertIn(
+            self._one("SELECT id FROM cat_links WHERE resource_id = 'CT-SIBLING'"),
+            [entry["link_id"] for entry in tried])
+        self.assertTrue(
+            all(entry["reason"] == "all_siblings_negative_cached"
+                for entry in tried))
+
+    def test_work_id_with_every_print_cache_failed_answers_409(self):
+        # (g) The derived-target walk has the same hole: a work whose
+        # best print and every sibling are cache-failed used to return
+        # the best print's bundle with static playable True. The press
+        # now 409s, with the tried links named.
+        _best, _sibling = self._twin_prints("Cache Twins")
+        self._mark_resolve_failure("CT-CDN")
+        self._mark_resolve_failure("CT-CDN2")
+        self._mark_resolve_failure("CT-SIBLING")
+        reply = self.post("/api/v2/play",
+                          {"work_id": self.work_ids["Cache Twins"]})
+        self.assert_problem(reply, code="no_playable_source", status=409,
+                            instance="/api/v2/play")
+        tried = reply.json["details"]["tried"]
+        self.assertEqual(reply.json["details"]["reason"],
+                         "all_siblings_negative_cached")
+        self.assertTrue(tried)
 
     def test_work_id_walks_past_a_cache_failed_best_print(self):
         # (f) The same static-flag flaw gated Session 109's walk: a work

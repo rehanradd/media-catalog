@@ -3141,6 +3141,91 @@ def _merged_play_ladder(conn, release_ids, *, episode_id, include_adult,
     return merged if merged["tiers"] else None
 
 
+def _press_has_live_tier(conn, bundle, *, mega_decrypt: bool = False) -> bool:
+    """Press-honest-409 (2026-12-03): can any tier in the final ladder play?
+
+    The tiers' `playable` flags are a STATIC classification — a copy
+    whose service is resolvable counts as playable whether or not it
+    plays — so a bundle can answer 200 with playable tiers while every
+    copy behind them is known-dead. Live 2026-12-03: Doraemon post
+    38280 pressed 200 with HubCloud tiers whose links had all failed
+    to unwrap; the player then hit /api/v1/stream ~45x and got fast
+    404s (`all_siblings_negative_cached`), because the stream route
+    consults the negative cache and the press did not.
+
+    The check reuses the walk's own law, per release behind a playable
+    tier: an unfailed playable copy (`_release_has_unfailed_candidate`,
+    Session 113 — no record, an expired record, or a record from an
+    older resolver counts as unfailed) or a servable banked row
+    (`_release_has_servable_banked_candidate` — a row `lookup_cache`
+    accepts right now, which is what the stream route's fail-open serve
+    would hand the player after one capped re-probe). One live release
+    keeps the 200: the app presses that tier, and the stream route
+    fails over onto it. Only when EVERY playable tier's release is
+    known-dead on both counts does the press answer 409.
+
+    Fail-open throughout: a tier with no release id, no playable tiers
+    at all, or a read error on the ledger is "unknown", never dead — a
+    cold title (no evidence anywhere) still answers 200 exactly as
+    before, and a press never 500s over an unreadable row. The 12 h
+    negative-cache TTL is untouched: one failed unwrap still writes a
+    12 h record, and the app's retry storm still gets fast 404s from
+    the stream route in the meantime — this only stops the press from
+    promising what the stream cannot serve.
+    """
+    release_ids: list[int] = []
+    for tier in bundle.get("tiers") or []:
+        link = tier.get("link") or {}
+        if not (tier.get("playable") and link):
+            continue
+        rid = link.get("release_id")
+        if rid is None:
+            return True
+        try:
+            rid = int(rid)
+        except (TypeError, ValueError):
+            return True
+        if rid not in release_ids:
+            release_ids.append(rid)
+    if not release_ids:
+        return True
+    for rid in release_ids:
+        try:
+            if _release_has_unfailed_candidate(conn, rid,
+                                               mega_decrypt=mega_decrypt):
+                return True
+            if _release_has_servable_banked_candidate(conn, rid):
+                return True
+        except Exception:  # noqa: BLE001 — an unreadable ledger means "unknown"
+            return True
+    return False
+
+
+def _negative_cached_tried(bundle) -> list:
+    """The final ladder's playable tiers as a `tried` list (409 body).
+
+    The same shape `play_bundle` builds (`link_id`, `state`, `group`),
+    plus the stream route's refusal reason: these links are not dead
+    in the catalog — their `state` is whatever the projection says —
+    but the resolver's negative cache knows each one just failed, so
+    the press names them with the reason the stream route would give.
+    Only playable tiers are listed: a download-only tier was never
+    offered as a play.
+    """
+    tried = []
+    for tier in bundle.get("tiers") or []:
+        link = tier.get("link") or {}
+        if not (tier.get("playable") and link):
+            continue
+        tried.append({
+            "link_id": link.get("link_id"),
+            "state": link.get("state"),
+            "group": link.get("group"),
+            "reason": "all_siblings_negative_cached",
+        })
+    return tried
+
+
 def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool,
                query=None, secret: str = "") -> None:
     """POST /play — one PlayBundle for a work, a print or an episode (§8.1, §9, S11).
@@ -3442,6 +3527,25 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
                         " returned a transport or HTTP failure."),
                 extra={"tried": bundle.get("tried") or [],
                        "candidate_count": bundle.get("candidate_count")})
+        return
+    if not _press_has_live_tier(conn, bundle, mega_decrypt=mega_decrypt):
+        # Press-honest-409 (2026-12-03): the bundle is `playable` by
+        # static classification, but every playable tier's copies carry
+        # a fresh negative-cache failure and no banked row exists to
+        # fail open to — the stream route would 404
+        # `all_siblings_negative_cached` on the first press. Answer
+        # 409 here, with the tried links named, so the player shows the
+        # honest "nothing playable" message instead of a 50 s timeout.
+        # Download-only and gated answers above are untouched: this
+        # fires only on a 200 that would have carried playable tiers.
+        tried = _negative_cached_tried(bundle)
+        problem(handler, code="no_playable_source", rid=rid, instance=path,
+                detail=(f"{len(tried)} playable ranks known-dead; every candidate"
+                        " carries a fresh negative-cache failure and no banked"
+                        " resolution exists to serve."),
+                extra={"tried": tried,
+                       "candidate_count": bundle.get("candidate_count"),
+                       "reason": "all_siblings_negative_cached"})
         return
     json_response(handler, bundle, rid=rid, cache=CACHE_NO_STORE, operator=operator)
 
