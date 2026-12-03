@@ -565,7 +565,7 @@ class OfflineCacheWiringTest {
 
     @Test
     fun `an incomplete HLS keep with an unfinished row serves nothing`() {
-        val task = hlsTask("8012672", CacheTaskState.DOWNLOADING)
+        val task = hlsTask("8012672", CacheTaskState.LOADING)
         assertNull(
             hlsServeUrl(task, isComplete = false, manifestUrl = "https://example.test/manifest.m3u8", redirectorUrl = null),
         )
