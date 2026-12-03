@@ -5,7 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.toMutablePreferences
+import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import kotlinx.coroutines.flow.first
@@ -99,7 +99,7 @@ class ServerSettingsCorruptionTest {
         // handler wrote is a valid empty store, not a tombstone — a
         // second read still answers, and a save lands.
         val probe = booleanPreferencesKey("probe")
-        store.updateData { prefs -> prefs.toMutablePreferences().apply { this[probe] = true } }
+        store.edit { prefs -> prefs[probe] = true }
         assertEquals(true, store.data.first()[probe])
     }
 
@@ -108,7 +108,7 @@ class ServerSettingsCorruptionTest {
         val file = scratchFile(context(), "corrupt_probe_valid")
         val store = storeFor(file)
         val probe = booleanPreferencesKey("probe")
-        store.updateData { prefs -> prefs.toMutablePreferences().apply { this[probe] = true } }
+        store.edit { prefs -> prefs[probe] = true }
 
         // A fresh reader over the same valid file sees the saved value:
         // the handler only fires on corruption, never on a good file.
