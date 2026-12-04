@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 309 session files (306 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 310 session files (307 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,21 +71,20 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-04 — rotated out:** the oldest session entry (Press-rank-1-19) — verbatim in `checkpoints/20261204-continuity-rotation-stream-nonmedia-1-16.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-verify-fold-subset.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-projector-prune.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-lock.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Projector-prune) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
 - **2026-12-04 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Sweep DB-lock fail-soft) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-poster-guard-bracket-urls.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Poster-guard bracket URLs) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-urlparse-hardening.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 
-## 2026-12-04 - Poster-guard bracket URLs (backend-poster-guard-bracket-urls, unlanded)
-- Projection died 2026-12-04 with `ValueError: Invalid IPv6 URL` at `poster_guard.is_logo_poster`: post 60598's poster_url is a percent-encoded title string with no "/" after the scheme, so its brackets land in the netloc and `urlparse` refuses it. Only 1 of the 8 bracket rows raises; the 7 mp4moviez covers carry brackets in the path and parse fine.
-- Fix: `_safe_urlparse` helper (None on ValueError); all three pure-URL helpers total — `is_logo_poster` False, `is_usable_poster` False (parses itself, so a title string starting `http://` is never voted a poster), `is_tmdb_hosted` False on unparseable input.
-- Tests: 4 new in `test_backfill_tmdb.py` (PosterGuardTests): exact live 60598 URL + bracket-host/unclosed/bad-IPv6 shapes, path-bracket poster still usable, rank survives unparseable candidate, candidates skip unparseable poster. Tests fail pre-fix with the exact crash signature. Local: test_backfill_tmdb 100/100, test_docs_invariants 22/22.
+## 2026-12-04 - urlparse hardening (backend-urlparse-hardening, unlanded)
+- After the poster-guard gate (c4b12f95): the remaining bare `urlparse`/`urljoin`/`Request` sites reachable from stored/fetched URLs. `urljoin`/`Request` raise the same `ValueError: Invalid IPv6 URL` on a bracket in the netloc — wrapping only `urlparse` leaves the crash in place.
+- Fixed (per-module `_safe_urlparse`, None on ValueError): `fast_fetch._tls_context` (default context; unparseable cannot match a verified host); `domain_resolver._host_of` ("") + scheme reads 556/929; `backfill_durations.probe_one` (host None); `bridge_tracer` hop host (""), `urljoin` (raw Location), `_get` (Request inside try); `site_scout.classify_href` ("unknown"), sitemap push (skip), `classify_links` tally (""), `absolute` (href as-is).
+- Ruled out: `_request_clearance_reearn`, `source_site_from_url`, `backfill_sourceless_bridges` — already try/except Exception; `SiteScout.__init__` raises by design. Out of scope: ~40 more bare sites (fast_fetch resolve paths, importers, viewer) + ~20 `_host_of` copies — audit owed.
+- Tests: 16 new, all fail pre-fix with the exact crash signature — domain_resolver 6, fast_fetch 3, duration_backfill +2, site_scout +5. Local: all 4 files green after the fix, test_docs_invariants 22/22.
 - Backend CI pending on the exact tip. Do NOT merge - parent gates.

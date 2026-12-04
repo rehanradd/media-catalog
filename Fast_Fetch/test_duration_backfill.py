@@ -963,6 +963,13 @@ class RunTests(unittest.TestCase):
         self.assertFalse(self.journal.exists())
 
 
+# The live 60598 poster URL: a percent-encoded title string with no "/" after
+# the scheme, so its brackets land in the netloc and urlparse refuses it.
+BRACKET_NETLOC_URL = (
+    "http://Legend%20of%20the%20Naga%20Pearls%202017%20720p%20BluRay%20"
+    "[Hindi%20DD%202.0%20-%20Chinese%202.0]%20[Dual%20Audio]%20x264%20E-Subs%20-%20DREDD")
+
+
 class ProbeOneTests(unittest.TestCase):
     def test_host_parked_record_without_fetch(self):
         throttle = _HostThrottle(sleep=lambda s: None)
@@ -992,6 +999,26 @@ class ProbeOneTests(unittest.TestCase):
         self.assertTrue(throttle.wait("cdn.example"))
         now[0] = 1121.0
         self.assertFalse(throttle.wait("cdn.example"))
+
+    def test_bracket_netloc_url_probes_without_raising(self):
+        # Stored DB URLs are scraped data: a bracket-in-netloc URL must not
+        # crash the batch — the row probes (unthrottled, host unknown).
+        record = probe_one(
+            {"link_id": 7, "url": BRACKET_NETLOC_URL, "kind": "file"},
+            probe=lambda url, kind=None: {"ok": False, "error": "probe-failed"},
+            throttle=_HostThrottle(sleep=lambda s: None))
+        self.assertEqual(record["error"], "probe-failed")
+        self.assertIsNone(record["duration_s"])
+
+    def test_bracket_netloc_url_success_path_stages_duration(self):
+        record = probe_one(
+            {"link_id": 7, "url": BRACKET_NETLOC_URL, "kind": "file"},
+            probe=lambda url, kind=None: {
+                "ok": True, "duration": 100.0, "method": "mp4-mvhd",
+                "video_codec": "h264", "width": 1280, "height": 720},
+            throttle=_HostThrottle(sleep=lambda s: None))
+        self.assertEqual(record["duration_s"], 100.0)
+        self.assertIsNone(record["error"])
 
 
 # ---------------------------------------------------------------- guards

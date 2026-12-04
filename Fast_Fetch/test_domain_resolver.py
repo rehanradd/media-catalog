@@ -1652,5 +1652,45 @@ class RemapHdtvbTests(unittest.TestCase):
         self.assertIn("dry run", printed)
 
 
+# The live 60598 poster URL: a percent-encoded title string with no "/" after
+# the scheme, so its brackets land in the netloc and urlparse refuses it.
+BRACKET_NETLOC_URL = (
+    "http://Legend%20of%20the%20Naga%20Pearls%202017%20720p%20BluRay%20"
+    "[Hindi%20DD%202.0%20-%20Chinese%202.0]%20[Dual%20Audio]%20x264%20E-Subs%20-%20DREDD")
+
+
+class SafeUrlparseTests(unittest.TestCase):
+    def test_host_of_bracket_netloc_returns_empty(self):
+        self.assertEqual(dr._host_of(BRACKET_NETLOC_URL), "")
+
+    def test_host_of_plain_url_unchanged(self):
+        self.assertEqual(dr._host_of("https://Example.COM/x"), "example.com")
+
+    def test_safe_urlparse_bracket_returns_none(self):
+        self.assertIsNone(dr._safe_urlparse(BRACKET_NETLOC_URL))
+
+    def test_safe_urlparse_plain_parses(self):
+        parsed = dr._safe_urlparse("https://example.com/x")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.scheme, "https")
+
+    def test_verify_candidate_bracket_final_url_fails_not_raises(self):
+        ok, reason, _ = dr.verify_candidate(
+            home_entry(), "https://www.hindilinks4u.zip", 200,
+            BRACKET_NETLOC_URL, HOMEPAGE_GOOD)
+        self.assertFalse(ok)
+        self.assertTrue(reason.startswith("host-no-site-slug:"))
+
+    def test_probe_endpoint_bracket_final_url_fails_not_raises(self):
+        entry = home_entry()
+        stub = StubFetch({
+            "https://www.hindilinks4u.zip/": (
+                200, BRACKET_NETLOC_URL, HOMEPAGE_GOOD, None),
+        })
+        res = dr.probe_endpoint(entry, "https://www.hindilinks4u.zip",
+                                fetcher=stub)
+        self.assertFalse(res["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

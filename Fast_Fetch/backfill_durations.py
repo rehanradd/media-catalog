@@ -385,6 +385,20 @@ def _default_truth(url, kind):
     return duration_probe.ffprobe_full(url)
 
 
+def _safe_urlparse(url):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Same pattern as poster_guard._safe_urlparse: row URLs are scraped
+    data, not validated input — a bracket in the netloc makes
+    ``urlparse`` raise ``ValueError: Invalid IPv6 URL`` (live post
+    60598). probe_one must never crash the batch on one bad row.
+    """
+    try:
+        return urlparse(url)
+    except ValueError:
+        return None
+
+
 def probe_one(row, *, probe=None, truth=None, throttle=None,
               truth_due=False):
     """Probe one batch row. Returns the staging/journal record.
@@ -398,7 +412,8 @@ def probe_one(row, *, probe=None, truth=None, throttle=None,
     truth = _default_truth if truth is None else truth
     throttle = _HostThrottle() if throttle is None else throttle
     link_id, url, kind = row["link_id"], row["url"], row["kind"]
-    host = urlparse(url).hostname
+    parsed = _safe_urlparse(url)
+    host = parsed.hostname if parsed is not None else None
     record = {"link_id": link_id, "url": url, "kind": kind,
               "duration_s": None, "method": None, "video_codec": None,
               "width": None, "height": None, "live": 0, "error": None,

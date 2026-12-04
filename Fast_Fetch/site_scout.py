@@ -398,7 +398,9 @@ class SiteScout:
             u = u.split("#", 1)[0].strip()
             if not u:
                 return
-            p = urllib.parse.urlparse(u)
+            p = _safe_urlparse(u)
+            if p is None:
+                return
             if p.netloc and p.netloc != self.host:
                 return
             low = u.lower()
@@ -569,7 +571,8 @@ class SiteScout:
                 counts[kind] += 1
                 if len(samples[kind]) < 8:
                     samples[kind].append(href)
-                host = urllib.parse.urlparse(href).netloc.lower()
+                _parsed = _safe_urlparse(href)
+                host = _parsed.netloc.lower() if _parsed is not None else ""
                 per_kind_hosts[kind][host] = per_kind_hosts[kind].get(host, 0) + 1
 
         link_patterns = []
@@ -880,7 +883,12 @@ def score_image(img: dict) -> int:
 
 
 def absolute(href: str, base_url: str) -> str:
-    return urllib.parse.urljoin(base_url + "/", href)
+    try:
+        return urllib.parse.urljoin(base_url + "/", href)
+    except ValueError:
+        # A bracket in the netloc makes urljoin raise; the href was
+        # absolute (that is why it raised), so return it as-is.
+        return href
 
 
 def load_registry(path: Path | None = None) -> dict:
@@ -909,11 +917,27 @@ def build_kinds_map(registry: dict) -> list:
     return merged
 
 
+def _safe_urlparse(url: str):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Same pattern as poster_guard._safe_urlparse: hrefs here are fetched
+    page content and server-supplied redirect targets, not validated
+    input — a bracket in the netloc makes ``urlparse`` raise
+    ``ValueError: Invalid IPv6 URL`` (live post 60598). Every parse of
+    a fetched href in this module goes through here.
+    """
+    try:
+        return urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+
+
 def classify_href(url: str, kinds: list) -> str:
     if not url:
         return "unknown"
     low = url.lower()
-    host = urllib.parse.urlparse(low).netloc or low
+    parsed = _safe_urlparse(low)
+    host = (parsed.netloc if parsed is not None else "") or low
     for token, kind in kinds:
         if token in host or token in low:
             return kind

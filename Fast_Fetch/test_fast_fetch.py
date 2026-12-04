@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import pathlib
 import sqlite3
+import ssl
 import sys
 import tempfile
 import unittest
@@ -513,6 +514,29 @@ class FailoverIdentityTests(unittest.TestCase):
 
     def test_missing_row_returns_empty(self):
         self.assertEqual(ff._failover_identity(999), {})
+
+
+class TlsContextBracketTests(unittest.TestCase):
+    """_tls_context takes resolve URLs (stored/fetched) as targets; a
+    bracket-in-netloc URL must not raise — it is simply not a host the
+    policy can match, so the call gets the default context."""
+
+    BRACKET_URL = (
+        "http://Legend%20of%20the%20Naga%20Pearls%202017%20720p%20BluRay%20"
+        "[Hindi%20DD%202.0%20-%20Chinese%202.0]%20[Dual%20Audio]%20x264%20E-Subs%20-%20DREDD")
+
+    def test_bracket_netloc_returns_default_context(self):
+        ctx = ff._tls_context(self.BRACKET_URL)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(ctx.check_hostname)
+
+    def test_bracket_target_among_plain_targets_is_skipped(self):
+        ctx = ff._tls_context("https://example.com/x", self.BRACKET_URL)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
+
+    def test_plain_url_still_returns_default_context(self):
+        ctx = ff._tls_context("https://example.com/x")
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
 
 
 if __name__ == "__main__":

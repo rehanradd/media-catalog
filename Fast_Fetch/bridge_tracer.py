@@ -164,6 +164,22 @@ def decode_vcloud_token(token_b64: str) -> str | None:
         return None
 
 
+def _safe_urlparse(url: str):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Same pattern as poster_guard._safe_urlparse: hop URLs are
+    operator-supplied start URLs and server-supplied redirect targets,
+    not validated input — a bracket in the netloc makes ``urlparse``
+    raise ``ValueError: Invalid IPv6 URL`` (live post 60598). A hop
+    whose URL cannot be parsed is recorded with an empty host, never
+    a crash.
+    """
+    try:
+        return urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # The tracer itself
 # ---------------------------------------------------------------------------
@@ -177,13 +193,18 @@ class BridgeTracer:
         self.kinds = kinds if kinds is not None else site_scout.build_kinds_map(site_scout.load_registry())
 
     def _get(self, url: str):
-        """GET only. Returns (status, final_url, location, body_text). Never sends data."""
-        req = urllib.request.Request(url, headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        })
+        """GET only. Returns (status, final_url, location, body_text). Never sends data.
+
+        The Request build sits inside the try: a URL urllib cannot even
+        parse (bracket in the netloc) raises ValueError at construction,
+        and that is a fetch error for this hop, not a trace crash.
+        """
         try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            })
             resp = self._opener.open(req, timeout=self.timeout)
             status = getattr(resp, "status", None) or resp.getcode()
             body = resp.read().decode("utf-8", errors="replace")
@@ -212,10 +233,11 @@ class BridgeTracer:
         for depth in range(self.max_hops + 1):
             status, final, location, body = self._get(current)
             kind = site_scout.classify_href(current, self.kinds)
+            _parsed = _safe_urlparse(current)
             hop = {
                 "depth": depth,
                 "url": current,
-                "host": urllib.parse.urlparse(current).netloc,
+                "host": _parsed.netloc if _parsed is not None else "",
                 "status": status,
                 "redirect_to": location if location else (final if final != current else None),
                 "link_kind": kind,
@@ -230,7 +252,13 @@ class BridgeTracer:
             hops.append(hop)
             if not location or depth >= self.max_hops:
                 break
-            current = urllib.parse.urljoin(current, location)
+            try:
+                current = urllib.parse.urljoin(current, location)
+            except ValueError:
+                # The Location is absolute with a bracket in the netloc:
+                # urljoin raises, so follow the raw Location — the next
+                # hop's _get records it as a fetch error, honestly.
+                current = location
 
         return {
             "start_url": start_url,

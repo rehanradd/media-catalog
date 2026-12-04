@@ -302,6 +302,21 @@ except ImportError:  # pragma: no cover - legacy tree without subtitle_tracks
     _subtitle_tracks = None
 
 
+def _safe_urlparse(text: str):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Same pattern as poster_guard._safe_urlparse: resolve targets are
+    stored/fetched URLs, not validated input — a bracket in the netloc
+    makes ``urlparse`` raise ``ValueError: Invalid IPv6 URL`` (live post
+    60598). _tls_context must never raise on a target; an unparseable
+    target is simply not a host the policy can match.
+    """
+    try:
+        return urllib.parse.urlparse(text)
+    except ValueError:
+        return None
+
+
 def _tls_context(*targets):
     """Every HTTPS request in this module asks the ONE TLS policy about its peer.
 
@@ -324,7 +339,11 @@ def _tls_context(*targets):
     hosts = []
     for target in targets:
         text = str(target or "")
-        host = urllib.parse.urlparse(text).hostname if "://" in text else text
+        if "://" in text:
+            parsed = _safe_urlparse(text)
+            host = parsed.hostname if parsed is not None else ""
+        else:
+            host = text
         if host:
             hosts.append(host.lower())
     # The strictest peer decides the call: verification never negotiates downwards.

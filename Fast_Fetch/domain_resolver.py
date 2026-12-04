@@ -208,8 +208,24 @@ def _get_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+def _safe_urlparse(url: str):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Same pattern as poster_guard._safe_urlparse: registry values and
+    fetched redirect targets are scraped/external data, not validated
+    input — a bracket in the netloc makes ``urlparse`` raise
+    ``ValueError: Invalid IPv6 URL`` (live post 60598). Every parse of
+    an untrusted URL in this module goes through here.
+    """
+    try:
+        return urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+
+
 def _host_of(url: str) -> str:
-    return urllib.parse.urlparse(url).netloc.lower()
+    parsed = _safe_urlparse(url)
+    return parsed.netloc.lower() if parsed is not None else ""
 
 
 def _slugs_of(entry: dict, site_name: str) -> list:
@@ -553,7 +569,12 @@ def probe_endpoint(entry: dict, base: str, fetcher=None) -> dict:
                     "secs": round(time.time() - t0, 2)}
         ok, reason, verified_by = verify_candidate(entry, base, status, final_url, text)
         if ok:
-            final_base = f"{urllib.parse.urlparse(final_url).scheme}://{_host_of(final_url)}"
+            # verify_candidate already rejected an unparseable final_url
+            # (its host fails the slug check), so the None branch below is
+            # belt-and-braces, never the live path.
+            _final_parsed = _safe_urlparse(final_url)
+            _final_scheme = _final_parsed.scheme if _final_parsed is not None else ""
+            final_base = f"{_final_scheme}://{_host_of(final_url)}"
             return {"ok": True, "tried": base, "live": final_base,
                     "reason": reason, "verified_by": verified_by,
                     "redirected": _host_of(final_url) != _host_of(base),
@@ -926,7 +947,11 @@ def resolve_site(site_name: str, registry_path: str | Path | None = None,
         if not err and status == 200:
             final_host = _host_of(final_url)
             if _host_matches_slug(final_host, _slugs_of(entry, site_name)):
-                base = f"{urllib.parse.urlparse(final_url).scheme}://{final_host}"
+                # As in probe_endpoint: an unparseable final_url never
+                # reaches here (its host fails the slug check above).
+                _final_parsed = _safe_urlparse(final_url)
+                _final_scheme = _final_parsed.scheme if _final_parsed is not None else ""
+                base = f"{_final_scheme}://{final_host}"
                 hit = try_probe(base, "bookmark-follow")
                 if hit and hit["ok"]:
                     return _verified(hit)

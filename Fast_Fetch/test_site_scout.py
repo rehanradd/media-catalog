@@ -240,6 +240,13 @@ class PosterFilterTests(unittest.TestCase):
         self.assertGreater(info["confidence"], 0.0)
 
 
+# The live 60598 poster URL: a percent-encoded title string with no "/" after
+# the scheme, so its brackets land in the netloc and urlparse refuses it.
+BRACKET_NETLOC_URL = (
+    "http://Legend%20of%20the%20Naga%20Pearls%202017%20720p%20BluRay%20"
+    "[Hindi%20DD%202.0%20-%20Chinese%202.0]%20[Dual%20Audio]%20x264%20E-Subs%20-%20DREDD")
+
+
 class LinkClassificationTests(unittest.TestCase):
     def setUp(self):
         self.kinds = site_scout.build_kinds_map(site_scout.load_registry())
@@ -254,6 +261,32 @@ class LinkClassificationTests(unittest.TestCase):
         reg = {"sites": {}, "hosters": {"hubcloud": "direct"}}
         kinds = site_scout.build_kinds_map(reg)
         self.assertEqual(site_scout.classify_href("https://hubcloud.ist/drive/x", kinds), "direct")
+
+    def test_bracket_netloc_href_is_unknown_not_a_crash(self):
+        self.assertEqual(site_scout.classify_href(BRACKET_NETLOC_URL, self.kinds), "unknown")
+
+    def test_collect_sample_urls_skips_bracket_loc(self):
+        # A sitemap loc is fetched-page data: a bracket-in-netloc loc must
+        # be skipped, not crash the sample collection.
+        opener = FakeOpener([])
+        scout = site_scout.SiteScout("https://vegamovies.to", opener=opener)
+        scout._sitemap_xml = (
+            "<urlset><url><loc>https://vegamovies.to/post-one</loc></url>"
+            "<url><loc>" + BRACKET_NETLOC_URL + "</loc></url></urlset>")
+        urls = scout.collect_sample_urls({"rest_api": {"usable": False, "url": None}})
+        self.assertEqual(urls, ["https://vegamovies.to/post-one"])
+
+    def test_classify_links_bracket_href_is_unknown_not_a_crash(self):
+        opener = FakeOpener([])
+        scout = site_scout.SiteScout("https://vegamovies.to", opener=opener)
+        digest = site_scout.PageDigest()
+        digest.anchors = [
+            {"href": BRACKET_NETLOC_URL, "text": "x", "class": "", "in_container": True},
+            {"href": "https://hubcloud.ist/drive/x", "text": "y", "class": "", "in_container": True},
+        ]
+        info = scout.classify_links([{"digest": digest}])
+        self.assertEqual(info["counts"]["unknown"], 1)
+        self.assertEqual(info["counts"]["bridge"], 1)
 
     def test_download_container_hrefs_are_classified(self):
         opener = FakeOpener(build_scroutes())
@@ -412,6 +445,22 @@ class BridgeTracerTests(unittest.TestCase):
         opener = FakeTracerOpener([("pixeldrain", 200, "", {})])
         result = bridge_tracer.BridgeTracer(opener=opener).trace("https://pixeldrain.com/u/abc123")
         self.assertIn("pixeldrain_direct", result["patterns_observed"])
+
+    def test_redirect_to_bracket_netloc_does_not_raise(self):
+        # A redirect Location is server-supplied data: a bracket-in-netloc
+        # target must be recorded (host unknown), not crash the trace.
+        opener = FakeTracerOpener([
+            ("start.example", 302, "", {"Location": "https://[bad-netloc]/x"}),
+        ])
+        result = bridge_tracer.BridgeTracer(opener=opener, max_hops=2).trace("https://start.example/a")
+        self.assertEqual(result["hop_chain"][1]["url"], "https://[bad-netloc]/x")
+        self.assertEqual(result["hop_chain"][1]["host"], "")
+
+    def test_bracket_netloc_start_url_does_not_raise(self):
+        opener = FakeTracerOpener([])
+        result = bridge_tracer.BridgeTracer(opener=opener, max_hops=2).trace("https://[bad-netloc]/x")
+        self.assertEqual(result["hop_chain"][0]["host"], "")
+        self.assertFalse(result["blocked"])
 
     def test_local_greenmotors_decode(self):
         import base64 as _b64
