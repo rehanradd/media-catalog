@@ -79,22 +79,50 @@ _TMDB_HOST = "image.tmdb.org"
 
 # ── pure URL rules (unit-tested without a database) ─────────────────────────
 
+def _safe_urlparse(url: str):
+    """``urlparse`` result, or None when the string cannot be parsed.
+
+    Stored poster URLs are scraped data, not validated input: post 60598
+    carries a percent-encoded title string with no "/" after the scheme,
+    so its brackets land in the netloc and ``urlparse`` raises
+    ``ValueError: Invalid IPv6 URL`` — which killed the 2026-12-04
+    projection at ``is_logo_poster``. Every helper below goes through
+    here, so none of them can raise on a stored value.
+    """
+    try:
+        return urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return None
+
+
 def is_logo_poster(url) -> bool:
     """True when the URL is a site logo, which is never a poster.
 
     The live case is ``7starhd-logo.png``; the rule is the basename, not
-    the host, so any site's logo file is refused the same way."""
+    the host, so any site's logo file is refused the same way. An
+    unparseable URL is not provably a logo, so it answers False here —
+    and False for ``is_usable_poster`` too, so it is never served."""
     if not isinstance(url, str):
         return False
-    basename = urllib.parse.urlparse(url.strip()).path.rsplit("/", 1)[-1]
+    parsed = _safe_urlparse(url)
+    if parsed is None:
+        return False
+    basename = parsed.path.rsplit("/", 1)[-1]
     return "logo" in basename.casefold()
 
 
 def is_usable_poster(url) -> bool:
-    """True for a non-empty http(s) URL that is not a site logo."""
+    """True for a non-empty http(s) URL that is not a site logo.
+
+    An unparseable URL is never usable: the parse is checked here
+    directly, not only through ``is_logo_poster``, or a title string
+    starting with ``http://`` would pass the prefix check and get voted
+    as a poster."""
     if not isinstance(url, str):
         return False
     text = url.strip()
+    if _safe_urlparse(text) is None:
+        return False
     return (text.startswith(("http://", "https://"))
             and not is_logo_poster(text))
 
@@ -103,7 +131,10 @@ def is_tmdb_hosted(url) -> bool:
     """True for art served by TMDb's image CDN."""
     if not isinstance(url, str):
         return False
-    return urllib.parse.urlparse(url.strip()).netloc == _TMDB_HOST
+    parsed = _safe_urlparse(url)
+    if parsed is None:
+        return False
+    return parsed.netloc == _TMDB_HOST
 
 
 def shared_urls(urls, *, threshold: int = SHARED_POSTER_THRESHOLD) -> set[str]:

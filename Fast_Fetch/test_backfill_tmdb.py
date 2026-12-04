@@ -719,6 +719,60 @@ class PosterGuardTests(unittest.TestCase):
         self.assertFalse(poster_guard.is_usable_poster(None))
         self.assertTrue(poster_guard.is_usable_poster(GOOD_POSTER))
 
+    # Live 2026-12-04 (projector gate run 1): the projection died with
+    # ValueError: Invalid IPv6 URL at poster_guard.is_logo_poster. The
+    # stored poster_url of post 60598 is a percent-encoded title string
+    # with no "/" after the scheme, so its brackets land in the netloc
+    # and urlparse refuses it; the seven mp4moviez cover URLs carry
+    # brackets in the path and parse fine. A URL Python cannot parse is
+    # never a usable poster.
+    UNPARSEABLE_POSTER = (
+        "http://Legend%20of%20the%20Naga%20Pearls%202017%20720p%20BluRay%20"
+        "[Hindi%20DD%202.0%20-%20Chinese%202.0]%20[Dual%20Audio]%20x264%20"
+        "E-Subs%20-%20DREDD")
+    BRACKET_PATH_POSTER = (
+        "https://www.mp4moviez.deal/cover/bali-(2021)-hindi-"
+        "[hq-dubbed]-hdrip.jpg")
+    BRACKET_HOST_POSTER = "https://[hq-dubbed].mp4moviez.deal/x.jpg"
+    UNCLOSED_BRACKET_POSTER = "http://[::1"
+    BAD_IPV6_POSTER = "//[not-ipv6]/x.jpg"
+
+    def test_unparseable_poster_never_raises_nor_serves(self):
+        for url in (self.UNPARSEABLE_POSTER,
+                    self.BRACKET_HOST_POSTER,
+                    self.UNCLOSED_BRACKET_POSTER,
+                    self.BAD_IPV6_POSTER):
+            with self.subTest(url=url):
+                self.assertFalse(poster_guard.is_logo_poster(url))
+                self.assertFalse(poster_guard.is_usable_poster(url))
+                self.assertFalse(poster_guard.is_tmdb_hosted(url))
+
+    def test_bracket_in_path_poster_still_parses(self):
+        # The seven live mp4moviez cover URLs carry brackets in the path,
+        # which urlparse accepts: they stay usable posters. The fix must
+        # not over-refuse them.
+        self.assertFalse(
+            poster_guard.is_logo_poster(self.BRACKET_PATH_POSTER))
+        self.assertTrue(
+            poster_guard.is_usable_poster(self.BRACKET_PATH_POSTER))
+        self.assertFalse(
+            poster_guard.is_tmdb_hosted(self.BRACKET_PATH_POSTER))
+
+    def test_rank_survives_unparseable_candidate(self):
+        ranked = poster_guard.rank_poster_candidates({
+            self.UNPARSEABLE_POSTER: 1,
+            GOOD_POSTER: 1,
+        })
+        self.assertEqual(ranked[0], GOOD_POSTER)
+        self.assertEqual(ranked[1], self.UNPARSEABLE_POSTER)
+
+    def test_candidates_skip_unparseable_poster(self):
+        work_id = self._add_work(
+            "unparseable", self.UNPARSEABLE_POSTER,
+            page_posters=[self.UNPARSEABLE_POSTER])
+        self.assertEqual(
+            poster_guard.work_poster_candidates(self.conn, work_id), [])
+
     def test_shared_urls_needs_ten_works(self):
         self.assertEqual(poster_guard.shared_urls([WRONG_POSTER] * 9), set())
         self.assertEqual(poster_guard.shared_urls([WRONG_POSTER] * 10),
