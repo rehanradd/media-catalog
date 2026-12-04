@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 316 session files (313 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 317 session files (314 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-05 — rotated out:** the oldest session entry (Verdict-state corroboration 1-10) — verbatim in `checkpoints/20261205-continuity-rotation-site-date-validation.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Banked-size guard 4-31) + the seven oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (TMDb release-date backfill Phase 1) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (urlparse hardening) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-tmdb-phase1-rebase.md`.
@@ -79,10 +80,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-
-## 2026-12-04 - Verdict-state corroboration 1-10 (backend-verdict-corroboration-1-10, unlanded)
-- Rule: no link flips to `dead` on a single failure — a flip needs a second failure on a DIFFERENT UTC day (2 HARD or 3 FLAKY). First failure recorded but changes no state. `expired` stays single-sample. Client reports never count. No EWMA. No retroactive un-flip of legacy dead rows.
-- Built: `link_state` 4 run columns + `corroborated_dead`/`advance_run`; `verdict_for` hold contract; `serve_verify.strike_state_rows` factored pure; `catalog_v2._blend_link` fold gate on probe-shaped rows; `fast_probe` writer flip/hold inside BEGIN IMMEDIATE (legacy-SQL fallback) + suspect pass (1 per 4, pinned not measured — staging copy needs 15G+ free, hatch had 7.4G); `apply_evidence` journal prune (newest 50, 90 days journal-relative).
-- Tests: 12 new test_link_state, 5 fold + 2 prune test_catalog_v2, 3 suspect + 4 writer test_fast_probe. Old-behaviour tests updated: 8 link_state, 4 fold, test_admin_panel:401, EngineTests, link_sweep merge (now also quarantines, 1). Local: 504 tests in five suites + test_docs_invariants 22/22, green.
-- Findings: `classify_failure(0, "Playback did not start")` is "flaky" — fold gate filters to probe-shaped rows first. Lock-drop test lives in test_fast_probe.
-- Rebase onto main b50fbdc5 (banked-size gate landed): CONTINUITY.md conflict only; banked-size entry + four oldest pointers rotated out to `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.
+## 2026-12-05 - Site-pass date validation (backend-phase2-site-date-validation, unlanded)
+- Batch-2 proof: the generator's site pass copied raw sibling release_date values verbatim — all 309 site fills were non-ISO ("04 Mar 2011", scrape timestamps "2026-10-29T14:28:58Z", "2020 2026", bare years). The apply filter salvaged 346/415; the generator itself had no validation (the site pass calls plan.add directly, bypassing Metadata.to_post_updates / parse_release_date).
+- Fix: `normalize_release_date()` in metadata_backfill.py — strict ISO passthrough (capped 2027) or one of five human formats ("%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%d-%b-%Y"), full-string match, real calendar date, year 1900–2027; anything else -> None. `_donor_values` normalizes release_date donors and skips rows that do not normalize, so a sibling with a good date can still win. Same choke point fixes the live fill too (it shares _donor_values and writes via _apply_plan).
+- Tests: 1 normalize test + 3 site-pass tests in test_metadata_backfill.py (human date normalizes, timestamp dropped, garbage best donor skipped for good sibling). Local: test_metadata_backfill 109/109, test_docs_invariants 22/22. CONTINUITY.md rotation: verdict-1-10 entry out to `checkpoints/20261205-continuity-rotation-site-date-validation.md` (ceiling 12,000 B). Do NOT merge - parent gates (batch-2 integrity still confirming; land after the marker).

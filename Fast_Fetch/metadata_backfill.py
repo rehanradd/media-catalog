@@ -326,6 +326,41 @@ def parse_release_date(value) -> str | None:
     return text
 
 
+# Human date formats the site scrapers actually stored (batch-2 proof:
+# 228 of 309 propagated dates were "04 Mar 2011" style). Strict
+# full-string matches only — a value with trailing junk ("May 5, 2017
+# (United States)", "1st November 2026", "2020 2026") fails every format
+# and is dropped, never written.
+_NORMALIZE_DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%B %d, %Y",
+                            "%b %d, %Y", "%d-%b-%Y")
+
+
+def normalize_release_date(value) -> str | None:
+    """A stored release date normalized to strict YYYY-MM-DD, or None.
+
+    Accepts an already-ISO date (via parse_release_date) or one of the
+    human formats above, and only when it is a real calendar date in
+    1900–2027. Anything else — a scrape timestamp ("2026-10-29T14:28:58Z"),
+    a bare year, a year range, a title string — is dropped, never written
+    into release_date. A year-only result stays undated; it is not a
+    release date."""
+    if value is None or isinstance(value, bool):
+        return None
+    parsed = parse_release_date(value)
+    if parsed is not None:
+        return parsed if int(parsed[:4]) <= 2027 else None
+    text = str(value).strip()
+    for fmt in _NORMALIZE_DATE_FORMATS:
+        try:
+            day = datetime.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+        if 1900 <= day.year <= 2027:
+            return str(day)
+        return None
+    return None
+
+
 def clean_text(value, *, max_len: int = 2000) -> str | None:
     """Stripped, whitespace-collapsed text, or None for a placeholder."""
     if value is None:
@@ -2006,17 +2041,30 @@ def _donor_values(rows, wanted: list[str], plan: Plan, *,
     donors: dict[str, tuple] = {}
     for field in wanted:
         best_row = None
+        best_value = None
         best_score = -1
         for row in rows:
             value = row[FIELD_COLUMN[field]]
             if is_empty_value(value):
                 continue
+            # A propagated release_date must be a real date: the stored
+            # values include scrape timestamps ("2026-10-29T14:28:58Z"),
+            # bare years and title fragments, and copying them verbatim
+            # would write garbage into release_date (batch-2 proof: all
+            # 309 site-pass fills were non-ISO). Normalize here — same
+            # rules as the batch-2 apply filter — and skip a row whose
+            # date does not normalize, so a sibling with a good date can
+            # still win the donor slot.
+            if field == "release_date":
+                value = normalize_release_date(value)
+                if value is None:
+                    continue
             score = sum(1 for f in wanted
                         if not is_empty_value(row[FIELD_COLUMN[f]]))
             if score > best_score:
-                best_score, best_row = score, row
+                best_score, best_row, best_value = score, row, value
         if best_row is not None:
-            donors[field] = (best_row[FIELD_COLUMN[field]], "site")
+            donors[field] = (best_value, "site")
         elif include_plan_donors:
             for row in rows:
                 planned = plan.updates.get(row["id"], {}).get(field)
