@@ -1582,13 +1582,21 @@ class MergeCountersTests(unittest.TestCase):
                                     http_status=200)
             return self._result(url, http_status=404, error="http_404")
 
+        # 1-10: one 404 only holds a link, so the beta link first earns a
+        # day-1 404 (folded in advance, held) and the sample's day-2 404
+        # corroborates it. The same run earns the death and the
+        # quarantine: flip and quarantine can never disagree.
+        beta_url = "https://cdn.example/beta-film.mp4"
+        catalog_v2.apply_evidence(self.cat, [self._result(
+            beta_url, http_status=404, error="http_404",
+            checked_at=NOW - 86400)])
         link_sweep.run_sample(self.cat, self.staging, limit=10,
                               prober=lambda items: [
                                   mapping(i["url"]) for i in items])
         outcome = link_sweep.merge(self.cat, self.staging)
         self.assertEqual(outcome["newly_marked_dead"], 1)
-        self.assertEqual(outcome["quarantined"], 0,
-                         "one 404 is a strike, not a quarantine")
+        self.assertEqual(outcome["quarantined"], 1,
+                         "two 404s on separate days earn the quarantine too")
         self.assertEqual(outcome["deleted"], 0)
         stamp = outcome["stamp"]
         self.assertEqual(stamp["newly_marked_dead"], 1)

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 314 session files (311 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 316 session files (313 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,17 +71,18 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-04 — rotated out:** the oldest session entry (Banked-size guard 4-31) + the seven oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (TMDb release-date backfill Phase 1) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (urlparse hardening) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-tmdb-phase1-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Poster-guard bracket URLs) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-4-31.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 
-## 2026-12-04 - Banked-size guard 4-31 (backend-banked-size-invalidate, unlanded)
-- Link 5001383 banked 13,255,329,093 bytes (13.2 GB) under the "1.72 GB" label of release 2537716. The stale row cannot serve (reverify_after passed Dec 3 09:06) and `prune_resolved_cache` deletes it — but the prune runner is dead: radd-link-sweep.timer disabled, service failed Dec 1 02:58, no run in 3+ days (240 expired + 99 orphan rows sit unpruned). Timer revival is the ops fix for the row; this branch fixes the class.
-- Fix: bank-time size guard in `resolved_cache.record_resolved_cache` — a measured size >5x the release label refuses the bank (False + one audit-log line), fail-safe like the non-media refusal. Label via download_sources.release_id -> releases.size; strict decimal parse, "200MB/E"/empty/ranges fail open. 5x from live evidence: 648 banked rows carry a parseable label, only 3 exceed 5x (6.4x, 7.2x, 7.7x).
-- Tests: 9 new in `test_resolved_cache.py` (TestBankRefusesSizeMismatch): live 5001383 + 7231381 shapes refused, sane size banks, 5x banks / 6x refuses, fail-open on no ledger tables / unparseable labels / no measured size / missing release row. The 3 refusal tests fail pre-fix. Local: test_resolved_cache 143/143, test_docs_invariants 22/22.
-- Rebase onto main cfa8ff1c (tmdb-phase1 landed): CONTINUITY.md conflict only; tmdb entry rotated out to `checkpoints/20261204-continuity-rotation-banked-size-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.
+## 2026-12-04 - Verdict-state corroboration 1-10 (backend-verdict-corroboration-1-10, unlanded)
+- Rule: no link flips to `dead` on a single failure — a flip needs a second failure on a DIFFERENT UTC day (2 HARD or 3 FLAKY). First failure recorded but changes no state. `expired` stays single-sample. Client reports never count. No EWMA. No retroactive un-flip of legacy dead rows.
+- Built: `link_state` 4 run columns + `corroborated_dead`/`advance_run`; `verdict_for` hold contract; `serve_verify.strike_state_rows` factored pure; `catalog_v2._blend_link` fold gate on probe-shaped rows; `fast_probe` writer flip/hold inside BEGIN IMMEDIATE (legacy-SQL fallback) + suspect pass (1 per 4, pinned not measured — staging copy needs 15G+ free, hatch had 7.4G); `apply_evidence` journal prune (newest 50, 90 days journal-relative).
+- Tests: 12 new test_link_state, 5 fold + 2 prune test_catalog_v2, 3 suspect + 4 writer test_fast_probe. Old-behaviour tests updated: 8 link_state, 4 fold, test_admin_panel:401, EngineTests, link_sweep merge (now also quarantines, 1). Local: 504 tests in five suites + test_docs_invariants 22/22, green.
+- Findings: `classify_failure(0, "Playback did not start")` is "flaky" — fold gate filters to probe-shaped rows first. Lock-drop test lives in test_fast_probe.
+- Rebase onto main b50fbdc5 (banked-size gate landed): CONTINUITY.md conflict only; banked-size entry + four oldest pointers rotated out to `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.

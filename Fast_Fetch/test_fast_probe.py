@@ -300,6 +300,80 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(by_url["http://big.example/a.mp4"]["stored"], "dead")
         self.assertEqual(by_url["http://big.example/b.mp4"]["stored"], "active")
 
+    def test_suspect_rows_are_selected_for_reprobe(self):
+        """1-10: a held row whose last probe is older than the recheck
+        interval joins the batch, interleaved 1 per 4 unchecked URLs."""
+        now = time.time()
+        self._add_run_columns()
+        for i in range(1, 5):
+            self._add(i, "http://u.example/%d.mp4" % i)
+        # Due a re-probe: one hard failure, 21 h ago (interval is 20 h).
+        self._add(5, "http://s.example/s.mp4", checked_at=now - 21 * 3600)
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = 5",
+            (now - 21 * 3600, now - 21 * 3600))
+        # Too recent to be a suspect yet: one hard failure, 1 h ago.
+        self._add(6, "http://s2.example/s.mp4", checked_at=now - 3600)
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = 6",
+            (now - 3600, now - 3600))
+        # No run at all: never a suspect.
+        self._add(7, "http://s3.example/s.mp4", checked_at=now - 21 * 3600)
+        self.conn.commit()
+
+        sel = fast_probe.select_rows(self.conn, max_rows=5)
+        self.assertEqual(sel["suspects"], 1)
+        self.assertEqual(sel["distinct_urls"], 5)
+        by_url = {g["url"]: g for _h, gs in sel["hosts"] for g in gs}
+        self.assertEqual(by_url["http://s.example/s.mp4"]["row_ids"], [5])
+        self.assertNotIn("http://s2.example/s.mp4", by_url)
+        self.assertNotIn("http://s3.example/s.mp4", by_url)
+
+    def test_suspect_pass_is_apply_mode_only(self):
+        now = time.time()
+        self._add_run_columns()
+        self._add(1, "http://s.example/s.mp4", checked_at=now - 21 * 3600,
+                  status="active")
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = 1",
+            (now - 21 * 3600, now - 21 * 3600))
+        self.conn.commit()
+        sel = fast_probe.select_rows(self.conn, max_rows=10, dry_run=True)
+        self.assertEqual(sel["suspects"], 0)
+
+    def test_suspect_url_already_in_batch_rides_the_group(self):
+        """A suspect whose URL is already queued folds its row id into
+        that group — one probe, two rows written."""
+        now = time.time()
+        self._add_run_columns()
+        for i, url in enumerate([
+                "http://a.example/1.mp4", "http://a.example/2.mp4",
+                "http://a.example/3.mp4", "http://shared.example/x.mp4"],
+                start=1):
+            self._add(i, url)
+        self._add(5, "http://shared.example/x.mp4", checked_at=now - 21 * 3600)
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = 5",
+            (now - 21 * 3600, now - 21 * 3600))
+        self.conn.commit()
+
+        sel = fast_probe.select_rows(self.conn, max_rows=5)
+        self.assertEqual(sel["suspects"], 0, "folded, no new slot taken")
+        self.assertEqual(sel["distinct_urls"], 4)
+        by_url = {g["url"]: g for _h, gs in sel["hosts"] for g in gs}
+        self.assertEqual(sorted(by_url["http://shared.example/x.mp4"]["row_ids"]),
+                         [4, 5])
+
+    def _add_run_columns(self):
+        for col in ("fail_hard INTEGER DEFAULT 0", "fail_flaky INTEGER DEFAULT 0",
+                    "fail_first_at REAL", "fail_last_at REAL"):
+            self.conn.execute(f"ALTER TABLE download_sources ADD COLUMN {col}")
+        self.conn.commit()
+
     def test_apply_spreads_across_hosts_with_per_host_cap(self):
         # Skewed set, like the real catalog: one giant host (100k rows) and
         # 30 small hosts (40 rows each). Without a per-host cap the whole
@@ -1560,6 +1634,112 @@ class WriterTests(unittest.TestCase):
 
 # ── DNS cache ────────────────────────────────────────────────────────────────
 
+class CorroboratedWriterTests(unittest.TestCase):
+    """WriterTests on a ledger WITH the 1-10 run columns.
+
+    The plain WriterTests fixture deliberately has no run columns (it
+    proves the legacy fallback); these tests add them per class, the same
+    way `link_state.ensure_schema` does in production.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "cat.db")
+        self.conn = _make_ledger(self.db)
+        for col in ("fail_hard INTEGER DEFAULT 0", "fail_flaky INTEGER DEFAULT 0",
+                    "fail_first_at REAL", "fail_last_at REAL"):
+            self.conn.execute(f"ALTER TABLE download_sources ADD COLUMN {col}")
+        for i in range(1, 6):
+            self.conn.execute(
+                "INSERT INTO download_sources (id, source_url, final_url, status,"
+                " is_resumable, file_size_bytes, mime_type, protocol)"
+                " VALUES (?, ?, ?, 'active', 1, 12345, 'video/mp4', 'progressive')",
+                (i, f"http://w.example/{i}.mp4", f"http://w.example/{i}.mp4"))
+        self.conn.commit()
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def _writer(self, **kwargs):
+        conn = sqlite3.connect(self.db, timeout=30.0, check_same_thread=False)
+        self.addCleanup(conn.close)
+        return fast_probe.VerdictWriter(conn, **kwargs)
+
+    def _row(self, rid):
+        return self.conn.execute(
+            "SELECT status, fail_hard, fail_flaky, fail_first_at, fail_last_at,"
+            " checked_at FROM download_sources WHERE id = ?", (rid,)).fetchone()
+
+    def _flush_one(self, writer, **item):
+        writer.start()
+        writer.submit(item)
+        return writer.finish()
+
+    def test_writer_holds_first_failure(self):
+        writer = self._writer(batch_size=10)
+        stats = self._flush_one(writer, row_ids=[1], status="dead",
+                                http_status=404, probe_error="http_404",
+                                checked_at=1730000000.0)
+        self.assertEqual(stats["rows_written"], 1)
+        status, hard, flaky, first, last, checked = self._row(1)
+        self.assertEqual(status, "active", "first failure holds the state")
+        self.assertEqual((hard, flaky), (1, 0))
+        self.assertEqual(first, 1730000000.0)
+        self.assertEqual(last, 1730000000.0)
+        self.assertEqual(checked, 1730000000.0, "facts still move on a hold")
+
+    def test_writer_flips_on_corroborated_second_failure(self):
+        # One hard failure yesterday, already stored.
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = 1729913600, fail_last_at = 1729913600,"
+            " checked_at = 1729913600 WHERE id = 1")
+        self.conn.commit()
+        writer = self._writer(batch_size=10)
+        self._flush_one(writer, row_ids=[1], status="dead", http_status=404,
+                        probe_error="http_404", checked_at=1730000000.0)
+        status, hard, flaky, first, last, _checked = self._row(1)
+        self.assertEqual(status, "dead")
+        self.assertEqual((hard, flaky), (2, 0))
+        self.assertEqual(first, 1729913600.0)
+        self.assertEqual(last, 1730000000.0)
+
+    def test_writer_success_after_failure_revives_and_zeroes_run(self):
+        self.conn.execute(
+            "UPDATE download_sources SET fail_flaky = 2,"
+            " fail_first_at = 1729913600, fail_last_at = 1729913600 WHERE id = 1")
+        self.conn.commit()
+        writer = self._writer(batch_size=10)
+        self._flush_one(writer, row_ids=[1], status="active", http_status=200,
+                        probe_error="", checked_at=1730000000.0)
+        status, hard, flaky, first, last, _checked = self._row(1)
+        self.assertEqual(status, "active")
+        self.assertEqual((hard, flaky), (0, 0))
+        self.assertIsNone(first)
+        self.assertIsNone(last)
+
+    def test_hold_survives_a_lock_drop(self):
+        """A lock-exhausted batch writes nothing: no status change, no
+        counter change — a dropped batch can never be a phantom first
+        failure (the 1-11 fail-soft composition)."""
+        locker = sqlite3.connect(self.db)
+        self.addCleanup(locker.close)
+        locker.execute("BEGIN IMMEDIATE")
+        writer = self._writer(batch_size=10, busy_timeout_ms=0, lock_retries=0)
+        writer.start()
+        writer.submit({"row_ids": [1], "status": "dead", "http_status": 404,
+                       "probe_error": "http_404", "checked_at": 1730000000.0})
+        stats = writer.finish()
+        locker.execute("ROLLBACK")
+        self.assertEqual(stats["lock_errors"], 1)
+        status, hard, flaky, first, last, checked = self._row(1)
+        self.assertEqual(status, "active")
+        self.assertEqual((hard, flaky), (0, 0))
+        self.assertIsNone(first)
+        self.assertIsNone(checked)
+
+
 class DnsCacheTests(unittest.TestCase):
     def setUp(self):
         fast_probe.clear_dns_cache()
@@ -1631,6 +1811,19 @@ class EngineTests(unittest.TestCase):
                 "INSERT INTO download_sources (id, source_url, final_url,"
                 " checked_at, status, is_resumable, file_size_bytes)"
                 " VALUES (?, ?, ?, ?, ?, 1, 999)", (rid, url, url, checked_at, status))
+        self.conn.commit()
+        # 1-10: the gone link already carries one hard failure from
+        # yesterday, so the pilot's fresh 404 corroborates it and the
+        # verdict flips to dead instead of holding. Without the stored
+        # run a single 404 would hold the link active.
+        for col in ("fail_hard INTEGER DEFAULT 0", "fail_flaky INTEGER DEFAULT 0",
+                    "fail_first_at REAL", "fail_last_at REAL"):
+            self.conn.execute(f"ALTER TABLE download_sources ADD COLUMN {col}")
+        yesterday = time.time() - 86400
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = 4",
+            (yesterday, yesterday))
         self.conn.commit()
         mapping = {("big.example", "/gone.mp4"): (404, {}, False)}
         self.log = []

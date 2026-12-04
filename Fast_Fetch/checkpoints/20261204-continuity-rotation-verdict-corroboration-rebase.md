@@ -1,0 +1,13 @@
+## 2026-12-04 - Banked-size guard 4-31 (backend-banked-size-invalidate, unlanded)
+- Link 5001383 banked 13,255,329,093 bytes (13.2 GB) under the "1.72 GB" label of release 2537716. The stale row cannot serve (reverify_after passed Dec 3 09:06) and `prune_resolved_cache` deletes it — but the prune runner is dead: radd-link-sweep.timer disabled, service failed Dec 1 02:58, no run in 3+ days (240 expired + 99 orphan rows sit unpruned). Timer revival is the ops fix for the row; this branch fixes the class.
+- Fix: bank-time size guard in `resolved_cache.record_resolved_cache` — a measured size >5x the release label refuses the bank (False + one audit-log line), fail-safe like the non-media refusal. Label via download_sources.release_id -> releases.size; strict decimal parse, "200MB/E"/empty/ranges fail open. 5x from live evidence: 648 banked rows carry a parseable label, only 3 exceed 5x (6.4x, 7.2x, 7.7x).
+- Tests: 9 new in `test_resolved_cache.py` (TestBankRefusesSizeMismatch): live 5001383 + 7231381 shapes refused, sane size banks, 5x banks / 6x refuses, fail-open on no ledger tables / unparseable labels / no measured size / missing release row. The 3 refusal tests fail pre-fix. Local: test_resolved_cache 143/143, test_docs_invariants 22/22.
+- Rebase onto main cfa8ff1c (tmdb-phase1 landed): CONTINUITY.md conflict only; tmdb entry rotated out to `checkpoints/20261204-continuity-rotation-banked-size-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.
+
+- **2026-12-04 — rotated out:** the oldest session entry (Poster-guard bracket URLs) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-1-10.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Sweep DB-lock fail-soft) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-poster-guard-bracket-urls.md`.
+- **2026-12-04 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Projector-prune) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-lock.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-1-10.md`.

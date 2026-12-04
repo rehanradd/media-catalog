@@ -264,6 +264,16 @@ PER_HOST_CAP_DIVISOR = 24
 PER_HOST_CAP_FLOOR = 4
 #: Dry-run "recent verdict" window: re-probe verdicts from the last 7 days.
 COMPARE_SINCE_SECONDS = 7 * 86400
+#: Suspect interleave (1-10): one suspect group per this many unchecked
+#: URLs in a batch. A suspect is a row with a live failure run
+#: (``fail_hard + fail_flaky > 0``) whose last probe is older than the
+#: serve_verify recheck interval; re-probing it is the only way its hold
+#: ever clears. The ratio is a starting guess, not a measurement — see
+#: the design's open question 2 — pinned here so a test can hold it.
+SUSPECT_INTERLEAVE = 4
+#: Fallback for the suspect re-probe interval when serve_verify cannot be
+#: imported: its ``FAILING_RECHECK_S`` (20 h).
+SUSPECT_RECHECK_SECONDS = 20 * 3600
 
 #: HEAD statuses the current prober answers with a GET instead of a verdict
 #: (``link_health.probe``: ``need_get`` when HEAD is 400/405/501). A
@@ -412,6 +422,25 @@ def is_known_head_liar(host: str) -> bool:
                for liar in KNOWN_HEAD_LIARS)
 
 _UPDATE_VERDICT_SQL = """
+    UPDATE download_sources
+       SET status = ?,
+           http_status = ?,
+           last_checked_at = ?,
+           checked_at = ?,
+           probe_error = ?,
+           fail_hard = ?,
+           fail_flaky = ?,
+           fail_first_at = ?,
+           fail_last_at = ?
+     WHERE id = ?
+"""
+
+#: The pre-1-10 statement, kept for a ledger whose schema predates the run
+#: columns: the writer must never fail a batch on a column that was never
+#: installed. `run_pilot` runs `link_state.ensure_schema` first, so a live
+#: sweep always takes the corroborated path; the fallback exists for old
+#: fixtures and old catalogs, where a verdict behaves exactly as before.
+_UPDATE_VERDICT_SQL_LEGACY = """
     UPDATE download_sources
        SET status = ?,
            http_status = ?,
@@ -1120,6 +1149,100 @@ def target_host(target: str) -> str:
     return (parts.hostname or "").lower()
 
 
+def _failing_recheck_s() -> float:
+    """The suspect re-probe interval: serve_verify's, else 20 h."""
+    try:
+        try:
+            from Fast_Fetch import serve_verify
+        except ImportError:
+            import serve_verify  # type: ignore
+        return float(serve_verify.FAILING_RECHECK_S)
+    except Exception:
+        return float(SUSPECT_RECHECK_SECONDS)
+
+
+def _suspect_groups(conn, *, max_groups: int, per_host_cap: int, now=None):
+    """Rows with a live failure run due a re-probe (1-10 suspect pass).
+
+    A suspect is a ledger row with ``fail_hard + fail_flaky > 0`` whose
+    last probe is older than the serve_verify recheck interval. Rows
+    sharing a target URL group together (one probe writes them all), and
+    the per-host cap counts rows, like the unchecked pass. Returns at most
+    `max_groups` groups, in row-id order. A ledger without the run
+    columns yields no suspects.
+    """
+    if max_groups <= 0:
+        return []
+    try:
+        have = {row[1] for row in conn.execute(
+            "PRAGMA table_info(download_sources)")}
+    except sqlite3.Error:
+        return []
+    if not {"fail_hard", "fail_flaky", "fail_first_at", "fail_last_at"} <= have:
+        return []
+    moment = time.time() if now is None else float(now)
+    cutoff = moment - _failing_recheck_s()
+    try:
+        rows = conn.execute(
+            "SELECT id, source_url, final_url FROM download_sources"
+            " WHERE (fail_hard > 0 OR fail_flaky > 0)"
+            " AND checked_at IS NOT NULL AND checked_at < ?"
+            " ORDER BY id", (cutoff,)).fetchall()
+    except sqlite3.Error:
+        return []
+    groups: list[dict] = []
+    by_url: dict[str, dict] = {}
+    per_host: dict[str, int] = {}
+    for rid, source_url, final_url in rows:
+        if len(groups) >= max_groups:
+            break
+        target = probe_target({"source_url": source_url, "final_url": final_url})
+        host = target_host(target)
+        if not host or per_host.get(host, 0) >= per_host_cap:
+            continue
+        group = by_url.get(target)
+        if group is None:
+            group = {"url": target, "host": host, "row_ids": [], "stored": None}
+            by_url[target] = group
+            groups.append(group)
+        per_host[host] = per_host.get(host, 0) + 1
+        group["row_ids"].append(int(rid))
+    return groups
+
+
+def _merge_suspects(order, by_url, suspects, *, max_rows):
+    """Interleave suspect groups into the unchecked order, 1 per 4.
+
+    A suspect whose URL is already in the batch joins that URL's group
+    (one probe then writes both rows); otherwise it takes its own slot.
+    Returns ``(merged_order, new_slots, folded)``: the distinct-URL order
+    capped at `max_rows`, how many suspect groups took a new slot, and
+    how many folded into an existing group.
+    """
+    merged: list[str] = []
+    new_slots = 0
+    folded = 0
+    ui = 0
+    si = 0
+    while (ui < len(order) or si < len(suspects)) and len(merged) < max_rows:
+        for _ in range(SUSPECT_INTERLEAVE):
+            if ui < len(order) and len(merged) < max_rows:
+                merged.append(order[ui])
+                ui += 1
+        if si < len(suspects) and len(merged) < max_rows:
+            suspect = suspects[si]
+            si += 1
+            url = suspect["url"]
+            if url in by_url:
+                by_url[url]["row_ids"].extend(suspect["row_ids"])
+                folded += 1
+            else:
+                by_url[url] = suspect
+                merged.append(url)
+                new_slots += 1
+    return merged, new_slots, folded
+
+
 def select_rows(conn: sqlite3.Connection, *, max_rows: int = DEFAULT_MAX_ROWS,
                 dry_run: bool = False,
                 since_seconds: float = COMPARE_SINCE_SECONDS) -> dict:
@@ -1136,6 +1259,14 @@ def select_rows(conn: sqlite3.Connection, *, max_rows: int = DEFAULT_MAX_ROWS,
     rows are deduped by exact target URL and taken in host-count-desc, id
     order until ``max_rows`` distinct URLs. ``stored`` is the row's current
     status (dry-run compare only; ``None`` in apply mode).
+
+    In apply mode only, a suspect pass follows: rows with a live failure
+    run (``fail_hard + fail_flaky > 0``) whose last probe is older than
+    the serve_verify recheck interval are interleaved one per
+    ``SUSPECT_INTERLEAVE`` unchecked URLs, so a held link is re-probed
+    and its hold can clear or corroborate. The batch still holds at most
+    ``max_rows`` distinct URLs. ``"suspects"`` counts the suspect groups
+    that took a new slot (0 in dry-run mode).
     """
     max_rows = max(1, int(max_rows))
     keep_cap = max_rows * SELECT_KEEP_MULTIPLIER
@@ -1213,13 +1344,35 @@ def select_rows(conn: sqlite3.Connection, *, max_rows: int = DEFAULT_MAX_ROWS,
         else:
             saved += 1
         group["row_ids"].append(item["id"])
+    # Suspect pass (apply mode only): re-probe held links interleaved
+    # with the unchecked queue, 1 per SUSPECT_INTERLEAVE. A suspect whose
+    # URL is already in the batch rides that group; a suspect-only host
+    # joins the host order after the ranked hosts.
+    suspects = 0
+    if not dry_run:
+        suspect_groups = _suspect_groups(
+            conn, max_groups=max_rows // SUSPECT_INTERLEAVE,
+            per_host_cap=per_host_cap)
+        order, suspects, folded = _merge_suspects(order, by_url, suspect_groups,
+                                                   max_rows=max_rows)
+        saved += folded
     hosts: list[tuple[str, list[dict]]] = []
+    seen_hosts = set()
     for host, _count in ranked:
         groups = [by_url[u] for u in order if by_url[u]["host"] == host]
         if groups:
             hosts.append((host, groups))
+            seen_hosts.add(host)
+    for url in order:
+        host = by_url[url]["host"]
+        if host in seen_hosts:
+            continue
+        seen_hosts.add(host)
+        hosts.append((host, [by_url[u] for u in order
+                            if by_url[u]["host"] == host]))
     return {"hosts": hosts, "scanned": scanned, "probeable": probeable,
-            "distinct_urls": len(order), "saved_by_dedup": saved}
+            "distinct_urls": len(order), "saved_by_dedup": saved,
+            "suspects": suspects}
 
 
 # ── single writer (the ONLY thread that touches SQLite) ───────────────────────
@@ -1305,20 +1458,78 @@ class VerdictWriter(threading.Thread):
         except BaseException as exc:  # noqa: BLE001 - fail loud, by design
             self._error = exc
 
-    def _flush(self, batch: list[dict]) -> None:
+    def _run_columns_present(self) -> bool:
+        """True when the ledger carries the 1-10 run columns.
+
+        Read per flush, not cached: the writer is cheap to ask, and a
+        schema that gains the columns mid-run must take the corroborated
+        path from the next batch, not the next process.
+        """
+        try:
+            have = {row[1] for row in self._conn.execute(
+                "PRAGMA table_info(download_sources)")}
+        except sqlite3.Error:
+            return False
+        return {"fail_hard", "fail_flaky", "fail_first_at",
+                "fail_last_at"} <= have
+
+    def _verdict_params(self, batch: list[dict], *, corroborate: bool) -> list[tuple]:
+        """One parameter tuple per row id, with the 1-10 rule applied.
+
+        Runs inside the flush's ``BEGIN IMMEDIATE``: the stored run is
+        read under the same write lock the update takes, so the flip
+        decision is made from committed state and a lock-exhausted flush
+        writes nothing at all. A dropped batch leaves no journal row and
+        no counter change, so it can never be a phantom first failure.
+        """
         params: list[tuple] = []
         for item in batch:
             checked_at = float(item["checked_at"])
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(checked_at))
             for rid in item["row_ids"]:
-                params.append((item["status"], int(item["http_status"]), stamp,
-                               checked_at, str(item["probe_error"] or ""), int(rid)))
+                if not corroborate:
+                    params.append((item["status"], int(item["http_status"]), stamp,
+                                   checked_at, str(item["probe_error"] or ""),
+                                   int(rid)))
+                    continue
+                stored = self._conn.execute(
+                    "SELECT status, fail_hard, fail_flaky, fail_first_at,"
+                    " fail_last_at FROM download_sources WHERE id = ?",
+                    (int(rid),)).fetchone()
+                if stored is None:
+                    params.append((item["status"], int(item["http_status"]), stamp,
+                                   checked_at, str(item["probe_error"] or ""),
+                                   0, 0, None, None, int(rid)))
+                    continue
+                payload = {"ok": item["status"] == link_state.STATUS_ACTIVE,
+                           "error": str(item["probe_error"] or ""),
+                           "http_status": int(item["http_status"]),
+                           "checked_at": checked_at}
+                new_run = link_state.advance_run(
+                    (stored[1], stored[2], stored[3], stored[4]), payload,
+                    now=checked_at)
+                write_status = item["status"]
+                if item["status"] == link_state.STATUS_DEAD \
+                        and not link_state.corroborated_dead(*new_run):
+                    # Hold: facts move, state doesn't.
+                    write_status = stored[0]
+                params.append((write_status, int(item["http_status"]), stamp,
+                               checked_at, str(item["probe_error"] or ""),
+                               int(new_run[0]), int(new_run[1]),
+                               new_run[2], new_run[3], int(rid)))
+        return params
+
+    def _flush(self, batch: list[dict]) -> None:
         delay = 1.0
         for attempt in range(self._lock_retries + 1):
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 try:
-                    self._conn.executemany(_UPDATE_VERDICT_SQL, params)
+                    corroborate = self._run_columns_present()
+                    params = self._verdict_params(batch, corroborate=corroborate)
+                    sql = _UPDATE_VERDICT_SQL if corroborate \
+                        else _UPDATE_VERDICT_SQL_LEGACY
+                    self._conn.executemany(sql, params)
                     self._conn.execute("COMMIT")
                 except Exception:
                     try:

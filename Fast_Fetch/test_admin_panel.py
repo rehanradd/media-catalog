@@ -383,13 +383,17 @@ class TheOneWrite(Fixture):
     def test_re_folding_evidence_touches_only_the_named_link(self):
         self.ingest()
         link_id = self.conn.execute("SELECT id FROM cat_links LIMIT 1").fetchone()[0]
-        # The row carries a measured 404: since the verdict-state fix a
-        # failure with no HTTP evidence earns no verdict at all, so a bare
-        # row could not show the fold moved anything — the point here is
-        # the re-fold, not the verdict, and a 404 still folds to dead.
+        # The rows carry measured 404s on two separate days: since the
+        # verdict-state fix a failure with no HTTP evidence earns no verdict
+        # at all, so a bare row could not show the fold moved anything — the
+        # point here is the re-fold, not the verdict — and since 1-10 a
+        # single 404 only holds a link, so the fold needs the corroborating
+        # second failure on another day to move it to dead.
         self.conn.execute(
-            "INSERT INTO cat_link_evidence(link_id, probed_at, ok, latency_ms, error)"
-            " VALUES(?, 1730000000, 0, 900, 'http_404')", (link_id,))
+            "INSERT INTO cat_link_evidence(link_id, probed_at, ok, latency_ms, error,"
+            " http_status)"
+            " VALUES(?, 1730000000, 0, 900, 'http_404', 404),"
+            "        (?, 1730086400, 0, 900, 'http_404', 404)", (link_id, link_id))
         self.conn.commit()
         answered = self.post(f"/admin/api/links/{link_id}/evidence")
         self.assertEqual(answered[0], 200, answered)

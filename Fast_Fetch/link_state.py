@@ -122,6 +122,7 @@ import sqlite3
 import sys
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:  # normal package-style import when run as Fast_Fetch/link_state.py
@@ -132,12 +133,23 @@ except ImportError:  # running from inside Fast_Fetch/ (the documented way)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import link_health  # type: ignore
 
+try:  # serve_verify.classify_failure is the one hard/flaky table (1-10);
+    # importing it keeps the ledger run and the fold's strike walk on the
+    # same vocabulary instead of a copied one.
+    from Fast_Fetch import serve_verify as _serve_verify
+except ImportError:  # running from inside Fast_Fetch/ (the documented way)
+    try:
+        import serve_verify as _serve_verify  # type: ignore
+    except ImportError:
+        _serve_verify = None  # type: ignore
+
 __all__ = [
     "STATUS_ACTIVE", "STATUS_DEAD", "STATUS_EXPIRED", "STATUS_UNVERIFIED",
     "STATUS_PARKED", "PROJECTED_UNCHECKED",
     "PARKED_BODY_MARKERS", "is_parked_body",
     "ensure_schema", "ensure_projection_schema", "connect",
     "classify", "is_verified", "effective_status", "should_probe",
+    "corroborated_dead", "advance_run",
     "propagate", "mark_unverified", "iter_pending",
     "status_summary", "stats_payload", "sync_projection", "candidate_links",
 ]
@@ -247,6 +259,16 @@ LEDGER_COLUMNS = {
     "latency_ms": "INTEGER",
     "speed_mbps": "REAL",
     "cors_open": "INTEGER DEFAULT 0",
+    # 1-10: the trailing failure run, so a link never flips to `dead` on one
+    # sample. `fail_hard`/`fail_flaky` mirror `serve_verify.strike_state`'s
+    # counts; the days gate is derived from `fail_first_at`/`fail_last_at`
+    # (different UTC dates), never stored. A success zeroes all four; a
+    # no-verdict probe leaves them untouched; an `expired` probe neither
+    # counts toward dead nor resets the run.
+    "fail_hard": "INTEGER DEFAULT 0",
+    "fail_flaky": "INTEGER DEFAULT 0",
+    "fail_first_at": "REAL",
+    "fail_last_at": "REAL",
 }
 
 CURSOR_DDL = """
@@ -419,6 +441,104 @@ def classify(payload) -> str:
     return STATUS_DEAD if error else STATUS_UNVERIFIED
 
 
+def _utc_day(stamp) -> object:
+    """The UTC calendar date of an epoch stamp (None when unparseable)."""
+    try:
+        return datetime.fromtimestamp(float(stamp), tz=timezone.utc).date()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def corroborated_dead(fail_hard, fail_flaky, fail_first_at, fail_last_at,
+                      *, now=None) -> bool:
+    """The 1-10 flip rule, pure: is this trailing run proven dead?
+
+    True iff the run holds **2 HARD** failures (404/410/451, other 4xx,
+    DNS) **or 3 FLAKY** failures (timeout, 429, 5xx, redirect_loop) **and**
+    the run spans at least **2 UTC days** (`fail_first_at` and
+    `fail_last_at` on different UTC dates) — the exact thresholds
+    `serve_verify` already uses for quarantine (`STRIKE_HARD_MIN = 2`,
+    `STRIKE_FLAKY_MIN = 3`, `STRIKE_MIN_DAYS = 2`), so a link flips dead
+    exactly when it also qualifies for quarantine. A mixed run (1 hard +
+    1 flaky) flips nothing. `now` is accepted for callers that evaluate
+    "as of" a time; the days gate is computed from the stored run alone.
+    """
+    try:
+        hard = int(fail_hard or 0)
+        flaky = int(fail_flaky or 0)
+    except (TypeError, ValueError):
+        return False
+    if not (hard >= 2 or flaky >= 3):
+        return False
+    if fail_first_at is None or fail_last_at is None:
+        return False
+    first = _utc_day(fail_first_at)
+    last = _utc_day(fail_last_at)
+    if first is None or last is None:
+        return False
+    return first != last
+
+
+def _failure_kind(payload) -> str:
+    """The run kind of one probe: ``hard`` | ``flaky`` | ``""``.
+
+    The kind comes from `serve_verify.classify_failure` — one table, two
+    readers — never a copy of it. A probe `classify` calls UNVERIFIED or
+    EXPIRED has no kind here: it never reaches the run at all.
+    """
+    if _serve_verify is None:
+        return ""
+    try:
+        kind = _serve_verify.classify_failure(
+            int(_field(payload, "http_status", 0) or 0),
+            str(_field(payload, "error", "") or ""))
+    except Exception:
+        return ""
+    return kind if kind in ("hard", "flaky") else ""
+
+
+def advance_run(stored_run, new_probe, *, now=None):
+    """Fold one new probe into a stored failure run.
+
+    ``stored_run`` is ``(fail_hard, fail_flaky, fail_first_at,
+    fail_last_at)``; returns the new run in the same shape. Success
+    zeroes the run; a no-verdict probe leaves it untouched; an
+    `expired`/`parked` probe neither counts toward dead nor resets it
+    (a different verdict about a different property); a verdict-bearing
+    failure increments the matching counter and stamps `fail_last_at`
+    (and `fail_first_at` when the run was empty). The stamp is the
+    probe's own `checked_at`, falling back to `now` or the wall clock.
+    Pure: no DB, no network.
+    """
+    try:
+        hard, flaky, first_at, last_at = (int(stored_run[0] or 0),
+                                          int(stored_run[1] or 0),
+                                          stored_run[2], stored_run[3])
+    except (TypeError, ValueError, IndexError):
+        hard, flaky, first_at, last_at = 0, 0, None, None
+    if new_probe is None:
+        return (hard, flaky, first_at, last_at)
+    verdict = classify(new_probe)
+    if verdict == STATUS_ACTIVE:
+        return (0, 0, None, None)
+    if verdict != STATUS_DEAD:
+        # UNVERIFIED (no verdict earned), EXPIRED (token rot), PARKED
+        # (a migration): none of them is evidence about this link's death.
+        return (hard, flaky, first_at, last_at)
+    kind = _failure_kind(new_probe)
+    if kind not in ("hard", "flaky"):
+        return (hard, flaky, first_at, last_at)
+    stamp = float(_field(new_probe, "checked_at", 0.0) or 0.0) \
+        or (float(now) if now is not None else time.time())
+    if kind == "hard":
+        hard += 1
+    else:
+        flaky += 1
+    if first_at is None:
+        first_at = stamp
+    return (hard, flaky, first_at, stamp)
+
+
 def is_verified(row) -> bool:
     """True when something actually knocked on this endpoint.
 
@@ -487,8 +607,21 @@ def verdict_for(row, payload) -> dict | None:
     """Column values to write for one row + one probe. ``None`` = leave the row alone.
 
     ``checked_at`` is only stamped when the probe really produced a verdict, so a
-    row we refused to look at (``blocked_target``) stays ``unverified` and remains
-    eligible for a future run that has a legitimate reason to check it."""
+    row we refused to look at (``blocked_target``) stays ``unverified`` and remains
+    eligible for a future run that has a legitimate reason to check it.
+
+    1-10 — facts move, state doesn't: a `dead`-verdict failure flips `status`
+    to ``dead`` only when the advanced run is corroborated
+    (:func:`corroborated_dead` — 2 HARD or 3 FLAKY on separate UTC days).
+    On a first, uncorroborated failure the dict carries the probe facts and
+    the advanced run counters, but `status` is the row's previous value, so
+    the row keeps its state and stays serveable until the run resolves. The
+    dict also carries ``verdict`` — the probe's own single-sample verdict —
+    so the projection sync and the host-health feed can record what the probe
+    actually saw even while the written `status` is held. A success zeroes
+    the run; an `expired`/`parked` probe writes its verdict with the run
+    untouched (it neither counts toward dead nor resets it).
+    """
     if payload is None:
         return None
     error = str(_field(payload, "error", "") or "")
@@ -496,9 +629,21 @@ def verdict_for(row, payload) -> dict | None:
     if status == STATUS_UNVERIFIED:
         return None
     now = float(_field(payload, "checked_at", 0.0) or 0.0) or time.time()
+    stored_run = (int(_field(row, "fail_hard", 0) or 0),
+                  int(_field(row, "fail_flaky", 0) or 0),
+                  _field(row, "fail_first_at", None),
+                  _field(row, "fail_last_at", None))
+    new_run = advance_run(stored_run, payload, now=now)
+    verdict = status
+    if status == STATUS_DEAD and not corroborated_dead(*new_run):
+        # Hold: the failure is recorded, the state is not moved.
+        status = _field(row, "status", None)
+        if status is None or str(status).strip() == "":
+            status = STATUS_UNVERIFIED
     return {
         "id": int(_field(row, "id", 0) or 0),
         "status": status,
+        "verdict": verdict,
         "http_status": int(_field(payload, "http_status", 0) or 0),
         "is_resumable": 1 if bool(_field(payload, "accepts_ranges", False)) else 0,
         "resumable": 1 if bool(_field(payload, "resumable", False)) else 0,
@@ -516,6 +661,10 @@ def verdict_for(row, payload) -> dict | None:
         "last_checked_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now)),
         "source_url": _field(row, "source_url", "") or "",
         "final_url": _field(row, "final_url", "") or "",
+        "fail_hard": int(new_run[0]),
+        "fail_flaky": int(new_run[1]),
+        "fail_first_at": new_run[2],
+        "fail_last_at": new_run[3],
     }
 
 
@@ -534,7 +683,11 @@ _UPDATE_LEDGER_SQL = """
            protocol = :protocol,
            latency_ms = :latency_ms,
            speed_mbps = :speed_mbps,
-           cors_open = :cors_open
+           cors_open = :cors_open,
+           fail_hard = :fail_hard,
+           fail_flaky = :fail_flaky,
+           fail_first_at = :fail_first_at,
+           fail_last_at = :fail_last_at
      WHERE id = :id
 """
 
@@ -550,6 +703,26 @@ _SELECT_PENDING_SQL = """
 """
 
 _BASE_EVIDENCE = ("http_status", "last_checked_at")
+
+#: The 1-10 run columns, read back by the pending-select so `verdict_for`
+#: sees the stored run without a second query. Only the ones the table
+#: actually has are selected: a catalog whose schema predates them still
+#: answers, with an empty run.
+_RUN_COLUMNS = ("fail_hard", "fail_flaky", "fail_first_at", "fail_last_at")
+
+
+def _available_run_columns(conn: sqlite3.Connection) -> list[str]:
+    """Which 1-10 run columns this ledger really has."""
+    have = _columns(conn, "download_sources")
+    return [name for name in _RUN_COLUMNS if name in have]
+
+
+def _extra_columns(evidence: list[str], run_columns: list[str]) -> str:
+    """The ``{extra}`` fragment for the pending-select column lists."""
+    extra = ", checked_at" if "checked_at" in evidence else ""
+    if run_columns:
+        extra += ", " + ", ".join(run_columns)
+    return extra
 
 
 def _available_evidence(conn: sqlite3.Connection) -> list[str]:
@@ -616,7 +789,7 @@ def iter_pending(conn: sqlite3.Connection, *, after_id: int = 0, batch_size: int
                                    evidence=evidence)
     sql = _SELECT_PENDING_SQL.format(
         predicate=where,
-        extra=", checked_at" if "checked_at" in evidence else "")
+        extra=_extra_columns(evidence, _available_run_columns(conn)))
     params = dict(params, after=int(after_id), limit=batch_size * _SCAN_WINDOW_MULTIPLIER)
     rows = [dict(row) for row in conn.execute(sql, params)]
     selected, seen = [], int(after_id)
@@ -656,7 +829,7 @@ def _iter_ids_page(conn: sqlite3.Connection, ids: list[int], offset: int,
     page = [int(i) for i in ids[offset:offset + batch_size]]
     if not page:
         return [], int(ids[-1]) if ids else 0, offset, True
-    extra = ", checked_at" if "checked_at" in evidence else ""
+    extra = _extra_columns(evidence, _available_run_columns(conn))
     sql = _IDS_PAGE_SQL.format(
         extra=extra, placeholders=", ".join("?" for _ in page))
     rows = [dict(row) for row in conn.execute(sql, page)]
@@ -788,7 +961,8 @@ def _apply_batch(conn, scope: str, run_id: str, started_at: float, updates: list
         {key: value for key, value in item.items()
          if key in ("id", "status", "http_status", "is_resumable", "file_size_bytes",
                     "mime_type", "last_checked_at", "checked_at", "probe_error",
-                    "protocol", "latency_ms", "speed_mbps", "cors_open")}
+                    "protocol", "latency_ms", "speed_mbps", "cors_open",
+                    "fail_hard", "fail_flaky", "fail_first_at", "fail_last_at")}
         for item in updates
     ]
     by_status: dict[str, int] = {}
@@ -850,13 +1024,17 @@ def _sync_updates(conn, updates: list, *, evidence: bool = True) -> None:
              item["file_size_bytes"], item["latency_ms"], item["speed_mbps"],
              item["checked_at"], link_id))
         if evidence and _has_table(conn, "cat_link_evidence"):
+            # The journal records what the probe saw (`verdict`), not the
+            # written `status`: a held 404 is still a failed sample, so the
+            # fold's strike walk sees it even while the state stays put.
             conn.execute(
                 """
                 INSERT INTO cat_link_evidence (link_id, probed_at, ok, protocol, http_status,
                     content_type, size_bytes, latency_ms, speed_mbps, accepts_ranges, error)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (link_id, item["checked_at"], 1 if item["status"] == STATUS_ACTIVE else 0,
+                (link_id, item["checked_at"],
+                 1 if item.get("verdict", item["status"]) == STATUS_ACTIVE else 0,
                  item["protocol"], item["http_status"], item["mime_type"],
                  item["file_size_bytes"], item["latency_ms"], item["speed_mbps"],
                  item["is_resumable"], item["probe_error"] or None))
@@ -936,7 +1114,10 @@ def _host_outcomes(updates: list) -> list[tuple[str, bool]]:
         host = _host_of_url(item.get("source_url") or item.get("final_url") or "")
         if not host:
             continue
-        outcomes.append((host, item.get("status") in _HOST_OK_STATUSES))
+        # The host feed records what the probe saw (`verdict`), not the
+        # written `status`: a held 404 still proves the host failed to
+        # answer usefully, exactly as a flipped one does.
+        outcomes.append((host, item.get("verdict", item["status"]) in _HOST_OK_STATUSES))
     return outcomes
 
 

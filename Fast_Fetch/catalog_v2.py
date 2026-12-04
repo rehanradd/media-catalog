@@ -2804,6 +2804,19 @@ def _link_health():
     return link_health
 
 
+def _serve_verify():
+    """Import the strike/quarantine rule lazily, mirroring `_link_health`.
+
+    `serve_verify` imports `catalog_v2` lazily inside its own functions,
+    so this must stay lazy too — a top-level import would close the loop.
+    """
+    try:
+        import serve_verify
+    except ImportError:  # pragma: no cover - package-relative fallback
+        from Fast_Fetch import serve_verify  # type: ignore
+    return serve_verify
+
+
 def _redact():
     """Lazy sibling import, so the projector stays loadable without the wire layer."""
     try:
@@ -2972,6 +2985,36 @@ def _select_dicts(conn, sql: str, params=()) -> list:
     return out
 
 
+def _fold_run_is_corroborated(verdicts) -> bool:
+    """Is the trailing failure run in `verdicts` proven dead (1-10)?
+
+    Counts only probe-shaped rows — an HTTP status, a measured protocol,
+    or a stable error code — so a bare client report ("Playback did not
+    start") can never be one of the two failures. The walk itself is
+    `serve_verify.strike_state_rows`, the same walk quarantine uses, so
+    flip and quarantine can never disagree: 2 HARD or 3 FLAKY failures
+    on at least 2 UTC days. `verdicts` arrive oldest-first; the walk
+    reads newest-first.
+    """
+    lh = _link_health()
+    sv = _serve_verify()
+    shaped = []
+    for row in verdicts:
+        status = int(_pick_col(row, "http_status", 0) or 0)
+        protocol = str(_pick_col(row, "protocol", "") or "")
+        error = str(_pick_col(row, "error", "") or "")
+        if status or lh.has_measured_protocol(protocol) \
+                or lh.is_stable_error_code(error):
+            try:
+                probed_at = float(_pick_col(row, "probed_at", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            shaped.append((probed_at, int(_pick_col(row, "ok", 0) or 0),
+                           status, error))
+    return sv.should_quarantine(
+        sv.strike_state_rows(list(reversed(shaped))))
+
+
 def _blend_link(link, rows, *, weight: float = EVIDENCE_EWMA_WEIGHT, cors_fact=None):
     """Fold one link's ordered evidence journal into the columns to write.
 
@@ -2983,8 +3026,14 @@ def _blend_link(link, rows, *, weight: float = EVIDENCE_EWMA_WEIGHT, cors_fact=N
     the same answer:
 
     * ``state`` is the NEWEST verdict — `active`, or `dead`/`expired` for a
-      measured failure (401/403 is token rot, i.e. `expired`). Nothing here looks
-      at a sample's age, and nothing touches a link with no verdict in the
+      measured failure (401/403 is token rot, i.e. `expired`) — with the
+      1-10 gate: a `dead` verdict only moves state when the trailing
+      failure run corroborates it (2 HARD or 3 FLAKY on separate UTC
+      days, per `serve_verify.strike_state` + `should_quarantine`). A
+      first, uncorroborated failure records everything else (timings,
+      facts, rank) but leaves the state alone. A success needs no
+      corroboration, and `expired` is exempt. Nothing here looks at a
+      sample's age, and nothing touches a link with no verdict in the
       journal, so an old link is never silently marked dead.
     * ``latency_ms`` / ``speed_mbps`` are the EWMA blend of every verdict in the
       journal (`merge_evidence_journal`, newest share ``weight``), and only when
@@ -3026,7 +3075,14 @@ def _blend_link(link, rows, *, weight: float = EVIDENCE_EWMA_WEIGHT, cors_fact=N
                              http_status=int(_pick_col(newest, "http_status", 0) or 0),
                              protocol=str(_pick_col(newest, "protocol", "") or ""))
     if state:
-        values["state"] = state
+        if state == "dead" and not _fold_run_is_corroborated(verdicts):
+            # 1-10: a single failure never flips state. The failure is
+            # recorded — timings, facts and rank all move below — but the
+            # state stays whatever it was until a second failure on
+            # another day corroborates it. Only this assignment is gated.
+            pass
+        else:
+            values["state"] = state
     if record["latency_ms_ema"]:
         values["latency_ms"] = int(record["latency_ms_ema"])
     if record["speed_mbps_ema"]:
@@ -3120,6 +3176,45 @@ def _refresh_state_rollup(conn, now: float) -> dict:
     return by_state
 
 
+#: The evidence journal is a rolling window, not an archive: keep the
+#: newest 50 rows per link and nothing older than 90 days behind the
+#: link's newest sample. The age bound is journal-relative — measured
+#: from the link's own newest `probed_at`, not from the wall clock — so
+#: a link whose last probe was months ago keeps its history until a new
+#: probe arrives, and a fixture journal dated 1970 is never wiped by a
+#: run happening today.
+EVIDENCE_JOURNAL_MAX_ROWS = 50
+EVIDENCE_JOURNAL_MAX_AGE_S = 90 * 86400
+
+
+def _prune_evidence_journal(conn, link_id, *, max_rows=EVIDENCE_JOURNAL_MAX_ROWS,
+                            max_age_s=EVIDENCE_JOURNAL_MAX_AGE_S) -> int:
+    """Trim one link's evidence journal to the rolling window.
+
+    Deletes rows older than `max_age_s` behind the link's newest sample
+    and anything past the newest `max_rows` rows, oldest first. Returns
+    the number of rows deleted. The fold has already read the journal,
+    so pruning after it changes nothing the caller just computed.
+    """
+    newest = conn.execute(
+        "SELECT MAX(probed_at) FROM cat_link_evidence WHERE link_id = ?",
+        (int(link_id),)).fetchone()[0]
+    if newest is None:
+        return 0
+    cutoff = float(newest) - float(max_age_s)
+    cur = conn.execute(
+        "DELETE FROM cat_link_evidence WHERE link_id = ? AND probed_at < ?",
+        (int(link_id), cutoff))
+    pruned = cur.rowcount or 0
+    cur = conn.execute(
+        "DELETE FROM cat_link_evidence WHERE id IN ("
+        " SELECT id FROM cat_link_evidence WHERE link_id = ?"
+        " ORDER BY probed_at DESC, id DESC LIMIT -1 OFFSET ?)",
+        (int(link_id), int(max_rows)))
+    pruned += cur.rowcount or 0
+    return pruned
+
+
 def apply_evidence(conn, results=(), *, link_ids=None, limit=None,
                    weight: float = EVIDENCE_EWMA_WEIGHT, now=None,
                    commit: bool = True) -> dict:
@@ -3151,6 +3246,10 @@ def apply_evidence(conn, results=(), *, link_ids=None, limit=None,
     not re-appended (same ``link_id`` + ``probed_at``). Rows are only UPDATEd,
     never deleted — a link that measured dead stays in the catalog with
     `state='dead'` and a score of 0, behind every live peer (Zero Data Loss).
+    The journal itself is pruned after each fold to a rolling window (newest
+    50 rows per link, nothing older than 90 days behind the link's newest
+    sample), so a verdict's evidence stays bounded without losing the run
+    the fold just read.
 
     It also does NOT probe: no socket is opened here. The operator (or a test)
     hands in measurements; `link_state.propagate` remains the only thing that
@@ -3313,6 +3412,13 @@ def apply_evidence(conn, results=(), *, link_ids=None, limit=None,
                          f" WHERE id = ?", tuple(changes[name] for name in names) + (link_id,))
             updated += 1
 
+    # ── 3b. prune each folded link's journal to the rolling window ───────
+    # After the fold, never before it: the fold reads the whole journal,
+    # and the prune only removes what the next fold no longer needs.
+    evidence_pruned = 0
+    for link_id in sorted(seen_ids):
+        evidence_pruned += _prune_evidence_journal(conn, link_id)
+
     # ── 4. unmeasured links keep the structural prior (§6.3) ───────────────
     if prior_refresh:
         marks = ",".join(str(int(value)) for value in prior_refresh)
@@ -3342,6 +3448,7 @@ def apply_evidence(conn, results=(), *, link_ids=None, limit=None,
         "evidence_rows": journal_rows,
         "evidence_repointed": repointed,
         "evidence_orphaned": orphaned,
+        "evidence_pruned": evidence_pruned,
         "results_unresolved": unresolved,
         "state_changes": state_changes,
         "health_rev": journal_rows,

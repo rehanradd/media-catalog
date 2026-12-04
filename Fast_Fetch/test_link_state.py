@@ -37,6 +37,7 @@ import catalog_v2            # noqa: E402
 import fast_fetch            # noqa: E402
 import link_health           # noqa: E402
 import link_state            # noqa: E402
+import serve_verify          # noqa: E402
 import tiers                 # noqa: E402
 
 
@@ -63,6 +64,11 @@ def answered_but_not_media(url, *, status=200) -> link_health.ProbeResult:
                                    protocol="html_page", content_type="text/html",
                                    latency_ms=300, error="not_media",
                                    checked_at=1_730_000_000.0)
+
+
+#: The fake prober's fixed "today" (see live()/failed()): a stored run dated
+#: one day back is yesterday, so a new failure corroborates it into a flip.
+FAKE_TODAY = 1_730_000_000.0
 
 
 class FakeProber:
@@ -194,6 +200,18 @@ class LedgerTestCase(unittest.TestCase):
         silently blanked."""
         return list(self.conn.execute(
             "SELECT * FROM download_sources ORDER BY id"))
+
+    def seed_run(self, url, *, fail_hard=0, fail_flaky=0, first_at=None,
+                 last_at=None):
+        """Give one ledger row a stored failure run, as if an earlier sweep
+        held it: the second failure this sweep probes is the corroborating
+        one. The run columns exist because setUp ran ensure_schema."""
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = ?, fail_flaky = ?,"
+            " fail_first_at = ?, fail_last_at = ? WHERE id = ?",
+            (int(fail_hard), int(fail_flaky), first_at, last_at,
+             self.rows["ids"][url]))
+        self.conn.commit()
 
     def prober(self, **overrides) -> FakeProber:
         answers = {
@@ -409,6 +427,10 @@ class ParkedTests(LedgerTestCase):
 class PropagationTests(LedgerTestCase):
     def test_verdicts_land_on_the_right_rows_and_nothing_is_deleted(self):
         before = self.snapshot()
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         summary = self.run_sweep()
 
         self.assertEqual(summary["rows_updated"], 7, "seven links got a real verdict")
@@ -509,7 +531,18 @@ class PropagationTests(LedgerTestCase):
         snapshot = self.snapshot()
         link_state.propagate(self.conn, scope="test", prober=self.prober(), batch_size=4,
                              only_unchecked=False, stale_after_seconds=None, resume=False)
-        self.assertEqual(self.snapshot(), snapshot,
+        # 1-10: the verdict (status + probe facts) is idempotent, but the
+        # run counters legitimately advance on a repeated failure (the held
+        # 404's fail_hard goes 1 -> 2), so the comparison excludes them.
+        stripped = [{key: value for key, value in dict(row).items()
+                     if key not in ("fail_hard", "fail_flaky", "fail_first_at",
+                                    "fail_last_at")}
+                    for row in self.snapshot()]
+        before = [{key: value for key, value in dict(row).items()
+                   if key not in ("fail_hard", "fail_flaky", "fail_first_at",
+                                  "fail_last_at")}
+                  for row in snapshot]
+        self.assertEqual(stripped, before,
                          "re-probing is idempotent, not a drift source")
 
     def test_interrupted_mid_batch_resumes_without_reprobing(self):
@@ -584,6 +617,10 @@ class HonestyStatsTests(LedgerTestCase):
         self.assertEqual(stats["verification_coverage"], 0.0)
 
     def test_after_a_sweep_active_sources_is_the_number_of_live_links(self):
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         self.run_sweep()
         stats = link_state.stats_payload(self.conn)
         self.assertEqual(stats["active_sources"], 4)  # 2 cdns + the live bridge page + late1
@@ -609,6 +646,10 @@ class HonestyStatsTests(LedgerTestCase):
             self.conn.execute("SELECT COUNT(*) FROM download_sources"
                               " WHERE status = 'unverified'").fetchone()[0], 9)
         # and a sweep afterwards replaces the guess with measurements, not with more guesses
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         self.run_sweep()
         self.assertEqual(self.conn.execute(viewer_sql).fetchone()[0], 4)
         self.assertEqual(
@@ -659,6 +700,10 @@ class ProjectionTests(LedgerTestCase):
         self.assertEqual({row["state"] for row in links}, {"unchecked"})
 
     def test_a_measured_link_projects_active_and_a_dead_one_projects_dead(self):
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         self.run_sweep()
         catalog_v2.project(self.conn, verbose=False)
         states = dict(self.conn.execute(
@@ -681,6 +726,10 @@ class ProjectionTests(LedgerTestCase):
         catalog_v2.project(self.conn, verbose=False)
         evidence_before = self.conn.execute(
             "SELECT COUNT(*) FROM cat_link_evidence").fetchone()[0]
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         self.run_sweep()
         row = self.conn.execute(
             "SELECT * FROM cat_links WHERE ledger_link_id = ?",
@@ -699,6 +748,10 @@ class ProjectionTests(LedgerTestCase):
         catalog_v2.project(self.conn, verbose=False)
         self.conn.execute("UPDATE cat_links SET ledger_link_id = NULL")
         self.conn.commit()
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         self.run_sweep()
         row = self.conn.execute(
             "SELECT state, ledger_link_id FROM cat_links WHERE url = ?",
@@ -717,6 +770,10 @@ class TierLadderTests(LedgerTestCase):
         self.assertEqual({row["status"] for row in before}, {"unverified"})
         # A sweep marks the 404 dead and the CDN live; the ladder must then refuse
         # the dead copy as the tier winner and promote a verified one.
+        # 1-10: the 404 flips only because the row already carries a
+        # first failure from yesterday — a lone first failure holds.
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=FAKE_TODAY - 86400.0, last_at=FAKE_TODAY - 86400.0)
         dead_id = self.rows["ids"][self.DEAD]
         answer = dict.fromkeys(
             [self.LIVE, self.RESUMABLE_LIVE, self.PAGE], live(self.LIVE))
@@ -947,6 +1004,187 @@ class VerdictForFileSizeFloorTests(unittest.TestCase):
         import current_hosts
         self.assertEqual(link_state.MIN_PLAUSIBLE_FILE_BYTES,
                          current_hosts.MIN_PLAUSIBLE_FILE_BYTES)
+
+
+class CorroborationTests(unittest.TestCase):
+    """1-10: no link flips to dead on a single failure.
+
+    A flip needs a second, independent, verdict-bearing failure on a
+    different UTC day — 2 HARD or 3 FLAKY, the thresholds serve_verify
+    already uses for quarantine. A first failure is recorded (probe facts
+    + run counters) but changes no state; the link stays serveable until
+    the run resolves. ``expired`` needs no corroboration; a bare client
+    report never counts.
+    """
+
+    T0 = 1_730_000_000.0            # the fake prober's "today" (2024-10-27)
+    YESTERDAY = T0 - 86400.0
+
+    def _row(self, **over):
+        row = {"id": 1, "source_url": "https://gone.example.com/movie.mp4",
+               "final_url": "https://gone.example.com/movie.mp4",
+               "status": "active", "fail_hard": 0, "fail_flaky": 0,
+               "fail_first_at": None, "fail_last_at": None}
+        row.update(over)
+        return row
+
+    def test_first_hard_failure_holds_state_but_records_facts(self):
+        item = link_state.verdict_for(
+            self._row(), failed("https://gone.example.com/movie.mp4",
+                                status=404, error="http_404"))
+        self.assertIsNotNone(item)
+        self.assertEqual(item["status"], "active", "facts move, state doesn't")
+        self.assertEqual(item["verdict"], "dead", "the probe's own verdict")
+        self.assertEqual(item["http_status"], 404)
+        self.assertEqual(item["probe_error"], "http_404")
+        self.assertEqual(item["fail_hard"], 1)
+        self.assertEqual(item["fail_first_at"], self.T0)
+        self.assertEqual(item["fail_last_at"], self.T0)
+        self.assertEqual(item["checked_at"], self.T0)
+
+    def test_second_hard_failure_next_day_flips_dead(self):
+        row = self._row(fail_hard=1, fail_first_at=self.YESTERDAY,
+                        fail_last_at=self.YESTERDAY)
+        item = link_state.verdict_for(
+            row, failed("https://gone.example.com/movie.mp4",
+                        status=404, error="http_404"))
+        self.assertEqual(item["status"], "dead")
+        self.assertEqual(item["fail_hard"], 2)
+
+    def test_second_hard_failure_same_day_holds(self):
+        row = self._row(fail_hard=1, fail_first_at=self.T0, fail_last_at=self.T0)
+        item = link_state.verdict_for(
+            row, failed("https://gone.example.com/movie.mp4",
+                        status=404, error="http_404"))
+        self.assertEqual(item["status"], "active", "same day is one bad afternoon")
+        self.assertEqual(item["fail_hard"], 2)
+
+    def test_three_flaky_across_two_days_flip(self):
+        # redirect_loop is flaky (serve_verify) and dead (link_state.classify):
+        # the only flaky kind the ledger run can advance on.
+        url = "https://gone.example.com/movie.mp4"
+        day1 = link_health.ProbeResult(url=url, ok=False, http_status=0,
+                                       protocol="unusable", error="redirect_loop",
+                                       checked_at=self.T0)
+        day2 = link_health.ProbeResult(url=url, ok=False, http_status=0,
+                                       protocol="unusable", error="redirect_loop",
+                                       checked_at=self.T0 + 86400.0)
+        run = (0, 0, None, None)
+        run = link_state.advance_run(run, day1)
+        self.assertEqual(run, (0, 1, self.T0, self.T0))
+        self.assertFalse(link_state.corroborated_dead(*run))
+        run = link_state.advance_run(run, day1)
+        self.assertEqual(run, (0, 2, self.T0, self.T0))
+        self.assertFalse(link_state.corroborated_dead(*run))
+        run = link_state.advance_run(run, day2)
+        self.assertEqual(run, (0, 3, self.T0, self.T0 + 86400.0))
+        self.assertTrue(link_state.corroborated_dead(*run))
+
+    def test_mixed_run_never_flips(self):
+        row = self._row(fail_hard=1, fail_first_at=self.YESTERDAY,
+                        fail_last_at=self.YESTERDAY)
+        item = link_state.verdict_for(
+            row, failed("https://gone.example.com/movie.mp4", error="redirect_loop"))
+        self.assertEqual(item["status"], "active")
+        self.assertEqual((item["fail_hard"], item["fail_flaky"]), (1, 1))
+
+    def test_success_resets_the_run(self):
+        row = self._row(fail_hard=1, fail_first_at=self.YESTERDAY,
+                        fail_last_at=self.YESTERDAY)
+        item = link_state.verdict_for(row, live("https://gone.example.com/movie.mp4"))
+        self.assertEqual(item["status"], "active")
+        self.assertEqual((item["fail_hard"], item["fail_flaky"],
+                          item["fail_first_at"], item["fail_last_at"]),
+                         (0, 0, None, None))
+
+    def test_no_verdict_probe_leaves_run_untouched(self):
+        row = self._row(fail_hard=1, fail_first_at=self.YESTERDAY,
+                        fail_last_at=self.YESTERDAY)
+        self.assertIsNone(link_state.verdict_for(
+            row, failed("https://gone.example.com/movie.mp4", error="blocked_target")))
+
+    def test_expired_needs_no_corroboration(self):
+        row = self._row(fail_hard=1, fail_first_at=self.YESTERDAY,
+                        fail_last_at=self.YESTERDAY)
+        item = link_state.verdict_for(
+            row, failed("https://gone.example.com/movie.mp4",
+                        status=401, error="http_401"))
+        self.assertEqual(item["status"], "expired")
+        self.assertEqual((item["fail_hard"], item["fail_first_at"]),
+                         (1, self.YESTERDAY),
+                         "an expired probe neither counts nor resets the run")
+
+    def test_bare_client_report_never_counts(self):
+        self.assertIsNone(link_state.verdict_for(
+            self._row(), failed("https://gone.example.com/movie.mp4",
+                                error="Playback did not start")))
+
+    def test_rule_agrees_with_strike_state(self):
+        """The same run, counted two ways, must agree on every row of the
+        table: the ledger's counters (corroborated_dead) and the journal's
+        strike walk (strike_state + should_quarantine)."""
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            "CREATE TABLE cat_link_evidence (id INTEGER PRIMARY KEY,"
+            " link_id INTEGER, probed_at REAL, ok INTEGER, http_status INTEGER,"
+            " error TEXT)")
+        cases = [
+            # (hard, flaky, days, expected)
+            (0, 0, 1, False), (1, 0, 1, False), (1, 0, 2, False),
+            (2, 0, 1, False), (2, 0, 2, True),
+            (0, 2, 2, False), (0, 3, 1, False), (0, 3, 2, True),
+            (1, 1, 2, False), (1, 2, 2, False), (2, 3, 2, True),
+        ]
+        for index, (hard, flaky, days, expected) in enumerate(cases):
+            link_id = index + 1
+            first = self.T0
+            last = self.T0 + (86400.0 if days == 2 else 0.0)
+            rows = []
+            for day in range(days):
+                stamp = self.T0 + day * 86400.0
+                rows += [(stamp, 0, 404, "http_404")] * (hard // days
+                        + (1 if day < hard % days else 0))
+                rows += [(stamp, 0, 0, "redirect_loop")] * (flaky // days
+                        + (1 if day < flaky % days else 0))
+            for probed_at, ok, status, error in rows:
+                conn.execute(
+                    "INSERT INTO cat_link_evidence (link_id, probed_at, ok,"
+                    " http_status, error) VALUES (?, ?, ?, ?, ?)",
+                    (link_id, probed_at, ok, status, error))
+            conn.commit()
+            ledger = link_state.corroborated_dead(hard, flaky, first, last)
+            journal = serve_verify.should_quarantine(
+                serve_verify.strike_state(conn, link_id))
+            self.assertEqual(ledger, expected,
+                             f"ledger hard={hard} flaky={flaky} days={days}")
+            self.assertEqual(journal, expected,
+                             f"journal hard={hard} flaky={flaky} days={days}")
+        conn.close()
+
+
+class CorroborationSweepTests(LedgerTestCase):
+    """The hold, end to end through propagate: a first 404 writes facts and
+    counters, and the row keeps the status it had."""
+
+    def test_first_404_holds_through_the_sweep(self):
+        summary = self.run_sweep()
+        self.assertEqual(summary["rows_updated"], 7)
+        dead = self.row(self.DEAD)
+        self.assertEqual(dead["status"], "active", "held, not flipped")
+        self.assertEqual(dead["http_status"], 404)
+        self.assertEqual(dead["probe_error"], "http_404")
+        self.assertEqual(dead["fail_hard"], 1)
+        self.assertIsNotNone(dead["fail_first_at"])
+        self.assertIsNotNone(dead["checked_at"])
+
+    def test_second_404_next_day_flips_through_the_sweep(self):
+        self.seed_run(self.DEAD, fail_hard=1,
+                      first_at=CorroborationTests.YESTERDAY,
+                      last_at=CorroborationTests.YESTERDAY)
+        self.run_sweep()
+        dead = self.row(self.DEAD)
+        self.assertEqual(dead["status"], "dead")
+        self.assertEqual(dead["fail_hard"], 2)
 
 
 if __name__ == "__main__":

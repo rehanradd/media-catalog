@@ -1298,24 +1298,23 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
 
 # ── strikes, quarantine, delete ──────────────────────────────────────────
 
-def strike_state(conn, cat_link_id: int) -> dict:
-    """The trailing failure run for one projected link, from its journal.
+def strike_state_rows(rows) -> dict:
+    """The trailing failure run for one link, from its journal rows.
 
-    Walks the journal newest-first: consecutive ``ok=0`` rows are the run;
-    the first ``ok=1`` resets it (one success resets ``fail_count`` +
-    ``first_failed``). Each failure is classified hard/flaky from its own
-    HTTP status + error. Returns counts, the run's first/last probe times,
+    Pure core of :func:`strike_state`: ``rows`` are
+    ``(probed_at, ok, http_status, error)`` tuples in **newest-first**
+    order. Consecutive ``ok=0`` rows are the run; the first ``ok=1``
+    resets it. Each failure is classified hard/flaky from its own HTTP
+    status + error; transport / no-verdict rows are not strikes and do
+    not break the run. Returns counts, the run's first/last probe times,
     and how many distinct days it spans (the "separate runs" rule).
+
+    Callers that hold already-filtered rows (e.g. ``catalog_v2``'s
+    fold, which drops non-probe-shaped samples first) pass exactly the
+    rows the rule may count; this walk never re-decides that.
     """
     out = {"hard": 0, "flaky": 0, "failures": 0, "first_failed_at": None,
            "last_failed_at": None, "days": 0}
-    try:
-        rows = conn.execute(
-            "SELECT probed_at, ok, http_status, error FROM cat_link_evidence"
-            " WHERE link_id = ? ORDER BY probed_at DESC, id DESC",
-            (int(cat_link_id),)).fetchall()
-    except sqlite3.Error:
-        return out
     days: set = set()
     for row in rows:
         ok = row[1]
@@ -1345,6 +1344,26 @@ def strike_state(conn, cat_link_id: int) -> dict:
         out["first_failed_at"] = probed_at
     out["days"] = len(days)
     return out
+
+
+def strike_state(conn, cat_link_id: int) -> dict:
+    """The trailing failure run for one projected link, from its journal.
+
+    Walks the journal newest-first: consecutive ``ok=0`` rows are the run;
+    the first ``ok=1`` resets it (one success resets ``fail_count`` +
+    ``first_failed``). Each failure is classified hard/flaky from its own
+    HTTP status + error. Returns counts, the run's first/last probe times,
+    and how many distinct days it spans (the "separate runs" rule).
+    """
+    try:
+        rows = conn.execute(
+            "SELECT probed_at, ok, http_status, error FROM cat_link_evidence"
+            " WHERE link_id = ? ORDER BY probed_at DESC, id DESC",
+            (int(cat_link_id),)).fetchall()
+    except sqlite3.Error:
+        return {"hard": 0, "flaky": 0, "failures": 0, "first_failed_at": None,
+                "last_failed_at": None, "days": 0}
+    return strike_state_rows(rows)
 
 
 def should_quarantine(strikes: dict, *, min_hard: int = STRIKE_HARD_MIN,

@@ -1305,9 +1305,17 @@ class EvidenceWriteBackTests(ProjectionTestCase):
         good, bad = links[0]["id"], links[1]["id"]
         catalog_v2.apply_evidence(self.conn, [
             self.probe(self.CDN + "LIVE", checked_at=1000.0),
+            # 1-10: a 503 is flaky, so the dead side needs three of them
+            # across two days — one alone only holds the link.
             self.probe(self.CDN + "DEAD", ok=False, http_status=503, latency_ms=0,
                        speed=0.0, accepts_ranges=False, resumable=False, cors_open=False,
                        checked_at=1000.0),
+            self.probe(self.CDN + "DEAD", ok=False, http_status=503, latency_ms=0,
+                       speed=0.0, accepts_ranges=False, resumable=False, cors_open=False,
+                       checked_at=2000.0),
+            self.probe(self.CDN + "DEAD", ok=False, http_status=503, latency_ms=0,
+                       speed=0.0, accepts_ranges=False, resumable=False, cors_open=False,
+                       checked_at=89400.0),
         ])
         live, dead = self.link_row(good), self.link_row(bad)
         self.assertEqual((live["state"], dead["state"]), ("active", "dead"))
@@ -1391,22 +1399,145 @@ class EvidenceWriteBackTests(ProjectionTestCase):
         third = self.link_row(link_id)
         self.assertEqual(third["latency_ms"], 180)
         self.assertAlmostEqual(third["speed_mbps"], 8.8, places=4)
-        self.assertEqual(third["state"], "dead")
+        # 1-10: one timeout only holds the link — it stays active until a
+        # second failure on another day corroborates it.
+        self.assertEqual(third["state"], "active")
         self.assertEqual(third["rank_score"], 0)
 
     def test_rolling_state_follows_the_newest_verdict_not_the_majority(self):
         links = self.film("Recover Film", [self.CDN + "RC"])
         link_id = links[0]["id"]
-        for checked, ok in ((1000.0, True), (2000.0, False), (3000.0, True)):
+        # 1-10: the first two failures only hold the link (state stays
+        # active); the third, on the next day, corroborates it to dead; a
+        # success then revives it. A 500 is flaky, so the run needs three
+        # of them across two days. State follows the newest *corroborated*
+        # verdict.
+        for checked, ok, expected in ((1000.0, True, "active"),
+                                      (2000.0, False, "active"),
+                                      (3000.0, False, "active"),
+                                      (89400.0, False, "dead"),
+                                      (176400.0, True, "active")):
             catalog_v2.apply_evidence(self.conn, [self.probe(
                 self.CDN + "RC", ok=ok, http_status=206 if ok else 500,
                 latency_ms=100, checked_at=checked)])
             state = self.link_row(link_id)["state"]
-            self.assertEqual(state, "active" if ok else "dead")
+            self.assertEqual(state, expected)
         # and a replay of the whole journal from scratch lands on the same answer
         catalog_v2.ensure_schema(self.conn)
         rebuilt = catalog_v2.apply_evidence(self.conn, link_ids=[link_id])
         self.assertEqual(rebuilt["links_updated"], 0)
+
+    def test_fold_single_404_holds_state(self):
+        """1-10: one measured 404 records its facts but never flips state."""
+        links = self.film("Hold Film", [self.CDN + "H1"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "H1", ok=False, http_status=404, checked_at=1000.0)])
+        row = self.link_row(link_id)
+        self.assertEqual(row["state"], "unchecked", "facts move, state doesn't")
+        self.assertEqual(row["http_status"], 404)
+        self.assertEqual(row["latency_ms"], 100, "timings still move on a hold")
+
+    def test_fold_second_404_next_day_flips_dead(self):
+        links = self.film("Flip Film", [self.CDN + "F1"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [
+            self.probe(self.CDN + "F1", ok=False, http_status=404, checked_at=1000.0),
+            self.probe(self.CDN + "F1", ok=False, http_status=404, checked_at=89400.0),
+        ])
+        row = self.link_row(link_id)
+        self.assertEqual(row["state"], "dead")
+        self.assertEqual(row["rank_score"], 0)
+
+    def test_fold_two_404_same_day_hold(self):
+        """Two failures on one UTC day are one bad afternoon, not proof."""
+        links = self.film("Same Day Film", [self.CDN + "S1"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [
+            self.probe(self.CDN + "S1", ok=False, http_status=404, checked_at=1000.0),
+            self.probe(self.CDN + "S1", ok=False, http_status=404, checked_at=2000.0),
+        ])
+        self.assertEqual(self.link_row(link_id)["state"], "unchecked")
+
+    def test_fold_success_after_failure_revives(self):
+        links = self.film("Revive Film", [self.CDN + "R1"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "R1", ok=False, http_status=404, checked_at=1000.0)])
+        self.assertEqual(self.link_row(link_id)["state"], "unchecked")
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "R1", checked_at=2000.0)])
+        self.assertEqual(self.link_row(link_id)["state"], "active")
+
+    def test_fold_bare_client_rows_never_flip(self):
+        """Two bare client reports, on separate days, still earn no verdict:
+        only probe-shaped rows count toward the run."""
+        links = self.film("Report Film", [self.CDN + "B1"])
+        link_id = links[0]["id"]
+        catalog_v2.apply_evidence(self.conn, [
+            self.probe(self.CDN + "B1", ok=False, http_status=0,
+                       error="Playback did not start", protocol="unusable",
+                       checked_at=1000.0),
+            self.probe(self.CDN + "B1", ok=False, http_status=0,
+                       error="Playback did not start", protocol="unusable",
+                       checked_at=89400.0),
+        ])
+        self.assertEqual(self.link_row(link_id)["state"], "unchecked")
+
+    def test_evidence_journal_prune_matches_fold_order(self):
+        """Prune-then-fold == fold-then-prune: the fold reads the whole
+        journal either way, and the prune keeps the newest 50 rows."""
+        def build(suffix, title):
+            links = self.film(title, [self.CDN + suffix])
+            link_id = links[0]["id"]
+            for i in range(60):
+                self.conn.execute(
+                    "INSERT INTO cat_link_evidence(link_id, probed_at, ok,"
+                    " latency_ms, error) VALUES(?, ?, 1, 100, NULL)",
+                    (link_id, 1000.0 + i * 100000.0))
+            self.conn.commit()
+            return link_id
+
+        def journal_count(link_id):
+            return self.conn.execute(
+                "SELECT COUNT(*) FROM cat_link_evidence WHERE link_id = ?",
+                (link_id,)).fetchone()[0]
+
+        # Fold-then-prune: one call folds all 60, then prunes to 50.
+        link_a = build("P1", "Prune Film A")
+        summary_a = catalog_v2.apply_evidence(self.conn, [], link_ids=[link_a])
+        row_a = self.link_row(link_a)
+        # Prune-then-fold: prune first, then fold the 50 survivors.
+        link_b = build("P2", "Prune Film B")
+        pruned_first = catalog_v2._prune_evidence_journal(self.conn, link_b)
+        self.assertEqual(pruned_first, 10)
+        summary_b = catalog_v2.apply_evidence(self.conn, [], link_ids=[link_b])
+        row_b = self.link_row(link_b)
+        self.assertEqual(summary_a["evidence_pruned"], 10)
+        self.assertEqual(summary_b["evidence_pruned"], 0)
+        self.assertEqual(journal_count(link_a), 50)
+        self.assertEqual(journal_count(link_b), 50)
+        for key in ("state", "latency_ms", "rank_score"):
+            self.assertEqual(row_a[key], row_b[key],
+                             "fold order must not change the link: %s" % key)
+
+    def test_evidence_journal_prune_drops_rows_older_than_90_days(self):
+        links = self.film("Old Film", [self.CDN + "O1"])
+        link_id = links[0]["id"]
+        for i in range(60):
+            self.conn.execute(
+                "INSERT INTO cat_link_evidence(link_id, probed_at, ok,"
+                " latency_ms, error) VALUES(?, ?, 1, 100, NULL)",
+                (link_id, i * 300000.0))
+        self.conn.commit()
+        summary = catalog_v2.apply_evidence(self.conn, [], link_ids=[link_id])
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM cat_link_evidence WHERE link_id = ?",
+            (link_id,)).fetchone()[0]
+        # Newest sample 17,700,000 s; 90 days behind it is 9,924,000 s, so
+        # the 34 samples before it go and the 26 survivors stay.
+        self.assertEqual(summary["evidence_pruned"], 34)
+        self.assertEqual(count, 26)
 
     def test_client_timeout_report_without_http_evidence_moves_no_state(self):
         # One Piece S04E92, 2026-12-02: the app's "Playback did not start"
@@ -1423,10 +1554,15 @@ class EvidenceWriteBackTests(ProjectionTestCase):
         self.assertEqual(row["state"], "unchecked")
         self.assertEqual(row["latency_ms"], 60197)
         # ...and a later measured 404 still kills it: the guard excuses
-        # the no-evidence sample, it does not immunise the link.
+        # the no-evidence sample, it does not immunise the link. 1-10: one
+        # 404 only holds it; the second, on the next day, flips it dead.
         catalog_v2.apply_evidence(self.conn, [self.probe(
             self.CDN + "TO", ok=False, http_status=404,
             checked_at=3000.0)])
+        self.assertEqual(self.link_row(link_id)["state"], "unchecked")
+        catalog_v2.apply_evidence(self.conn, [self.probe(
+            self.CDN + "TO", ok=False, http_status=404,
+            checked_at=89400.0)])
         self.assertEqual(self.link_row(link_id)["state"], "dead")
 
     # ---- idempotency -------------------------------------------------------- #
