@@ -302,6 +302,27 @@ class ReleaseDateTests(unittest.TestCase):
         self.assertIsNone(mb.parse_release_date(None))
         self.assertIsNone(mb.parse_release_date(2024))
 
+    def test_normalize_release_date(self):
+        # Already-ISO dates pass through (capped at 2027, unlike
+        # parse_release_date's 2100).
+        self.assertEqual(mb.normalize_release_date("2024-03-01"), "2024-03-01")
+        self.assertEqual(mb.normalize_release_date(" 2024-03-01 "), "2024-03-01")
+        self.assertEqual(mb.normalize_release_date("2024-02-29"), "2024-02-29")
+        # Human formats the site scrapers actually stored (batch-2 proof).
+        self.assertEqual(mb.normalize_release_date("04 Mar 2011"), "2011-03-04")
+        self.assertEqual(mb.normalize_release_date("31 January 2025"), "2025-01-31")
+        self.assertEqual(mb.normalize_release_date("July 19, 2005"), "2005-07-19")
+        self.assertEqual(mb.normalize_release_date("7 Jul 2023"), "2023-07-07")
+        # Everything else is dropped, never written into release_date.
+        for bad in ("2026-10-29T14:28:58.423Z", "2020", "2020 2026",
+                    "2019 (India)", "1st November 2026",
+                    "May 5, 2017 (United States)", "October 2020",
+                    "2024-02-30", "2023-02-29", "1899-12-31",
+                    "2028-01-01", "2099-01-01", "not-a-date", ""):
+            self.assertIsNone(mb.normalize_release_date(bad), bad)
+        self.assertIsNone(mb.normalize_release_date(None))
+        self.assertIsNone(mb.normalize_release_date(2024))
+
     def test_to_post_updates_carries_valid_date_and_drops_the_rest(self):
         meta = mb.Metadata()
         meta.set("release_date", "2024-03-01", "tmdb")
@@ -384,6 +405,55 @@ class ReleaseDateTests(unittest.TestCase):
             conn = make_db(Path(tmp) / "t.db", fixture_rows())
             conn.execute("UPDATE posts SET release_date = '2024-03-01'"
                          " WHERE id = 1")
+            conn.commit()
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            mb.plan_site_pass(conn, columns, list(mb.FIELDS), plan)
+            self.assertEqual(plan.updates[2]["release_date"][0], "2024-03-01")
+            self.assertEqual(plan.updates[2]["release_date"][1], "site")
+            conn.close()
+
+    def test_site_pass_normalizes_a_human_donor_date(self):
+        # Batch-2 proof: the donor's stored date was "04 Mar 2011" and the
+        # old pass copied it verbatim. The fix normalizes it to ISO.
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", fixture_rows())
+            conn.execute("UPDATE posts SET release_date = '04 Mar 2011'"
+                         " WHERE id = 1")
+            conn.commit()
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            mb.plan_site_pass(conn, columns, list(mb.FIELDS), plan)
+            self.assertEqual(plan.updates[2]["release_date"][0], "2011-03-04")
+            self.assertEqual(plan.updates[2]["release_date"][1], "site")
+            conn.close()
+
+    def test_site_pass_drops_a_scrape_timestamp_donor_date(self):
+        # A scrape timestamp is not a release date: no fill at all.
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", fixture_rows())
+            conn.execute("UPDATE posts SET release_date ="
+                         " '2026-10-29T14:28:58.423Z' WHERE id = 1")
+            conn.commit()
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            mb.plan_site_pass(conn, columns, list(mb.FIELDS), plan)
+            self.assertNotIn("release_date", plan.updates.get(2, {}))
+            conn.close()
+
+    def test_site_pass_skips_garbage_donor_for_a_good_sibling(self):
+        # Best-scoring donor (id 1) carries a bare year; a poorer sibling
+        # (id 8) carries a real date. The good date must still win.
+        rows = fixture_rows() + [
+            (8, "Dune: Part Two", 2024, "movie", None, None, None,
+             None, None, None, None, None, "dune-2024", 0, 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", rows)
+            conn.execute("UPDATE posts SET release_date = '2020'"
+                         " WHERE id = 1")
+            conn.execute("UPDATE posts SET release_date = '2024-03-01'"
+                         " WHERE id = 8")
             conn.commit()
             columns = mb.post_columns(conn)
             plan = mb.Plan()
