@@ -1308,6 +1308,13 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                               catalog_rev=catalog_rev, reset=reset)
     _progress(f"pages/prints done: {counters['releases']} prints, {counters['links']} links "
               f"({time.time() - started:.0f}s)")
+    # Prune stale ledger_release map rows: a ledger release deleted from
+    # `releases` after an earlier rev leaves its cat_id_map row behind
+    # (append-only, never in _reset), so the translator keeps resolving
+    # it to a wrong print (1-8: 22928 -> 47703 Arthur Christmas).
+    counters["ledger_release_pruned"] = _prune_stale_ledger_release_map(conn)
+    _progress(f"ledger_release map pruned: {counters['ledger_release_pruned']} stale row(s) "
+              f"({time.time() - started:.0f}s)")
     _finalize(conn, works, work_ids, now, counters)
     _progress(f"finalized ({time.time() - started:.0f}s)")
 
@@ -1336,6 +1343,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         "identity_suspect": counters["suspect"],
         "release_dups": counters["release_dups"],
         "ledger_release_mapped": counters["ledger_release_mapped"],
+        "ledger_release_pruned": counters["ledger_release_pruned"],
         "unattributed_links": counters["unattributed"],
         "catalog_rev": catalog_rev,
         "seconds": round(time.time() - started, 2),
@@ -2147,6 +2155,31 @@ def _stable_id_lists(conn) -> dict:
             if row[0] is not None and row[1]:
                 links.setdefault(str(row[1]), []).append(int(row[0]))
     return {"work": works, "release": releases, "link": links}
+
+
+def _prune_stale_ledger_release_map(conn: sqlite3.Connection) -> int:
+    """Delete `ledger_release` map rows for ledger releases that no longer exist.
+
+    `_project_pages` only writes a ledger_release row for a ledger release it
+    processes; once a release is deleted from `releases` (the source site
+    removed it), the projector stops writing for it — but `cat_id_map` is
+    append-only and `_reset()` never deletes it, so the stale newest-rev row
+    survives and the translator keeps resolving the dead id to a wrong print
+    (1-8: 22928 -> 47703 Arthur Christmas). This prune removes exactly those
+    rows: a ledger_release old_id with no `releases` row has nothing to
+    translate to, so the translator falls back to the id as given. Only
+    kind='ledger_release' — the cat->cat kinds from `_record_id_map` and the
+    fold have different staleness semantics and are untouched. Runs on every
+    projection; `project()` always reads the full ledger, so a missing old_id
+    means the release is genuinely gone, not just not-yet-ingested.
+    """
+    cur = conn.execute(
+        "DELETE FROM cat_id_map"
+        " WHERE kind = 'ledger_release'"
+        " AND NOT EXISTS (SELECT 1 FROM releases"
+        " WHERE releases.id = cat_id_map.old_id)"
+    )
+    return cur.rowcount
 
 
 def _record_id_map(conn, before: dict, rev: int) -> int:

@@ -929,6 +929,127 @@ class RollupAndSafetyTests(ProjectionTestCase):
         self.assertNotIn(int(ledger[0]["id"]), by_old)
         self.assertEqual(summary["ledger_release_mapped"], 1)
 
+    def test_projector_prunes_ledger_release_map_for_deleted_release(self):
+        """The 1-8 durable fix: a ledger release deleted from `releases`
+        after an earlier rev leaves its `ledger_release` map row behind
+        (append-only, never in `_reset`), so the translator keeps resolving
+        the dead id to a wrong print. The next projection must prune the
+        stale row, and the translator must fall back to the id as given."""
+        self.add_post("site-a", "https://a.test/mirror-film/", clean_title="Mirror Film",
+                      year=2020, releases=[
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "a", "https://video-downloads.googleusercontent.com/A")]},
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "b", "https://video-downloads.googleusercontent.com/B")]},
+                      ])
+        summary = self.project()
+        self.assertEqual(summary.get("ledger_release_pruned", 0), 0)
+        ledger = self.conn.execute("SELECT id FROM releases ORDER BY id").fetchall()
+        self.assertEqual(len(ledger), 2)
+        stale_id = int(ledger[1]["id"])
+        rows = self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()
+        by_old = {int(r["old_id"]): int(r["new_id"]) for r in rows}
+        self.assertIn(stale_id, by_old)
+        # The source removed the second print: delete its ledger row.
+        self.conn.execute("DELETE FROM releases WHERE id = ?", (stale_id,))
+        self.conn.commit()
+        summary = self.project()
+        rows = self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()
+        by_old = {int(r["old_id"]): int(r["new_id"]) for r in rows}
+        self.assertNotIn(stale_id, by_old)
+        self.assertEqual(summary.get("ledger_release_pruned"), 1)
+        self.assertEqual(
+            catalog_api.translate_legacy_release_id(self.conn, stale_id), stale_id)
+
+    def test_prune_does_not_delete_rows_for_existing_releases(self):
+        """The prune only removes rows for *deleted* releases: re-projecting
+        without deleting anything must leave the map exactly as it was
+        (the changed-only write is pinned by the test above; this pins that
+        the prune does not break it)."""
+        self.add_post("site-a", "https://a.test/mirror-film/", clean_title="Mirror Film",
+                      year=2020, releases=[
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "a", "https://video-downloads.googleusercontent.com/A")]},
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "b", "https://video-downloads.googleusercontent.com/B")]},
+                      ])
+        self.project()
+        before = {int(r["old_id"]): int(r["new_id"]) for r in self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()}
+        self.assertEqual(len(before), 1)
+        summary = self.project()
+        self.assertEqual(summary.get("ledger_release_pruned", 0), 0)
+        after = {int(r["old_id"]): int(r["new_id"]) for r in self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()}
+        self.assertEqual(after, before)
+        # The unchanged first release still needs no row.
+        ledger = self.conn.execute("SELECT id FROM releases ORDER BY id").fetchall()
+        self.assertNotIn(int(ledger[0]["id"]), after)
+
+    def test_deleted_ledger_release_falls_back_to_cat_id(self):
+        """The 22928 case end to end: ledger id 2 is Mirror Film's duplicate
+        print (mapped 2 -> 1), but cat id 2 is Other Film's print — the same
+        number in two id spaces. Once ledger 2 is deleted, the stale row
+        must be pruned and the translator must fall back to the id as given
+        (cat 2, Other Film), not to the mapped target (cat 1, Mirror Film)."""
+        self.add_post("site-a", "https://a.test/mirror-film/", clean_title="Mirror Film",
+                      year=2020, releases=[
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "a", "https://video-downloads.googleusercontent.com/A")]},
+                          {"release_title": "Mirror Film 720p", "quality": "720p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "b", "https://video-downloads.googleusercontent.com/B")]},
+                      ])
+        self.add_post("site-b", "https://b.test/other-film/", clean_title="Other Film",
+                      year=2021, releases=[
+                          {"release_title": "Other Film 1080p", "quality": "1080p",
+                           "sources": [LinkTruthTests.src(
+                               LinkTruthTests, "c", "https://video-downloads.googleusercontent.com/C")]},
+                      ])
+        summary = self.project()
+        self.assertEqual(summary.get("ledger_release_pruned", 0), 0)
+        ledger = self.conn.execute("SELECT id FROM releases ORDER BY id").fetchall()
+        self.assertEqual(len(ledger), 3)
+        stale_id = int(ledger[1]["id"])
+        other_cat = self.releases(self.works("Other Film", 2021)[0]["id"])[0]
+        self.assertEqual(int(other_cat["id"]), stale_id)
+        rows = self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()
+        by_old = {int(r["old_id"]): int(r["new_id"]) for r in rows}
+        self.assertIn(stale_id, by_old)
+        # Pre-fix the translator would follow the stale row to Mirror Film.
+        self.assertNotEqual(
+            catalog_api.translate_legacy_release_id(self.conn, stale_id),
+            int(other_cat["id"]))
+        self.conn.execute("DELETE FROM releases WHERE id = ?", (stale_id,))
+        self.conn.commit()
+        summary = self.project()
+        rows = self.conn.execute(
+            "SELECT old_id, new_id FROM cat_id_map "
+            "WHERE kind = 'ledger_release'").fetchall()
+        by_old = {int(r["old_id"]): int(r["new_id"]) for r in rows}
+        self.assertNotIn(stale_id, by_old)
+        self.assertEqual(summary.get("ledger_release_pruned"), 1)
+        # The row for the surviving release (ledger 3 -> cat 2) is untouched.
+        self.assertIn(int(ledger[2]["id"]), by_old)
+        self.assertEqual(
+            catalog_api.translate_legacy_release_id(self.conn, stale_id), stale_id)
+        # And the id as given is still Other Film's print.
+        other_cat = self.releases(self.works("Other Film", 2021)[0]["id"])[0]
+        self.assertEqual(int(other_cat["id"]), stale_id)
+
     def test_legacy_release_id_plays_the_right_film_not_the_number(self):
         """Session 107 (item 1): the wrong-film bug, end to end. Two
         identical Alpha prints collapse onto one cat print, so every

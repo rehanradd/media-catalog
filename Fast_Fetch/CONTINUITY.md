@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 304 session files (301 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 306 session files (303 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -79,13 +79,15 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-03 — rotated out:** the oldest session entry (Press-honest-409) — verbatim in `checkpoints/20261203-continuity-rotation-press-rank-1-19.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Press-rank-1-19) — verbatim in `checkpoints/20261204-continuity-rotation-stream-nonmedia-1-16.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-verify-fold-subset.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-projector-prune.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 
-## 2026-12-04 - Verify-fold subset check (backend-verify-fold-subset, unlanded)
-- `verify_fold` false-positived on every DB with a prior fold: it compared the whole cumulative `dedup_fold_journal` (`journaled != merged`) against this fold's members, so a correct second fold reported "journal covers 5 of 5 merged members" as a problem and forced manual fallback. The live DB already has the Doraemon fold journaled.
-- Fix in `dedup_fold.py` `verify_fold` (lines 1755–1761): subset check — `missing = merged - journaled`, flag only when a member of THIS fold is unjournaled. Message format unchanged; extra journal entries from earlier folds are ignored. Keyed-tables check untouched (it is a global invariant).
-- Tests: new `test_verify_second_fold_with_prior_journal_passes` (fails pre-fix with the false positive, passes post-fix) and `test_verify_catches_unjournaled_member` (true positive, passes pre- and post-fix) in `test_dedup_fold.py`. Local OK: test_dedup_fold 59 (57 + 2 new, 2 skipped).
-- Backend CI pending on the exact tip. Do NOT merge - parent gates.
+## 2026-12-04 - Projector-prune (backend-projector-prune-stale-ledger-release, unlanded)
+- 1-8 fix: a deleted ledger release left its `ledger_release` map row behind (append-only), so the translator resolved the dead id to a wrong print (22928 -> 47703).
+- Fix in `catalog_v2.project()`: `_prune_stale_ledger_release_map` deletes `ledger_release` rows with old_id not in `releases` (anti-join). Every projection, kind='ledger_release' only.
+- Tests: 3 new in `test_catalog_v2.py`. Tests 1+3 fail pre-fix. Local OK: test_catalog_v2 135.
+- Backend CI pending. Do NOT merge - parent gates. Gate must run a projection to confirm 22928 -> 47703 is gone.
