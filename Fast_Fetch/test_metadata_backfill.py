@@ -8,6 +8,9 @@ pin the decisions that can quietly poison the catalog if they drift:
 * only EMPTY fields are ever filled — a stored rating is never overwritten
   by a bulk pass (the IMDb-datasets overwrite guard);
 * a title search must not accept a different work (year/title guard);
+* a release_date is only ever a validated YYYY-MM-DD date from a
+  title/year-matched result — never a bare year, never another film's date,
+  and never over a stored date;
 * a rating with source=tmdb is a TMDb vote_average, not an IMDb rating, and
   the report says so;
 * the input database is never written — the plan is staging SQL, and
@@ -279,6 +282,115 @@ class MetadataTests(unittest.TestCase):
         meta.set("poster", "N/A", "omdb")
         self.assertNotIn("poster_url",
                          meta.to_post_updates(set(mb.FIELD_COLUMN.values())))
+
+
+class ReleaseDateTests(unittest.TestCase):
+    def test_field_is_fillable(self):
+        self.assertIn("release_date", mb.FIELDS)
+        self.assertEqual(mb.FIELD_COLUMN["release_date"], "release_date")
+        self.assertEqual(mb.COLUMN_FIELD["release_date"], "release_date")
+
+    def test_parse_release_date(self):
+        self.assertEqual(mb.parse_release_date("2024-03-01"), "2024-03-01")
+        self.assertEqual(mb.parse_release_date(" 2024-03-01 "), "2024-03-01")
+        self.assertEqual(mb.parse_release_date("2024-02-29"), "2024-02-29")
+        for bad in ("2024", "2024-03", "2024-3-1", "2024-13-01",
+                    "2024-02-30", "2023-02-29", "not-a-date", "",
+                    "1899-12-31", "2101-01-01", "2024-03-01T00:00:00",
+                    "2008-2013"):
+            self.assertIsNone(mb.parse_release_date(bad), bad)
+        self.assertIsNone(mb.parse_release_date(None))
+        self.assertIsNone(mb.parse_release_date(2024))
+
+    def test_to_post_updates_carries_valid_date_and_drops_the_rest(self):
+        meta = mb.Metadata()
+        meta.set("release_date", "2024-03-01", "tmdb")
+        meta.set("year", "2024-03-01", "tmdb")
+        columns = set(mb.FIELD_COLUMN.values())
+        updates = meta.to_post_updates(columns)
+        self.assertEqual(updates["release_date"], "2024-03-01")
+        self.assertEqual(updates["year"], 2024)  # the year rides alongside
+        for bad in ("2024", "2024-02-30", "not-a-date"):
+            meta = mb.Metadata()
+            meta.set("release_date", bad, "tmdb")
+            self.assertNotIn("release_date",
+                             meta.to_post_updates(columns), bad)
+
+    def _tmdb(self, routes):
+        cache = mb.ResponseCache(None)
+        source = mb.TmdbSource(cache)
+        source.http = FakeHttp(routes)
+        return source
+
+    def test_detail_carries_release_date(self):
+        source = self._tmdb({"/movie/693134": {
+            "id": 693134, "release_date": "2024-03-01", "vote_average": 8.6,
+        }})
+        meta = source._detail("movie", 693134)
+        self.assertEqual(meta.get("release_date"), "2024-03-01")
+        self.assertEqual(meta.get("year"), "2024-03-01")
+
+    def test_detail_tv_uses_first_air_date(self):
+        source = self._tmdb({"/tv/123": {
+            "id": 123, "first_air_date": "2023-10-05", "vote_average": 7.0,
+        }})
+        meta = source._detail("tv", 123)
+        self.assertEqual(meta.get("release_date"), "2023-10-05")
+
+    def test_detail_without_a_date_carries_none(self):
+        source = self._tmdb({"/movie/693134": {
+            "id": 693134, "vote_average": 8.6}})
+        meta = source._detail("movie", 693134)
+        self.assertIsNone(meta.get("release_date"))
+
+    def test_wrong_year_search_attaches_no_date(self):
+        source = self._tmdb({"/search/movie": {"results": [
+            {"id": 693134, "title": "Dune: Part Two",
+             "release_date": "2024-03-01"}]}})
+        meta = source.lookup({"title": "Dune Part Two", "year": 2019,
+                              "content_type": "movie", "seasons": 0})
+        self.assertIsNone(meta)
+
+    def test_wrong_title_search_attaches_no_date(self):
+        source = self._tmdb({"/search/movie": {"results": [
+            {"id": 1, "title": "A Different Film",
+             "release_date": "2024-03-01"}]}})
+        meta = source.lookup({"title": "Dune Part Two", "year": 2024,
+                              "content_type": "movie", "seasons": 0})
+        self.assertIsNone(meta)
+
+    def test_apply_plan_never_overwrites_a_stored_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", fixture_rows())
+            conn.execute("UPDATE posts SET release_date = '2019-05-17'"
+                         " WHERE id = 4")
+            conn.commit()
+            plan = mb.Plan()
+            plan.add(3, "release_date", "2020-01-15", "tmdb")
+            plan.add(4, "release_date", "2020-01-15", "tmdb")
+            updated = mb._apply_plan(conn, plan)
+            self.assertIn(3, updated)
+            self.assertNotIn(4, updated)
+            self.assertEqual(conn.execute(
+                "SELECT release_date FROM posts WHERE id = 4"
+                ).fetchone()[0], "2019-05-17")
+            self.assertEqual(conn.execute(
+                "SELECT release_date FROM posts WHERE id = 3"
+                ).fetchone()[0], "2020-01-15")
+            conn.close()
+
+    def test_site_pass_propagates_a_dated_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", fixture_rows())
+            conn.execute("UPDATE posts SET release_date = '2024-03-01'"
+                         " WHERE id = 1")
+            conn.commit()
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            mb.plan_site_pass(conn, columns, list(mb.FIELDS), plan)
+            self.assertEqual(plan.updates[2]["release_date"][0], "2024-03-01")
+            self.assertEqual(plan.updates[2]["release_date"][1], "site")
+            conn.close()
 
 
 class PaceAndCacheTests(unittest.TestCase):
@@ -1273,6 +1385,8 @@ class FillOneTests(unittest.TestCase):
             conn = make_db(Path(tmp) / "t.db", rows)
             conn.execute("UPDATE posts SET backdrop_urls = ? WHERE id = 30",
                          ('["http://x/backdrop.jpg"]',))
+            conn.execute("UPDATE posts SET release_date = '2021-06-11'"
+                         " WHERE id = 30")
             conn.commit()
             result = mb.fill_one(conn, post_id=30,
                                  sources=self._sources(),

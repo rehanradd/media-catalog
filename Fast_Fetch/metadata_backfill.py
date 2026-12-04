@@ -41,7 +41,9 @@ Order of sources (site metadata is primary, per the standing order)
    * director: TMDb credits (job=Director) > Simkl > OMDb > Cinemeta > IMDb crew
    * year / ids: TMDb (release_date / first_air_date, external_ids) >
      Simkl year / ids.tmdb > Cinemeta year > TVMaze premiered > AniList
-     startDate
+     startDate. The TMDb detail's full release_date / first_air_date is
+     also carried into posts.release_date (validated YYYY-MM-DD, else
+     dropped); Cinemeta's releaseInfo is year-only, so it cannot feed it.
 
 Safety (the law for this module)
 --------------------------------
@@ -150,6 +152,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import gzip
 import json
 import os
@@ -172,7 +175,7 @@ import simkl_enricher  # noqa: E402  (Simkl Phase-2 fallback extraction)
 
 FIELDS = (
     "rating", "synopsis", "poster", "backdrop", "cast", "director",
-    "year", "tmdb_id", "imdb_id", "genres",
+    "year", "release_date", "tmdb_id", "imdb_id", "genres",
 )
 
 # posts column for each fillable field.
@@ -184,6 +187,7 @@ FIELD_COLUMN = {
     "cast": "cast_names",
     "director": "director",
     "year": "year",
+    "release_date": "release_date",
     "tmdb_id": "tmdb_id",
     "imdb_id": "imdb_id",
     "genres": "genres",
@@ -230,6 +234,10 @@ FIELD_SOURCES = {
     "cast": ("tmdb", "tvmaze", "anilist", "cinemeta"),
     "director": ("tmdb", "simkl", "omdb", "cinemeta"),
     "year": ("tmdb", "simkl", "cinemeta", "tvmaze", "anilist", "kitsu"),
+    # Only TMDb carries a full YYYY-MM-DD date today: Cinemeta's
+    # releaseInfo is year-only, TVMaze premiered / OMDb Released are not
+    # wired yet (Phase 2 question).
+    "release_date": ("tmdb",),
     "tmdb_id": ("tmdb", "simkl"),
     "imdb_id": ("tmdb", "omdb", "mdblist", "trakt"),
     "genres": ("tmdb", "simkl", "cinemeta", "anilist", "kitsu"),
@@ -297,6 +305,25 @@ def parse_year(value) -> int | None:
     if 1900 <= year <= 2100:
         return year
     return None
+
+
+def parse_release_date(value) -> str | None:
+    """A stored release date, or None: strict YYYY-MM-DD, a real calendar
+    date, year 1900–2100. Anything else — a bare year, a year range, a
+    title string — is dropped, never written into release_date. A year-only
+    result stays undated; it is not a release date."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    match = re.fullmatch(r"(19\d{2}|20\d{2})-(\d{2})-(\d{2})", text)
+    if not match:
+        return None
+    try:
+        datetime.date(int(match.group(1)), int(match.group(2)),
+                      int(match.group(3)))
+    except ValueError:
+        return None
+    return text
 
 
 def clean_text(value, *, max_len: int = 2000) -> str | None:
@@ -699,6 +726,10 @@ class Metadata:
                 year = parse_year(value)
                 if year is not None:
                     updates[column] = year
+            elif field == "release_date":
+                date = parse_release_date(value)
+                if date is not None:
+                    updates[column] = date
             elif field == "genres":
                 text = format_genres(value if isinstance(value, list) else parse_genres(value))
                 if text is not None:
@@ -1263,6 +1294,10 @@ class TmdbSource(Source):
             out.set("director", directors, self.NAME)
         year = payload.get("release_date") or payload.get("first_air_date")
         out.set("year", year, self.NAME)
+        # The full date rides alongside the year: validated to YYYY-MM-DD
+        # shape in to_post_updates, dropped there if it is not one — a bare
+        # year or a title string never lands in release_date.
+        out.set("release_date", year, self.NAME)
         genres = [g.get("name") for g in payload.get("genres") or [] if g.get("name")]
         if genres:
             out.set("genres", genres, self.NAME)
