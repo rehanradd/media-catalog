@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 306 session files (303 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 308 session files (305 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,9 +71,6 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-02 — rotated out:** the two oldest session entries (Verdict-state fix; Legacy-id identity fallback) — verbatim in `checkpoints/20261202-continuity-rotation-stream-404-fix.md`.
-- **2026-12-03 — rotated out:** the five oldest rotation pointers — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-recheck-backfill.md`.
-- **2026-12-03 — rotated out:** the 2026-12-02 stream-404 diagnostics entry — verbatim in `checkpoints/20261203-continuity-rotation-stream-404-diag.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (Stream-404 recheck-refresh backfill; Stream-slowness fail-open serve) — verbatim in `checkpoints/20261203-continuity-rotation-e92-warm-fix.md`.
 - **2026-12-03 — rotated out:** the two oldest session entries (E92 187s stream stall; Title-variant fold rule) — verbatim in `checkpoints/20261203-continuity-rotation-press-honest-409.md`.
 - **2026-12-03 — rotated out:** the oldest session entry (Press-honest-409) — verbatim in `checkpoints/20261203-continuity-rotation-press-rank-1-19.md`.
@@ -81,13 +78,16 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-verify-fold-subset.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Stream-nonmedia-1-16) — verbatim in `checkpoints/20261204-continuity-rotation-projector-prune.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-lock.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Projector-prune) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
+- **2026-12-04 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 
-## 2026-12-04 - Projector-prune (backend-projector-prune-stale-ledger-release, unlanded)
-- 1-8 fix: a deleted ledger release left its `ledger_release` map row behind (append-only), so the translator resolved the dead id to a wrong print (22928 -> 47703).
-- Fix in `catalog_v2.project()`: `_prune_stale_ledger_release_map` deletes `ledger_release` rows with old_id not in `releases` (anti-join). Every projection, kind='ledger_release' only.
-- Tests: 3 new in `test_catalog_v2.py`. Tests 1+3 fail pre-fix. Local OK: test_catalog_v2 135.
-- Backend CI pending. Do NOT merge - parent gates. Gate must run a projection to confirm 22928 -> 47703 is gone.
+## 2026-12-04 - Sweep DB-lock fail-soft (backend-sweep-fail-soft-lock, unlanded)
+- Sweep batch crashed on DB lock: `VerdictWriter.finish()` re-raised after retries → exit 1; 3 consecutive exits stop the loop (proven Nov 21). 28 identical crashes Nov 19–Dec 3; 1-11 crash 2026-12-02T11:22:56Z.
+- Fix in `fast_probe.py` `finish()`: a "locked" `OperationalError` returns stats (exit 0, `lock_errors` > 0) instead of raising; any other error still raises. Dropped rows re-probe later.
+- Tests: `test_lock_exhaustion_drops_batch_softly` (renamed from `test_lock_exhaustion_fails_loud`; fails pre-fix) + new `test_non_lock_error_still_raises`. Local: test_fast_probe 89
+- Backend CI pending on the exact tip (rebased onto 932171ea). Do NOT merge - parent gates.

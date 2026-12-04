@@ -1232,9 +1232,12 @@ class VerdictWriter(threading.Thread):
     thread is the only one that executes SQL. A batch commits under
     ``BEGIN IMMEDIATE`` with a 30s busy timeout; a lock raises a retry
     (up to 5, backoff 1s doubling to 16s) instead of dying — the failure
-    mode that killed 8 of 15 sweep lanes. ``stats["lock_errors"]`` must be
-    0 in the pilot; :meth:`finish` re-raises a lock error that exhausted
-    its retries so the run fails loudly instead of silently dropping rows.
+    mode that killed 8 of 15 sweep lanes. A lock error that exhausts its
+    retries is NOT raised by :meth:`finish`: the batch's verdicts are
+    dropped (rows stay unchecked, re-probed later) and the run exits 0
+    with ``stats["lock_errors"]`` > 0, so transient contention cannot
+    crash the batch or stop the sweep loop. Any other error still fails
+    loudly.
     """
 
     def __init__(self, conn: sqlite3.Connection, *,
@@ -1258,10 +1261,19 @@ class VerdictWriter(threading.Thread):
         self.queue.put(item)
 
     def finish(self) -> dict:
-        """Drain the queue, stop the thread, return stats (raise on lock error)."""
+        """Drain the queue, stop the thread, return stats.
+
+        A lock error that exhausted its retries is NOT raised: the batch's
+        verdicts are dropped (rows stay unchecked, re-probed later) and the
+        run exits 0 with lock_errors > 0 in the stats. Any other error is
+        raised, so a real bug still fails loudly.
+        """
         self.queue.put(None)
         self.join()
         if self._error is not None:
+            if (isinstance(self._error, sqlite3.OperationalError)
+                    and "locked" in str(self._error).lower()):
+                return dict(self.stats)
             raise self._error
         return dict(self.stats)
 
@@ -1284,7 +1296,9 @@ class VerdictWriter(threading.Thread):
         """Flush one batch; a failure parks the error and stops the thread.
 
         A silent writer death would drop verdicts without a trace, so any
-        unrecoverable error is stored for :meth:`finish` to raise.
+        unrecoverable error is stored for :meth:`finish` — which raises it
+        unless it is a lock error that exhausted its retries (those are
+        dropped softly, with lock_errors > 0 in the stats).
         """
         try:
             self._flush(batch)

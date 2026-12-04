@@ -1510,8 +1510,10 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(stats["lock_errors"], 0)
         self.assertEqual(stats["rows_written"], 2)
 
-    def test_lock_exhaustion_fails_loud(self):
-        # The lock never releases: retries exhaust and finish() raises.
+    def test_lock_exhaustion_drops_batch_softly(self):
+        # The lock never releases: retries exhaust, but finish() does NOT
+        # raise — the batch's verdicts are dropped (rows stay unchecked,
+        # re-probed later) and the run exits 0 with lock_errors > 0.
         # Same thread-owned holder as above, but it never commits.
         # `locked` is set only after BEGIN EXCLUSIVE succeeds, so the
         # writer cannot walk in before the lock exists (see the retry test).
@@ -1535,13 +1537,25 @@ class WriterTests(unittest.TestCase):
             writer.submit({"row_ids": [1], "status": "dead",
                            "http_status": 404, "probe_error": "http_404",
                            "checked_at": 1795000000.0})
-            with self.assertRaises(sqlite3.OperationalError):
-                writer.finish()
-            self.assertEqual(writer.stats["lock_errors"], 1)
-            self.assertEqual(writer.stats["lock_retries"], 2)
+            stats = writer.finish()
+            self.assertEqual(stats["lock_errors"], 1)
+            self.assertEqual(stats["lock_retries"], 2)
+            self.assertEqual(stats["rows_written"], 0)
         finally:
             stop.set()
             holder_thread.join()
+
+    def test_non_lock_error_still_raises(self):
+        # A real bug still fails loudly: a malformed item (missing
+        # "row_ids") raises KeyError while building the flush params,
+        # and finish() re-raises it — only lock exhaustion is soft.
+        writer = self._writer(batch_size=10)
+        writer.start()
+        writer.submit({"status": "dead", "http_status": 404,
+                       "probe_error": "http_404",
+                       "checked_at": 1795000000.0})
+        with self.assertRaises(KeyError):
+            writer.finish()
 
 
 # ── DNS cache ────────────────────────────────────────────────────────────────
