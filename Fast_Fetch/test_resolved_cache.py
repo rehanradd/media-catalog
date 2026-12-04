@@ -356,6 +356,125 @@ class TestBankRefusesNonMedia(unittest.TestCase):
             resolved_cache.lookup_cache(conn, 77, now=now + 5))
 
 
+class TestBankRefusesSizeMismatch(unittest.TestCase):
+    """4-31: a measured size wildly above the release's labeled size is a
+    wrong-variant bank, not the file the release promises.
+
+    The live case banked 13,255,329,093 bytes (13.2 GB) under the
+    "1.72 GB" label of release 2537716 (link 5001383) — a 13 GB x264 file
+    under a 1.72 GB HEVC release. The media probe passes such a file (it
+    is real media), so the size guard is the only line of defence. The
+    threshold is 5x: on the live catalog 648 banked rows carry a
+    parseable label and only 3 exceed 5x (6.4x, 7.2x, 7.7x), so the guard
+    catches the class with margin on both sides. A refused bank writes no
+    row — the press still serves from the resolve answer.
+    """
+
+    def _conn_with_release(self, label, link_id=5001383,
+                           release_id=2537716):
+        conn = fresh_conn()
+        conn.execute("CREATE TABLE download_sources "
+                     "(id INTEGER PRIMARY KEY, release_id INTEGER)")
+        conn.execute("CREATE TABLE releases "
+                     "(id INTEGER PRIMARY KEY, size TEXT)")
+        conn.execute(
+            "INSERT INTO download_sources (id, release_id) VALUES (?, ?)",
+            (link_id, release_id))
+        conn.execute("INSERT INTO releases (id, size) VALUES (?, ?)",
+                     (release_id, label))
+        conn.commit()
+        return conn
+
+    def test_5001383_shape_refused(self):
+        conn = self._conn_with_release("1.72 GB")
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=13_255_329_093))
+        self.assertIs(stored, False)
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0],
+            0, "a refused bank must write no row")
+
+    def test_second_live_ratio_refused(self):
+        # Link 7231381 on the live catalog: 2,077,322,017 bytes under a
+        # "290MB" label (7.2x) — the same class, pool-banked.
+        conn = self._conn_with_release("290MB", link_id=7231381,
+                                       release_id=3592597)
+        stored = resolved_cache.record_resolved_cache(
+            conn, 7231381,
+            file_resolve(file_size_bytes=2_077_322_017))
+        self.assertIs(stored, False)
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0],
+            0)
+
+    def test_sane_size_banks(self):
+        conn = self._conn_with_release("1.72 GB")
+        now = time.time()
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=1_700_000_000), now=now)
+        self.assertIsInstance(stored, dict)
+        self.assertIsNotNone(
+            resolved_cache.lookup_cache(conn, 5001383, now=now + 5))
+
+    def test_boundary_five_x_banks(self):
+        # The rule is strictly greater than 5x: exactly 5x still banks.
+        conn = self._conn_with_release("1.72 GB")
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=8_600_000_000))
+        self.assertIsInstance(stored, dict)
+
+    def test_just_over_five_x_refused(self):
+        conn = self._conn_with_release("1.72 GB")
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=10_320_000_000))
+        self.assertIs(stored, False)
+
+    def test_fail_open_no_ledger_tables(self):
+        # A bare-cache DB (no download_sources / releases tables at all)
+        # banks exactly as before — the guard never breaks a bank.
+        conn = fresh_conn()
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=13_255_329_093))
+        self.assertIsInstance(stored, dict)
+
+    def test_fail_open_unparseable_labels(self):
+        # Per-episode ("200MB/E"), empty, range and NULL labels are not
+        # sizes: the guard cannot judge them, so it banks as before.
+        for label in ("200MB/E", "", "1-2 GB", None):
+            with self.subTest(label=label):
+                conn = self._conn_with_release(label)
+                stored = resolved_cache.record_resolved_cache(
+                    conn, 5001383,
+                    file_resolve(file_size_bytes=13_255_329_093))
+                self.assertIsInstance(stored, dict)
+
+    def test_fail_open_no_measured_size(self):
+        conn = self._conn_with_release("1.72 GB")
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383, file_resolve(file_size_bytes=None))
+        self.assertIsInstance(stored, dict)
+
+    def test_fail_open_missing_release_row(self):
+        # download_sources points at a releases row that does not exist.
+        conn = fresh_conn()
+        conn.execute("CREATE TABLE download_sources "
+                     "(id INTEGER PRIMARY KEY, release_id INTEGER)")
+        conn.execute("CREATE TABLE releases "
+                     "(id INTEGER PRIMARY KEY, size TEXT)")
+        conn.execute(
+            "INSERT INTO download_sources (id, release_id) VALUES (5001383, 999)")
+        conn.commit()
+        stored = resolved_cache.record_resolved_cache(
+            conn, 5001383,
+            file_resolve(file_size_bytes=13_255_329_093))
+        self.assertIsInstance(stored, dict)
+
+
 class TestKindAndCategoryFiltering(unittest.TestCase):
     def test_download_never_gets_a_playlist(self):
         conn = fresh_conn()

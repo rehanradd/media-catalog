@@ -58,6 +58,7 @@ guard has ``minted_ip`` NULL and is never served while bound.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import sys
 import time
@@ -572,6 +573,60 @@ def clear_host_negative_cache(conn: sqlite3.Connection,
     return cleared
 
 
+#: A measured file size this many times the release's labeled size is a
+#: wrong-variant bank (4-31): the resolver measured a different encode
+#: than the release promises. Live evidence (2026-12-04): 648 banked rows
+#: carry a parseable label and only 3 exceed 5x (6.4x, 7.2x, 7.7x), so
+#: the guard catches the class with margin on both sides.
+_SIZE_GUARD_RATIO = 5.0
+_SIZE_LABEL_RE = re.compile(r"""^\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\s*$""",
+                            re.IGNORECASE)
+
+
+def _parse_label_size_bytes(label) -> float | None:
+    """Decimal bytes for a release size label like "1.72 GB", or None.
+
+    Strict on purpose: per-episode labels ("200MB/E"), ranges, empty and
+    non-strings are not sizes and must fail open (bank as before).
+    """
+    if not isinstance(label, str):
+        return None
+    match = _SIZE_LABEL_RE.match(label)
+    if match is None:
+        return None
+    return float(match.group(1)) * {
+        "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
+    }[match.group(2).upper()]
+
+
+def _measured_size_exceeds_label(conn: sqlite3.Connection, link_id: int,
+                                 measured) -> bool:
+    """True when a measured size wildly exceeds the release's label.
+
+    The label comes from the ledger: download_sources.release_id ->
+    releases.size. Never raises: a missing table, a missing row, a bad
+    value or any error answers False (bank as before).
+    """
+    try:
+        if measured is None:
+            return False
+        measured = float(measured)
+        if measured <= 0:
+            return False
+        row = conn.execute(
+            "SELECT r.size FROM download_sources ds "
+            "JOIN releases r ON r.id = ds.release_id "
+            "WHERE ds.id = ?", (int(link_id),)).fetchone()
+        if row is None:
+            return False
+        labeled = _parse_label_size_bytes(row[0])
+        if labeled is None or labeled <= 0:
+            return False
+        return measured > _SIZE_GUARD_RATIO * labeled
+    except Exception:  # noqa: BLE001 — fail-open, never break a bank
+        return False
+
+
 def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
                           data: dict, *, source: str = "jit",
                           now: float | None = None) -> dict | bool | None:
@@ -634,6 +689,19 @@ def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
                         verified_by="verify_media_bytes")
         return False
     _ensure_schema(conn)
+    # 4-31 (banked-size guard): a measured size wildly above the release's
+    # labeled size is a wrong-variant bank, not the file the release
+    # promises — the live case banked 13.2 GB under a "1.72 GB" label
+    # (link 5001383, a 13 GB x264 file under a 1.72 GB HEVC release).
+    # Refusing only skips the cache — the press still serves from the
+    # resolve answer — exactly like the non-media refusal above.
+    if _measured_size_exceeds_label(conn, int(link_id),
+                                    data.get("file_size_bytes")):
+        _log_bank_event("cache-refusal", url, source=source, old=url,
+                        new="",
+                        reason="measured size exceeds release label by >5x",
+                        verified_by="resolved_cache.size-guard")
+        return False
     if source not in ("pool", "jit"):
         raise ValueError(f"invalid source {source!r}")
     resolved_at = _epoch(data.get("resolved_at")) or now or time.time()

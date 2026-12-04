@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 312 session files (309 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 314 session files (311 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,20 +71,17 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-04 — rotated out:** the oldest session entry (TMDb release-date backfill Phase 1) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-rebase.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (urlparse hardening) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-tmdb-phase1-rebase.md`.
+- **2026-12-04 — rotated out:** the oldest session entry (Poster-guard bracket URLs) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-4-31.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-projector-rebase.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Verify-fold subset check) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-lock.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Projector-prune) — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
-- **2026-12-04 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-sweep-fail-soft-rebase.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
 
-## 2026-12-04 - TMDb release-date backfill Phase 1 (backend-tmdb-phase1-release-date, unlanded)
-- Only 13,100 / 462,128 posts dated (2.8%); no backfill script wrote posts.release_date. Fix: "release_date" joins FIELDS + FIELD_COLUMN (+ FIELD_SOURCES ("tmdb",)); TmdbSource._detail carries the full release_date / first_air_date alongside the year; to_post_updates validates strict YYYY-MM-DD + real date (parse_release_date), drops the rest — a bare year never lands in release_date.
-- Title/year guard already upstream (match_candidate: same words, year ±1); a miss is a miss. Fill-only-empty guard in _apply_plan reused; site pass propagates a dated sibling.
-- TMDb key: NOT set (both vars unset on VM and hatch, read-only check). Cinemeta releaseInfo is year-only ("1994", "2008–2013") — it cannot feed release_date, so Phase 2 batch 2 as written won't yield dates.
-- Tests: 10 new (ReleaseDateTests): field, validation, to_post_updates, TMDb detail (movie/TV/none), wrong-title + wrong-year attach no date, _apply_plan never overwrites, site-pass propagation. Fail pre-fix (3 failures + 4 errors, code stashed). Local: test_metadata_backfill 105/105, test_docs_invariants OK.
-- Dry-run: --dry-run --limit 500 --only release_date on gate-backup-20261204-poster-guard.db (no copy; read-only) → 407 site-pass fills, 0 API (no key).
-- Rebase onto main 1dc611a6 (urlparse landed): CONTINUITY.md conflict only; urlparse entry rotated out to `checkpoints/20261204-continuity-rotation-tmdb-phase1-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.
+## 2026-12-04 - Banked-size guard 4-31 (backend-banked-size-invalidate, unlanded)
+- Link 5001383 banked 13,255,329,093 bytes (13.2 GB) under the "1.72 GB" label of release 2537716. The stale row cannot serve (reverify_after passed Dec 3 09:06) and `prune_resolved_cache` deletes it — but the prune runner is dead: radd-link-sweep.timer disabled, service failed Dec 1 02:58, no run in 3+ days (240 expired + 99 orphan rows sit unpruned). Timer revival is the ops fix for the row; this branch fixes the class.
+- Fix: bank-time size guard in `resolved_cache.record_resolved_cache` — a measured size >5x the release label refuses the bank (False + one audit-log line), fail-safe like the non-media refusal. Label via download_sources.release_id -> releases.size; strict decimal parse, "200MB/E"/empty/ranges fail open. 5x from live evidence: 648 banked rows carry a parseable label, only 3 exceed 5x (6.4x, 7.2x, 7.7x).
+- Tests: 9 new in `test_resolved_cache.py` (TestBankRefusesSizeMismatch): live 5001383 + 7231381 shapes refused, sane size banks, 5x banks / 6x refuses, fail-open on no ledger tables / unparseable labels / no measured size / missing release row. The 3 refusal tests fail pre-fix. Local: test_resolved_cache 143/143, test_docs_invariants 22/22.
+- Rebase onto main cfa8ff1c (tmdb-phase1 landed): CONTINUITY.md conflict only; tmdb entry rotated out to `checkpoints/20261204-continuity-rotation-banked-size-rebase.md` (ceiling 12,000 B). Code unchanged; CI re-run on the new tip. Do NOT merge - parent gates.
