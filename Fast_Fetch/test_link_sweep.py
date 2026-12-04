@@ -353,6 +353,12 @@ class MergeTests(unittest.TestCase):
             "SELECT id, url FROM cat_links")}
         self.assertEqual(len(links), 2)
 
+        # 1-10: one 404 only holds a link, so the beta link first earns a
+        # day-1 404 (folded in advance, held) and the sample's 404
+        # corroborates it. The journal then holds 3 rows, not 2.
+        catalog_v2.apply_evidence(self.cat, [_result(
+            "https://cdn.example/beta-film.mp4", http_status=404,
+            error="http_404", checked_at=1_699_913_600.0)])
         def mapping(url):
             if "alpha-film" in url:
                 return _result(url, ok=True, protocol="progressive",
@@ -368,7 +374,10 @@ class MergeTests(unittest.TestCase):
         states = {row["url"]: row["state"] for row in self.cat.execute(
             "SELECT url, state FROM cat_links")}
         self.assertEqual(states["https://cdn.example/alpha-film.mp4"], "active")
-        self.assertEqual(states["https://cdn.example/beta-film.mp4"], "dead")
+        # The fold marks beta dead, then merge's quarantine pass (same
+        # corroborated run) moves it to quarantined.
+        self.assertEqual(states["https://cdn.example/beta-film.mp4"],
+                         "quarantined")
         row = self.cat.execute(
             "SELECT value FROM cat_projection_meta"
             " WHERE key = 'link_sweep_last_run'").fetchone()
@@ -379,7 +388,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(stamp["merged_links"], 2)
         journal = int(self.cat.execute(
             "SELECT COUNT(*) FROM cat_link_evidence").fetchone()[0])
-        self.assertEqual(journal, 2)
+        self.assertEqual(journal, 3)
         again = link_sweep.merge(self.cat, self.staging)
         self.assertEqual(again["merged_links"], 2)
         journal2 = int(self.cat.execute(

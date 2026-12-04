@@ -92,9 +92,14 @@ class ApplyEvidenceTests(ProjectionTestCase):
         self.assertGreater(self.link()["rank_score"], 0)
 
     def test_a_measured_404_is_dead_and_scores_below_every_live_peer(self):
-        dead = probe(self.url, ok=False, status=404, protocol="unusable", size=0,
-                     content_type="", error="http_404", at=1_700_000_010.0)
-        catalog_v2.apply_evidence(self.conn, [dead])
+        # 1-10: a 404 is hard, so the link needs two of them on separate
+        # days — one alone only holds it.
+        catalog_v2.apply_evidence(self.conn, [
+            probe(self.url, ok=False, status=404, protocol="unusable", size=0,
+                  content_type="", error="http_404", at=1_700_000_010.0),
+            probe(self.url, ok=False, status=404, protocol="unusable", size=0,
+                  content_type="", error="http_404", at=1_700_086_410.0),
+        ])
         self.assertEqual("dead", self.link()["state"])
         self.assertEqual(0, self.link()["rank_score"])
         self.assertIsNone(self.link()["content_type"])
@@ -151,6 +156,12 @@ class ApplyEvidenceTests(ProjectionTestCase):
         catalog_v2.apply_evidence(self.conn, [
             probe(self.url, ok=False, status=404, protocol="unusable", size=0,
                   content_type="", error="http_404", at=1_700_000_900.0)])
+        # 1-10: one 404 only holds the link — the newest verdict wins once
+        # a second failure on another day corroborates it.
+        self.assertEqual("active", self.link()["state"])
+        catalog_v2.apply_evidence(self.conn, [
+            probe(self.url, ok=False, status=404, protocol="unusable", size=0,
+                  content_type="", error="http_404", at=1_700_086_400.0)])
         self.assertEqual("dead", self.link()["state"])
 
     def test_replaying_the_same_journal_changes_nothing(self):

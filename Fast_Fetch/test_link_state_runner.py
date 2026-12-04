@@ -94,6 +94,14 @@ class RunnerTestCase(unittest.TestCase):
             "CREATE TABLE IF NOT EXISTS resolved_cache ("
             " link_id INTEGER PRIMARY KEY, url TEXT, resolved_at REAL,"
             " expires_at REAL, reverify_after REAL)")
+        # 1-10: the gone link already carries one hard failure from
+        # yesterday, so a fresh 404 corroborates it and the verdict flips
+        # to dead instead of holding. The probe's checked_at is fixed at
+        # 1_730_000_000.0, so yesterday is that minus a day.
+        self.conn.execute(
+            "UPDATE download_sources SET fail_hard = 1,"
+            " fail_first_at = 1729913600, fail_last_at = 1729913600"
+            " WHERE id = ?", (self.ids[self.DEAD],))
         self.conn.commit()
 
     def tearDown(self):
