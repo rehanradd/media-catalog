@@ -205,6 +205,8 @@ CREATE TABLE IF NOT EXISTS cat_works (
     tmdb_id INTEGER,
     tvdb_id TEXT,
     runtime_minutes INTEGER,
+    director TEXT,
+    cast_names TEXT,
     poster_url TEXT,
     backdrop_urls TEXT,
     site_count INTEGER NOT NULL DEFAULT 1,
@@ -756,6 +758,12 @@ def _migrate_projection_columns(conn: sqlite3.Connection) -> None:
     if _has_table(conn, "cat_entitlements") and "display_priority" not in _columns(conn, "cat_entitlements"):
         conn.execute("ALTER TABLE cat_entitlements ADD COLUMN display_priority"
                      " INTEGER NOT NULL DEFAULT 10")
+    # Carry-over fix: director / cast_names (posts carry them; cat_works did
+    # not). A projection built before this change gets the columns here.
+    if _has_table(conn, "cat_works") and "director" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN director TEXT")
+    if _has_table(conn, "cat_works") and "cast_names" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN cast_names TEXT")
 
 
 # ── Version groups (§16.2) ───────────────────────────────────────────────────
@@ -881,11 +889,73 @@ def _post_column(post, *names, default=None):
     return default
 
 
+#: Placeholder strings that mean "unknown", never a real value — the same set
+#: metadata_backfill.py treats as empty (compared case-insensitively). A
+#: director/cast donor that is only a placeholder must not claim the slot.
+_PLACEHOLDER_VALUES = {"", "[]", "{}", "n/a", "na", "none", "null", "unknown", "unk"}
+
+
+def _is_placeholder(value) -> bool:
+    return value is None or str(value).strip().lower() in _PLACEHOLDER_VALUES
+
+
+_DURATION_HMS = re.compile(r"^(\d+):(\d+):(\d+)")
+_DURATION_MS = re.compile(r"^(\d+):(\d+)$")
+_DURATION_HM = re.compile(r"^(\d+)h\s*(\d+)m", re.IGNORECASE)
+_DURATION_H = re.compile(r"^(\d+)h\s*$", re.IGNORECASE)
+_DURATION_MIN = re.compile(r"^(\d+)\s*min", re.IGNORECASE)
+_DURATION_INT = re.compile(r"^(\d+)$")
+
+
+def parse_duration_minutes(text):
+    """Strict `posts.duration` -> minutes, or None.
+
+    Accepts only the shapes measured on the live catalog (carry-over §2.5):
+    ``"NN min"``, ``"Hh Mmin"``, ``"Hh"``, ``"HH:MM:SS"``, ``"MM:SS"``, and a
+    bare integer (5–600 = minutes; > 600 = seconds, e.g. ``5400`` = 90 min).
+    Requires 5 ≤ minutes ≤ 600. Anything else returns None — never a guess.
+    ``HH:MM:SS`` matches a prefix so a trailing ``" hours."`` is tolerated.
+    """
+    if text is None or isinstance(text, bool):
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+    minutes = None
+    m = _DURATION_HMS.match(s)
+    if m:
+        minutes = int(m.group(1)) * 60 + int(m.group(2))
+    else:
+        m = _DURATION_MS.match(s)
+        if m:
+            minutes = int(m.group(1))
+        else:
+            m = _DURATION_HM.match(s)
+            if m:
+                minutes = int(m.group(1)) * 60 + int(m.group(2))
+            else:
+                m = _DURATION_H.match(s)
+                if m:
+                    minutes = int(m.group(1)) * 60
+                else:
+                    m = _DURATION_MIN.match(s)
+                    if m:
+                        minutes = int(m.group(1))
+                    else:
+                        m = _DURATION_INT.match(s)
+                        if m:
+                            n = int(m.group(1))
+                            minutes = round(n / 60) if n > 600 else n
+    if minutes is None or minutes < 5 or minutes > 600:
+        return None
+    return minutes
+
+
 class _WorkAccumulator:
     """One work across every site page that claims it."""
 
     __slots__ = ("key", "posts", "best", "aliases", "suspect", "native_year",
-                 "poster_votes")
+                 "remapped_year", "poster_votes")
 
     def __init__(self, key: str):
         self.key = key
@@ -899,6 +969,10 @@ class _WorkAccumulator:
         # absorbed before any native post must not drag the survivor's
         # year to the misfiled year — see project().
         self.native_year = None
+        # Carry-over fallback: year of the first post that arrived via a
+        # fold-journal remap. Used only when no native post has a year
+        # and the head post has none either (~10 works, carry-over §2.2).
+        self.remapped_year = None
         # T5 poster guard: every usable poster this work's pages carry, in
         # first-seen order, so a shared pick can be re-voted from its own
         # pages instead of keeping the first post's stamp.
@@ -940,7 +1014,30 @@ class _WorkAccumulator:
             "language": _post_column(post, "language"),
         }
         for field, value in pairs.items():
-            if value not in (None, "") and self.best.get(field) in (None, ""):
+            if value in (None, ""):
+                continue
+            if field == "imdb_rating" and title_clean.valid_rating(value) is None:
+                # First *valid* rating wins (carry-over §2.4): an invalid
+                # rating ("100", "25") must not claim the slot and block a
+                # later valid one. The store guard never divides a percent.
+                continue
+            current = self.best.get(field)
+            if current in (None, "") or (
+                    field == "imdb_rating"
+                    and title_clean.valid_rating(current) is None):
+                self.best[field] = value
+        # Carry-over: posts.duration is the runtime source (the projector
+        # never read it before); director/cast_names are new work columns.
+        # First parseable / non-placeholder donor wins, in post-id order.
+        if self.best.get("runtime_minutes") in (None, ""):
+            minutes = parse_duration_minutes(_post_column(post, "duration"))
+            if minutes is not None:
+                self.best["runtime_minutes"] = minutes
+        for field in ("director", "cast_names"):
+            value = _post_column(post, field)
+            if value in (None, "") or _is_placeholder(value):
+                continue
+            if self.best.get(field) in (None, ""):
                 self.best[field] = value
         title = _post_column(post, "title")
         site = _post_column(post, "source_site", default="unknown")
@@ -1186,6 +1283,8 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         acc = works.setdefault(key, _WorkAccumulator(key))
         if remapped_key is None and acc.native_year is None and year is not None:
             acc.native_year = year
+        if remapped_key is not None and acc.remapped_year is None and year is not None:
+            acc.remapped_year = year
         acc.absorb(row)
 
     _progress(f"ledger read: {post_count} posts -> {len(works)} works "
@@ -1214,10 +1313,11 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         # instead. When nothing was remapped native_year IS the head's
         # year, so this changes nothing for ordinary works; when every
         # post arrived remapped (the survivor's own posts left the
-        # ledger) it falls back to the head's year and the year_conflict
-        # review still flags the row.
+        # ledger) it falls back to the first remapped post's year, then
+        # the head's year, and the year_conflict review still flags the row.
         year = (acc.native_year if acc.native_year is not None
-                else _post_column(head, "year"))
+                else (acc.remapped_year if acc.remapped_year is not None
+                      else _post_column(head, "year")))
         # One roll-up over the work's pages decides three things at once: the column,
         # whether this work may be counted in a public aggregate, and how many of its
         # prints/links are public. `/api/v1/stats` read the unfiltered totals from the
@@ -1242,30 +1342,43 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         # available_stream, ...) are recomputed below, so they are not in the
         # update set. reset=True is unchanged: the table is empty, so every
         # row takes the plain-insert path and the update clause never fires.
+        # Carry-over: metadata columns are fill-only-empty (COALESCE) on
+        # conflict — a re-projection that recomputes a field as NULL (its
+        # donor post lost the value, or left the work) must not wipe the
+        # stored value. Identity/rollup columns (title, work_type,
+        # is_18_plus, site_count, ...) stay unconditional: they are
+        # recomputed from the full current ledger and are never "missing"
+        # in a way that loses data. Trade-off, stated plainly: a work
+        # keeps its first-ever metadata value and never upgrades it; a
+        # "best donor wins" upgrade is a separate, later enhancement.
         cur = conn.execute(
             """
             INSERT INTO cat_works (work_key, title, original_title, year, work_type,
                 is_animated, is_18_plus, synopsis, genres, languages, country, industry,
-                imdb_rating, imdb_id, tmdb_id, poster_url, backdrop_urls, site_count,
+                imdb_rating, imdb_id, tmdb_id, poster_url, backdrop_urls,
+                runtime_minutes, director, cast_names, site_count,
                 entitlement_model, first_seen_at, updated_at, source_rev)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', ?, ?, ?)
             ON CONFLICT(work_key) DO UPDATE SET
                 title = excluded.title,
                 original_title = excluded.original_title,
-                year = excluded.year,
+                year = COALESCE(cat_works.year, excluded.year),
                 work_type = excluded.work_type,
                 is_animated = excluded.is_animated,
                 is_18_plus = excluded.is_18_plus,
-                synopsis = excluded.synopsis,
-                genres = excluded.genres,
-                languages = excluded.languages,
-                country = excluded.country,
-                industry = excluded.industry,
-                imdb_rating = excluded.imdb_rating,
-                imdb_id = excluded.imdb_id,
-                tmdb_id = excluded.tmdb_id,
-                poster_url = excluded.poster_url,
-                backdrop_urls = excluded.backdrop_urls,
+                synopsis = COALESCE(NULLIF(cat_works.synopsis, ''), excluded.synopsis),
+                genres = COALESCE(NULLIF(cat_works.genres, ''), excluded.genres),
+                languages = COALESCE(NULLIF(cat_works.languages, ''), excluded.languages),
+                country = COALESCE(NULLIF(cat_works.country, ''), excluded.country),
+                industry = COALESCE(NULLIF(cat_works.industry, ''), excluded.industry),
+                imdb_rating = COALESCE(cat_works.imdb_rating, excluded.imdb_rating),
+                imdb_id = COALESCE(NULLIF(cat_works.imdb_id, ''), excluded.imdb_id),
+                tmdb_id = COALESCE(NULLIF(cat_works.tmdb_id, ''), excluded.tmdb_id),
+                poster_url = COALESCE(NULLIF(cat_works.poster_url, ''), excluded.poster_url),
+                backdrop_urls = COALESCE(NULLIF(cat_works.backdrop_urls, ''), excluded.backdrop_urls),
+                runtime_minutes = COALESCE(cat_works.runtime_minutes, excluded.runtime_minutes),
+                director = COALESCE(NULLIF(cat_works.director, ''), excluded.director),
+                cast_names = COALESCE(NULLIF(cat_works.cast_names, ''), excluded.cast_names),
                 site_count = excluded.site_count,
                 entitlement_model = excluded.entitlement_model,
                 first_seen_at = MIN(cat_works.first_seen_at, excluded.first_seen_at),
@@ -1288,6 +1401,8 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                 _post_column(head, "industry", default=None), rating,
                 acc.best.get("imdb_id"), acc.best.get("tmdb_id"),
                 acc.best.get("poster_url"), acc.best.get("backdrop_urls"),
+                acc.best.get("runtime_minutes"), acc.best.get("director"),
+                acc.best.get("cast_names"),
                 len({str(_post_column(p, "source_site", default="unknown")) for p in acc.posts}),
                 min((p["created_at"] for p in acc.posts if p["created_at"]), default=now),
                 now, rev or 0,

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 318 session files (315 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 319 session files (316 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,17 +71,15 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-05 — rotated out:** the oldest session entry (Site-pass date validation) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-phase2-speedups.md`.
-- **2026-12-05 — rotated out:** the oldest session entry (Verdict-state corroboration 1-10) — verbatim in `checkpoints/20261205-continuity-rotation-site-date-validation.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Banked-size guard 4-31) + the seven oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md`.
+- **2026-12-05 — rotated out:** the oldest session entry (Phase-2 backfill speed-ups) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-projection-carryover.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-05 - Phase-2 backfill speed-ups (backend-phase2-speedups-launch-first-omdb, unlanded)
-- Change 1 (OMDb/TVMaze release_date): FIELD_SOURCES["release_date"] was ("tmdb",) only — that is why OMDb/cinemeta/tvmaze/anilist/kitsu/jikan showed 0 calls in --only release_date runs. Now ("tmdb", "omdb", "tvmaze"): OmdbSource sets release_date from "Released" ("29 Jun 2023") and TvmazeSource from "premiered", both via normalize_release_date() (non-date dropped, blank beats wrong). OMDb budget 950 + match/language guards untouched; Cinemeta stays out (year-only).
-- Change 2 (--launch-first, default OFF): load_launch_post_ids() loads the launch-post set once at run start (same _lp query as generate_launch_db.py, read-only conn). _representatives() runs two streaming passes over _stream_groups — pass 1 launch reps only (up to limit), pass 2 fills the rest with non-launch reps; off-flag behaviour is byte-identical (single pass). Memory bounded at limit reps; _stream_groups ordering untouched.
-- Tests: 16 new in test_metadata_backfill.py — OMDb Released normalizes to ISO + non-date dropped, TVMaze premiered becomes release_date, chain order + OMDb-only-after-TMDB-no_match + TMDB-answer-stops-chain + TVMaze-after-both-miss, launch set load + reps-first + pass-2 fill + off-flag unchanged + run-level launch/off + CLI flag default. Local: test_metadata_backfill 125/125, test_api_v2 132/132, test_docs_invariants 22/22. CONTINUITY.md rotation: site-date-validation entry + three oldest pointers out to `checkpoints/20261205-continuity-rotation-phase2-speedups.md` (ceiling 12,000 B). Do NOT merge - parent runs CI and the gate.
-
 ## 2026-12-05 - Vidout test isolation (unlanded)
 - Test-only: vidout test stubs resolve_vidout_playlist -> None. FIX1 live fetch + mocked failing probe -> stale_probe_failed (main CI 2x, branch tip passed, same code). Local 258/258.
+
+## 2026-12-05 - Projection carry-over fix (backend-projection-carryover-fix, unlanded)
+- (a) Fill-only-empty upsert: metadata columns (synopsis, genres, languages, country, industry, imdb_rating, imdb_id, tmdb_id, poster_url, backdrop_urls, year, runtime_minutes, director, cast_names) are COALESCE(NULLIF(stored, ''), excluded) on conflict; identity/rollup columns stay unconditional. A re-projection that recomputes a field as NULL can no longer wipe the stored value. Trade-off: a work keeps its first-ever value, never upgrades.
+- (b) First-valid-rating: absorb() only accepts a rating valid_rating() allows, so "100"/"25" no longer blocks a later valid one (60 works). (c) Runtime: parse_duration_minutes() — strict 5-600 min, "NN min"/"Hh Mmin"/"Hh"/"HH:MM:SS"/"MM:SS"/bare int (>600 = seconds); posts.duration carried into best["runtime_minutes"], label-derived _derive_work_runtimes stays the NULL-only fallback. (d) director/cast_names columns on cat_works (DDL + _migrate_projection_columns), first non-placeholder donor. (e) Remap-aware year: accumulator keeps remapped_year; year = native_year, else remapped_year, else head year (~10 works).
+- Tests: 11 new in test_catalog_v2.CarryoverFixTests (parser formats/rejects, post duration carries + wins over label, first-valid-rating + invalid-only NULL, fill-only-empty never clobbers/upgrades + fills when empty, director/cast + placeholder, remapped-year fallback). Existing test_reset_false_refreshes_changed_fields_and_keeps_probe_state updated: it pinned old overwrite for poster/rating, now asserts fill-only-empty keeps first values. Local: test_catalog_v2 153/153, test_database 258/258, test_catalog_api 208/208, test_docs_invariants 22/22, + 5 more projection suites green. Rotation: speed-ups entry + three oldest pointers out to checkpoints/20261205-continuity-rotation-projection-carryover.md. Do NOT merge/push/gate — parent runs CI + the gated run; orphan sweep is separate.
