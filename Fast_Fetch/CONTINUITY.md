@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 317 session files (314 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 318 session files (315 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,16 +71,14 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-05 — rotated out:** the oldest session entry (Site-pass date validation) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-phase2-speedups.md`.
 - **2026-12-05 — rotated out:** the oldest session entry (Verdict-state corroboration 1-10) — verbatim in `checkpoints/20261205-continuity-rotation-site-date-validation.md`.
 - **2026-12-04 — rotated out:** the oldest session entry (Banked-size guard 4-31) + the seven oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-verdict-corroboration-rebase.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (TMDb release-date backfill Phase 1) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-rebase.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (urlparse hardening) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-tmdb-phase1-rebase.md`.
-- **2026-12-04 — rotated out:** the oldest session entry (Poster-guard bracket URLs) + the three oldest rotation pointers — verbatim in `checkpoints/20261204-continuity-rotation-banked-size-4-31.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-05 - Site-pass date validation (backend-phase2-site-date-validation, unlanded)
-- Batch-2 proof: the generator's site pass copied raw sibling release_date values verbatim — all 309 site fills were non-ISO ("04 Mar 2011", scrape timestamps "2026-10-29T14:28:58Z", "2020 2026", bare years). The apply filter salvaged 346/415; the generator itself had no validation (the site pass calls plan.add directly, bypassing Metadata.to_post_updates / parse_release_date).
-- Fix: `normalize_release_date()` in metadata_backfill.py — strict ISO passthrough (capped 2027) or one of five human formats ("%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%d-%b-%Y"), full-string match, real calendar date, year 1900–2027; anything else -> None. `_donor_values` normalizes release_date donors and skips rows that do not normalize, so a sibling with a good date can still win. Same choke point fixes the live fill too (it shares _donor_values and writes via _apply_plan).
-- Tests: 1 normalize test + 3 site-pass tests in test_metadata_backfill.py (human date normalizes, timestamp dropped, garbage best donor skipped for good sibling). Local: test_metadata_backfill 109/109, test_docs_invariants 22/22. CONTINUITY.md rotation: verdict-1-10 entry out to `checkpoints/20261205-continuity-rotation-site-date-validation.md` (ceiling 12,000 B). Do NOT merge - parent gates (batch-2 integrity still confirming; land after the marker).
+## 2026-12-05 - Phase-2 backfill speed-ups (backend-phase2-speedups-launch-first-omdb, unlanded)
+- Change 1 (OMDb/TVMaze release_date): FIELD_SOURCES["release_date"] was ("tmdb",) only — that is why OMDb/cinemeta/tvmaze/anilist/kitsu/jikan showed 0 calls in --only release_date runs. Now ("tmdb", "omdb", "tvmaze"): OmdbSource sets release_date from "Released" ("29 Jun 2023") and TvmazeSource from "premiered", both via normalize_release_date() (non-date dropped, blank beats wrong). OMDb budget 950 + match/language guards untouched; Cinemeta stays out (year-only).
+- Change 2 (--launch-first, default OFF): load_launch_post_ids() loads the launch-post set once at run start (same _lp query as generate_launch_db.py, read-only conn). _representatives() runs two streaming passes over _stream_groups — pass 1 launch reps only (up to limit), pass 2 fills the rest with non-launch reps; off-flag behaviour is byte-identical (single pass). Memory bounded at limit reps; _stream_groups ordering untouched.
+- Tests: 16 new in test_metadata_backfill.py — OMDb Released normalizes to ISO + non-date dropped, TVMaze premiered becomes release_date, chain order + OMDb-only-after-TMDB-no_match + TMDB-answer-stops-chain + TVMaze-after-both-miss, launch set load + reps-first + pass-2 fill + off-flag unchanged + run-level launch/off + CLI flag default. Local: test_metadata_backfill 125/125, test_api_v2 132/132, test_docs_invariants 22/22. CONTINUITY.md rotation: site-date-validation entry + three oldest pointers out to `checkpoints/20261205-continuity-rotation-phase2-speedups.md` (ceiling 12,000 B). Do NOT merge - parent runs CI and the gate.

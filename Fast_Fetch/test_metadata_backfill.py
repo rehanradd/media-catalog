@@ -463,6 +463,137 @@ class ReleaseDateTests(unittest.TestCase):
             conn.close()
 
 
+class CountingSource(mb.Source):
+    """A fake source that records every lookup and answers a canned
+    release_date (or nothing, when date is None)."""
+
+    def __init__(self, cache, name, date=None):
+        super().__init__(cache)
+        self.NAME = name
+        self.date = date
+        self.lookups = []
+
+    def lookup(self, query: dict):
+        self.lookups.append(query)
+        if self.date is None:
+            return None
+        out = mb.Metadata()
+        out.set("release_date", self.date, self.NAME)
+        return out
+
+
+class OmdbReleaseDateTests(unittest.TestCase):
+    def _source(self, payload):
+        cache = mb.ResponseCache(None)
+        source = mb.OmdbSource(cache)
+        source.http = FakeHttp({"omdbapi.com": payload})
+        return source
+
+    def _payload(self, released="29 Jun 2023"):
+        return {"Response": "True", "Title": "Marco", "Year": "2022",
+                "imdbRating": "8.0", "Plot": "A film.", "Poster": "N/A",
+                "Actors": "Unni Mukundan", "Director": "Haneef Adeni",
+                "Released": released, "Genre": "Action",
+                "imdbID": "tt1234567"}
+
+    def test_released_normalizes_to_iso(self):
+        source = self._source(self._payload("29 Jun 2023"))
+        meta = source.lookup({"imdb_id": "tt1234567"})
+        self.assertEqual(meta.get("release_date"), "2023-06-29")
+        self.assertEqual(meta.sources.get("release_date"), "omdb")
+        # And the ISO value survives to_post_updates (the raw human
+        # date would have been dropped there).
+        updates = meta.to_post_updates(set(mb.FIELD_COLUMN.values()))
+        self.assertEqual(updates["release_date"], "2023-06-29")
+
+    def test_non_date_released_is_dropped(self):
+        for bad in ("N/A", "2023", "not-a-date"):
+            source = self._source(self._payload(bad))
+            meta = source.lookup({"imdb_id": "tt1234567"})
+            self.assertIsNotNone(meta, bad)
+            self.assertIsNone(meta.get("release_date"), bad)
+            self.assertNotIn("release_date", meta.sources, bad)
+
+
+class TvmazeReleaseDateTests(unittest.TestCase):
+    def _source(self, show):
+        cache = mb.ResponseCache(None)
+        source = mb.TvmazeSource(cache)
+        source.http = FakeHttp({"api.tvmaze.com": show})
+        return source
+
+    def _show(self, premiered="2017-04-05"):
+        return {"name": "Some Show", "premiered": premiered,
+                "genres": ["Drama"],
+                "externals": {"imdb": "tt1234567"}}
+
+    def test_premiered_becomes_release_date(self):
+        source = self._source(self._show("2017-04-05"))
+        meta = source.lookup({"imdb_id": "tt1234567"})
+        self.assertEqual(meta.get("release_date"), "2017-04-05")
+        self.assertEqual(meta.sources.get("release_date"), "tvmaze")
+
+    def test_missing_or_invalid_premiered_is_dropped(self):
+        for bad in (None, "2017-13-40", "2017"):
+            source = self._source(self._show(bad))
+            meta = source.lookup({"imdb_id": "tt1234567"})
+            self.assertIsNotNone(meta, bad)
+            self.assertIsNone(meta.get("release_date"), bad)
+
+
+class ReleaseDateChainTests(unittest.TestCase):
+    def test_chain_order_is_tmdb_omdb_tvmaze(self):
+        self.assertEqual(mb.FIELD_SOURCES["release_date"],
+                         ("tmdb", "omdb", "tvmaze"))
+
+    def _sources(self, tmdb_date, omdb_date, tvmaze_date):
+        cache = mb.ResponseCache(None)
+        return {
+            "tmdb": CountingSource(cache, "tmdb", tmdb_date),
+            "omdb": CountingSource(cache, "omdb", omdb_date),
+            "tvmaze": CountingSource(cache, "tvmaze", tvmaze_date),
+        }
+
+    def _query(self):
+        return {"title": "Some Film", "year": 2023,
+                "content_type": "movie", "seasons": 0}
+
+    def test_omdb_consulted_only_after_tmdb_no_match(self):
+        sources = self._sources(None, "2023-06-29", "2023-06-29")
+        meta, _ = mb._resolve_one(self._query(), ["release_date"], sources)
+        self.assertEqual(meta.get("release_date"), "2023-06-29")
+        self.assertEqual(meta.sources.get("release_date"), "omdb")
+        self.assertEqual(len(sources["tmdb"].lookups), 1)
+        self.assertEqual(len(sources["omdb"].lookups), 1)
+        # The chain stops at OMDb's answer: TVMaze is never called.
+        self.assertEqual(sources["tvmaze"].lookups, [])
+
+    def test_tmdb_answer_stops_the_chain(self):
+        sources = self._sources("2024-03-01", "2023-06-29", "2023-06-29")
+        meta, _ = mb._resolve_one(self._query(), ["release_date"], sources)
+        self.assertEqual(meta.get("release_date"), "2024-03-01")
+        self.assertEqual(meta.sources.get("release_date"), "tmdb")
+        self.assertEqual(sources["omdb"].lookups, [])
+        self.assertEqual(sources["tvmaze"].lookups, [])
+
+    def test_tvmaze_answers_after_tmdb_and_omdb_miss(self):
+        sources = self._sources(None, None, "2017-04-05")
+        meta, _ = mb._resolve_one(self._query(), ["release_date"], sources)
+        self.assertEqual(meta.get("release_date"), "2017-04-05")
+        self.assertEqual(meta.sources.get("release_date"), "tvmaze")
+        self.assertEqual(len(sources["tmdb"].lookups), 1)
+        self.assertEqual(len(sources["omdb"].lookups), 1)
+        self.assertEqual(len(sources["tvmaze"].lookups), 1)
+
+    def test_all_miss_means_no_date(self):
+        sources = self._sources(None, None, None)
+        meta, _ = mb._resolve_one(self._query(), ["release_date"], sources)
+        self.assertIsNone(meta.get("release_date"))
+        self.assertEqual(len(sources["tmdb"].lookups), 1)
+        self.assertEqual(len(sources["omdb"].lookups), 1)
+        self.assertEqual(len(sources["tvmaze"].lookups), 1)
+
+
 class PaceAndCacheTests(unittest.TestCase):
     def test_pace_enforces_interval(self):
         pace = mb.Pace(0.05)
@@ -630,6 +761,120 @@ class ApiPassTests(unittest.TestCase):
             self.assertNotIn(10, plan.updates)
             self.assertEqual(stats["filled"], 3)  # rating + synopsis + cast
             conn.close()
+
+
+class LaunchFirstTests(unittest.TestCase):
+    """--launch-first: launch-set works resolve before the rest.
+
+    Fixture (key order aaa, bbb, mmm, zzz): posts 10 and 30 are launch
+    posts (clean work + poster + active link); 20's work has no poster
+    and 40's work is adult, so neither is launch."""
+
+    ROWS = [
+        (10, "Launch Film A", 2020, "movie", None, None, None,
+         None, None, None, None, None, "aaa-2020", 0, 0),
+        (20, "Plain Film B", 2021, "movie", None, None, None,
+         None, None, None, None, None, "mmm-2021", 0, 0),
+        (30, "Launch Film C", 2022, "movie", None, None, None,
+         None, None, None, None, None, "zzz-2022", 0, 0),
+        (40, "Plain Film D", 2019, "movie", None, None, None,
+         None, None, None, None, None, "bbb-2019", 0, 0),
+    ]
+
+    def _launch_db(self, tmp):
+        conn = make_db(Path(tmp) / "t.db", self.ROWS)
+        conn.execute("CREATE TABLE cat_works"
+                     " (id INTEGER PRIMARY KEY, is_18_plus INTEGER,"
+                     " poster_url TEXT)")
+        conn.execute("CREATE TABLE cat_links"
+                     " (work_id INTEGER, state TEXT)")
+        conn.execute("CREATE TABLE cat_work_sites"
+                     " (work_id INTEGER, post_id INTEGER)")
+        conn.executemany("INSERT INTO cat_works VALUES (?,?,?)", [
+            (1, 0, "http://x/p.jpg"), (2, 0, "http://x/p2.jpg"),
+            (3, 0, None), (4, 1, "http://x/p.jpg")])
+        conn.executemany("INSERT INTO cat_links VALUES (?,?)",
+                         [(1, "active"), (2, "active"),
+                          (3, "active"), (4, "active")])
+        conn.executemany("INSERT INTO cat_work_sites VALUES (?,?)",
+                         [(1, 10), (2, 30), (3, 20), (4, 40)])
+        conn.commit()
+        return conn
+
+    def test_load_launch_post_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._launch_db(tmp)
+            self.assertEqual(mb.load_launch_post_ids(conn), {10, 30})
+            conn.close()
+
+    def test_load_launch_post_ids_without_projection_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = make_db(Path(tmp) / "t.db", self.ROWS)
+            self.assertEqual(mb.load_launch_post_ids(conn), set())
+            conn.close()
+
+    def test_launch_reps_first_then_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._launch_db(tmp)
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            launch = mb.load_launch_post_ids(conn)
+            reps = mb._representatives(conn, columns, ["release_date"],
+                                       plan, limit=2,
+                                       launch_post_ids=launch)
+            self.assertEqual([r["id"] for r in reps], [10, 30])
+            # Pass 2 fills the rest when pass 1 comes up short.
+            reps = mb._representatives(conn, columns, ["release_date"],
+                                       plan, limit=3,
+                                       launch_post_ids=launch)
+            self.assertEqual([r["id"] for r in reps], [10, 30, 40])
+            # No limit: every launch rep first, then every other rep.
+            reps = mb._representatives(conn, columns, ["release_date"],
+                                       plan, launch_post_ids=launch)
+            self.assertEqual([r["id"] for r in reps], [10, 30, 40, 20])
+            conn.close()
+
+    def test_off_flag_behaviour_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._launch_db(tmp)
+            columns = mb.post_columns(conn)
+            plan = mb.Plan()
+            reps = mb._representatives(conn, columns, ["release_date"],
+                                       plan, limit=2)
+            self.assertEqual([r["id"] for r in reps], [10, 40])
+            conn.close()
+
+    def test_run_with_launch_first_fills_launch_reps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._launch_db(tmp)
+            cache = mb.ResponseCache(None)
+            sources = {"tmdb": CountingSource(cache, "tmdb", "2020-01-01")}
+            plan, stats = mb.run(conn, wanted=["release_date"],
+                                 sources=sources, datasets=None, cache=cache,
+                                 workers=1, limit=2, launch_first=True)
+            self.assertTrue(stats["launch_first"])
+            self.assertEqual(stats["launch_posts"], 2)
+            self.assertEqual(sorted(plan.updates), [10, 30])
+            self.assertEqual(plan.updates[10]["release_date"][0],
+                             "2020-01-01")
+            conn.close()
+
+    def test_run_without_launch_first_fills_key_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._launch_db(tmp)
+            cache = mb.ResponseCache(None)
+            sources = {"tmdb": CountingSource(cache, "tmdb", "2020-01-01")}
+            plan, stats = mb.run(conn, wanted=["release_date"],
+                                 sources=sources, datasets=None, cache=cache,
+                                 workers=1, limit=2)
+            self.assertNotIn("launch_first", stats)
+            self.assertEqual(sorted(plan.updates), [10, 40])
+            conn.close()
+
+    def test_cli_flag_parses_and_defaults_off(self):
+        parser = mb.build_parser()
+        self.assertFalse(parser.parse_args([]).launch_first)
+        self.assertTrue(parser.parse_args(["--launch-first"]).launch_first)
 
 
 class LiveFillDeadlineTests(unittest.TestCase):
