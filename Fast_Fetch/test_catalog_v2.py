@@ -2640,8 +2640,13 @@ class ResetFalseUpsertTests(ProjectionTestCase):
         refreshed = self.works("Refresh Film", 2024)[0]
         self.assertEqual(len(self.works("Refresh Film", 2024)), 1, "no duplicate work")
         self.assertEqual(refreshed["id"], work["id"], "work id must be stable")
-        self.assertEqual(refreshed["poster_url"], "https://cdn/poster-v2.jpg")
-        self.assertEqual(refreshed["imdb_rating"], 8.5)
+        # Carry-over: metadata columns are fill-only-empty on conflict, so a
+        # stored poster/rating is kept and never upgraded by a later post
+        # value (the old assertions here pinned the overwrite behaviour).
+        self.assertEqual(refreshed["poster_url"], "https://cdn/poster.jpg",
+                         "fill-only-empty keeps the first poster")
+        self.assertEqual(refreshed["imdb_rating"], 7.5,
+                         "fill-only-empty keeps the first rating")
         self.assertEqual(self._count("cat_releases"), 1, "no duplicate print")
         release = self.releases(work["id"])[0]
         self.assertIn("English", release["audio_languages"],
@@ -3024,6 +3029,200 @@ class RepairPenguinTests(unittest.TestCase):
                        "--apply"])
         self.assertEqual(rc, 2)
         self.assertEqual(self.counts(), before)
+
+class CarryoverFixTests(ProjectionTestCase):
+    """Projection carry-over fix: fill-only-empty upsert, first-valid
+    rating, posts.duration runtime, director/cast columns, remap-aware
+    year fallback (see ~/workspace/projection-carryover/ANALYSIS.md §3)."""
+
+    def test_duration_parser_accepts_measured_formats(self):
+        parse = catalog_v2.parse_duration_minutes
+        # "NN min"
+        self.assertEqual(parse("90 min"), 90)
+        self.assertEqual(parse("26min"), 26)
+        # "Hh Mmin"
+        self.assertEqual(parse("2h 24min"), 144)
+        self.assertEqual(parse("1h 53m"), 113)
+        # "Hh"
+        self.assertEqual(parse("2h"), 120)
+        # "HH:MM:SS" (trailing " hours." tolerated)
+        self.assertEqual(parse("02:20:00"), 140)
+        self.assertEqual(parse("02:06:51 hours."), 126)
+        # "MM:SS"
+        self.assertEqual(parse("26:00"), 26)
+        self.assertEqual(parse("48:59"), 48)
+        # Bare integer: 5-600 = minutes, > 600 = seconds
+        self.assertEqual(parse("90"), 90)
+        self.assertEqual(parse("5400"), 90)
+        self.assertEqual(parse("600"), 600)
+
+    def test_duration_parser_rejects_out_of_range_and_garbage(self):
+        parse = catalog_v2.parse_duration_minutes
+        self.assertIsNone(parse(None))
+        self.assertIsNone(parse(""))
+        self.assertIsNone(parse("N/A"))
+        self.assertIsNone(parse("soon"))
+        self.assertIsNone(parse("1.5h"))
+        # Below the 5-minute floor.
+        self.assertIsNone(parse("3"))
+        self.assertIsNone(parse("0"))
+        self.assertIsNone(parse("0:03"))
+        # Above the 600-minute ceiling, as minutes and as seconds.
+        self.assertIsNone(parse("10:30:00"))
+        self.assertIsNone(parse("40000"))
+        # A duration that is only a label, not a time.
+        self.assertIsNone(parse("Part 2"))
+
+    def test_post_duration_carries_into_runtime_minutes(self):
+        post_id = self.add_post("site-a", "https://a.test/duration-film/",
+                                clean_title="Duration Film", year=2024)
+        self.conn.execute("UPDATE posts SET duration = ? WHERE id = ?",
+                          ("2h 24min", post_id))
+        self.conn.commit()
+        seconds_id = self.add_post("site-a", "https://a.test/seconds-film/",
+                                   clean_title="Seconds Film", year=2024)
+        self.conn.execute("UPDATE posts SET duration = ? WHERE id = ?",
+                          ("5400", seconds_id))
+        self.conn.commit()
+        self.project()
+        self.assertEqual(self.works("Duration Film", 2024)[0]["runtime_minutes"], 144)
+        self.assertEqual(self.works("Seconds Film", 2024)[0]["runtime_minutes"], 90)
+
+    def test_post_duration_wins_over_label_runtime(self):
+        post_id = self.add_post("site-a", "https://a.test/post-wins-film/",
+                                clean_title="Post Wins Film", year=2024, releases=[
+                                    {"release_title": "Post Wins Film 1080p 120min WEB-DL",
+                                     "quality": "1080p"}])
+        self.conn.execute("UPDATE posts SET duration = ? WHERE id = ?",
+                          ("90 min", post_id))
+        self.conn.commit()
+        self.project()
+        self.assertEqual(self.works("Post Wins Film", 2024)[0]["runtime_minutes"], 90,
+                         "post duration wins; the label-derived fallback only fills NULL")
+
+    def test_first_valid_rating_skips_invalid(self):
+        first = self.add_post("site-a", "https://a.test/rating-film/",
+                              clean_title="Rating Film", year=2024)
+        self.conn.execute("UPDATE posts SET imdb_rating = ? WHERE id = ?",
+                          ("100", first))
+        self.conn.commit()
+        second = self.add_post("site-b", "https://b.test/rating-film/",
+                               clean_title="Rating Film", year=2024)
+        self.conn.execute("UPDATE posts SET imdb_rating = ? WHERE id = ?",
+                          ("7.8", second))
+        self.conn.commit()
+        self.project()
+        work = self.works("Rating Film", 2024)[0]
+        self.assertEqual(work["imdb_rating"], 7.8,
+                         "the invalid first rating must not block a later valid one")
+
+    def test_invalid_only_rating_stays_null(self):
+        post_id = self.add_post("site-a", "https://a.test/percent-film/",
+                                clean_title="Percent Film", year=2024)
+        self.conn.execute("UPDATE posts SET imdb_rating = ? WHERE id = ?",
+                          ("100", post_id))
+        self.conn.commit()
+        self.project()
+        self.assertIsNone(self.works("Percent Film", 2024)[0]["imdb_rating"],
+                          "a percent filed as a rating is rejected, never divided")
+
+    def test_fill_only_empty_never_clobbers_or_upgrades(self):
+        post_id = self.add_post("site-a", "https://a.test/fill-film/",
+                                clean_title="Fill Film", year=2024)
+        self.project()
+        work = self.works("Fill Film", 2024)[0]
+        self.assertEqual(work["synopsis"], "Fill Film synopsis")
+        self.assertEqual(work["poster_url"], "https://cdn/poster.jpg")
+        self.assertEqual(work["imdb_rating"], 7.5)
+        # The ledger changes: the post loses its synopsis and gains a new
+        # poster + rating. A re-projection must keep the stored values.
+        self.conn.execute("UPDATE posts SET synopsis = NULL, poster_url = ?,"
+                          " imdb_rating = ? WHERE id = ?",
+                          ("https://cdn/poster-v2.jpg", 8.5, post_id))
+        self.conn.commit()
+        self.project(reset=False)
+        kept = self.works("Fill Film", 2024)[0]
+        self.assertEqual(kept["id"], work["id"], "work id must be stable")
+        self.assertEqual(kept["synopsis"], "Fill Film synopsis",
+                         "a recomputed NULL must not wipe the stored synopsis")
+        self.assertEqual(kept["poster_url"], "https://cdn/poster.jpg",
+                         "fill-only-empty never upgrades a stored poster")
+        self.assertEqual(kept["imdb_rating"], 7.5,
+                         "fill-only-empty never upgrades a stored rating")
+
+    def test_fill_only_empty_fills_when_empty(self):
+        post_id = self.add_post("site-a", "https://a.test/refill-film/",
+                                clean_title="Refill Film", year=2024)
+        self.project()
+        work = self.works("Refill Film", 2024)[0]
+        self.conn.execute("UPDATE cat_works SET synopsis = NULL WHERE id = ?",
+                          (work["id"],))
+        self.conn.commit()
+        self.project(reset=False)
+        refilled = self.works("Refill Film", 2024)[0]
+        self.assertEqual(refilled["id"], work["id"], "work id must be stable")
+        self.assertEqual(refilled["synopsis"], "Refill Film synopsis",
+                         "an empty stored field is filled from the post")
+
+    def test_director_and_cast_populate(self):
+        post_id = self.add_post("site-a", "https://a.test/credits-film/",
+                                clean_title="Credits Film", year=2024)
+        self.conn.execute("UPDATE posts SET director = ?, cast_names = ? WHERE id = ?",
+                          ("A Director", "Actor One, Actor Two", post_id))
+        self.conn.commit()
+        self.project()
+        work = self.works("Credits Film", 2024)[0]
+        self.assertEqual(work["director"], "A Director")
+        self.assertEqual(work["cast_names"], "Actor One, Actor Two")
+
+    def test_director_placeholder_does_not_claim_slot(self):
+        first = self.add_post("site-a", "https://a.test/placeholder-film/",
+                              clean_title="Placeholder Film", year=2024)
+        self.conn.execute("UPDATE posts SET director = ? WHERE id = ?",
+                          ("unknown", first))
+        self.conn.commit()
+        second = self.add_post("site-b", "https://b.test/placeholder-film/",
+                               clean_title="Placeholder Film", year=2024)
+        self.conn.execute("UPDATE posts SET director = ? WHERE id = ?",
+                          ("Real Director", second))
+        self.conn.commit()
+        only = self.add_post("site-a", "https://a.test/only-placeholder-film/",
+                             clean_title="Only Placeholder Film", year=2024)
+        self.conn.execute("UPDATE posts SET director = ? WHERE id = ?",
+                          ("[]", only))
+        self.conn.commit()
+        self.project()
+        self.assertEqual(self.works("Placeholder Film", 2024)[0]["director"],
+                         "Real Director",
+                         "a placeholder donor must not claim the director slot")
+        self.assertIsNone(self.works("Only Placeholder Film", 2024)[0]["director"],
+                          "a work whose only director is a placeholder stays NULL")
+
+    def test_remapped_year_fallback(self):
+        # Head post (lower id) has no year; the only year-bearing post
+        # arrives via a fold-journal remap. Before the fix the work stayed
+        # year-less (native_year ignores remapped posts and the head has none).
+        self.add_post("site-a", "https://a.test/remap-year-film/",
+                      title="Remap Year Film",
+                      clean_title="Remap Year Film", year=None)
+        self.add_post("site-b", "https://b.test/remap-year-film/",
+                      title="Remap Year Film",
+                      clean_title="Remap Year Film", year=2020)
+        self.conn.executescript(dedup_fold.FOLD_JOURNAL_DDL)
+        self.conn.execute(
+            "INSERT INTO dedup_fold_journal (survivor_id, merged_id,"
+            " survivor_work_key, merged_work_key, title, year, rule,"
+            " folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, 2, "movie:remap year film:ny", "movie:remap year film:2020",
+             "Remap Year Film", 2020, dedup_fold.MISFILE_RULE, 1000.0))
+        self.conn.commit()
+        self.project()
+        works = self.works("Remap Year Film")
+        self.assertEqual(len(works), 1, "both posts fold into one work")
+        self.assertEqual(works[0]["work_key"], "movie:remap year film:ny")
+        self.assertEqual(works[0]["year"], 2020,
+                         "first remapped post's year is the fallback")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
