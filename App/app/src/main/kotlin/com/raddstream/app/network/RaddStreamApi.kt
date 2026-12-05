@@ -7,6 +7,8 @@ import com.raddstream.app.network.models.ContactRequest
 import com.raddstream.app.network.models.ContactResponse
 import com.raddstream.app.network.models.DeviceTrialRequest
 import com.raddstream.app.network.models.DeviceTrialResponse
+import com.raddstream.app.network.models.DownloadPrepareRequest
+import com.raddstream.app.network.models.DownloadPrepareResponse
 import com.raddstream.app.network.models.EntitlementResponse
 import com.raddstream.app.network.models.VipPassResponse
 import com.raddstream.app.network.models.FavoriteRequest
@@ -550,6 +552,27 @@ interface RaddStreamApi {
         @Body body: WirePlayRequest,
         @Header("Authorization") authorization: String? = null,
     ): WirePlayResponse
+
+    /**
+     * POST /api/v2/download/prepare — pre-verify one release's download links
+     * (Dec 2026, verified-only downloads). The detail screen fires this in the
+     * background on load and gates the Download button on the answer: only the
+     * returned qualities are ever offered, and an empty list means a calm
+     * disabled "No download available", never a post-tap error. The backend
+     * guarantees an answer within 10 s; the caller applies its own 12 s
+     * ceiling and treats a timeout as zero qualities.
+     *
+     * `authorization` is `Bearer <sync key>` when the viewer is signed in,
+     * mirroring [play]: the server's quality-gate mint refusal exempts a VIP
+     * caller, and it can only see the capability when the call carries it.
+     * Null for a guest — the header is omitted, never sent empty. No redirect
+     * is followed, so the key never leaves our own server.
+     */
+    @POST("api/v2/download/prepare")
+    suspend fun prepareDownload(
+        @Body body: DownloadPrepareRequest,
+        @Header("Authorization") authorization: String? = null,
+    ): DownloadPrepareResponse
 
     /**
      * POST /api/v2/links/{handle}/report — one playback fact about one link

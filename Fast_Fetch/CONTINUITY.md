@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 319 session files (316 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 321 session files (318 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,15 +71,17 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-05 — rotated out:** the oldest session entries (Vidout test isolation + Projection carry-over fix) — verbatim in `checkpoints/20261205-continuity-rotation-download-verified-links.md`.
 - **2026-12-05 — rotated out:** the oldest session entry (Phase-2 backfill speed-ups) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-projection-carryover.md`.
+- **2026-12-05 — rotated out:** the oldest session entry (Site-pass date validation) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-phase2-speedups.md`.
+- **2026-12-05 — rotated out:** the oldest session entry (Verdict-state corroboration 1-10) — verbatim in `checkpoints/20261205-continuity-rotation-site-date-validation.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-05 - Vidout test isolation (unlanded)
-- Test-only: vidout test stubs resolve_vidout_playlist -> None. FIX1 live fetch + mocked failing probe -> stale_probe_failed (main CI 2x, branch tip passed, same code). Local 258/258.
-
-## 2026-12-05 - Projection carry-over fix (backend-projection-carryover-fix, unlanded)
-- (a) Fill-only-empty upsert: metadata columns (synopsis, genres, languages, country, industry, imdb_rating, imdb_id, tmdb_id, poster_url, backdrop_urls, year, runtime_minutes, director, cast_names) are COALESCE(NULLIF(stored, ''), excluded) on conflict; identity/rollup columns stay unconditional. A re-projection that recomputes a field as NULL can no longer wipe the stored value. Trade-off: a work keeps its first-ever value, never upgrades.
-- (b) First-valid-rating: absorb() only accepts a rating valid_rating() allows, so "100"/"25" no longer blocks a later valid one (60 works). (c) Runtime: parse_duration_minutes() — strict 5-600 min, "NN min"/"Hh Mmin"/"Hh"/"HH:MM:SS"/"MM:SS"/bare int (>600 = seconds); posts.duration carried into best["runtime_minutes"], label-derived _derive_work_runtimes stays the NULL-only fallback. (d) director/cast_names columns on cat_works (DDL + _migrate_projection_columns), first non-placeholder donor. (e) Remap-aware year: accumulator keeps remapped_year; year = native_year, else remapped_year, else head year (~10 works).
-- Tests: 11 new in test_catalog_v2.CarryoverFixTests (parser formats/rejects, post duration carries + wins over label, first-valid-rating + invalid-only NULL, fill-only-empty never clobbers/upgrades + fills when empty, director/cast + placeholder, remapped-year fallback). Existing test_reset_false_refreshes_changed_fields_and_keeps_probe_state updated: it pinned old overwrite for poster/rating, now asserts fill-only-empty keeps first values. Local: test_catalog_v2 153/153, test_database 258/258, test_catalog_api 208/208, test_docs_invariants 22/22, + 5 more projection suites green. Rotation: speed-ups entry + three oldest pointers out to checkpoints/20261205-continuity-rotation-projection-carryover.md. Do NOT merge/push/gate — parent runs CI + the gated run; orphan sweep is separate.
+## 2026-12-05 - Verified-only download prepare (download-verified-links, unlanded)
+- New POST /api/v2/download/prepare in api_v2.py: release_id (work_id fallback) -> 200, {ok, release_id, qualities:[{quality, filename, stream_id, size_bytes}]} — only VERIFIED qualities, best-first; [] when nothing verifies. Unknown/adult -> 404; no target -> 400.
+- Verification: phase 1 lookup_cache(want="download") for all slots (kind='file', mime not a page); phase 2 live-resolves the rest via resolve_live_source(v2=True, want="download", deadline=...). Page kinds (iframe/embed/external/viewer/page) never reach a resolve. stream_id = mint_token(ledger id), the /play handle; failover mints the winner row's handle.
+- Timeout (10 s hard): _PREPARE_TIMEOUT_SECONDS = 9.0; deadline passed to the resolver AND enforced by a ThreadPoolExecutor with future.result(timeout=remaining) — a slow unwrap is abandoned, never awaited. (Timeout test: 5 s stub, 1 s deadline, ~1 s.)
+- Filename: clean work title + quality + extension; strips / \ : * ? " < > | + control chars, collapses whitespace, trims dots/spaces; extension from resolved mime, else URL suffix, else ".mp4". Candidates: named print + same-coverage siblings; no gated prints for free callers.
+- Tests: 14 new in V2DownloadPrepareTests + structural updates. Local: api_v2 146/146, database 258/258, redact+tiers+resolved_cache 341/341, download_endpoint 32/32. Uncommitted; no live DB. Left out: nginx allow-listing, app wiring.

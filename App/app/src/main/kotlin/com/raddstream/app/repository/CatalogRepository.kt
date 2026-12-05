@@ -22,6 +22,8 @@ import com.raddstream.app.network.models.StatsResponse
 import com.raddstream.app.network.models.StreamResponse
 import com.raddstream.app.network.models.SuggestItem
 import com.raddstream.app.network.models.VipRemoteConfig
+import com.raddstream.app.network.models.DownloadPrepareRequest
+import com.raddstream.app.network.models.DownloadPrepareResponse
 import com.raddstream.app.network.models.EpisodeOffsetRequest
 import com.raddstream.app.network.models.LinkReportRequest
 import com.raddstream.app.network.models.WirePlayRequest
@@ -786,6 +788,38 @@ class CatalogRepository @Inject constructor(
         val segments = response.segments.mapNotNull { it.toMediaSegment() }
         return V2PlayResult(bundle = response.toDomain(baseUrl), coverage = coverage,
                             segments = segments)
+    }
+
+    /**
+     * POST /api/v2/download/prepare for one print (Dec 2026, verified-only
+     * downloads): the server's own verified-quality list for the release.
+     * Returns null on ANY failure — a 403, a 404, a dead socket — because the
+     * caller treats a failed prepare as "no verified copy", never as a reason
+     * to show the viewer an error. An `ok` answer with an empty list is NOT
+     * null: it is the honest "nothing verified", and the caller disables the
+     * button on it. A ceiling on the wait is the caller's job, not this one's.
+     */
+    suspend fun prepareDownload(releaseId: Int, legacyReleaseId: Boolean): DownloadPrepareResponse? {
+        // Session 123: the call carries the viewer's sync key when signed in,
+        // so the server's quality-gate mint refusal can exempt a VIP caller.
+        // A guest sends no header at all. The key is read here, not passed
+        // in, because every caller would otherwise have to thread it through.
+        val authorization = runCatching {
+            bearerHeader(settingsRepository.syncKey.first())
+        }.getOrNull()
+        return try {
+            apiProvider.current().prepareDownload(
+                DownloadPrepareRequest(
+                    releaseId = releaseId,
+                    legacyReleaseId = legacyReleaseId,
+                ),
+                authorization = authorization,
+            )
+        } catch (_: HttpException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
     }
 
     /**

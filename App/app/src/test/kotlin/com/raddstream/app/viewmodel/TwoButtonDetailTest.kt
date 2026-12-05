@@ -8,6 +8,7 @@ import com.raddstream.app.network.models.LinkState
 import com.raddstream.app.network.models.OptionGroup
 import com.raddstream.app.network.models.Playability
 import com.raddstream.app.network.models.ReleaseLabelParsing
+import com.raddstream.app.network.models.VerifiedDownloadQuality
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityOption
 import com.raddstream.app.player.StreamCategory
@@ -663,5 +664,192 @@ class TwoButtonDetailTest {
         assertEquals("auto", resolveSelectedBand(chips, null))
         assertEquals("auto", resolveSelectedBand(chips, "auto"))
         assertEquals("auto", resolveSelectedBand(emptyList(), "720p"))
+    }
+
+    // ── Verified-only downloads (Dec 2026) ──────────────────────────
+    //
+    // The Download button is the prepare verdict, never the ladder's
+    // guess: Loading disables it, Ready enables it, None disables it
+    // with a calm "No download available" — and the picker lists only
+    // the qualities prepare returned, in the server's order.
+
+    @Test
+    fun `preparing download disables the button with the preparing label`() {
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = DownloadPrepareState.Loading,
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = false,
+        )
+        assertEquals(DOWNLOAD_PREPARING_LABEL, label)
+        assertEquals("Preparing download...", label)
+        assertFalse(enabled)
+        assertNull(hint)
+    }
+
+    @Test
+    fun `ready download enables the button with the plain Download label`() {
+        val ready = DownloadPrepareState.Ready(
+            listOf(VerifiedDownloadQuality("720p", "Show S01 720p.mkv", "tok720", 294_036_824L)),
+        )
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = ready,
+            legacyLabel = "Download · 720p",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = false,
+        )
+        assertEquals("Download", label)
+        assertTrue(enabled)
+        assertNull(hint)
+        // A series names what the tap saves; a movie needs no hint.
+        val (_, _, seriesHint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = ready,
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = true,
+        )
+        assertEquals("Save the next episode or the whole season.", seriesHint)
+    }
+
+    @Test
+    fun `no verified quality disables the button with No download available`() {
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = DownloadPrepareState.None,
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = false,
+        )
+        assertEquals(DOWNLOAD_NONE_LABEL, label)
+        assertEquals("No download available", label)
+        assertFalse(enabled)
+        assertEquals("No verified copy to save right now.", hint)
+    }
+
+    @Test
+    fun `no prepare falls back to the legacy button rules`() {
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = DownloadPrepareState.NotStarted,
+            legacyLabel = "Download · 720p",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = false,
+        )
+        assertEquals("Download · 720p", label)
+        assertTrue(enabled)
+        assertNull(hint)
+        val (deadLabel, deadEnabled, deadHint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = DownloadPrepareState.NotStarted,
+            legacyLabel = "Download",
+            legacyEnabled = false,
+            legacyHint = "Nothing to save for this title.",
+            isSeriesLike = false,
+        )
+        assertEquals("Download", deadLabel)
+        assertFalse(deadEnabled)
+        assertEquals("Nothing to save for this title.", deadHint)
+    }
+
+    @Test
+    fun `a downloaded title keeps its legacy label and state`() {
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = "content://downloaded",
+            kidsMode = false,
+            prepare = DownloadPrepareState.Loading,
+            legacyLabel = "✓ Downloaded",
+            legacyEnabled = true,
+            legacyHint = "Saved on this device — tap to play it.",
+            isSeriesLike = false,
+        )
+        assertEquals("✓ Downloaded", label)
+        assertTrue(enabled)
+        assertEquals("Saved on this device — tap to play it.", hint)
+    }
+
+    @Test
+    fun `kids mode keeps the button disabled with the kids hint`() {
+        val (label, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = true,
+            prepare = DownloadPrepareState.Ready(
+                listOf(VerifiedDownloadQuality("720p", "Show.mkv", "tok", null)),
+            ),
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = false,
+        )
+        assertEquals("Download", label)
+        assertFalse(enabled)
+        assertEquals("Downloads are off in Kids Mode.", hint)
+    }
+
+    @Test
+    fun `verified qualities map to picker options in server order with the filename carried`() {
+        val options = verifiedDownloadOptions(
+            listOf(
+                VerifiedDownloadQuality("1080p", "Show 1080p.mkv", "tok1080", 2_000_000_000L),
+                VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L),
+                VerifiedDownloadQuality("480p", "Show 480p.mkv", "tok480", null),
+            ),
+        )
+        assertEquals(listOf("1080p", "720p", "480p"), options.map { it.band })
+        assertEquals(listOf("tok1080", "tok720", "tok480"), options.map { it.streamId })
+        assertEquals(
+            listOf("Show 1080p.mkv", "Show 720p.mkv", "Show 480p.mkv"),
+            options.map { it.fileName },
+        )
+        assertEquals(listOf(2_000_000_000L, 294_036_824L, null), options.map { it.sizeBytes })
+        assertTrue(options.all { !it.isProviderPage })
+    }
+
+    @Test
+    fun `entries without a quality or a handle are dropped from the picker`() {
+        val options = verifiedDownloadOptions(
+            listOf(
+                VerifiedDownloadQuality(null, "No band.mkv", "tok1", null),
+                VerifiedDownloadQuality("  ", "Blank band.mkv", "tok2", null),
+                VerifiedDownloadQuality("720p", "No handle.mkv", null, null),
+                VerifiedDownloadQuality("720p", "Blank handle.mkv", "   ", null),
+                VerifiedDownloadQuality("480p", "Show 480p.mkv", "tok480", null),
+            ),
+        )
+        assertEquals(listOf("480p"), options.map { it.band })
+        assertEquals(listOf("tok480"), options.map { it.streamId })
+    }
+
+    @Test
+    fun `the verified picker lists only the returned qualities`() {
+        val ladder = verifiedDownloadLadder(
+            listOf(
+                VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L),
+                VerifiedDownloadQuality("480p", "Show 480p.mkv", "tok480", null),
+            ),
+        )
+        val rows = sheetRowsFor(
+            ladder,
+            QualitySheetMode.DOWNLOAD,
+            premiumAccess = false,
+            freeQualityCap = "720p",
+        )
+        assertEquals(listOf("720p", "480p"), rows.map { it.band })
+        assertEquals(listOf("tok720", "tok480"), rows.map { it.option?.streamId })
+        assertEquals(listOf("Show 720p.mkv", "Show 480p.mkv"), rows.map { it.option?.fileName })
+        assertTrue(rows.none { it.isDead })
     }
 }

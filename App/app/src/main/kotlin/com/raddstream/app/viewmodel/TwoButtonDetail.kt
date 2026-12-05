@@ -1,6 +1,7 @@
 package com.raddstream.app.viewmodel
 
 import com.raddstream.app.network.models.OptionGroup
+import com.raddstream.app.network.models.VerifiedDownloadQuality
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityLadder
 import com.raddstream.app.player.QualityOption
@@ -313,6 +314,117 @@ fun downloadLabelFor(
         if (band != null) append(" · $band")
         if (sizeLine != null) append(" · $sizeLine")
     }
+}
+
+/**
+ * Verified-only downloads (Dec 2026): the Download button's exact labels
+ * while a prepare is in flight / answered with nothing. Single source of
+ * truth — the ViewModel publishes them and the screen keys its pill
+ * rendering off them, so the two can never spell the state differently.
+ */
+const val DOWNLOAD_PREPARING_LABEL = "Preparing download..."
+const val DOWNLOAD_NONE_LABEL = "No download available"
+
+/**
+ * Verified-only downloads (Dec 2026): where the Download button's verdict
+ * stands. The button is the prepare's answer, never the ladder's guess:
+ * Loading disables it, Ready enables it, None disables it with a calm
+ * "No download available" — no toast, no popup, no post-tap error.
+ * NotStarted means no prepare ran at all (no print to verify, or Kids
+ * Mode, where downloads are locked) and the legacy button rules apply.
+ */
+sealed interface DownloadPrepareState {
+    data object NotStarted : DownloadPrepareState
+    data object Loading : DownloadPrepareState
+    data class Ready(val qualities: List<VerifiedDownloadQuality>) : DownloadPrepareState
+    data object None : DownloadPrepareState
+}
+
+/**
+ * Verified-only downloads (Dec 2026): the Download button's label,
+ * enabled state and hint from the prepare verdict. A title already on
+ * this device and Kids Mode keep their existing behaviour untouched —
+ * the prepare never fires for either — and NotStarted falls back to the
+ * legacy ladder rules, so a title with nothing to verify behaves
+ * exactly as it did before prepare existed.
+ */
+fun downloadButtonState(
+    downloadedUri: String?,
+    kidsMode: Boolean,
+    prepare: DownloadPrepareState,
+    legacyLabel: String,
+    legacyEnabled: Boolean,
+    legacyHint: String?,
+    isSeriesLike: Boolean,
+): Triple<String, Boolean, String?> {
+    if (downloadedUri != null) return Triple(legacyLabel, legacyEnabled, legacyHint)
+    if (kidsMode) return Triple(legacyLabel, false, "Downloads are off in Kids Mode.")
+    return when (prepare) {
+        DownloadPrepareState.NotStarted -> Triple(legacyLabel, legacyEnabled, legacyHint)
+        DownloadPrepareState.Loading -> Triple(DOWNLOAD_PREPARING_LABEL, false, null)
+        is DownloadPrepareState.Ready -> Triple(
+            "Download",
+            true,
+            if (isSeriesLike) "Save the next episode or the whole season." else null,
+        )
+        DownloadPrepareState.None -> Triple(
+            DOWNLOAD_NONE_LABEL,
+            false,
+            "No verified copy to save right now.",
+        )
+    }
+}
+
+/**
+ * Verified-only downloads (Dec 2026): the prepare answer as picker rows,
+ * in the server's best-first order. An entry without a quality or without
+ * a handle is dropped — a row with no handle cannot download, and a row
+ * with no band has no name — so the sheet can never offer a quality the
+ * prepare did not return. The filename rides along verbatim for the
+ * download; the size is the server's own, omitted when it named none.
+ */
+fun verifiedDownloadOptions(qualities: List<VerifiedDownloadQuality>): List<QualityOption> =
+    qualities.mapNotNull { quality ->
+        val band = quality.quality?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val handle = quality.streamId?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        QualityOption(
+            band = band,
+            title = bandDisplayName(band),
+            streamId = handle,
+            // The download path asks our own redirector by handle, never
+            // by a stored play URL — and the prepare answer carries none.
+            playUrl = null,
+            sizeBytes = quality.sizeBytes?.takeIf { it > 0 },
+            backupHandles = emptyList(),
+            // The handle is the same kind /api/v2/play returns in its
+            // tiers, so it names a playable copy; these options only ever
+            // feed the DOWNLOAD sheet, never Play. Resumability is
+            // unknown until the tap-time resolve re-reads it — the keep
+            // path learns the real value then, so false here claims
+            // nothing.
+            playsHere = true,
+            resumable = false,
+            // One verified copy, not a band with runner-ups: no "N more
+            // copies" note on the row.
+            copies = 1,
+            isProviderPage = false,
+            fileName = quality.filename?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+/**
+ * Verified-only downloads (Dec 2026): the prepare answer as the ladder
+ * the DOWNLOAD sheet renders. Auto points at the first (best) verified
+ * quality, so the sheet's recommendation and the next-episode row agree
+ * with the server's order instead of re-ranking it.
+ */
+fun verifiedDownloadLadder(qualities: List<VerifiedDownloadQuality>): LadderForScope {
+    val options = verifiedDownloadOptions(qualities)
+    return LadderForScope(
+        options = options,
+        autoBand = options.firstOrNull()?.band,
+        downloadOnlyBands = emptyList(),
+    )
 }
 
 /**

@@ -155,9 +155,12 @@ import com.raddstream.app.player.QualityOption
 import com.raddstream.app.ui.navigation.DeepLinks
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
+import com.raddstream.app.ui.theme.brandSp
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 import com.raddstream.app.ui.components.isWhiteLogoArt
+import com.raddstream.app.viewmodel.DOWNLOAD_NONE_LABEL
+import com.raddstream.app.viewmodel.DOWNLOAD_PREPARING_LABEL
 import com.raddstream.app.viewmodel.DetailNavigationEvent
 import com.raddstream.app.viewmodel.DetailViewModel
 import com.raddstream.app.viewmodel.DownloadBannerState
@@ -2391,14 +2394,46 @@ private fun PrimaryActions(
                 // tighter padding plus the short verb is what fits.
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Icon(painterResource(R.drawable.ic_action_download_filled), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = downloadDisplayLabel,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // Verified-only downloads (Dec 2026): the pill spells the
+                // prepare state out — a spinner + "Preparing…" while the
+                // verdict is in flight, the full "No download available"
+                // on two lines when nothing verified — instead of a bare
+                // greyed "Download" that says nothing. The exact label
+                // stays the button's spoken name (the semantics above),
+                // so TalkBack hears the full sentence either way.
+                if (downloadLabel == DOWNLOAD_PREPARING_LABEL) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Preparing…",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (downloadLabel == DOWNLOAD_NONE_LABEL) {
+                    Text(
+                        text = DOWNLOAD_NONE_LABEL,
+                        maxLines = 2,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = brandSp(12),
+                        textAlign = TextAlign.Center,
+                        lineHeight = brandSp(14),
+                    )
+                } else {
+                    Icon(painterResource(R.drawable.ic_action_download_filled), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = downloadDisplayLabel,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         // P0-8: the only line left under Play — why it is greyed. The

@@ -1,8 +1,10 @@
 package com.raddstream.app.viewmodel
 
+import com.raddstream.app.network.models.CoverageType
 import com.raddstream.app.network.models.LinkState
 import com.raddstream.app.network.models.Playability
 import com.raddstream.app.network.models.ReleaseDetail
+import com.raddstream.app.network.models.ReleaseLabelParsing
 import com.raddstream.app.network.models.SourceDetail
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityOption
@@ -626,5 +628,100 @@ class PreResolveTest {
     @Test
     fun `a different handle warms even after another was warmed`() {
         assertTrue(shouldWarmHandle("h2", "h1"))
+    }
+
+    // ── Verified-only downloads (Dec 2026) ──────────────────────────
+    //
+    // Prepare verifies the print the Download button would save: the
+    // movie's best print, a series' next episode's own print — never
+    // another episode's, and never a locked print for a free viewer
+    // when a free print of the same episode can play.
+
+    private fun episodePrint(releaseId: Int, quality: String) = RankedPrint(
+        releaseId = releaseId,
+        rawTitle = "$quality copy",
+        descriptor = ReleaseLabelParsing.describe(releaseTitle = "A Show", quality = quality),
+        languages = emptyList(),
+        sizeBytes = null,
+        coverage = CoverageType.SINGLE_EPISODE,
+        season = null,
+        episodeFrom = null,
+        episodeTo = null,
+        links = listOf(
+            RankedLink(
+                streamId = "h-$releaseId",
+                linkId = null,
+                health = LinkState.ACTIVE,
+                ephemeral = false,
+                resumable = true,
+                playUrl = "https://raddstream.duckdns.org/api/v1/stream?id=h-$releaseId",
+                label = "Standard",
+                kind = "direct",
+                playability = Playability.BOTH,
+                score = 100,
+            ),
+        ),
+    )
+
+    private fun seriesLayout(prints: List<RankedPrint>) = ReleaseLayout(
+        isSeriesLike = true,
+        seasons = listOf(
+            SeasonGroup(
+                number = 1,
+                episodes = listOf(
+                    EpisodeGroup(
+                        season = 1,
+                        numberWithinSeason = 2,
+                        absoluteNumber = 2,
+                        title = "Episode 2",
+                        prints = prints,
+                    ),
+                ),
+                packedPrints = emptyList(),
+            ),
+        ),
+        workPrints = emptyList(),
+        capabilities = emptyList(),
+        officialPrintCount = 0,
+        camPrintCount = 0,
+        totalPrints = prints.size,
+    )
+
+    @Test
+    fun `download prepare picks the movie's best free print`() {
+        assertEquals(
+            11,
+            downloadPreparePrint(movieLayout(), nextEpisode = null, premiumAccess = false, freeQualityCap = "720p")?.releaseId,
+        )
+        assertEquals(
+            22,
+            downloadPreparePrint(movieLayout(), nextEpisode = null, premiumAccess = true, freeQualityCap = "720p")?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare is null with no layout`() {
+        assertNull(downloadPreparePrint(null, nextEpisode = null, premiumAccess = true, freeQualityCap = "720p"))
+    }
+
+    @Test
+    fun `download prepare picks the next episode's own print for a series`() {
+        val layout = seriesLayout(listOf(episodePrint(31, "720p"), episodePrint(32, "1080p")))
+        // A premium caller keeps the episode's raw best.
+        assertEquals(
+            32,
+            downloadPreparePrint(layout, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p")?.releaseId,
+        )
+        // A free caller gets the episode's best free print, never the locked 1080p.
+        assertEquals(
+            31,
+            downloadPreparePrint(layout, nextEpisode = 1 to 2, premiumAccess = false, freeQualityCap = "720p")?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare is null when the next episode has no print and there is no pack`() {
+        val layout = seriesLayout(emptyList())
+        assertNull(downloadPreparePrint(layout, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p"))
     }
 }
