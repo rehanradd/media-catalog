@@ -4154,7 +4154,19 @@ seg-00002.ts
     def test_resolve_live_source_routes_a_vidout_row_to_the_new_vidout_unwrapper(self):
         """Phase C item 4: a vidout page row reaches unwrap_vidout — the
         service had no serve branch at all before item 3, so it used to
-        answer no_unwrapper."""
+        answer no_unwrapper.
+
+        The FIX1 branch runs first and calls the REAL resolve_vidout_playlist
+        (a live HTTP fetch of the vidout page, not a mock). When the page
+        publishes an HLS playlist, fresh_url is that real playlist and the
+        shared gate probes it with the mocked failing _stage2_probe, so the
+        press falls through to stale_probe_failed instead of reaching the
+        Phase C fallback this test pins. Stub the playlist lookup to None so
+        the test deterministically exercises the fallback regardless of what
+        the live page returns today (failed twice on main CI 10:34/10:48 PKT
+        5 Dec while passing on the branch tip — same code, live-page
+        dependent).
+        """
         stored = self._embed_source(
             "moviesmela", "vidout",
             "https://vidout.pages.dev/movie/tt12683756")
@@ -4165,7 +4177,9 @@ seg-00002.ts
         with patch.object(fast_fetch, "_embed_resolvers",
                           return_value=resolvers), \
              patch.object(fast_fetch, "_stage2_probe",
-                          return_value=failing):
+                          return_value=failing), \
+             patch.object(fast_fetch, "resolve_vidout_playlist",
+                          return_value=None):
             res = fast_fetch.resolve_live_source(stored["id"])
 
         self.assertTrue(res["success"], res)
