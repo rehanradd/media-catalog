@@ -2,6 +2,7 @@ package com.raddstream.app.data.downloads
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.raddstream.app.data.ServerSettingsRepository
@@ -91,9 +92,22 @@ class DeviceDownloadLedgerHardeningTest {
     // actually reads. Written through the setUp Application instance —
     // never a fresh ApplicationProvider call — for the same reason as
     // buildRepo: the ledger is keyed to this context.
+    //
+    // Robolectric 4.14 (LooperMode.PAUSED): the SharedPreferences save is
+    // posted as a runnable, and a fresh getSharedPreferences handle reads
+    // from the file — so a commit() that has not been flushed is invisible
+    // to the repository constructed afterwards (CI 47575113376: the repo
+    // read an empty ledger even for known-good rows, while the direct
+    // Gson parse passed). Idling the main looper flushes the posted write
+    // before the repo is built. The read-back check names a seeding
+    // failure at the seed instead of failing later on an empty list.
     private fun writeLedgerJson(json: String) {
         app.getSharedPreferences("radd_device_downloads", Context.MODE_PRIVATE)
             .edit().putString("entries", json).commit()
+        shadowOf(Looper.getMainLooper()).idle()
+        check(readLedgerJson() == json) {
+            "ledger seed not visible to a fresh SharedPreferences handle"
+        }
     }
 
     private fun readLedgerJson(): String? {
