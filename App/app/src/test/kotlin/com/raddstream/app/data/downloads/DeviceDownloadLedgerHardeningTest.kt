@@ -71,8 +71,10 @@ class DeviceDownloadLedgerHardeningTest {
     private lateinit var app: Application
 
     private fun buildRepo(): DeviceDownloadsRepository {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val settings = ServerSettingsRepository(context)
+        // The SAME Application instance setUp obtained — never a fresh
+        // ApplicationProvider call: the ledger is keyed to this context,
+        // and a second handle must not read a different store.
+        val settings = ServerSettingsRepository(app)
         val syncRepo = SyncAccountRepository(
             provider,
             settings,
@@ -81,21 +83,21 @@ class DeviceDownloadLedgerHardeningTest {
             db.syncedProgressDao(),
             CoroutineScope(Dispatchers.Unconfined),
         )
-        return DeviceDownloadsRepository(context, provider, syncRepo)
+        return DeviceDownloadsRepository(app, provider, syncRepo)
     }
 
     // DeviceDownloadsRepository keeps these two names private; the literals
     // below are the same strings, so the test writes the ledger the repo
-    // actually reads.
+    // actually reads. Written through the setUp Application instance —
+    // never a fresh ApplicationProvider call — for the same reason as
+    // buildRepo: the ledger is keyed to this context.
     private fun writeLedgerJson(json: String) {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("radd_device_downloads", Context.MODE_PRIVATE)
+        app.getSharedPreferences("radd_device_downloads", Context.MODE_PRIVATE)
             .edit().putString("entries", json).commit()
     }
 
     private fun readLedgerJson(): String? {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        return context.getSharedPreferences("radd_device_downloads", Context.MODE_PRIVATE)
+        return app.getSharedPreferences("radd_device_downloads", Context.MODE_PRIVATE)
             .getString("entries", null)
     }
 

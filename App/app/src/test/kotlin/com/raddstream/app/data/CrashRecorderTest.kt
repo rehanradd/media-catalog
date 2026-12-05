@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -34,6 +35,11 @@ class CrashRecorderTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        // CrashRecorder is process-global state: guarantee a clean slate
+        // even if a previous test (in this class or another) installed it
+        // and its tearDown never ran — a leaked install makes install()
+        // a no-op below, and the handler under test would never be ours.
+        CrashRecorder.uninstall()
         CrashRecorder.clearReports(context)
     }
 
@@ -47,8 +53,19 @@ class CrashRecorderTest {
     /** Install with a capturing fake as the previous handler; returns the fake's catch. */
     private fun installWithFakePrevious(): MutableList<Throwable> {
         val delegated = mutableListOf<Throwable>()
-        Thread.setDefaultUncaughtExceptionHandler { _, error -> delegated.add(error) }
+        val fake = Thread.UncaughtExceptionHandler { _, error -> delegated.add(error) }
+        Thread.setDefaultUncaughtExceptionHandler(fake)
         CrashRecorder.install(context)
+        // The install must actually replace the handler: if a previous
+        // install leaked (installed flag stuck), install() is a no-op and
+        // the fake stays — the handler under test would never be ours.
+        // This assertion names that leak instead of failing later on an
+        // empty crash-file list.
+        assertNotSame(
+            "CrashRecorder.install was a no-op — a previous install leaked",
+            fake,
+            Thread.getDefaultUncaughtExceptionHandler(),
+        )
         return delegated
     }
 
