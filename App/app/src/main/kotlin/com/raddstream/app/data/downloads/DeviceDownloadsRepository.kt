@@ -314,6 +314,26 @@ class DeviceDownloadsRepository @Inject constructor(
 
     private var persistedAt = HashMap<String, Long>()
 
+    // 1-23 ROOT CAUSE (Dec 2026): these three maps MUST stay above the init
+    // block. Kotlin runs property initializers and init blocks in textual
+    // order, and init emits the loaded ledger through toUi(), which reads
+    // liveRates/lastBytesChange. Declared below init (as they were), the
+    // maps are still null when init runs — so a NON-EMPTY ledger NPEs in
+    // toUi() during Hilt injection, before any frame: the cold-start crash
+    // after a download-only cycle. An empty ledger never calls toUi()
+    // (emit over []), which is why browse-only never crashed and no
+    // existing test caught it — every existing test seeds an empty ledger.
+    // Never move live-rate state below init again.
+
+    /** Rolling progress samples per download (bytes, monotonic ms), last five only. */
+    private val speedSamples = HashMap<String, ArrayDeque<Pair<Long, Long>>>()
+
+    /** Live (speed, ETA) per download, derived from [speedSamples]. */
+    private val liveRates = HashMap<String, Pair<Long, Long?>>()
+
+    /** D11: last (bytes, wall-clock ms) at which each download's byte count actually moved. */
+    private val lastBytesChange = HashMap<String, Pair<Long, Long>>()
+
     init {
         // 1-23 hardening: this runs during Hilt injection, before any frame —
         // a corrupt ledger must never crash cold start. A failure here starts
@@ -939,15 +959,6 @@ class DeviceDownloadsRepository @Inject constructor(
 
     /** Live (speed, ETA) per download, for the foreground notification. */
     internal fun liveRate(id: String): Pair<Long, Long?>? = liveRates[id]
-
-    /** Rolling progress samples per download (bytes, monotonic ms), last five only. */
-    private val speedSamples = HashMap<String, ArrayDeque<Pair<Long, Long>>>()
-
-    /** Live (speed, ETA) per download, derived from [speedSamples]. */
-    private val liveRates = HashMap<String, Pair<Long, Long?>>()
-
-    /** D11: last (bytes, wall-clock ms) at which each download's byte count actually moved. */
-    private val lastBytesChange = HashMap<String, Pair<Long, Long>>()
 
     private fun videoMime(declared: String?, kind: String?): String? {
         val mime = declared?.trim()?.lowercase(Locale.ROOT).orEmpty()
