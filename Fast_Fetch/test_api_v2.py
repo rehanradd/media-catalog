@@ -1553,6 +1553,337 @@ class V2PlayCacheAwareFallbackTests(V2WireFixture):
         self.assertTrue(reply.json["playable"])
 
 
+# ── 1e. POST /api/v2/download/prepare — verified-only downloads ─────────────
+
+class V2DownloadPrepareTests(V2WireFixture):
+    """Download-verified-links: the Download button lists ONLY qualities
+    whose link resolves to a real file right now, with the backend's
+    filename and the same opaque `stream_id` /play mints.
+
+    The live resolver is stubbed throughout: no test here may touch
+    the network, and a stub that raises proves the route never called
+    it on a path that must not resolve (cache hit, page-only print,
+    dead-only print).
+    """
+
+    def _bank(self, ledger_id, *, mime="video/mp4", size=None, age_seconds=60):
+        """Bank one servable file row for a ledger link, as a resolve would."""
+        now = time.time()
+        data = {"url": "https://video-downloads.googleusercontent.com/BANK-%s"
+                       % ledger_id,
+                "mime_type": mime, "service": "pixeldrain",
+                "is_temporary": False, "expires_in": 7200.0,
+                "resolved_at": now - age_seconds}
+        if size is not None:
+            data["file_size_bytes"] = size
+        resolved_cache.record_resolved_cache(self.conn, ledger_id, data, now=now)
+        self.conn.commit()
+
+    def _ledger_id(self, tag):
+        return self._one(
+            "SELECT id FROM download_sources WHERE resource_id = ?", (tag,))
+
+    def _never_resolve(self):
+        """A stub that fails the test if the route live-resolves at all."""
+        return unittest.mock.patch.object(
+            fast_fetch, "resolve_live_source",
+            side_effect=AssertionError("prepare must not live-resolve here"))
+
+    def test_verified_cache_hit_lists_only_that_quality(self):
+        self._bank(self._ledger_id("DUNE-CDN"), size=294036824)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        payload = reply.json
+        self.assert_clean(payload, label="prepare")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["release_id"], self.public_release_id)
+        self.assertEqual(payload["qualities"], [{
+            "quality": "1080p",
+            "filename": "Dune Protocol 1080p.mp4",
+            "stream_id": payload["qualities"][0]["stream_id"],
+            "size_bytes": 294036824,
+        }])
+        # The handle names the verified row, not the print: parsing it
+        # back must land on the banked ledger id (minting twice can
+        # straddle a second boundary, so equality of two mints is not
+        # asserted — the round-trip is).
+        self.assertEqual(
+            redact.parse_token(payload["qualities"][0]["stream_id"],
+                               self.secret),
+            self._ledger_id("DUNE-CDN"))
+
+    def test_work_id_lists_verified_qualities_best_first(self):
+        best, sibling = self._twin_prints("Gated Twins")
+        self._bank(self._ledger_id("GT-CDN"), size=1200000000)
+        self._bank(self._ledger_id("GT-SIBLING"), size=800000000)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": self.gated_work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], best)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Gated Twins 1080p.mp4", 1200000000),
+             ("720p", "Gated Twins 720p.mp4", 800000000)])
+
+    def test_named_dead_print_falls_back_to_the_verified_sibling(self):
+        best, sibling = self._twin_prints("Twin Prints")
+        self._bank(self._ledger_id("TWIN-CDN"), size=700000000)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": best})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], best)
+        self.assertEqual(
+            [(q["quality"], q["filename"]) for q in reply.json["qualities"]],
+            [("720p", "Twin Prints 720p.mp4")])
+
+    def test_legacy_release_id_translates_like_play(self):
+        # The app sends legacy_release_id (mirroring WirePlayRequest):
+        # a v1 detail's id is a legacy releases.id, translated through
+        # cat_id_map exactly like /play (Session 108). Without the
+        # translation the legacy id would press whatever cat print
+        # holds that number — here, nothing — and prepare would 404
+        # instead of listing the verified sibling.
+        best, _sibling = self._twin_prints("Twin Prints")
+        self._bank(self._ledger_id("TWIN-CDN"), size=700000000)
+        self._map_legacy_release(500001, best)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": 500001})
+        self.assertEqual(reply.status, 200, reply.json)
+        # The echo is the requested id; the qualities prove the
+        # translation happened (the 720p sibling of the mapped print).
+        self.assertEqual(reply.json["release_id"], 500001)
+        self.assertEqual(
+            [(q["quality"], q["filename"]) for q in reply.json["qualities"]],
+            [("720p", "Twin Prints 720p.mp4")])
+        # Explicit false treats the id as a cat id: 500001 is no cat
+        # print, so it 404s exactly like /play.
+        with self._never_resolve():
+            reply = self.post(
+                "/api/v2/download/prepare",
+                {"release_id": 500001, "legacy_release_id": False})
+        self.assert_problem(reply, code="not_found", status=404,
+                            instance="/api/v2/download/prepare")
+
+    def test_work_id_with_only_a_dead_print_returns_empty_not_an_error(self):
+        best, _sibling = self._twin_prints("Twin Prints")
+        # Nothing banked: the 1080p print's only copy is dead, and the
+        # cold 720p sibling's resolve fails — no quality verifies, and
+        # that is a 200 with an empty list, not an error.
+        def _fails(source_id, **kwargs):
+            return {"success": False, "code": "no_playable_source",
+                    "reason": "re_resolve_failed"}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_fails):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": self.work_ids["Twin Prints"]})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertTrue(reply.json["ok"])
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_page_only_print_is_excluded_without_a_resolve(self):
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/page-only-2024/",
+                      clean_title="Page Only", year=2024, releases=[
+                          {"release_title": "Page Only (2024) 720p",
+                           "quality": "720p",
+                           "sources": [embed_resolve("PO-EMBED")]}])
+        self.project(rev=2)
+        release_id = self._one(
+            "SELECT r.id FROM cat_releases r JOIN cat_works w"
+            " ON w.id = r.work_id WHERE w.title = 'Page Only'")
+        # The embed is the print's only copy: a page, not a file. The
+        # route must exclude the quality without spending a resolve on
+        # proving what the projection already knows.
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_dead_only_print_is_excluded_without_a_resolve(self):
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/dead-only-2024/",
+                      clean_title="Dead Only", year=2024, releases=[
+                          {"release_title": "Dead Only (2024) 720p",
+                           "quality": "720p",
+                           "sources": [dead("DO-DEAD")]}])
+        self.project(rev=2)
+        release_id = self._one(
+            "SELECT r.id FROM cat_releases r JOIN cat_works w"
+            " ON w.id = r.work_id WHERE w.title = 'Dead Only'")
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_live_resolve_success_verifies_and_names_the_file(self):
+        ledger_id = self._ledger_id("DUNE-CDN")
+
+        def _ok(source_id, **kwargs):
+            self.assertEqual(source_id, ledger_id)
+            self.assertIs(kwargs.get("v2"), True)
+            self.assertEqual(kwargs.get("want"), "download")
+            self.assertIsNotNone(kwargs.get("deadline"))
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "DUNE-CDN/file.mkv",
+                    "mime_type": "video/x-matroska",
+                    "file_size_bytes": 294036824}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_ok):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Dune Protocol 1080p.mkv", 294036824)])
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            ledger_id)
+
+    def test_live_resolve_of_a_page_mime_is_excluded(self):
+        def _page(source_id, **kwargs):
+            return {"success": True,
+                    "url": "https://new26.gdtot.dad/file/DUNE-PAGE",
+                    "mime_type": "text/html; charset=utf-8",
+                    "file_size_bytes": 1234}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_page):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_live_resolve_failure_is_excluded(self):
+        def _fails(source_id, **kwargs):
+            return {"success": False, "code": "no_playable_source",
+                    "reason": "re_resolve_failed"}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_fails):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_failover_winner_mints_its_own_handle(self):
+        pressed = self._ledger_id("DUNE-CDN")
+        winner = self._ledger_id("DUNE-PAGE")
+
+        def _failover(source_id, **kwargs):
+            self.assertEqual(source_id, pressed)
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "DUNE-PAGE/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 111,
+                    "failover": True,
+                    "failover_row_id": winner}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_failover):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(len(reply.json["qualities"]), 1)
+        # The handle must name the row that actually served, or the app
+        # would download the pressed (dead) copy instead of the file.
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            winner)
+
+    def test_timeout_returns_whatever_verified_so_far(self):
+        # The deadline is the contract: with a 1 s budget and a 5 s
+        # unwrap, the route answers in ~1 s with the (empty) verified
+        # set instead of waiting out the resolver.
+        self.assertEqual(api_v2._PREPARE_TIMEOUT_SECONDS, 9.0,
+                         "the shipped deadline leaves 1 s of the 10 s budget")
+
+        def _slow(source_id, **kwargs):
+            time.sleep(5)
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "DUNE-CDN/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 1}
+
+        started = time.monotonic()
+        with unittest.mock.patch.object(
+                api_v2, "_PREPARE_TIMEOUT_SECONDS", 1.0), \
+                unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                           side_effect=_slow):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        elapsed = time.monotonic() - started
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+        self.assertLess(elapsed, 4.0, "the deadline did not bound the call")
+
+    def test_filename_is_clean_and_sanitized(self):
+        cases = [
+            ("Daredevil: Born Again", "720p", "video/x-matroska", None,
+             "Daredevil Born Again 720p.mkv"),
+            ("A: B/C\\D*E?F\"G<H>I|J\x01K", "720p", "video/mp4", None,
+             "A BCDEFGHIJK 720p.mp4"),
+            ("...Weird  Title... ", "480p", None,
+             "https://example.test/file.mkv", "Weird Title 480p.mkv"),
+            ("Daredevil   Born\nAgain", "720p", None, None,
+             "Daredevil Born Again 720p.mp4"),
+            ("...", "720p", "video/mp4", None, "Download 720p.mp4"),
+            ("", "720p", "video/mp4", None, "Download 720p.mp4"),
+        ]
+        for title, quality, mime, hint, want in cases:
+            with self.subTest(title=title):
+                self.assertEqual(
+                    api_v2._prepare_filename(title, quality, mime, hint), want)
+
+    def test_adult_target_answers_exactly_like_a_missing_one(self):
+        adult = self.post("/api/v2/download/prepare",
+                          {"release_id": self.adult_release_id})
+        missing = self.post("/api/v2/download/prepare",
+                            {"release_id": self.missing_release_id})
+        self.assert_problem(adult, code="not_found", status=404,
+                            instance="/api/v2/download/prepare")
+        self.assert_problem(missing, code="not_found", status=404,
+                            instance="/api/v2/download/prepare")
+        self.assertEqual({k: v for k, v in adult.json.items()
+                          if k != "request_id"},
+                         {k: v for k, v in missing.json.items()
+                          if k != "request_id"})
+        adult_work = self.post("/api/v2/download/prepare",
+                               {"work_id": self.adult_work_id})
+        self.assert_problem(adult_work, code="not_found", status=404,
+                            instance="/api/v2/download/prepare")
+
+    def test_no_target_is_a_400_and_release_id_wins_over_work_id(self):
+        self.assert_problem(
+            self.post("/api/v2/download/prepare", {}),
+            code="invalid_params", status=400,
+            instance="/api/v2/download/prepare")
+        self._bank(self._ledger_id("DUNE-CDN"), size=294036824)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id,
+                               "work_id": self.work_ids["Twin Prints"]})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], self.public_release_id)
+        self.assertEqual([q["quality"] for q in reply.json["qualities"]],
+                         ["1080p"])
+
+
 # ── API-05: /resolve probes the static URL before serving it ─────────────────
 
 class V2StaticUrlProbeTests(V2WireFixture):
@@ -3261,6 +3592,7 @@ class V2RateBucketTests(V2WireFixture):
             "POST /api/v2/links": ("POST", "/api/v2/links/abc/report", "reports"),
             "POST /api/v2/episodes": ("POST", "/api/v2/episodes/7/offset", "reports"),
             "POST /api/v2/enrich": ("POST", "/api/v2/enrich", "reports"),
+            "POST /api/v2/download": ("POST", "/api/v2/download/prepare", "play"),
         }
         for name, (method, path, bucket) in routes.items():
             with self.subTest(route=name):
@@ -3276,7 +3608,7 @@ class V2RateBucketTests(V2WireFixture):
         # A head only `route_post` answers is still a mapped route: each one has an
         # explicit entry in the table above, and the bucket it pays into exists.
         post_only = handled_heads(api_v2.route_post) - handled_heads(api_v2.route_get)
-        self.assertEqual(post_only, {"links", "play", "enrich"},
+        self.assertEqual(post_only, {"links", "play", "enrich", "download"},
                          "the POST surface changed; §12 and this suite must change with it")
         mapped_heads = {path.split("/")[3] for method, path, _ in routes.values()
                         if method == "POST"}
@@ -3413,7 +3745,7 @@ class V2SurfaceTests(V2WireFixture):
              "health"},
             "the GET surface changed; §12 and this suite must change with it")
         self.assertEqual(
-            post_heads - get_heads, {"play", "links", "enrich"},
+            post_heads - get_heads, {"play", "links", "enrich", "download"},
             "the POST surface changed; §12 and this suite must change with it")
         self.assertIn("play", post_heads)
         self.assertIn("episodes", post_heads)
@@ -3681,6 +4013,8 @@ ROUTE_TESTS = {
     "play": ("V2SurfaceTests", "test_prefer_moves_the_ladder_on_the_axis_the_client_asked_for"),
     "links": ("V2OpaqueHandleTests", "test_a_handle_resolves_its_own_link_and_no_other"),
     "enrich": ("V2LiveFillTests", "test_enrich_fills_a_work_and_persists"),
+    "download": ("V2DownloadPrepareTests",
+                 "test_verified_cache_hit_lists_only_that_quality"),
 }
 
 class V2PlayMegaDecryptTests(V2WireFixture):

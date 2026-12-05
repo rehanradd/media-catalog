@@ -315,6 +315,16 @@ data class DetailUiState(
     /** The plain line under Download: why it is greyed, or what it will save. */
     val downloadHint: String? = null,
     /**
+     * Verified-only downloads (Dec 2026): the prepare verdict for this
+     * title — [DownloadPrepareState.NotStarted] until the detail load
+     * fires it, Loading while it is in flight, Ready with the verified
+     * qualities, None when nothing verified. The Download button's
+     * label/enabled state are computed from this in
+     * [DetailViewModel.publishPrimaryActions]; the picker builds its
+     * rows from the Ready qualities only.
+     */
+    val downloadPrepare: DownloadPrepareState = DownloadPrepareState.NotStarted,
+    /**
      * 2-button detail (Nov 2026): the local file the Download button
      * plays when it reads "✓ Downloaded" — null when nothing for this
      * title is on the device yet.
@@ -386,6 +396,14 @@ data class PendingKeep(
      * has no backup failover).
      */
     val backupHandles: List<String> = emptyList(),
+    /**
+     * Verified-only downloads (Dec 2026): the server's own sanitized
+     * filename for this copy, from POST /api/v2/download/prepare — the
+     * device-file path uses it verbatim, never rebuilt from the title +
+     * label. Null for every keep that did not come from a prepare
+     * answer, which keeps the old derived name.
+     */
+    val fileName: String? = null,
 )
 
 /**
@@ -1237,6 +1255,10 @@ class DetailViewModel @Inject constructor(
             // 2-button detail (Nov 2026): the Play label flips to Resume
             // the moment history answers — it is computed, not stored.
             publishPrimaryActions()
+            // Verified-only downloads (Dec 2026): the progress that just
+            // landed can advance the next episode past the one prepare
+            // verified at load — re-verify for the new target when it did.
+            maybeReprepareDownload()
         }
     }
 
@@ -1394,7 +1416,10 @@ class DetailViewModel @Inject constructor(
         // APP-02: the Download button names the picked band — and its
         // size when the server named one, never invented (audit Detail
         // #2: the blind download). Auto keeps the bare "Download".
-        val downloadLabel = if (downloadedUri != null) {
+        // These are the LEGACY rules — the prepare verdict below
+        // overrides them whenever a prepare ran for this title, so the
+        // button is the verified answer, never the ladder's guess.
+        val legacyDownloadLabel = if (downloadedUri != null) {
             "✓ Downloaded"
         } else if (resolvedBand != LadderForScope.AUTO) {
             val picked = chips.firstOrNull { it.band == resolvedBand }
@@ -1405,7 +1430,7 @@ class DetailViewModel @Inject constructor(
         } else {
             "Download"
         }
-        val downloadEnabled = when {
+        val legacyDownloadEnabled = when {
             state.kidsMode -> false
             layout == null -> false
             layout.isSeriesLike -> {
@@ -1419,13 +1444,30 @@ class DetailViewModel @Inject constructor(
             else -> state.ladder.options.any { it.streamId.isNotBlank() && !it.isProviderPage } ||
                 state.deadEndKeepPrint != null
         }
-        val downloadHint = when {
+        val legacyDownloadHint = when {
             state.kidsMode -> "Downloads are off in Kids Mode."
             downloadedUri != null -> "Saved on this device — tap to play it."
             layout?.isSeriesLike == true -> "Save the next episode or the whole season."
-            !downloadEnabled -> "Nothing to save for this title."
+            !legacyDownloadEnabled -> "Nothing to save for this title."
             else -> null
         }
+        // Verified-only downloads (Dec 2026): the prepare verdict owns
+        // the button. While it is in flight the button reads "Preparing
+        // download..." and is disabled; with verified qualities it reads
+        // plain "Download" and is enabled; with none it reads "No
+        // download available" and is disabled — no toast, no popup, and
+        // no tap that can end in "could not verify". A title already on
+        // this device, Kids Mode, and a title with no prepare at all keep
+        // the legacy rules above, unchanged.
+        val (downloadLabel, downloadEnabled, downloadHint) = downloadButtonState(
+            downloadedUri = downloadedUri,
+            kidsMode = state.kidsMode,
+            prepare = state.downloadPrepare,
+            legacyLabel = legacyDownloadLabel,
+            legacyEnabled = legacyDownloadEnabled,
+            legacyHint = legacyDownloadHint,
+            isSeriesLike = layout?.isSeriesLike == true,
+        )
 
         _uiState.update {
             it.copy(
@@ -1816,6 +1858,18 @@ class DetailViewModel @Inject constructor(
      * (1 tap), two or more open the quality rows (2 taps). A series:
      * the next episode and the whole season instead of quality rows —
      * the rows name their own quality, so no second choice is needed.
+     *
+     * Verified-only downloads (Dec 2026): the sheet only ever opens
+     * from a prepare verdict, and its quality rows are the prepare's
+     * own qualities — never the ladder's unverified options. The button
+     * is disabled in every other state, so the guard below is defence
+     * in depth for any other caller; the sheet must never fall back to
+     * the old unverified path, not even when the verified list is
+     * somehow empty. The whole-season row is the one deliberate
+     * exception: a season spans many releases, and a single-release
+     * prepare cannot verify it, so it still downloads episode by
+     * episode through the existing keep routing (a follow-up to extend
+     * prepare to a season scope is owed, not smuggled in here).
      */
     fun openDownloadSheet() {
         val state = _uiState.value
@@ -1823,6 +1877,8 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
             return
         }
+        val ready = state.downloadPrepare as? DownloadPrepareState.Ready ?: return
+        val verifiedLadder = verifiedDownloadLadder(ready.qualities)
         if (layout.isSeriesLike) {
             val next = nextUnwatchedEpisode(layout, state.episodeProgress) ?: run {
                 _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
@@ -1832,7 +1888,10 @@ class DetailViewModel @Inject constructor(
                 _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
                 return
             }
-            val ladder = ladderForEpisode(next.first, next.second)
+            // The next-episode row saves a VERIFIED quality: the ladder
+            // it reads from is the prepare answer, not the episode's
+            // unverified ladder.
+            val ladder = verifiedLadder
             val plan = seasonKeepPlan(season, premiumAccess, freeQualityCap)
             // Review RISK-a: the next-episode row saves the viewer's
             // picked band when it is playable and unlocked here, else
@@ -1881,17 +1940,14 @@ class DetailViewModel @Inject constructor(
             }
             return
         }
-        val ladder = state.ladder
+        val ladder = verifiedLadder
         val keepable = ladder.options.filter { !it.isProviderPage && it.streamId.isNotBlank() }
         if (keepable.isEmpty()) {
-            // No ladder, or a ladder with nothing keepable: the dead
-            // end's best keepable print, or nothing at all.
-            val print = state.deadEndKeepPrint
-            if (print != null) {
-                keepPrint(print)
-            } else {
-                _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
-            }
+            // Unreachable by construction — Ready always carries at least
+            // one verified quality, and every verified option is
+            // keepable — but a sheet with nothing to offer must never
+            // fall back to the old unverified path (no dead-end print,
+            // no ladder), so it closes silently instead.
             return
         }
         if (keepable.size == 1) {
@@ -2417,8 +2473,17 @@ class DetailViewModel @Inject constructor(
                     // MX #7: a reload after the mode turned off clears the
                     // block — the title is loading again, not still refused.
                     kidsBlocked = false,
+                    // Verified-only downloads (Dec 2026): a reload starts
+                    // with no verdict — a stale Ready from the previous
+                    // title must never enable the button (or its picker)
+                    // for this title before its own prepare answers.
+                    downloadPrepare = DownloadPrepareState.NotStarted,
                 )
             }
+            // The covered release goes with the verdict: the reload's own
+            // prepare names it again, and a stale id must never satisfy
+            // the re-prepare check for the new title.
+            downloadPreparedReleaseId = null
             try {
                 // Session 153: warm the connection once before the first detail
                 // call — a cold pool can fail the first tap before any byte
@@ -2492,6 +2557,12 @@ class DetailViewModel @Inject constructor(
                     // is still reading the page, so Play does not pay the
                     // `playV2` round trip first.
                     preresolveTopLink()
+                    // Verified-only downloads (Dec 2026): pre-verify the
+                    // download link in the background on the same load, so
+                    // the Download button is gated on a verdict, never on
+                    // the ladder's guess — the viewer never taps Download
+                    // and then hears "could not verify".
+                    prepareDownloadForDetail()
                     // Live fill (detail open): the detail is on screen; if
                     // it still shows blanks, ask the server to fill just
                     // this title in the background and patch the fields in
@@ -2740,6 +2811,10 @@ class DetailViewModel @Inject constructor(
             // 1-21: the rung's runner-ups, so a playlist winner can be
             // substituted with the first runner-up that resolves to a file.
             backupHandles = option.backupHandles,
+            // Verified-only downloads (Dec 2026): the prepare answer's
+            // own filename rides along, so the file lands under the name
+            // the server verified instead of a rebuilt one.
+            fileName = option.fileName,
         )
     }
 
@@ -2785,7 +2860,15 @@ class DetailViewModel @Inject constructor(
      * that says no. The address handed to either system is our own redirector —
      * the server verified the handle, and the upstream location never enters this app.
      */
-    private fun keep(handle: String, printLabel: String, backupHandles: List<String> = emptyList()) {
+    private fun keep(
+        handle: String,
+        printLabel: String,
+        backupHandles: List<String> = emptyList(),
+        // Verified-only downloads (Dec 2026): the prepare answer's own
+        // filename for this copy — verbatim, never rebuilt. Null for a
+        // keep that did not come from a prepare answer.
+        fileName: String? = null,
+    ) {
         lastDownload = handle to printLabel
         if (!downloadsEnabled) {
             lastDownload = null
@@ -2836,6 +2919,12 @@ class DetailViewModel @Inject constructor(
                     // device-file row paints real art.
                     posterUrl = _uiState.value.post?.posterUrl,
                     backupHandles = choice.remainingBackups,
+                    // Verified-only downloads (Dec 2026): the name belongs
+                    // to the handle prepare verified. A substituted file
+                    // (a playlist primary swapped for a file runner-up)
+                    // is a different file, so it must not wear the
+                    // primary's name — it falls back to the derived one.
+                    fileName = if (choice.handle == handle) fileName else null,
                 ),
             )
         }
@@ -2924,7 +3013,16 @@ class DetailViewModel @Inject constructor(
             // along too (1-21): a retry after a transport stall fails over
             // to the next copy for this quality instead of re-trying the
             // same stalled one.
-            when (val outcome = deviceDownloads.enqueue(pending.handle, pending.title, pending.printLabel, pending.posterUrl, pending.backupHandles)) {
+            when (val outcome = deviceDownloads.enqueue(
+                pending.handle,
+                pending.title,
+                pending.printLabel,
+                pending.posterUrl,
+                pending.backupHandles,
+                // Verified-only downloads (Dec 2026): the prepare
+                // answer's own filename, verbatim.
+                fileName = pending.fileName,
+            )) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
                     // Frame-audit D1: the live banner owns the progress
@@ -3225,6 +3323,17 @@ class DetailViewModel @Inject constructor(
     private var preresolvedAtMs: Long? = null
     private var preresolveJob: Job? = null
     private var liveFillJob: Job? = null
+    /** Verified-only downloads (Dec 2026): the in-flight prepare call, if any. */
+    private var downloadPrepareJob: Job? = null
+    /**
+     * Verified-only downloads (Dec 2026): the release the current prepare
+     * verdict covers, or null when no verdict is live. Resume landing
+     * after load can advance the next episode, so the prepare that fired
+     * at load may cover an episode the button no longer saves —
+     * [maybeReprepareDownload] re-fires when this no longer names the
+     * current target.
+     */
+    private var downloadPreparedReleaseId: Int? = null
 
     /**
      * Live fill (detail open): ask the server to fill just this title's
@@ -3289,6 +3398,7 @@ class DetailViewModel @Inject constructor(
      */
     override fun onCleared() {
         preresolveJob?.cancel()
+        downloadPrepareJob?.cancel()
         previewSeedGate.cancel()
         seededPreviewKey?.let { key ->
             seededPreviewKey = null
@@ -3361,6 +3471,90 @@ class DetailViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * Verified-only downloads (Dec 2026): pre-verify this title's download
+     * link in the background, as soon as the detail loads. The print is the
+     * one the Download button would save ([downloadPreparePrint]); the call
+     * is bounded by [DOWNLOAD_PREPARE_TIMEOUT_MS] (12 s — the backend
+     * guarantees 10 s), and ANY failure — error, timeout, empty answer —
+     * lands as [DownloadPrepareState.None]: a calm disabled "No download
+     * available", never a toast, a popup, or a post-tap error. A reload or
+     * a new title cancels the in-flight call; Kids Mode never fires one
+     * (downloads are locked there, and the legacy rules already disable
+     * the button). Play is untouched — this only ever gates Download.
+     */
+    private fun prepareDownloadForDetail() {
+        downloadPrepareJob?.cancel()
+        val state = _uiState.value
+        if (state.kidsMode) {
+            downloadPreparedReleaseId = null
+            _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.NotStarted) }
+            publishPrimaryActions()
+            return
+        }
+        val layout = state.layout ?: run {
+            downloadPreparedReleaseId = null
+            _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.NotStarted) }
+            publishPrimaryActions()
+            return
+        }
+        val print = downloadPreparePrint(
+            layout,
+            state.nextEpisode,
+            premiumAccess,
+            freeQualityCap,
+        ) ?: run {
+            downloadPreparedReleaseId = null
+            _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.NotStarted) }
+            publishPrimaryActions()
+            return
+        }
+        downloadPreparedReleaseId = print.releaseId
+        _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.Loading) }
+        publishPrimaryActions()
+        downloadPrepareJob = viewModelScope.launch {
+            val response = withTimeoutOrNull(DOWNLOAD_PREPARE_TIMEOUT_MS) {
+                catalogRepository.prepareDownload(
+                    print.releaseId,
+                    // Salaar (2026-11-12): a v2 detail's print id is a cat
+                    // id, a v1 detail's a legacy id — the universe rides
+                    // along here exactly as it does at Play-press time.
+                    legacyReleaseId = workId < 0,
+                )
+            }
+            val qualities = response?.takeIf { it.ok }?.qualities.orEmpty()
+            _uiState.update {
+                it.copy(
+                    downloadPrepare = if (qualities.isEmpty()) DownloadPrepareState.None
+                    else DownloadPrepareState.Ready(qualities),
+                )
+            }
+            publishPrimaryActions()
+        }
+    }
+
+    /**
+     * Verified-only downloads (Dec 2026): re-verify when the download
+     * target moved under the verdict. Resume landing after load can
+     * advance the next episode — the prepare that fired at load then
+     * covers an episode the button no longer saves, so a verdict for
+     * the old target must not stand. A verdict for the current target
+     * stands; anything else re-fires once for the new one. Called from
+     * [loadResume], the only in-page change to the next episode.
+     */
+    private fun maybeReprepareDownload() {
+        val state = _uiState.value
+        val layout = state.layout ?: return
+        val print = downloadPreparePrint(
+            layout,
+            state.nextEpisode,
+            premiumAccess,
+            freeQualityCap,
+        ) ?: return
+        if (print.releaseId == downloadPreparedReleaseId) return
+        prepareDownloadForDetail()
     }
 
     /** Gap A2: the Wi-Fi pre-buffer for the pre-resolved winner. Silent by contract. */

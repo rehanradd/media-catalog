@@ -52,6 +52,14 @@ data class QualityOption(
     /** Client-side decrypt scheme ("aes-ctr") when this rung's bytes are
      * ciphertext the app must decrypt on-device. Null/absent = plain bytes. */
     val decrypt: String? = null,
+    /**
+     * Verified-only downloads (Dec 2026): the server's own sanitized
+     * filename for this rung, from POST /api/v2/download/prepare — the
+     * download uses it verbatim, never rebuilt from the title + label.
+     * Null for every ladder-built rung, which never had a verified name;
+     * only rungs mapped from a prepare answer carry one.
+     */
+    val fileName: String? = null,
 ) {
     /** A rung you can only keep: the card says it out loud instead of failing quietly. */
     val downloadOnly: Boolean get() = !playsHere && !isProviderPage

@@ -31,6 +31,7 @@ rows at all, and it is set on the server instance, never on a request.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -237,6 +238,7 @@ PRINT_FORMULA = {
 ROUTE_BUCKETS = {
     "play": "play",
     "resolve": "play",
+    "download": "play",
     "report": "reports",
     "offset": "reports",
     "enrich": "reports",
@@ -264,7 +266,8 @@ ROUTE_ARITY = {
             "sync": (1,), "stats": (1,), "health": (1,), "feed.m3u": (1,),
             "works": (2, 4), "episodes": (2,), "releases": (2,), "resolve": (2,),
             "collections": (1, 2)},
-    "POST": {"play": (1,), "links": (3,), "episodes": (3,), "enrich": (1,)},
+    "POST": {"play": (1,), "links": (3,), "episodes": (3,), "enrich": (1,),
+             "download": (2,)},
 }
 
 
@@ -1744,6 +1747,8 @@ def bucket_for(path: str, method: str = "GET", warm: bool = False) -> str:
     if method == "POST":
         if head == "play":
             return ROUTE_BUCKETS["play"]
+        if head == "download":
+            return ROUTE_BUCKETS["download"]
         if head == "links" and len(segments) == 3 and segments[2] == "report":
             return ROUTE_BUCKETS["report"]
         if head == "episodes" and len(segments) == 3 and segments[2] == "offset":
@@ -2187,6 +2192,11 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
         if head == "play":
             route_play(handler, conn, body, rid=rid, path=path, operator=operator,
                        query=query, secret=secret)
+            return True
+
+        if head == "download" and len(segments) == 2 and segments[1] == "prepare":
+            route_download_prepare(handler, conn, body, rid=rid, path=path,
+                                   operator=operator, query=query, secret=secret)
             return True
 
         if head == "links" and len(segments) == 3 and segments[2] == "report":
@@ -3224,6 +3234,425 @@ def _negative_cached_tried(bundle) -> list:
             "reason": "all_siblings_negative_cached",
         })
     return tried
+
+
+# ── POST /download/prepare (download-verified-links) ───────────────────────
+#
+# The app's Download button waits on this: it lists ONLY qualities whose
+# link resolves to a real file right now, best-first, one entry per
+# quality, each with the opaque `stream_id` the app already downloads
+# from and the backend-computed filename. A quality whose best link is
+# a page, is dead, or cannot be proven inside the 10 s budget is simply
+# absent — never an error, never a press that fails.
+
+#: The whole prepare call — cache reads, live resolves, response — must
+#: answer inside the 10 s the app waits for its Download button
+#: ("Preparing download..." → enabled). The route's own deadline is 9 s,
+#: leaving 1 s for the JSON write; a live resolve still running at the
+#: deadline is abandoned, never awaited.
+_PREPARE_TIMEOUT_SECONDS = 9.0
+
+#: Bound on live resolves per call: the deadline is what stops the walk,
+#: but a fast-failing ladder of cold copies must not burn the whole
+#: budget on retries either.
+_PREPARE_MAX_LIVE_RESOLVES = 6
+
+#: Backups tried per quality after the tier winner, before giving up on
+#: the band.
+_PREPARE_MAX_BACKUPS_PER_QUALITY = 2
+
+#: A link whose kind IS a page, not a file behind a page: an iframe, an
+#: embed, an external viewer, or a row already classified viewer/page.
+#: These never reach a live resolve — the contract excludes the quality
+#: when its best link is a page, and resolving one would only spend the
+#: budget proving what the projection already knows. A `resolve`-kind
+#: copy is NOT in this set: it is a hoster page the resolver unwraps
+#: into a file, and the verification below is what proves it did.
+_PREPARE_PAGE_KINDS = frozenset(
+    {"iframe", "embed", "external", "viewer", "page"})
+
+#: A mime that names a page, never a file — the verification's second
+#: half. The cache and the resolver already refuse these, but a banked
+#: row from before the shape law (or a resolver answer that carried no
+#: kind) is judged here too, so the verdict never depends on one layer
+#: remembering.
+_PREPARE_PAGE_MIMES = frozenset({"text/html", "application/xhtml+xml"})
+
+#: Mime → extension for the filename. Unknown mimes fall back to the
+#: resolved URL's suffix, then to ".mp4" (the contract's default) —
+#: never ".bin": a download the app cannot name is a download the user
+#: cannot find.
+_PREPARE_MIME_EXTENSIONS = {
+    "video/mp4": ".mp4",
+    "video/x-matroska": ".mkv",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-msvideo": ".avi",
+    "video/x-flv": ".flv",
+    "video/mp2t": ".ts",
+    "video/mpeg": ".mpg",
+    "video/3gpp": ".3gp",
+    "video/x-ms-wmv": ".wmv",
+    "video/m4v": ".m4v",
+}
+_PREPARE_VIDEO_SUFFIXES = frozenset(_PREPARE_MIME_EXTENSIONS.values()) | {
+    ".mpeg", ".mp4v"}
+
+#: The characters Android refuses in a filename, plus control codes.
+#: Whitespace controls (tab, LF, CR...) are NOT in this set: the
+#: whitespace collapse below turns them into a single space instead of
+#: deleting them, so "Born\nAgain" becomes "Born Again", not "BornAgain".
+_PREPARE_FILENAME_BAD = re.compile(r"[/\\:*?\"<>|\x00-\x08\x0e-\x1f\x7f]+")
+
+
+def _prepare_extension(mime_type, url_hint) -> str:
+    """The resolved file's extension: mime first, URL suffix second."""
+    mime = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if mime in _PREPARE_MIME_EXTENSIONS:
+        return _PREPARE_MIME_EXTENSIONS[mime]
+    if url_hint:
+        suffix = os.path.splitext(
+            urllib.parse.urlparse(str(url_hint)).path)[1].lower()
+        if suffix in _PREPARE_VIDEO_SUFFIXES:
+            return suffix
+    return ".mp4"
+
+
+def _prepare_filename(title, quality, mime_type, url_hint=None) -> str:
+    """`clean work title + " " + quality + extension`, safe for Android.
+
+    The title loses the characters Android refuses in a filename, runs
+    of whitespace collapse to one space, and leading/trailing dots and
+    spaces go — a title that is only punctuation still names its file
+    ("Download") instead of producing ".720p.mp4". The extension is
+    the resolved file's, never a guess from the title.
+    """
+    clean = _PREPARE_FILENAME_BAD.sub("", str(title or ""))
+    clean = re.sub(r"\s+", " ", clean).strip(" .")
+    if not clean:
+        clean = "Download"
+    return f"{clean} {quality}{_prepare_extension(mime_type, url_hint)}"
+
+
+def _prepare_is_page_mime(mime_type) -> bool:
+    mime = str(mime_type or "").split(";", 1)[0].strip().lower()
+    return mime in _PREPARE_PAGE_MIMES
+
+
+def _prepare_cache_hit(conn, ledger_id):
+    """A banked file for this ledger row, or None.
+
+    `lookup_cache(want="download")` is the shared law: kind must be
+    'file' (a playlist is segments, not a file), the row must be
+    inside `reverify_after`, the failure circuit closed, no fresh
+    negative-cache record — exactly what the download route serves.
+    A hit whose mime names a page is refused here too: a banked row
+    from before the shape law must not outvote the mime.
+    """
+    try:
+        import resolved_cache
+        hit = resolved_cache.lookup_cache(conn, int(ledger_id), want="download")
+    except Exception:  # noqa: BLE001 — a cache fault is "unknown"
+        return None
+    if not hit or hit.get("kind") != "file":
+        return None
+    if _prepare_is_page_mime(hit.get("mime_type")):
+        return None
+    return hit
+
+
+def _prepare_live_verify(ledger_id, *, deadline, executor):
+    """One live resolve, bounded by the call's deadline.
+
+    The resolve runs on the executor's single worker so a slow unwrap
+    cannot eat the route's budget: `future.result` waits only for the
+    time left, and a timeout abandons the worker (it finishes on its
+    own thread and banks whatever it proved — a late bank is still a
+    true one). `deadline` is also passed through so the resolver's own
+    failover ladder stops starting new work at the same bound.
+    Returns the resolve dict on a proven file, else None. Never raises.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        import fast_fetch
+        future = executor.submit(
+            fast_fetch.resolve_live_source, int(ledger_id),
+            v2=True, want="download", deadline=deadline)
+    except Exception:  # noqa: BLE001 — a dead pool is "unknown"
+        return None
+    try:
+        result = future.result(timeout=remaining)
+    except Exception:  # noqa: BLE001 — timeout, cancellation, resolve fault
+        return None
+    if not isinstance(result, dict) or not result.get("success"):
+        return None
+    if not result.get("url"):
+        return None
+    if _prepare_is_page_mime(result.get("mime_type")):
+        return None
+    if result.get("kind") is not None and result.get("kind") != "file":
+        return None
+    return result
+
+
+def _prepare_ledger_for_link(conn, link):
+    """The ledger row a tier link presses, or None when the link has
+    no pressable handle (Session 111: a row with no ledger id mints
+    no stream_id, so it cannot be pressed from any bundle)."""
+    if not link.get("stream_id"):
+        return None
+    link_id = _int_or_none(link.get("link_id"))
+    if link_id is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT ledger_link_id FROM cat_links WHERE id = ?",
+            (int(link_id),)).fetchone()
+    except Exception:  # noqa: BLE001 — an unreadable ledger means "unknown"
+        return None
+    if row is None or row["ledger_link_id"] is None:
+        return None
+    return int(row["ledger_link_id"])
+
+
+def _prepare_kind_for_ledger(conn, ledger_id) -> str:
+    """The projected kind of one ledger row, "" when it cannot be read.
+
+    Only a pre-filter for backup handles (whose kind the tier does not
+    carry): a failed read means "unknown", never "page" — the
+    verification below is the real gate, so an unreadable kind must
+    not exclude a copy that would have verified.
+    """
+    try:
+        row = conn.execute(
+            "SELECT kind FROM cat_links WHERE ledger_link_id = ? LIMIT 1",
+            (int(ledger_id),)).fetchone()
+    except Exception:  # noqa: BLE001 — an unreadable ledger means "unknown"
+        return ""
+    return str(row["kind"] or "") if row else ""
+
+
+def _prepare_candidate_prints(conn, *, release_id, work_id, operator,
+                            legacy_release_id=True):
+    """Print ids for the target, best band first, or None when the
+    target is unknown or unlisted.
+
+    A named release walks its same-coverage siblings exactly like
+    /play (Session 110): the caller asked for one print, and a dead
+    best print must not hide a verified sibling of the same coverage.
+    A work walks its prints best-first. Both paths are adult-scoped
+    at the read, so an unlisted target answers exactly like a missing
+    one. `release_id` is a cat id when `legacy_release_id` is False
+    (the v2 detail hands the app cat ids); when True (the default,
+    like /play) it is a legacy `releases.id` translated through
+    cat_id_map, so a v1 detail's id never presses another title
+    (Salaar, Session 108).
+    """
+    if release_id is not None:
+        bundle = catalog_api.play_bundle(
+            conn, release_id=int(release_id), include_adult=bool(operator),
+            legacy_release_id=legacy_release_id)
+        if not bundle.get("ok"):
+            return None
+        named = bundle.get("release_id")
+        if named is None:
+            return None
+        ids = [int(named)] + _same_coverage_sibling_prints(
+            conn, int(named), operator=operator)
+        return _band_order(conn, ids)
+    where = "" if operator else f" AND {adult_scope('w')}"
+    row = conn.execute(
+        f"SELECT id FROM cat_works w WHERE w.id = ?{where}",
+        (int(work_id),)).fetchone()
+    if row is None:
+        return None
+    rows = conn.execute(
+        f"""
+        SELECT r.id FROM cat_releases r JOIN cat_works w ON w.id = r.work_id
+        WHERE r.work_id = :wid{where}
+        ORDER BY r.quality_score DESC, r.id ASC LIMIT :lim
+        """, {"wid": int(work_id), "lim": _candidate_cap()}).fetchall()
+    return _band_order(conn, [int(r["id"]) for r in rows])
+
+
+def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
+    """One slot per quality: the tier link + backup handles of the
+    best print in that band.
+
+    A print whose tier has no link (every copy dead) holds no slot — a
+    band with nothing to press is not a quality the picker can offer.
+    A gated print holds no slot for a free caller: the mint refuses
+    what the press would refuse (Session 123), so a listed 1080p
+    never 402s on press. The first print per quality wins the slot;
+    the prints arrive band-ordered, so the slot order is best-first.
+    Returns [(quality, band, [(ledger_id, kind), ...]), ...].
+    """
+    slots = []
+    seen_qualities = set()
+    for print_id in print_ids:
+        bundle = catalog_api.play_bundle(
+            conn, release_id=int(print_id), include_adult=bool(operator),
+            legacy_release_id=False)
+        if not bundle.get("ok"):
+            continue
+        if _bundle_is_gated(conn, bundle, is_vip=is_vip, operator=operator):
+            continue
+        tier_list = bundle.get("tiers") or []
+        if not tier_list:
+            continue
+        tier = tier_list[0]
+        quality = str(tier.get("quality") or "")
+        if not quality or quality in seen_qualities:
+            continue
+        seen_qualities.add(quality)
+        link = tier.get("link") or {}
+        candidates = []
+        ledger_id = _prepare_ledger_for_link(conn, link)
+        if ledger_id is not None:
+            candidates.append((ledger_id, str(link.get("kind") or "")))
+        for handle in (tier.get("backup_handles") or [])[
+                :_PREPARE_MAX_BACKUPS_PER_QUALITY]:
+            backup_id = redact.parse_token(str(handle), secret)
+            if backup_id is None:
+                continue
+            candidates.append((int(backup_id),
+                               _prepare_kind_for_ledger(conn, int(backup_id))))
+        if candidates:
+            slots.append((quality, str(tier.get("band") or ""),
+                          candidates))
+    return slots
+
+
+def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
+                           operator: bool, query=None, secret: str = "") -> None:
+    """POST /api/v2/download/prepare — verified-only download qualities.
+
+    `release_id` names one print; a `work_id` falls back to the work's
+    prints. `release_id` wins when both are given. `legacy_release_id`
+    (default True, like /play) says whether `release_id` is a legacy
+    `releases.id` to translate or a cat id to use as given. The answer
+    is always HTTP 200 for a well-formed request — an empty `qualities`
+    array when nothing verifies is a real answer, not an error — while
+    an unknown or unlisted target answers `not_found` exactly like
+    /play, so the route is never an oracle for hidden rows.
+    """
+    release_id = _int_or_none(body.get("release_id"))
+    work_id = _int_or_none(body.get("work_id"))
+    if release_id is None and work_id is None:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="One of `release_id` or `work_id` is required.")
+        return
+    # The id's universe, exactly like /play (Session 108): a v1 detail
+    # hands the app a legacy `releases.id`, a v2 detail a cat id. The
+    # app sends the flag (mirroring WirePlayRequest); default True so
+    # a caller that omits it still translates.
+    legacy_release_id = release_id is not None and \
+        body.get("legacy_release_id", True) is not False
+    is_vip = _request_is_vip(handler.headers, query or {}, secret=secret)
+    deadline = time.monotonic() + _PREPARE_TIMEOUT_SECONDS
+    print_ids = _prepare_candidate_prints(
+        conn, release_id=release_id, work_id=work_id, operator=operator,
+        legacy_release_id=legacy_release_id)
+    if print_ids is None:
+        problem(handler, code="not_found", rid=rid, instance=path,
+                detail="No such print in the catalog.")
+        return
+    slots = _prepare_quality_slots(conn, print_ids, operator=operator,
+                                   is_vip=is_vip, secret=secret)
+    # The work title is the filename's first word, read once: every
+    # slot belongs to the same work.
+    title = ""
+    if print_ids:
+        row = conn.execute(
+            "SELECT w.title FROM cat_releases r JOIN cat_works w"
+            " ON w.id = r.work_id WHERE r.id = ?",
+            (int(print_ids[0]),)).fetchone()
+        title = str(row["title"] or "") if row else ""
+    verified = {}
+    # Phase 1 — the bank: instant, no network. Every slot's candidates
+    # are checked before any live resolve starts, so a warm 720p is
+    # never starved by a cold 1080p eating the budget.
+    for quality, _band, candidates in slots:
+        for ledger_id, kind in candidates:
+            if str(kind or "").lower() in _PREPARE_PAGE_KINDS:
+                continue
+            hit = _prepare_cache_hit(conn, ledger_id)
+            if hit is not None:
+                verified[quality] = (ledger_id, hit.get("file_size_bytes"),
+                                     hit.get("mime_type"), hit.get("url"))
+                break
+    # Phase 2 — live resolves, best-first, inside the deadline. One
+    # worker, one resolve at a time; the budget is shared, and the
+    # walk stops the moment it is gone.
+    live_resolves = 0
+    executor = None
+    try:
+        for quality, _band, candidates in slots:
+            if quality in verified:
+                continue
+            for ledger_id, kind in candidates:
+                if quality in verified:
+                    break
+                if str(kind or "").lower() in _PREPARE_PAGE_KINDS:
+                    continue
+                if live_resolves >= _PREPARE_MAX_LIVE_RESOLVES:
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                if executor is None:
+                    executor = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=1)
+                live_resolves += 1
+                result = _prepare_live_verify(ledger_id, deadline=deadline,
+                                              executor=executor)
+                if result is None:
+                    continue
+                # A failover winner is a DIFFERENT row than the pressed
+                # one: the handle must name the row that actually
+                # served, or the app would download the pressed (dead)
+                # copy instead of the verified file.
+                serving = result.get("failover_row_id") or ledger_id
+                try:
+                    serving = int(serving)
+                except (TypeError, ValueError):
+                    serving = ledger_id
+                verified[quality] = (serving, result.get("file_size_bytes"),
+                                     result.get("mime_type"),
+                                     result.get("url"))
+            if time.monotonic() >= deadline:
+                break
+    finally:
+        if executor is not None:
+            # Never awaited: a worker still unwrapping at the deadline
+            # finishes on its own thread (and banks what it proved).
+            executor.shutdown(wait=False, cancel_futures=True)
+    band_of_quality = {quality: band for quality, band, _ in slots}
+    qualities = []
+    for quality in sorted(verified,
+                          key=lambda q: tiers.band_rank(band_of_quality.get(q, ""))):
+        ledger_id, size, mime, url = verified[quality]
+        try:
+            size_value = int(size) if size is not None else None
+        except (TypeError, ValueError):
+            size_value = None
+        stream_id = (redact.mint_token(int(ledger_id), secret) if secret
+                     else str(int(ledger_id)))
+        qualities.append({
+            "quality": quality,
+            "filename": _prepare_filename(title, quality, mime, url),
+            "stream_id": stream_id,
+            "size_bytes": size_value,
+        })
+    echo_release = release_id
+    if echo_release is None and print_ids:
+        echo_release = int(print_ids[0])
+    json_response(handler, {
+        "ok": True,
+        "release_id": echo_release,
+        "qualities": qualities,
+    }, rid=rid, cache=CACHE_NO_STORE, operator=operator)
 
 
 def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool,

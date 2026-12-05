@@ -358,6 +358,12 @@ class DeviceDownloadsRepository @Inject constructor(
         printLabel: String,
         posterUrl: String? = null,
         backupHandles: List<String> = emptyList(),
+        // Verified-only downloads (Dec 2026): the prepare answer's own
+        // filename for this copy — used verbatim (see [verbatimFileName]),
+        // never rebuilt from the title + label. Null for every enqueue
+        // that did not come from a prepare answer, which keeps the old
+        // derived name.
+        fileName: String? = null,
     ): DeviceDownloadResult = withContext(Dispatchers.IO) {
         if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
             "This copy has no address to download.",
@@ -447,7 +453,9 @@ class DeviceDownloadsRepository @Inject constructor(
             title = cleanTitle,
             printLabel = cleanLabel,
             mimeType = mime,
-            fileName = uniqueFileName(cleanTitle, cleanLabel, extensionFor(mime), entries),
+            fileName = fileName?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { verbatimFileName(it, entries) }
+                ?: uniqueFileName(cleanTitle, cleanLabel, extensionFor(mime), entries),
             bytesTotal = meta.fileSizeBytes ?: 0L,
             state = DeviceDownloadState.QUEUED,
             enqueuedAt = System.currentTimeMillis(),
@@ -937,6 +945,34 @@ class DeviceDownloadsRepository @Inject constructor(
         "video/webm" -> "webm"
         "video/x-msvideo" -> "avi"
         else -> "mp4"
+    }
+
+    /**
+     * Verified-only downloads (Dec 2026): a prepare answer's own filename,
+     * used verbatim — the server already sanitized it, so the only
+     * adjustments are the same ones the derived name gets: illegal
+     * characters stripped (a no-op on a properly sanitized name), the stem
+     * capped at [MAX_NAME_CHARS] with the extension kept, and a " (2)"
+     * suffix when another entry already owns the name — a verbatim name
+     * must never overwrite a different file.
+     */
+    private fun verbatimFileName(
+        name: String,
+        existing: List<DeviceDownloadEntity>,
+    ): String {
+        val sanitized = sanitize(name)
+        val dot = sanitized.lastIndexOf('.')
+        val stem = (if (dot > 0) sanitized.substring(0, dot) else sanitized)
+            .take(MAX_NAME_CHARS)
+        val ext = if (dot > 0) sanitized.substring(dot) else ""
+        val used = existing.map { it.fileName }.toSet()
+        var candidate = "$stem$ext"
+        var suffix = 2
+        while (candidate in used) {
+            candidate = "$stem ($suffix)$ext"
+            suffix++
+        }
+        return candidate
     }
 
     private fun uniqueFileName(

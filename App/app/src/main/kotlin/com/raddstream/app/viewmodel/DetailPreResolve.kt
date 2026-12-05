@@ -163,6 +163,59 @@ internal fun stepDownPrint(
 }
 
 /**
+ * Verified-only downloads (Dec 2026) — the print POST
+ * /api/v2/download/prepare verifies: the print the Download button would
+ * save. A movie's is the same print Play pre-resolves (best playable,
+ * VIP-aware); a series' is the next episode's own best keepable print, so
+ * the verdict covers the episode the button saves — falling back to the
+ * whole-work best print when the next episode has no print of its own
+ * (a season-pack print, which the episode ladder never carries). The
+ * fallback never names another episode's print: a verdict for E1 must
+ * not gate E2's button. Null when nothing can be verified: the button
+ * falls back to its legacy rules instead of preparing a print the viewer
+ * cannot save.
+ */
+internal fun downloadPreparePrint(
+    layout: ReleaseLayout?,
+    nextEpisode: Pair<Int, Int>?,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+): RankedPrint? {
+    if (layout?.isSeriesLike == true && nextEpisode != null) {
+        val episodePrints = layout.seasons
+            .firstOrNull { it.number == nextEpisode.first }
+            ?.episodes?.firstOrNull { it.numberWithinSeason == nextEpisode.second }
+            ?.prints.orEmpty()
+        bestEpisodePrintForDownload(episodePrints, premiumAccess, freeQualityCap)?.let { return it }
+    }
+    val best = bestPlayablePrintOf(layout, premiumAccess, freeQualityCap) ?: return null
+    return playStartPrint(layout, best, premiumAccess, freeQualityCap)
+}
+
+/**
+ * Verified-only downloads (Dec 2026): the best print of ONE episode the
+ * caller may actually save — the episode-scoped twin of
+ * [bestPlayablePrintOf]. Only prints with a keepable link count (a page
+ * is never a file to verify), and a locked print never wins for a free
+ * viewer when a free print of the same episode can play; a premium caller
+ * keeps the episode's raw best. Null when the episode has no print the
+ * caller may take at all.
+ */
+internal fun bestEpisodePrintForDownload(
+    prints: List<RankedPrint>,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+): RankedPrint? {
+    val keepable = prints.filter { print -> print.links.any { it.keepable } }
+    if (premiumAccess) return keepable.maxByOrNull { it.rankKey }
+    val allowed = keepable.filter {
+        !VipQualityGate.isPremiumResolution(it.resolution, freeQualityCap)
+    }
+    return allowed.filter { it.playableHere }.maxByOrNull { it.rankKey }
+        ?: allowed.maxByOrNull { it.rankKey }
+}
+
+/**
  * Salaar (2026-11-12) — the print Play actually starts on. A locked print is never
  * the answer when a free print can play: the hero's Watch Now and the print rows
  * step down to the best allowed print first, and only show the VIP lock when no
@@ -440,3 +493,11 @@ internal fun isTransientDetailError(ex: Exception): Boolean {
  */
 internal const val PRERESOLVE_TIMEOUT_MS: Long = 10_000L
 internal const val PLAY_V2_TIMEOUT_MS: Long = 6_000L
+
+/**
+ * Verified-only downloads (Dec 2026): the client safety ceiling on the
+ * prepare call. The backend guarantees an answer within 10 s; at 12 s the
+ * call is abandoned and treated as zero qualities — a disabled "No
+ * download available", never a button that waits forever.
+ */
+internal const val DOWNLOAD_PREPARE_TIMEOUT_MS: Long = 12_000L

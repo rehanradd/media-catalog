@@ -395,6 +395,47 @@ data class WirePlayRequest(
 )
 
 /**
+ * POST /api/v2/download/prepare (Dec 2026, verified-only downloads): pre-verify
+ * one release's download links while the viewer is still on the detail page, so
+ * the Download button only ever offers copies the server just proved playable.
+ * The request names the same print [WirePlayRequest] names — the detail page's
+ * best print — and `legacyReleaseId` names the id's universe exactly as play
+ * does (Salaar, 2026-11-12): a v1 detail hands out legacy `releases.id` (true),
+ * a v2 detail hands out a cat id (false), and the two universes share numbers,
+ * so only the caller can say. The response lists ONLY the qualities that
+ * verified, best-first; an empty `qualities` on HTTP 200 with `ok` true means
+ * nothing verified — not an error. Each quality carries the server's own
+ * sanitized filename, used verbatim for the download, and the opaque
+ * `stream_id` handle the existing download path already takes.
+ */
+data class DownloadPrepareRequest(
+    @SerializedName("release_id")
+    val releaseId: Int,
+    @SerializedName("legacy_release_id")
+    val legacyReleaseId: Boolean,
+)
+
+data class DownloadPrepareResponse(
+    val ok: Boolean = false,
+    @SerializedName("release_id")
+    val releaseId: Int? = null,
+    val qualities: List<VerifiedDownloadQuality> = emptyList(),
+)
+
+data class VerifiedDownloadQuality(
+    /** "720p" — the quality label, the picker's row key, in the server's best-first order. */
+    val quality: String? = null,
+    /** The correct sanitized filename — the download uses it verbatim, never rebuilt client-side. */
+    val filename: String? = null,
+    /** The opaque handle for the existing download path — the same kind /api/v2/play returns. */
+    @SerializedName("stream_id")
+    val streamId: String? = null,
+    /** Measured size in bytes, or null when the server never measured one. */
+    @SerializedName("size_bytes")
+    val sizeBytes: Long? = null,
+)
+
+/**
  * POST /api/v2/play response — the shape the server ACTUALLY sends
  * (`catalog_api.play_bundle`), not the §8.1 spec shape: there is no `renditions`,
  * no `entitlement`, no `expires_at` and no `work_key` on the wire. The server ranks
