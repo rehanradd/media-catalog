@@ -234,10 +234,11 @@ FIELD_SOURCES = {
     "cast": ("tmdb", "tvmaze", "anilist", "cinemeta"),
     "director": ("tmdb", "simkl", "omdb", "cinemeta"),
     "year": ("tmdb", "simkl", "cinemeta", "tvmaze", "anilist", "kitsu"),
-    # Only TMDb carries a full YYYY-MM-DD date today: Cinemeta's
-    # releaseInfo is year-only, TVMaze premiered / OMDb Released are not
-    # wired yet (Phase 2 question).
-    "release_date": ("tmdb",),
+    # TMDb carries the full YYYY-MM-DD date first; OMDb's "Released" and
+    # TVMaze's "premiered" are wired now (Phase 2): OMDb only on a TMDb
+    # no_match, TVMaze after OMDb (series-only — its lookup returns None
+    # for movies). Cinemeta's releaseInfo is year-only, so it stays out.
+    "release_date": ("tmdb", "omdb", "tvmaze"),
     "tmdb_id": ("tmdb", "simkl"),
     "imdb_id": ("tmdb", "omdb", "mdblist", "trakt"),
     "genres": ("tmdb", "simkl", "cinemeta", "anilist", "kitsu"),
@@ -1511,6 +1512,12 @@ class OmdbSource(Source):
         out.set("cast", payload.get("Actors"), self.NAME)
         out.set("director", payload.get("Director"), self.NAME)
         out.set("year", payload.get("Year"), self.NAME)
+        # "Released" is a human date ("29 Jun 2023") or "N/A": normalize
+        # it to strict ISO here, because to_post_updates drops anything
+        # that is not already ISO — a raw value would never land.
+        released = normalize_release_date(payload.get("Released"))
+        if released is not None:
+            out.set("release_date", released, self.NAME)
         if payload.get("Genre"):
             out.set("genres", [g.strip() for g in str(payload["Genre"]).split(",")], self.NAME)
         if payload.get("imdbID"):
@@ -1562,6 +1569,12 @@ class TvmazeSource(Source):
         image = show.get("image") or {}
         out.set("poster", image.get("original") or image.get("medium"), self.NAME)
         out.set("year", show.get("premiered"), self.NAME)
+        # "premiered" is already ISO ("2017-04-05") or null; normalize it
+        # the same way (real calendar date, year capped at 2027) so a
+        # malformed value is dropped here, never written.
+        premiered = normalize_release_date(show.get("premiered"))
+        if premiered is not None:
+            out.set("release_date", premiered, self.NAME)
         if show.get("genres"):
             out.set("genres", show["genres"], self.NAME)
         externals = show.get("externals") or {}
@@ -2143,16 +2156,42 @@ def plan_datasets_pass(conn: sqlite3.Connection, columns: set[str],
     return stats
 
 
-def _representatives(conn: sqlite3.Connection, columns: set[str],
-                     wanted: list[str], plan: Plan, *,
-                     limit: int = 0, after_id: int = 0,
-                     force: bool = False) -> list[dict]:
-    """One representative per work: the posts of a key ranked by how much
-    they still miss (most missing first, ties by lowest id), up to three
-    candidates. The emptiest post is the one that needs the API most — and
-    if its title turns out unsearchable, the next candidate gets a try.
-    The representative's title/year is what the APIs search on."""
-    reps: list[dict] = []
+# The launch set, as frozen by generate_launch_db.py: clean works with a
+# poster and at least one active link. The same _lp query, against this
+# database (no `live.` prefix — the run reads one DB, read-only).
+LAUNCH_POSTS_SQL = """
+SELECT DISTINCT post_id FROM cat_work_sites
+WHERE work_id IN (
+    SELECT w.id FROM cat_works w
+    WHERE w.is_18_plus = 0
+      AND w.poster_url IS NOT NULL AND trim(w.poster_url) != ''
+      AND EXISTS (SELECT 1 FROM cat_links l
+                  WHERE l.work_id = w.id AND l.state = 'active'))
+"""
+
+
+def load_launch_post_ids(conn: sqlite3.Connection) -> set[int]:
+    """Post ids of the launch set, loaded once at run start. An empty set
+    when the projection tables are absent (a staging DB without cat_works)
+    — the caller then treats every rep as non-launch and behaviour is
+    unchanged."""
+    tables = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"cat_works", "cat_work_sites", "cat_links"} <= tables:
+        return set()
+    return {row[0] for row in conn.execute(LAUNCH_POSTS_SQL)}
+
+
+def _collect_reps(conn: sqlite3.Connection, columns: set[str],
+                  wanted: list[str], plan: Plan, reps: list[dict], *,
+                  limit: int = 0, after_id: int = 0, force: bool = False,
+                  launch_only: bool | None = None,
+                  launch_post_ids: set[int] | None = None) -> None:
+    """One streaming pass over _stream_groups, appending reps to ``reps``
+    until ``limit`` is reached (0 = no cap). With ``launch_only`` True /
+    False, only reps whose representative post id is / is not in
+    ``launch_post_ids`` are kept; None keeps every rep — today's
+    behaviour. Memory stays bounded: at most ``limit`` reps are held."""
     for key, rows in _stream_groups(conn, columns):
         if limit and len(reps) >= limit:
             break
@@ -2167,8 +2206,43 @@ def _representatives(conn: sqlite3.Connection, columns: set[str],
         if not candidates:
             continue
         candidates.sort(key=lambda c: (-len(c["missing"]), c["id"]))
-        reps.append({"id": candidates[0]["id"], "key": key,
+        rep_id = candidates[0]["id"]
+        if launch_only is True and rep_id not in launch_post_ids:
+            continue
+        if launch_only is False and rep_id in launch_post_ids:
+            continue
+        reps.append({"id": rep_id, "key": key,
                      "candidates": candidates[:3]})
+
+
+def _representatives(conn: sqlite3.Connection, columns: set[str],
+                     wanted: list[str], plan: Plan, *,
+                     limit: int = 0, after_id: int = 0,
+                     force: bool = False,
+                     launch_post_ids: set[int] | None = None) -> list[dict]:
+    """One representative per work: the posts of a key ranked by how much
+    they still miss (most missing first, ties by lowest id), up to three
+    candidates. The emptiest post is the one that needs the API most — and
+    if its title turns out unsearchable, the next candidate gets a try.
+    The representative's title/year is what the APIs search on.
+
+    With ``launch_post_ids`` given, two streaming passes run instead of
+    one: pass 1 collects only launch-set reps (up to ``limit``); pass 2
+    runs only when pass 1 found fewer than ``limit`` and fills the rest
+    with non-launch reps. Without it, one pass — exactly today's
+    behaviour."""
+    reps: list[dict] = []
+    if launch_post_ids is None:
+        _collect_reps(conn, columns, wanted, plan, reps, limit=limit,
+                      after_id=after_id, force=force)
+    else:
+        _collect_reps(conn, columns, wanted, plan, reps, limit=limit,
+                      after_id=after_id, force=force, launch_only=True,
+                      launch_post_ids=launch_post_ids)
+        if not limit or len(reps) < limit:
+            _collect_reps(conn, columns, wanted, plan, reps, limit=limit,
+                          after_id=after_id, force=force, launch_only=False,
+                          launch_post_ids=launch_post_ids)
     return reps
 
 
@@ -2269,15 +2343,18 @@ def _resolve_representative(rep: dict, sources: dict, plan: Plan,
 def plan_api_pass(conn: sqlite3.Connection, columns: set[str],
                   wanted: list[str], sources: dict, plan: Plan, *,
                   limit: int = 0, after_id: int = 0, workers: int = DEFAULT_WORKERS,
-                  force: bool = False, writer=None) -> dict:
+                  force: bool = False, writer=None,
+                  launch_post_ids: set[int] | None = None) -> dict:
     """The API pass over the representatives, in a thread pool. Sources are
     thread-safe (each owns its Pace + HttpClient; the cache is read/written
     under no lock, which is safe here because a key is written by at most
-    one worker — the representative's lookup key is unique to its title)."""
+    one worker — the representative's lookup key is unique to its title).
+    With ``launch_post_ids`` given, launch-set works are resolved first."""
     stats = {"representatives": 0, "filled": 0, "by_field": {},
              "no_match": 0, "failed": 0}
     reps = _representatives(conn, columns, wanted, plan, limit=limit,
-                            after_id=after_id, force=force)
+                            after_id=after_id, force=force,
+                            launch_post_ids=launch_post_ids)
     stats["representatives"] = len(reps)
     if not reps:
         return stats
@@ -2638,10 +2715,13 @@ def build_sources(cache: ResponseCache, wanted_sources: list[str] | None = None,
 def run(conn: sqlite3.Connection, *, wanted: list[str], sources: dict,
         datasets: ImdbDatasets | None, cache: ResponseCache,
         limit: int = 0, after_id: int = 0, workers: int = DEFAULT_WORKERS,
-        force: bool = False, writer=None) -> tuple[Plan, dict]:
+        force: bool = False, writer=None,
+        launch_first: bool = False) -> tuple[Plan, dict]:
     """The four passes, in priority order. Returns (plan, report-stats).
     With a writer, each pass streams its filled posts to disk in batches
-    as it goes — a killed run loses at most one batch."""
+    as it goes — a killed run loses at most one batch. With
+    ``launch_first``, the launch-set post ids are loaded once here and the
+    API pass resolves launch-set works before the rest."""
     columns = post_columns(conn)
     if "posts" not in {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}:
@@ -2651,6 +2731,11 @@ def run(conn: sqlite3.Connection, *, wanted: list[str], sources: dict,
         raise ValueError("posts has none of the fillable columns")
     plan = Plan()
     stats: dict = {"wanted": available, "passes": {}}
+    launch_post_ids: set[int] | None = None
+    if launch_first:
+        launch_post_ids = load_launch_post_ids(conn)
+        stats["launch_first"] = True
+        stats["launch_posts"] = len(launch_post_ids)
     if writer is not None:
         for post_id, fields in writer.flushed.items():
             plan.seed(post_id, fields)
@@ -2674,7 +2759,7 @@ def run(conn: sqlite3.Connection, *, wanted: list[str], sources: dict,
         stats["passes"]["api"] = plan_api_pass(
             conn, columns, available, sources, plan,
             limit=limit, after_id=after_id, workers=workers, force=force,
-            writer=writer)
+            writer=writer, launch_post_ids=launch_post_ids)
 
     # Propagation: an API/datasets win on one post now reaches its siblings.
     site_second = plan_site_pass(conn, columns, available, plan,
@@ -3094,6 +3179,10 @@ def build_parser() -> argparse.ArgumentParser:
                              + ", ".join(FIELDS))
     parser.add_argument("--limit", type=int, default=0,
                         help="API pass: at most this many works (0 = all)")
+    parser.add_argument("--launch-first", action="store_true",
+                        help="API pass: resolve launch-set works first "
+                             "(clean + poster + >=1 active link, per the "
+                             "launch DB), then the rest up to --limit")
     parser.add_argument("--after-id", type=int, default=0,
                         help="API pass: resume after this representative post id")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
@@ -3189,7 +3278,8 @@ def main(argv=None) -> int:
         plan, stats = run(
             conn, wanted=wanted, sources=sources, datasets=datasets,
             cache=cache, limit=args.limit, after_id=args.after_id,
-            workers=args.workers, force=args.force, writer=writer)
+            workers=args.workers, force=args.force, writer=writer,
+            launch_first=args.launch_first)
     except ValueError as error:
         print(f"[!] {error}", file=sys.stderr)
         return 2
