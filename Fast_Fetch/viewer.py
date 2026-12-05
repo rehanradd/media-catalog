@@ -8376,7 +8376,7 @@ def _counted_stats(conn):
     """
     try:
         posts_c = conn.execute(
-            "SELECT COUNT(*) FROM cat_works WHERE " + redact.adult_clause("cat_works")
+            "SELECT COUNT(*) FROM cat_works WHERE " + redact.adult_work_clause("cat_works")
         ).fetchone()[0]
     except Exception:
         posts_c = conn.execute(

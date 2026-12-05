@@ -20,6 +20,7 @@ from pathlib import Path
 
 os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 
+import adult_denylist
 import catalog_api
 import catalog_v2
 import dedup_fold
@@ -3223,6 +3224,106 @@ class CarryoverFixTests(ProjectionTestCase):
         self.assertEqual(works[0]["year"], 2020,
                          "first remapped post's year is the fallback")
 
+
+
+class DenylistTests(ProjectionTestCase):
+    """G1.1: the `adult_denylist` DDL, the exposed-works derivation, and the
+    refresh script (`adult_denylist.py`) — the maintenance mechanism until
+    the merge/projector path owns the precomputed column."""
+
+    def _expose(self):
+        """One public work with a flagged post folded into it (the G1.1
+        shape), one flagged work of its own, one clean public work."""
+        self.add_post("vegamovies", "https://vegamovies.test/example-film/",
+                      clean_title="Example Film", year=2024)
+        flagged_post = self.add_post(
+            "hdhub4u", "https://hdhub4u.test/flagged-twin/",
+            clean_title="Flagged Twin", year=2024, is_18_plus=1)
+        self.add_post("multimovies", "https://multimovies.test/clean-film/",
+                      clean_title="Clean Film", year=2024)
+        self.project()
+        work_id = int(self.works("Example Film")[0]["id"])
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cat_work_sites"
+            " (work_id, source_site, post_id, page_url, page_title)"
+            " VALUES (?, 'hdhub4u', ?, ?, 'folded flagged post')",
+            (work_id, flagged_post, "https://hdhub4u.test/flagged-twin/"))
+        self.conn.commit()
+        return work_id, flagged_post
+
+    def test_ddl_creates_the_denylist_table(self):
+        self.project()
+        cols = [row[1] for row in self.conn.execute(
+            "PRAGMA table_info(adult_denylist)")]
+        self.assertEqual(cols, ["work_id", "source", "decided_at"])
+
+    def test_derivation_finds_only_the_exposed_public_work(self):
+        work_id, _flagged = self._expose()
+        self.assertEqual(adult_denylist.derive_exposed(self.conn), [work_id])
+        flagged_work = int(self.works("Flagged Twin")[0]["id"])
+        clean_work = int(self.works("Clean Film")[0]["id"])
+        self.assertNotIn(flagged_work, adult_denylist.derive_exposed(self.conn))
+        self.assertNotIn(clean_work, adult_denylist.derive_exposed(self.conn))
+
+    def test_assertion_is_zero_only_with_the_denylist_leg(self):
+        work_id, _flagged = self._expose()
+        self.assertEqual(adult_denylist.assertion_counts(self.conn), (1, 1))
+        result = adult_denylist.refresh(
+            self.conn, source="g11-derivation-20261205",
+            decided_at="2026-12-05T23:30:00+05:00")
+        self.conn.commit()
+        self.assertEqual(result, {"derived": 1, "inserted": 1, "already": 0,
+                                  "pruned": []})
+        self.assertEqual(adult_denylist.assertion_counts(self.conn), (1, 0))
+
+    def test_refresh_never_deletes_without_prune(self):
+        work_id, flagged_post = self._expose()
+        adult_denylist.refresh(self.conn, source="g11-derivation-20261205",
+                               decided_at="2026-12-05T23:30:00+05:00")
+        self.conn.commit()
+        # The flagged post is un-folded: the work is no longer exposed.
+        self.conn.execute(
+            "DELETE FROM cat_work_sites WHERE work_id = ? AND post_id = ?",
+            (work_id, flagged_post))
+        self.conn.commit()
+        result = adult_denylist.refresh(
+            self.conn, source="g11-derivation-20261205",
+            decided_at="2026-12-05T23:30:00+05:00")
+        self.conn.commit()
+        self.assertEqual(result["inserted"], 0)
+        self.assertEqual(result["pruned"], [])
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [work_id])
+        # Only the explicit --prune removes it, and names it.
+        result = adult_denylist.refresh(
+            self.conn, source="g11-derivation-20261205",
+            decided_at="2026-12-05T23:30:00+05:00", prune=True)
+        self.conn.commit()
+        self.assertEqual(result["pruned"], [work_id])
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [])
+
+    def test_denylist_survives_reprojection(self):
+        work_id, _flagged = self._expose()
+        adult_denylist.refresh(self.conn, source="g11-derivation-20261205",
+                               decided_at="2026-12-05T23:30:00+05:00")
+        self.conn.commit()
+        self.project()
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [work_id])
+
+    def test_cli_report_apply_assert(self):
+        work_id, _flagged = self._expose()
+        db = str(self.db_path)
+        # Report-only writes nothing: the denylist stays empty.
+        self.assertEqual(adult_denylist.main([db]), 0)
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [])
+        # --assert fails while the work is still exposed.
+        self.assertEqual(adult_denylist.main([db, "--assert"]), 1)
+        # --apply inserts it; --assert then passes.
+        self.assertEqual(adult_denylist.main([db, "--apply"]), 0)
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [work_id])
+        self.assertEqual(adult_denylist.main([db, "--assert"]), 0)
+        # A second --apply is a no-op (idempotent upsert).
+        self.assertEqual(adult_denylist.main([db, "--apply"]), 0)
+        self.assertEqual(adult_denylist.current_denylist(self.conn), [work_id])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

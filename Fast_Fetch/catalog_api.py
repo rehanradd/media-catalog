@@ -330,10 +330,34 @@ def _episode_range_bounds(text) -> tuple[int, int]:
 
 
 def _adult_clause(alias: str) -> str:
-    """§13's one predicate, from `redact.adult_clause` — the same string
+    """§13's one predicate, from `redact.adult_work_clause` — the same string
     `api_v2.adult_scope()` uses, so the read layer and the wire cannot drift apart
-    into two rules with two blind spots."""
-    return redact.adult_clause(alias)
+    into two rules with two blind spots.
+
+    G1.1: work-level only — the denylist leg excludes public works containing a
+    flagged folded post. Post paths keep `redact.adult_clause` alone (post ids
+    != work ids); see `redact.adult_work_clause`.
+    """
+    return redact.adult_work_clause(alias)
+
+
+def is_denylisted(conn, work_id: int) -> bool:
+    """G1.1: is this work on the `adult_denylist`?
+
+    The detail functions (`work_detail`, `episode_detail`, `release_detail`,
+    `episode_manifest`, `resolve_entitlement`, `resolve_episode_target`) gate
+    on `is_18_plus` in Python, not through `_adult_clause` — they fetch one
+    row by id and answer not_found — so the denylist leg reaches them here,
+    beside the flag check, instead of in SQL. A missing table raises: the
+    same fail-loud contract as the SQL predicate (the gate creates the table
+    before the API restarts, and `catalog_v2` DDL creates it on every
+    projection, so a missing table means a broken deploy, not a work to
+    serve).
+    """
+    row = conn.execute(
+        "SELECT 1 FROM adult_denylist WHERE work_id = ?", (int(work_id),)
+    ).fetchone()
+    return row is not None
 
 
 def _has_table(conn, name: str) -> bool:
@@ -2716,9 +2740,10 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
     if work_row is None:
         return _not_found(_NOT_FOUND_WORK)
     work = _as_dict(work_row)
-    if not include_adult and int(work.get("is_18_plus") or 0):
-        return _not_found(_NOT_FOUND_WORK)
     wid = int(work["id"])
+    if not include_adult and (int(work.get("is_18_plus") or 0)
+                              or is_denylisted(conn, wid)):
+        return _not_found(_NOT_FOUND_WORK)
 
     release_rows = conn.execute(
         "SELECT * FROM cat_releases WHERE work_id = ?"
@@ -3131,7 +3156,8 @@ def episode_detail(conn, *, episode_id, include_adult=False) -> dict:
         JOIN cat_seasons s ON s.id = e.season_id
         JOIN cat_works w ON w.id = e.work_id WHERE e.id = ?
         """, (target_id,)).fetchone()
-    if row is None or ((row["is_18_plus"] or 0) and not include_adult):
+    if row is None or (not include_adult and ((row["is_18_plus"] or 0)
+                                               or is_denylisted(conn, row["work_id"]))):
         return _not_found("Episode not found")
     episode = _as_dict(row)
     work = {"id": episode["work_id"], "work_key": episode["work_key"],
@@ -3280,7 +3306,8 @@ def release_detail(conn, *, release_id, include_adult=False) -> dict:
                w.year FROM cat_releases r JOIN cat_works w ON w.id = r.work_id
         WHERE r.id = ?
         """, (rid,)).fetchone()
-    if row is None or ((row["is_18_plus"] or 0) and not include_adult):
+    if row is None or (not include_adult and ((row["is_18_plus"] or 0)
+                                               or is_denylisted(conn, row["work_id"]))):
         return _not_found(_NOT_FOUND_RELEASE)
     release = _as_dict(row)
     links_by_release = _ordered_links(conn, [release["id"]])
@@ -3355,7 +3382,8 @@ def episode_manifest(conn, *, work_id=None, work_key=None, slug=None, season=Non
     if row is None:
         return _not_found(_NOT_FOUND_WORK)
     work = _as_dict(row)
-    if not include_adult and int(work.get("is_18_plus") or 0):
+    if not include_adult and (int(work.get("is_18_plus") or 0)
+                              or is_denylisted(conn, int(work["id"]))):
         return _not_found(_NOT_FOUND_WORK)
 
     family = catalog_v2.work_family(str(work.get("work_type") or "unknown"))
@@ -3796,7 +3824,8 @@ def resolve_entitlement(conn, *, work_id=None, work_key=None, release_id=None,
     if work_row is None:
         return _not_found(_NOT_FOUND_WORK)
     work = _as_dict(work_row)
-    if not include_adult and int(work.get("is_18_plus") or 0):
+    if not include_adult and (int(work.get("is_18_plus") or 0)
+                              or is_denylisted(conn, int(work["id"]))):
         return _not_found(_NOT_FOUND_WORK)
     moment = float(now if now not in (None, "") else time.time())
     # Copied, never mutated: `principal` belongs to the caller (viewer.py holds it).
@@ -3923,7 +3952,8 @@ def resolve_episode_target(conn, *, work_id=None, work_key=None, season=0, episo
     if row is None:
         return _not_found(_NOT_FOUND_WORK)
     work = _as_dict(row)
-    if not include_adult and int(work.get("is_18_plus") or 0):
+    if not include_adult and (int(work.get("is_18_plus") or 0)
+                              or is_denylisted(conn, int(work["id"]))):
         return _not_found(_NOT_FOUND_WORK)
     if episode in (None, ""):
         return _bad_input("episode is required")
@@ -4003,9 +4033,13 @@ def catalog_state(conn) -> dict:
 
     Every count excludes adult works, so an ETag can never hint at hidden rows and a
     cached `browse` response is invalidated exactly when its own visible rows change.
+
+    G1.1: the count predicate is the same one `_adult_clause` returns, so
+    denylisted works are excluded from the counts exactly as they are from
+    the listings — otherwise the totals would advertise hidden rows.
     """
     _require_row_factory(conn)
-    adult_sql = "COALESCE(w.is_18_plus, 0) = 0"
+    adult_sql = _adult_clause("w")
     rev_row = conn.execute("SELECT COALESCE(MAX(source_rev), 0) AS v FROM cat_works").fetchone()
     works = conn.execute(
         f"SELECT COUNT(*) AS n FROM cat_works w WHERE {adult_sql}").fetchone()["n"]

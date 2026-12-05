@@ -185,7 +185,18 @@ def _looks_like_file(url: str) -> bool:
     return path.endswith(_MEDIA_MARKERS) or any(m in low for m in _FILE_HOST_MARKERS)
 
 
-DDL = """
+#: G1.1 (2026-12-05): the interim adult denylist table, kept as its own
+#: constant so test fixtures that hand-build the schema can create exactly
+#: this table without executing the whole DDL (which would mint every cat_*
+#: table). The comment explaining the table lives with its use in DDL below.
+ADULT_DENYLIST_DDL = """CREATE TABLE IF NOT EXISTS adult_denylist (
+    work_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    decided_at TEXT NOT NULL
+);"""
+
+
+DDL = f"""
 CREATE TABLE IF NOT EXISTS cat_works (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     work_key TEXT UNIQUE NOT NULL,
@@ -231,6 +242,25 @@ CREATE TABLE IF NOT EXISTS cat_work_aliases (
     kind TEXT NOT NULL DEFAULT 'aka',
     PRIMARY KEY (work_id, alias, source_site)
 );
+
+-- G1.1 (2026-12-05): the interim adult denylist — public works
+-- (`cat_works.is_18_plus = 0`) that contain >= 1 flagged folded post. The
+-- public-visibility predicate for WORKS (`redact.adult_work_clause`, used by
+-- `api_v2.adult_scope` and `catalog_api._adult_clause`) excludes these
+-- work_ids. The projector does NOT read this table and must KEEP the works,
+-- flagged, or the work_id references break.
+-- INTERIM per Claude flag 5b (plan v2.2 closure): the final design is a
+-- PRECOMPUTED column on `cat_works` (e.g. `has_flagged_source`) maintained by
+-- the merge/projector path when classifications change, replacing the
+-- denylist-table read. That path does not exist yet (no scheduler daemon, no
+-- change journal, no merge-time classification hook — gates G3/G5), so until
+-- it does this small static table — maintained by `adult_denylist.py`, which
+-- re-derives the exposed set and upserts it — is the maintenance mechanism.
+-- A 35-row static-table lookup is NOT a request-time ledger read, which §3.1
+-- forbids; the predicate never touches `posts`/`releases`/`download_sources`.
+-- The table is deliberately NOT one of the tables `project()` rebuilds, so a
+-- re-projection never wipes it.
+{ADULT_DENYLIST_DDL}
 
 CREATE TABLE IF NOT EXISTS cat_work_sites (
     work_id INTEGER NOT NULL,

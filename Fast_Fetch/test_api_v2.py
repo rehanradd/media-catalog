@@ -52,6 +52,7 @@ from urllib.parse import parse_qsl, unquote, urlparse
 
 os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 
+import adult_denylist
 import api_v2
 import catalog_api
 import catalog_v2
@@ -928,6 +929,158 @@ class V2AdultRuleTests(V2WireFixture):
         operator = self.get("/api/v2/sync", {"scope": "catalog", "limit": 200},
                             operator=True)
         self.assertIn("Adult Diary", [item["title"] for item in operator.json["items"]])
+
+
+# ── 1a. G1.1: the adult denylist — a public work with a flagged folded post ──
+
+class V2DenylistTests(V2WireFixture):
+    """G1.1: `adult_denylist` hides a PUBLIC work that contains a flagged
+    folded post — the shape the Nov 28 projection left exposed (35 works
+    live, 2026-12-05). The work is unflagged (`is_18_plus = 0`); the flag
+    lives on a post folded into it after the last projection. The hide must
+    be indistinguishable from absence on every public route, and the
+    operator must still see the work."""
+
+    def _fold_flagged_post_into(self, work_id):
+        """Fold one flagged ledger post into a public work, the G1.1 shape.
+
+        The post stays flagged, the work stays public — the projection has
+        not re-run since the post arrived, so only the denylist can hide it.
+        """
+        flagged_post = self._one(
+            "SELECT id FROM posts WHERE is_18_plus = 1 LIMIT 1")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cat_work_sites"
+            " (work_id, source_site, post_id, page_url, page_title)"
+            " VALUES (?, 'hdhub4u', ?, ?, 'folded flagged post')",
+            (work_id, flagged_post,
+             f"https://hdhub4u.test/folded-{flagged_post}/"))
+        self.conn.commit()
+        return flagged_post
+
+    def _denylist(self, work_id):
+        """The gate's own mechanism: derive + upsert, exactly as the
+        refresh script does it."""
+        result = adult_denylist.refresh(
+            self.conn, source="g11-derivation-20261205",
+            decided_at="2026-12-05T23:30:00+05:00")
+        self.conn.commit()
+        return result
+
+    def _expose_and_denylist(self):
+        self._fold_flagged_post_into(self.public_work_id)
+        return self._denylist(self.public_work_id)
+
+    def test_derivation_finds_the_public_work_with_a_flagged_folded_post(self):
+        self._fold_flagged_post_into(self.public_work_id)
+        self.assertEqual(adult_denylist.derive_exposed(self.conn),
+                         [self.public_work_id])
+        without, with_leg = adult_denylist.assertion_counts(self.conn)
+        self.assertEqual((without, with_leg), (1, 1),
+                         "before the upsert the serving predicate still exposes it")
+        result = self._denylist(self.public_work_id)
+        self.assertEqual(result, {"derived": 1, "inserted": 1, "already": 0,
+                                  "pruned": []})
+        without, with_leg = adult_denylist.assertion_counts(self.conn)
+        self.assertEqual((without, with_leg), (1, 0))
+
+    def test_denylisted_public_work_answers_exactly_like_a_missing_id(self):
+        self._expose_and_denylist()
+        cases = [
+            (f"/api/v2/works/{self.public_work_id}", None,
+             f"/api/v2/works/{self.missing_work_id}", None),
+            (f"/api/v2/releases/{self.public_release_id}", None,
+             f"/api/v2/releases/{self.missing_release_id}", None),
+            (f"/api/v2/resolve/{self.handle(self.public_link_id)}", {"redirect": "0"},
+             f"/api/v2/resolve/{self.handle(self.missing_link_id)}", {"redirect": "0"}),
+        ]
+        for hidden, hidden_query, absent, absent_query in cases:
+            with self.subTest(route=hidden):
+                first = self.get(hidden, hidden_query)
+                second = self.get(absent, absent_query)
+                self.assertEqual(first.status, 404)
+                self.assertEqual(second.status, 404, f"{absent} disagrees about absence")
+                self.assertEqual(first.code, "not_found")
+                self.assertEqual(second.code, "not_found")
+                body_a, body_b = dict(first.json), dict(second.json)
+                body_b["instance"] = body_a["instance"]
+                body_b["request_id"] = body_a["request_id"]
+                self.assertEqual(body_a, body_b,
+                                 f"{hidden} is distinguishable from {absent}")
+        with self.subTest(route="/api/v2/play"):
+            first = self.post("/api/v2/play", {"work_id": self.public_work_id})
+            second = self.post("/api/v2/play", {"work_id": self.missing_work_id})
+            self.assertEqual(first.status, 404)
+            self.assertEqual(second.status, 404)
+            self.assertEqual(first.code, "not_found")
+            self.assertEqual(first.json["detail"], second.json["detail"])
+        with self.subTest(route="/api/v2/download/prepare"):
+            # A hidden work must 404 before any resolve is attempted.
+            with unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source",
+                    side_effect=AssertionError(
+                        "prepare must not live-resolve a hidden work")):
+                first = self.post("/api/v2/download/prepare",
+                                  {"work_id": self.public_work_id})
+                second = self.post("/api/v2/download/prepare",
+                                   {"work_id": self.missing_work_id})
+            self.assertEqual(first.status, 404)
+            self.assertEqual(second.status, 404)
+            self.assertEqual(first.code, "not_found")
+            self.assertEqual(first.json["detail"], second.json["detail"])
+
+    def test_denylisted_work_is_absent_from_every_collection(self):
+        self._expose_and_denylist()
+        reply = self.get("/api/v2/browse", {"limit": 100, "sort": "title"})
+        self.assertNotIn("Dune Protocol",
+                         [item["title"] for item in reply.json["items"]])
+        self.assertEqual(reply.json["total_estimate"], reply.json["count"])
+        reply = self.get("/api/v2/search", {"q": "dune"})
+        self.assertNotIn("Dune Protocol",
+                         [item["title"] for item in reply.json["items"]])
+        reply = self.get("/api/v2/suggest", {"q": "dune"})
+        self.assertEqual(reply.json["items"], [])
+        reply = self.get("/api/v2/sync", {"scope": "catalog", "limit": 200})
+        self.assertNotIn("Dune Protocol",
+                         [item["title"] for item in reply.json["items"]])
+        self.assertNotIn(self.public_work_id,
+                         [item["id"] for item in reply.json["items"]])
+        reply = self.get("/api/v2/feed.m3u")
+        self.assertNotIn("Dune Protocol", reply.text)
+        reply = self.get("/api/v2/stats")
+        stored = self.conn.execute(
+            "SELECT COUNT(*) FROM cat_works").fetchone()[0]
+        flagged = self.conn.execute(
+            "SELECT COUNT(*) FROM cat_works WHERE is_18_plus = 1").fetchone()[0]
+        denylisted = self.conn.execute(
+            "SELECT COUNT(*) FROM adult_denylist").fetchone()[0]
+        self.assertEqual(reply.json["counts"]["works"],
+                         stored - flagged - denylisted)
+
+    def test_operator_still_sees_a_denylisted_work(self):
+        self._expose_and_denylist()
+        browse = self.get("/api/v2/browse", {"limit": 100}, operator=True)
+        self.assertIn("Dune Protocol",
+                      [item["title"] for item in browse.json["items"]],
+                      "an operator port that hides nothing is not an operator port")
+        detail = self.get(f"/api/v2/works/{self.public_work_id}", operator=True)
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(detail.json["work"]["title"], "Dune Protocol")
+        self.assertNotIn("Dune Protocol",
+                         [item["title"] for item in
+                          self.get("/api/v2/browse", {"limit": 100}).json["items"]])
+
+    def test_denylist_survives_reprojection(self):
+        """`project()` rebuilds every `cat_*` table; the denylist is not one
+        of them, so a re-projection must not wipe the hide (nor un-hide the
+        work while the refresh has not re-run)."""
+        self._expose_and_denylist()
+        self.project(rev=2)
+        listed = adult_denylist.current_denylist(self.conn)
+        self.assertEqual(listed, [self.public_work_id])
+        reply = self.get(f"/api/v2/works/{self.public_work_id}")
+        self.assertEqual(reply.status, 404)
+        self.assertEqual(reply.code, "not_found")
 
 
 # ── 1b. play identity: a derived cat id is never re-translated ──────────────
