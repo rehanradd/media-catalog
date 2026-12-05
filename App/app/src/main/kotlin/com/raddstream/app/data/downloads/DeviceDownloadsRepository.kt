@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
+import com.raddstream.app.data.CrashRecorder
 import com.raddstream.app.data.cache.MegaProxyHolder
 import com.raddstream.app.data.cache.MegaStartError
 import com.raddstream.app.data.cache.RetryPolicy
@@ -314,11 +315,26 @@ class DeviceDownloadsRepository @Inject constructor(
     private var persistedAt = HashMap<String, Long>()
 
     init {
-        // A row left mid-flight by a dead process is restored to QUEUED so it
-        // can auto-continue without requiring a manual Resume tap.
-        val (entries, _) = recoverInterruptedEntries(load())
-        persist(entries)
-        emit(entries)
+        // 1-23 hardening: this runs during Hilt injection, before any frame —
+        // a corrupt ledger must never crash cold start. A failure here starts
+        // with an empty ledger (the poisoned JSON is overwritten by the next
+        // persist) and leaves a breadcrumb, so the next crash report says so.
+        // The breadcrumb sits outside the guard on purpose: observability
+        // must never be the thing that trips the fallback.
+        var loadedCount: Int? = null
+        runCatching {
+            // A row left mid-flight by a dead process is restored to QUEUED so it
+            // can auto-continue without requiring a manual Resume tap.
+            val (entries, _) = recoverInterruptedEntries(load())
+            persist(entries)
+            emit(entries)
+            loadedCount = entries.size
+        }.onFailure {
+            CrashRecorder.recordCaught("downloads-init", it)
+            memory = emptyList()
+            _downloads.value = emptyList()
+        }
+        loadedCount?.let { CrashRecorder.breadcrumb("downloads: ledger loaded, $it rows") }
     }
 
     /**
@@ -849,9 +865,28 @@ class DeviceDownloadsRepository @Inject constructor(
         val entries = runCatching {
             gson.fromJson(raw, Array<DeviceDownloadEntity>::class.java)?.toList().orEmpty()
         }.getOrDefault(emptyList())
-        memory = entries
-        return entries
+        // 1-23 hardening: Gson returns null for an unknown `state` string
+        // (an enum value from another build), and a null state crashes toUi()
+        // — Kotlin's non-null check fires when the row is rebuilt for the UI —
+        // during Hilt init, before any frame. Drop poisoned rows here, so one
+        // bad row can never crash a cold start; the file itself survives in
+        // Movies/RaddStream and can be re-downloaded. The next persist writes
+        // the clean list back, so the poison does not survive a restart.
+        val clean = dropNullStateRows(entries)
+        memory = clean
+        return clean
     }
+
+    /**
+     * 1-23 hardening: Gson writes null into a non-null enum field for an
+     * unknown name (it allocates the entity without calling the constructor,
+     * so no null check ever fires at parse time) — the comparison below is
+     * the only thing standing between a poisoned row and a cold-start
+     * crash, which is why it is here despite the type saying non-null.
+     */
+    @Suppress("SENSELESS_COMPARISON")
+    private fun dropNullStateRows(entries: List<DeviceDownloadEntity>): List<DeviceDownloadEntity> =
+        entries.filter { it.state != null }
 
     private fun emit(entries: List<DeviceDownloadEntity>) {
         _downloads.value = entries

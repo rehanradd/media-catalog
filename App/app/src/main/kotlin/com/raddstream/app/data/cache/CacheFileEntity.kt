@@ -45,8 +45,17 @@ data class CacheFileEntity(
     val watchCount: Int = 0,
     val ttlHours: Int = TtlHours.THREE.hours,
 ) {
-    val originEnum: CacheOrigin get() = CacheOrigin.valueOf(origin)
-    val stateEnum: CacheTaskState get() = CacheTaskState.valueOf(state)
+    /**
+     * 1-23 hardening: same tolerance as [CacheTaskEntity] — the stored
+     * strings come from Room rows written by any build, so an unknown name
+     * must never throw. An unknown value falls back to the row's own
+     * default: QUEUED for state (re-runnable, never deleted), AUTO_PREVIEW
+     * for origin (the lower band, TTL-managed).
+     */
+    val originEnum: CacheOrigin get() =
+        runCatching { CacheOrigin.valueOf(origin) }.getOrDefault(CacheOrigin.AUTO_PREVIEW)
+    val stateEnum: CacheTaskState get() =
+        runCatching { CacheTaskState.valueOf(state) }.getOrDefault(CacheTaskState.QUEUED)
 
     fun toSnapshot(referencedByRunningTask: Boolean): FileSnapshot = FileSnapshot(
         fileId = fileId,

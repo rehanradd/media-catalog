@@ -63,9 +63,24 @@ data class CacheTaskEntity(
     val packTotalDurationSeconds: Double = 0.0,
     val lastError: String? = null,
 ) {
-    val priorityEnum: CachePriority get() = CachePriority.valueOf(priority)
-    val originEnum: CacheOrigin get() = CacheOrigin.valueOf(origin)
-    val stateEnum: CacheTaskState get() = CacheTaskState.valueOf(state)
+    /**
+     * 1-23 hardening: the stored strings come from Room rows written by any
+     * build, so an unknown name must never throw. `valueOf` throws
+     * [IllegalArgumentException] on an unknown name — and these getters are
+     * read on the coordinator, sweep and UI paths, so one stale row would
+     * crash the app. An unknown value now falls back to the row's own
+     * default (the same value the field defaults to): a task whose state
+     * cannot be read is QUEUED (re-runnable, never deleted), a priority or
+     * origin that cannot be read is AUTO_PREVIEW (the lower band,
+     * TTL-managed). This is the tolerance the class KDoc already promises
+     * ("a future enum value never crashes a read").
+     */
+    val priorityEnum: CachePriority get() =
+        runCatching { CachePriority.valueOf(priority) }.getOrDefault(CachePriority.AUTO_PREVIEW)
+    val originEnum: CacheOrigin get() =
+        runCatching { CacheOrigin.valueOf(origin) }.getOrDefault(CacheOrigin.AUTO_PREVIEW)
+    val stateEnum: CacheTaskState get() =
+        runCatching { CacheTaskState.valueOf(state) }.getOrDefault(CacheTaskState.QUEUED)
 
     /** Percent, derived for the UI only. Returns null when size is unknown. */
     fun percent(): Int? = if (totalSizeBytes > 0)
