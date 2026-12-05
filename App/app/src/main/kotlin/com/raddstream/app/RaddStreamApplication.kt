@@ -10,6 +10,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.CrashRecorder
 import com.raddstream.app.data.CrashReporting
 import com.raddstream.app.data.DeviceIdentity
 import com.raddstream.app.data.PlaybackBeacons
@@ -162,6 +163,11 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
 
     override fun onCreate() {
         super.onCreate()
+        // 1-23 hardening: the first breadcrumb — the trail starts here, so
+        // a crash during Hilt injection still says the process launched.
+        // The recorder is not installed yet at this line, so this lands in
+        // the in-memory ring only; the file starts with the install below.
+        CrashRecorder.breadcrumb("launch: onCreate")
         // APP-13 (review B-2): install the debug implementation into the
         // process-wide bus first, before anything can record. The
         // implementation lives in the debug source set, which src/main
@@ -195,6 +201,13 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
         // that throws simply leaves the snapshot at "not consented".
         Telemetry.init(this)
         Telemetry.installCrashHandler()
+        // 1-23 hardening: the on-device crash + breadcrumb recorder — the
+        // file Telemetry's last-crash.txt and Crashlytics cannot leave
+        // behind. Installed last, so it is outermost: it writes its file
+        // first, then chains to Telemetry → Crashlytics → the default
+        // killer. See CrashRecorder.
+        CrashRecorder.install(this)
+        CrashRecorder.breadcrumb("launch: crash handlers installed")
         PlaybackBeacons.init(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { Telemetry.refresh(settingsRepository) }
