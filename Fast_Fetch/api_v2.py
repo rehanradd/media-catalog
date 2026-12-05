@@ -302,8 +302,12 @@ def adult_scope(alias: str = "w") -> str:
     could not *display* a row — the shapes are built by `catalog_api`, which
     scopes them — but the counts it reports would skew, and §13 forbids count
     skew as a signal.
+
+    G1.1: this is `redact.adult_work_clause`, not `redact.adult_clause` — the
+    public-visibility predicate for works also excludes the `adult_denylist`
+    (public works containing a flagged folded post). See `redact.py`.
     """
-    return redact.adult_clause(alias)
+    return redact.adult_work_clause(alias)
 
 
 def deny_flag_keys(obj):
@@ -2998,7 +3002,10 @@ def route_enrich(handler, conn, body: dict, *, rid: str, path: str,
         work = conn.execute(
             "SELECT id, is_18_plus FROM cat_works WHERE id = ?",
             (work_id,)).fetchone()
-        if work is None or int(work["is_18_plus"] or 0):
+        # G1.1: a denylisted work answers exactly like a flagged one — the
+        # same 404, never naming the flag or the list.
+        if (work is None or int(work["is_18_plus"] or 0)
+                or catalog_api.is_denylisted(conn, work_id)):
             # A flagged work answers exactly like a missing one.
             problem(handler, code="not_found", rid=rid, instance=path,
                     detail="No such work in the catalog.")

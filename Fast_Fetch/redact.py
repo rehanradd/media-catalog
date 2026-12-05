@@ -1708,6 +1708,29 @@ def adult_clause(alias: str = "posts") -> str:
     return f"({alias}.is_18_plus IS NULL OR {alias}.is_18_plus = 0)"
 
 
+def adult_work_clause(alias: str = "w") -> str:
+    """The public-visibility predicate for WORKS: `adult_clause` plus the
+    G1.1 denylist leg.
+
+    A work is publicly visible only if it is unflagged AND not denylisted:
+    `adult_denylist` holds public works (`is_18_plus = 0`) that contain >= 1
+    flagged folded post (see `catalog_v2.DDL` and `adult_denylist.py`). The
+    denylist is a small static table maintained by a refresh script — a
+    lookup against it is NOT a request-time ledger read, which §3.1 forbids.
+    INTERIM per Claude flag 5b: the final design is a precomputed column on
+    `cat_works` (e.g. `has_flagged_source`) maintained by the merge/projector
+    path when classifications change; until that path exists (gates G3/G5),
+    this table is the maintenance mechanism.
+
+    Work-level ONLY. Do NOT use this for posts: post ids != work ids, so the
+    denylist leg would wrongly hide posts whose post id happens to equal a
+    denylisted work id — and it would change the projector, which must KEEP
+    denylisted works, flagged. Post paths keep using `adult_clause` alone.
+    """
+    return (f"({adult_clause(alias)} AND {alias}.id NOT IN "
+            f"(SELECT work_id FROM adult_denylist))")
+
+
 def link_is_adult(source_id: int, db_path) -> bool:
     """Adult rule for the stream redirector, walking link → release → post.
 

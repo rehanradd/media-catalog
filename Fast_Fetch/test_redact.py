@@ -39,6 +39,7 @@ os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import api_v2               # noqa: E402
 import catalog_api          # noqa: E402
 import catalog_v2           # noqa: E402
 import current_hosts        # noqa: E402
@@ -348,6 +349,57 @@ class ProjectionTests(FixtureMixin):
     def test_adult_clause_is_the_one_predicate(self):
         self.assertEqual(redact.adult_clause("posts"),
                          "(posts.is_18_plus IS NULL OR posts.is_18_plus = 0)")
+
+    def test_work_clause_adds_the_denylist_leg(self):
+        """G1.1: the work-level predicate is the flag rule plus the denylist
+        leg — the one string `api_v2.adult_scope` and
+        `catalog_api._adult_clause` both return."""
+        self.assertEqual(
+            redact.adult_work_clause("w"),
+            "((w.is_18_plus IS NULL OR w.is_18_plus = 0)"
+            " AND w.id NOT IN (SELECT work_id FROM adult_denylist))")
+        self.assertEqual(api_v2.adult_scope("w"), redact.adult_work_clause("w"))
+        self.assertEqual(catalog_api._adult_clause("w"),
+                         redact.adult_work_clause("w"))
+
+    def test_posts_clause_never_carries_the_denylist_leg(self):
+        """The regression guard for the `adult_clause` trap: post ids != work
+        ids, so a denylist leg on the posts predicate would hide posts whose
+        post id happens to equal a denylisted work id — and would change the
+        projector, which must KEEP denylisted works, flagged."""
+        self.assertNotIn("adult_denylist", redact.adult_clause("posts"))
+        self.assertNotIn("adult_denylist", redact.adult_clause("p"))
+
+    def test_posts_path_never_hides_a_row_whose_id_matches_a_denylisted_work(self):
+        # A post whose id equals a denylisted work id stays listed on the
+        # posts path (`viewer.api_v1_get_posts` reads `adult_clause("posts")`);
+        # the same id as a WORK is hidden by `adult_work_clause`.
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            conn = sqlite3.connect(path)
+            conn.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                         "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+            conn.execute("CREATE TABLE cat_works (id INTEGER PRIMARY KEY, "
+                         "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+            conn.execute("CREATE TABLE adult_denylist (work_id INTEGER PRIMARY KEY, "
+                         "source TEXT, decided_at TEXT)")
+            conn.execute("INSERT INTO posts VALUES (7, 'Dune Protocol', 0)")
+            conn.execute("INSERT INTO cat_works VALUES (7, 'Dune Protocol', 0)")
+            conn.execute("INSERT INTO adult_denylist VALUES "
+                         "(7, 'g11-derivation-20261205', '2026-12-05T23:30:00+05:00')")
+            conn.commit()
+            shown = [r[0] for r in conn.execute(
+                f"SELECT id FROM posts WHERE {redact.adult_clause('posts')} "
+                f"ORDER BY id")]
+            self.assertEqual(shown, [7])
+            shown = [r[0] for r in conn.execute(
+                f"SELECT id FROM cat_works w WHERE {redact.adult_work_clause('w')} "
+                f"ORDER BY id")]
+            self.assertEqual(shown, [])
+            conn.close()
+        finally:
+            os.unlink(path)
 
     def test_feed_sql_hides_a_flagged_row_and_keeps_a_workless_one(self):
         # 2026-11-30 home leak: the Home feed reads posts directly

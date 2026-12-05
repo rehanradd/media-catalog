@@ -1331,6 +1331,72 @@ class WorkDetailTests(CatalogApiTestCase):
 
 # ── episode manifest ─────────────────────────────────────────────────────────
 
+class DenylistTests(CatalogApiTestCase):
+    """G1.1: the `adult_denylist` hides a PUBLIC work from the v1 read layer
+    (browse / search / detail / release detail), while the operator opt-in
+    still sees it — the same hide the v2 wire proves in test_api_v2.py."""
+
+    def denylist(self, title):
+        work_id = self.work[title]["id"]
+        self.conn.execute(
+            "INSERT INTO adult_denylist (work_id, source, decided_at)"
+            " VALUES (?, ?, ?)",
+            (work_id, "g11-derivation-20261205", "2026-12-05T23:30:00+05:00"))
+        self.conn.commit()
+        return work_id
+
+    def test_browse_hides_a_denylisted_public_work(self):
+        dune_id = self.denylist("Dune")
+        page = catalog_api.browse(self.conn, limit=100)
+        self.assertTrue(page["ok"])
+        self.assertNotIn("Dune", {item["title"] for item in page["items"]})
+        self.assertIn("Campus Beats", {item["title"] for item in page["items"]})
+        self.assertEqual(page["total_estimate"], page["count"],
+                         "the total advertises hidden rows")
+        visible = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM cat_works w"
+            f" WHERE {catalog_api._adult_clause('w')}").fetchone()["n"]
+        self.assertEqual(page["total_estimate"], visible)
+
+    def test_search_hides_a_denylisted_public_work(self):
+        self.denylist("Dune")
+        self.assertEqual(catalog_api.search(self.conn, q="dune")["items"], [])
+        shown = catalog_api.search(self.conn, q="dune", include_adult=True)
+        self.assertEqual([i["title"] for i in shown["items"]], ["Dune"])
+
+    def test_detail_hides_a_denylisted_public_work(self):
+        dune_id = self.denylist("Dune")
+        missing = catalog_api.work_detail(self.conn, work_id=987654)
+        leaked = catalog_api.work_detail(self.conn, work_id=dune_id)
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing, leaked, "a denylisted work must be indistinguishable")
+        self.assertEqual(leaked["error"]["code"], "not_found")
+        result = catalog_api.work_detail(self.conn, work_id=dune_id,
+                                         include_adult=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["work"]["title"], "Dune")
+
+    def test_release_detail_hides_a_denylisted_public_work(self):
+        dune_id = self.denylist("Dune")
+        print_row = self.print_by_fragment("Dune", "1080p")
+        leaked = catalog_api.release_detail(self.conn, release_id=print_row["id"])
+        self.assertFalse(leaked["ok"])
+        self.assertEqual(leaked["error"]["code"], "not_found")
+        result = catalog_api.release_detail(self.conn, release_id=print_row["id"],
+                                            include_adult=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["work"]["id"], dune_id)
+
+    def test_state_counts_exclude_denylisted_works(self):
+        self.denylist("Dune")
+        state = catalog_api.catalog_state(self.conn)
+        stored = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM cat_works").fetchone()["n"]
+        flagged = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM cat_works WHERE is_18_plus = 1").fetchone()["n"]
+        self.assertEqual(state["counts"]["works"], stored - flagged - 1)
+
+
 class EpisodeManifestTests(CatalogApiTestCase):
     def test_season_episode_addressing_returns_the_materialised_print(self):
         page = self.manifest("Campus Beats", season=1, episode=7)
@@ -2870,6 +2936,10 @@ class OnePieceIdentityUnitTests(unittest.TestCase):
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, release_id INTEGER, state TEXT,"
             " playability TEXT, kind TEXT, ledger_link_id INTEGER)")
+        # G1.1: the work-level predicate reads `adult_denylist`; a fixture
+        # that hand-builds the schema must carry it — the same statement
+        # `catalog_v2` DDL runs (empty here: no work is denylisted).
+        self.conn.execute(catalog_v2.ADULT_DENYLIST_DDL)
         # (id, title, year, work_type, sites, prints, bqs, eps)
         # A = work 7344, B = work 7345, C = the Lego prefix match,
         # D = a One Piece film. Trending: C 245 > B 233 > A 161.5 > D 130.
@@ -3376,6 +3446,10 @@ class SearchTimeoutTests(unittest.TestCase):
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, release_id INTEGER, state TEXT,"
             " playability TEXT, kind TEXT, ledger_link_id INTEGER)")
+        # G1.1: the work-level predicate reads `adult_denylist`; a fixture
+        # that hand-builds the schema must carry it — the same statement
+        # `catalog_v2` DDL runs (empty here: no work is denylisted).
+        self.conn.execute(catalog_v2.ADULT_DENYLIST_DDL)
         self.conn.execute(
             "CREATE VIRTUAL TABLE cat_works_fts USING fts5(title)")
         for i in range(300):
