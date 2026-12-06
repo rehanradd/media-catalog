@@ -444,12 +444,19 @@ dump_ledger() {
   adb shell run-as "$APP_PKG" cat "shared_prefs/radd_device_downloads.xml" 2>/dev/null || echo "LEDGER-UNREADABLE"
 }
 
+# The ledger is a Gson JSON string inside a SharedPreferences XML file, so
+# its quotes arrive HTML-escaped (&quot;). Unescape before ANY grep — a raw
+# grep for '"state"' can never match. Run 6 proved it: ledger_ready (which
+# unescaped) saw READY while ledger_nonempty's raw grep said the ledger was
+# empty, and the poll line showed ledger= blank throughout a live download.
+ledger_text() {
+  dump_ledger | python3 -c "import sys, html; sys.stdout.write(html.unescape(sys.stdin.read()))"
+}
 # True if the ledger holds an entry for TITLE with state READY.
 ledger_ready() {
-  dump_ledger | python3 -c "
-import sys, re, html
+  ledger_text | python3 -c "
+import sys, re
 data = sys.stdin.read()
-data = html.unescape(data)
 m = re.findall(r'\"state\"\s*:\s*\"(READY|DOWNLOADING|QUEUED|PAUSED|FAILED|PARTIAL)\"', data)
 print('READY' if 'READY' in m else ('states:' + ','.join(sorted(set(m))) if m else 'no-entries'))
 " | grep -qx READY
@@ -458,7 +465,7 @@ print('READY' if 'READY' in m else ('states:' + ','.join(sorted(set(m))) if m el
 # True if the ledger holds ANY entry (the crash precondition: a
 # non-empty ledger at cold start is what the init-order NPE needed).
 ledger_nonempty() {
-  dump_ledger | grep -q '"state"'
+  ledger_text | grep -q '"state"'
 }
 
 # Downloaded file on disk (MediaStore Movies/RaddStream). Prints the
@@ -715,7 +722,7 @@ for _ in $(seq 1 40); do
     DL_DONE=1
     break
   fi
-  echo "Download in progress: ledger=$(dump_ledger | grep -o '\"state\":\"[A-Z]*\"' | sort -u | tr '\n' ' '), file bytes=$(downloaded_bytes)" >&2
+  echo "Download in progress: ledger=$(ledger_text | grep -o '\"state\":\"[A-Z]*\"' | sort -u | tr '\n' ' '), file bytes=$(downloaded_bytes)" >&2
   sleep 15
 done
 if [ "$DL_DONE" -ne 1 ]; then
@@ -725,6 +732,7 @@ if [ "$DL_DONE" -ne 1 ]; then
 fi
 # The crash precondition, proven on-device: the ledger is NON-EMPTY.
 if ! ledger_nonempty; then
+  dump_ledger > "$OUT/download-empty-ledger.xml" 2>/dev/null || true
   fail "ledger is empty after a READY download — precondition not met"
 fi
 DL_BYTES="$(downloaded_bytes)"
