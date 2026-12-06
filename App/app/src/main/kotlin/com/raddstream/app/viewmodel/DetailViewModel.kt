@@ -1720,12 +1720,16 @@ class DetailViewModel @Inject constructor(
         if (band == LadderForScope.AUTO) {
             _uiState.update { it.copy(selectedBand = LadderForScope.AUTO) }
             publishPrimaryActions()
+            // The band moved, so the download target moved: re-verify for
+            // the Auto print (6 Dec 2026 — Download ignored the pick).
+            prepareDownloadForDetail()
             return
         }
         val chip = chips.firstOrNull { it.band == band }
         if (chip == null) {
             _uiState.update { it.copy(selectedBand = LadderForScope.AUTO) }
             publishPrimaryActions()
+            prepareDownloadForDetail()
             return
         }
         if (chip.isLocked) {
@@ -1734,6 +1738,11 @@ class DetailViewModel @Inject constructor(
         }
         _uiState.update { it.copy(selectedBand = band) }
         publishPrimaryActions()
+        // The band moved, so the download target moved: re-verify for the
+        // picked band's print. The in-flight prepare (if any) is
+        // cancelled by prepareDownloadForDetail; the button shows
+        // "Preparing..." until the new verdict lands.
+        prepareDownloadForDetail()
     }
 
     /** A sheet row tapped in PLAY mode: close the sheet, start the copy. */
@@ -3500,11 +3509,16 @@ class DetailViewModel @Inject constructor(
             publishPrimaryActions()
             return
         }
+        // The prepare follows the picked band: a 720p pick verifies the
+        // 720p print, not the top print (6 Dec 2026 — the fixed print
+        // queued the 4K copy for a 720p pick). Auto / no pick keeps the
+        // old behaviour (best print).
         val print = downloadPreparePrint(
             layout,
             state.nextEpisode,
             premiumAccess,
             freeQualityCap,
+            band = state.selectedBand,
         ) ?: run {
             downloadPreparedReleaseId = null
             _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.NotStarted) }
@@ -3552,6 +3566,7 @@ class DetailViewModel @Inject constructor(
             state.nextEpisode,
             premiumAccess,
             freeQualityCap,
+            band = state.selectedBand,
         ) ?: return
         if (print.releaseId == downloadPreparedReleaseId) return
         prepareDownloadForDetail()

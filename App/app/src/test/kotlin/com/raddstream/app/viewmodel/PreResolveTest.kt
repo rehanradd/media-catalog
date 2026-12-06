@@ -724,4 +724,105 @@ class PreResolveTest {
         val layout = seriesLayout(emptyList())
         assertNull(downloadPreparePrint(layout, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p"))
     }
+
+    // ── 6 Dec 2026: the prepare follows the picked band ──────────────────
+    // The Revyl re-test picked 720p and Download still queued the 4K copy:
+    // the prepare was computed once at load for the best print and never
+    // followed the selection. A picked band verifies that band's print.
+
+    private fun threeBandMovieLayout() = ReleaseLayoutBuilder.build(
+        "movie",
+        listOf(
+            ReleaseDetail(id = 11, quality = "480p"),
+            ReleaseDetail(id = 33, quality = "720p"),
+            ReleaseDetail(id = 22, quality = "1080p"),
+        ),
+    )
+
+    @Test
+    fun `download prepare follows the picked 720p band for a movie`() {
+        assertEquals(
+            33,
+            downloadPreparePrint(
+                threeBandMovieLayout(), nextEpisode = null,
+                premiumAccess = false, freeQualityCap = "720p", band = "720p",
+            )?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare follows the picked band for a premium viewer`() {
+        assertEquals(
+            22,
+            downloadPreparePrint(
+                threeBandMovieLayout(), nextEpisode = null,
+                premiumAccess = true, freeQualityCap = "720p", band = "1080p",
+            )?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare falls back to the best print when the picked band has no print`() {
+        // movieLayout has only 480p (11) and 1080p (22) — no 720p print.
+        assertEquals(
+            11,
+            downloadPreparePrint(
+                movieLayout(), nextEpisode = null,
+                premiumAccess = false, freeQualityCap = "720p", band = "720p",
+            )?.releaseId,
+        )
+        assertEquals(
+            22,
+            downloadPreparePrint(
+                movieLayout(), nextEpisode = null,
+                premiumAccess = true, freeQualityCap = "720p", band = "720p",
+            )?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare treats auto as no band`() {
+        assertEquals(
+            11,
+            downloadPreparePrint(
+                movieLayout(), nextEpisode = null,
+                premiumAccess = false, freeQualityCap = "720p", band = "auto",
+            )?.releaseId,
+        )
+        assertEquals(
+            11,
+            downloadPreparePrint(
+                movieLayout(), nextEpisode = null,
+                premiumAccess = false, freeQualityCap = "720p", band = null,
+            )?.releaseId,
+        )
+    }
+
+    @Test
+    fun `download prepare follows the picked band for a series episode`() {
+        val layout = seriesLayout(listOf(episodePrint(31, "720p"), episodePrint(32, "1080p")))
+        assertEquals(
+            31,
+            downloadPreparePrint(
+                layout, nextEpisode = 1 to 2,
+                premiumAccess = false, freeQualityCap = "720p", band = "720p",
+            )?.releaseId,
+        )
+        assertEquals(
+            32,
+            downloadPreparePrint(
+                layout, nextEpisode = 1 to 2,
+                premiumAccess = true, freeQualityCap = "720p", band = "1080p",
+            )?.releaseId,
+        )
+        // A free pick of the locked 1080p band falls back to the
+        // episode's best free print — never a locked print, never null.
+        assertEquals(
+            31,
+            downloadPreparePrint(
+                layout, nextEpisode = 1 to 2,
+                premiumAccess = false, freeQualityCap = "720p", band = "1080p",
+            )?.releaseId,
+        )
+    }
 }
