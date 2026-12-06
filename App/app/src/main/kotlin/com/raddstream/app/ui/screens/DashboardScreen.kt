@@ -272,17 +272,13 @@ fun DashboardContent(
                     PosterCard(post = post, onClick = { onPostClick(post) })
                 }
             }
-            // Audit 3-17 (Dec 2026): the empty state offers one way out —
-            // "Browse Titles". The "Your profile" button below used to sit
-            // under it too, a second generic button that just navigated
-            // back to Profile (the screen this one was opened from). It
-            // stays as the column's last element while My List has posters
-            // — the scroll anchor the My List tests use — but an empty
-            // My List gets a single honest way out.
-            if (state.myList.isNotEmpty()) {
-                OutlinedButton(onClick = onOpenProfile, modifier = Modifier.fillMaxWidth()) {
-                    Text("Your profile")
-                }
+            // ST-6 (Dec 2026): the button is always there now. It used to
+            // sit under the `if (state.myList.isNotEmpty())` guard, so an
+            // empty My List left no on-screen way back to Profile except
+            // the back arrow — Audit 3-17's "single honest way out" had
+            // removed a door the Dashboard still needs.
+            OutlinedButton(onClick = onOpenProfile, modifier = Modifier.fillMaxWidth()) {
+                Text("Your profile")
             }
             state.loadError?.let { error ->
                 Text(

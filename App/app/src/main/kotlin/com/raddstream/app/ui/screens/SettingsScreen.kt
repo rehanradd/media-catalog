@@ -249,12 +249,16 @@ internal data class SettingsActions(
     val onSetDataSaver: (Boolean) -> Unit = {},
     val onSetKeepTtl: (KeepTtl) -> Unit = {},
     val onSetAudioBoost: (Float) -> Unit = {},
-    val onSetDynamicColor: (Boolean) -> Unit = {},
+    // ST-8 (Dec 2026): the drag preview — moves the painted level only,
+    // so a drag writes the store once, on release, instead of every tick.
+    val onSetAudioBoostPreview: (Float) -> Unit = {},
     val onSetAutoplayNext: (Boolean) -> Unit = {},
     val onSetAutoplayPreviews: (Boolean) -> Unit = {},
     val onSetAutoPip: (Boolean) -> Unit = {},
     val onSetDefaultQuality: (String) -> Unit = {},
     val onSetSubtitleSize: (Int) -> Unit = {},
+    // ST-8 (Dec 2026): the drag preview, same shape as the audio one.
+    val onSetSubtitleSizePreview: (Int) -> Unit = {},
     val onSetWifiOnlyDownloads: (Boolean) -> Unit = {},
     val onSetAutoDeleteWatched: (Boolean) -> Unit = {},
     val onSetSmartDownloadsEnabled: (Boolean) -> Unit = {},
@@ -324,6 +328,12 @@ fun SettingsScreen(
      * card, not for the top of Settings. False for every other entry.
      */
     scrollToContact: Boolean = false,
+    /**
+     * ST-5 (Dec 2026): Profile's Kids Lock row lands here with the Kids
+     * Lock card already in view — the same deep-link shape as
+     * [scrollToContact], for the card, not the top of Settings.
+     */
+    scrollToKidsLock: Boolean = false,
     viewModel: SettingsViewModel = hiltViewModel(),
     /** MX #7: the PIN + mode controller. The card below is its screen. */
     kidsLockViewModel: KidsLockViewModel = hiltViewModel(),
@@ -355,12 +365,13 @@ fun SettingsScreen(
             onSetDataSaver = viewModel::setDataSaver,
             onSetKeepTtl = viewModel::setKeepTtl,
             onSetAudioBoost = viewModel::setAudioBoost,
-            onSetDynamicColor = viewModel::setDynamicColor,
+            onSetAudioBoostPreview = viewModel::previewAudioBoost,
             onSetAutoplayNext = viewModel::setAutoplayNext,
             onSetAutoplayPreviews = viewModel::setAutoplayPreviews,
             onSetAutoPip = viewModel::setAutoPip,
             onSetDefaultQuality = viewModel::setDefaultQuality,
             onSetSubtitleSize = viewModel::setSubtitleSize,
+            onSetSubtitleSizePreview = viewModel::previewSubtitleSize,
             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
             onSetAutoDeleteWatched = viewModel::setAutoDeleteWatched,
             onSetSmartDownloadsEnabled = viewModel::setSmartDownloadsEnabled,
@@ -410,6 +421,7 @@ fun SettingsScreen(
         onOpenDiagnostics = onOpenDiagnostics,
         showDiagnostics = showDiagnostics,
         scrollToContact = scrollToContact,
+        scrollToKidsLock = scrollToKidsLock,
         onBackClick = onBackClick,
     )
 }
@@ -443,6 +455,8 @@ internal fun SettingsContent(
     onOpenDiagnostics: () -> Unit,
     showDiagnostics: Boolean,
     scrollToContact: Boolean,
+    /** ST-5 (Dec 2026): land on the Kids Lock card, not the top. */
+    scrollToKidsLock: Boolean = false,
     /** P0-1: the back action when pushed (Profile hub); null renders no back arrow. */
     onBackClick: (() -> Unit)? = null,
 ) {
@@ -464,7 +478,13 @@ internal fun SettingsContent(
     // bounds), not from a position-in-parent helper.
     var contactCardTopInWindow by remember { mutableStateOf<Float?>(null) }
     var columnTopInWindow by remember { mutableStateOf<Float?>(null) }
+    // ST-5 (Dec 2026): the Kids Lock card's window position, same shape
+    // as the contact card's — the deep link needs a target to scroll to.
+    var kidsLockCardTopInWindow by remember { mutableStateOf<Float?>(null) }
     var deepLinkScrolled by remember { mutableStateOf(false) }
+    // ST-2 (Dec 2026): sign-out asks first — the code was shown once and
+    // is unrecoverable, so an accidental tap must not strand the account.
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     // The column's own scroll state, hoisted so the deep-link effect above
     // the Scaffold can drive it.
     val scrollState = rememberScrollState()
@@ -474,17 +494,23 @@ internal fun SettingsContent(
     // in this app puts one: a snack bar, shown once, then cleared back through the ViewModel
     // so rotating the device does not re-announce a tap from ten minutes ago.
     val snackbarHostState = remember { SnackbarHostState() }
+    // ST-7 (Dec 2026): the scope the contact dialog's mail failure
+    // uses to say so — a snackbar, not silence.
+    val snackbarScope = rememberCoroutineScope()
     LaunchedEffect(state.statusMessage) {
         val message = state.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         actions.onClearStatus()
     }
-    // D2: the deep link from Help's Contact row. The bounds are known
-    // only after layout, so the scroll waits for them — and it runs once
-    // per entry, because the screen is recreated on each navigation.
-    LaunchedEffect(scrollToContact, contactCardTopInWindow, columnTopInWindow) {
-        if (!scrollToContact || deepLinkScrolled) return@LaunchedEffect
-        val cardTop = contactCardTopInWindow ?: return@LaunchedEffect
+    // D2 + ST-5: the deep link from Help's Contact row or Profile's Kids
+    // Lock row. The bounds are known only after layout, so the scroll
+    // waits for them — and it runs once per entry, because the screen is
+    // recreated on each navigation. The target is whichever card the
+    // caller asked for; Kids Lock wins when both are set (they never are).
+    LaunchedEffect(scrollToContact, scrollToKidsLock, contactCardTopInWindow, kidsLockCardTopInWindow, columnTopInWindow) {
+        if ((!scrollToContact && !scrollToKidsLock) || deepLinkScrolled) return@LaunchedEffect
+        val cardTop = if (scrollToKidsLock) kidsLockCardTopInWindow else contactCardTopInWindow
+            ?: return@LaunchedEffect
         val columnTop = columnTopInWindow ?: return@LaunchedEffect
         // The card's offset inside the column's content is its window
         // offset from the column's top plus however far the column has
@@ -532,8 +558,40 @@ internal fun SettingsContent(
     val showDownloadsGroup = showOffline || showShare
     val showAboutGroup = showHelp || showContact || showDisclaimer || showAnalytics || showAbout || showAdvancedCard
     val showAccountGroup = showVip || showAccount
-    val showAppearanceGroup = settingsQueryMatches(searchQuery, "appearance", "theme", "dynamic colour", "wallpaper", "dark", "jade")
-    val anyCardVisible = showPlaybackGroup || showDownloadsGroup || showAboutGroup || showAccountGroup || showAppearanceGroup
+    val anyCardVisible = showPlaybackGroup || showDownloadsGroup || showAboutGroup || showAccountGroup
+
+    // ST-2 (Dec 2026): the sign-out confirm. The code was shown once,
+    // when the account was created, and is not stored anywhere it can be
+    // shown again — the dialog says so before the tap can strand it.
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { RaddDialogTitle("Sign out?") },
+            text = {
+                Text(
+                    "Your saved list and kept files stay on this device. " +
+                        "Make sure you have saved your account code first — " +
+                        "it was shown only once, and without it you can't sign back in.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RaddTokens.Shape.Pill,
+                    onClick = {
+                        showSignOutConfirm = false
+                        actions.onSignOut()
+                    },
+                ) {
+                    Text("Yes, sign out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Stay signed in")
+                }
+            },
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -703,13 +761,7 @@ internal fun SettingsContent(
                     SettingsCard(title = "Account") {
                         val account = state.account
 
-                        // Free launch: the Dashboard / Profile doors hide while the
-                        // quality gate is OFF — the account screens they open are
-                        // hidden while every viewer is premium. The VIP Membership
-                        // card above is gated on the same flag. (The Coins door
-                        // lived here until coins were removed 2026-11-17.)
                         AccountNavRow(
-                            paywallVisible = state.paywallVisible,
                             onOpenDashboard = onOpenDashboard,
                             onOpenProfile = onOpenProfile,
                         )
@@ -833,9 +885,11 @@ internal fun SettingsContent(
                             // A5: no "Sync now" — syncing happens on its own, on
                             // sign-in and when this card opens, so the button was
                             // a tap the viewer should never have had to find.
+                            // ST-2 (Dec 2026): the tap only opens the
+                            // confirm — the dialog above does the signing out.
                             Button(
                                 shape = RaddTokens.Shape.Pill,
-                                onClick = actions.onSignOut,
+                                onClick = { showSignOutConfirm = true },
                                 enabled = !account.isBusy,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
 
@@ -1174,9 +1228,13 @@ internal fun SettingsContent(
                                     .height(48.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                // ST-8 (Dec 2026): a drag moves the painted
+                                // level only; the store is written once, when
+                                // the thumb is released.
                                 Slider(
                                     value = state.prefs.audioBoost.coerceIn(0f, AudioBoostUi.MAX_OFFERED_LEVEL),
-                                    onValueChange = actions.onSetAudioBoost,
+                                    onValueChange = actions.onSetAudioBoostPreview,
+                                    onValueChangeFinished = { actions.onSetAudioBoost(state.prefs.audioBoost) },
                                     valueRange = 0f..AudioBoostUi.MAX_OFFERED_LEVEL,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1287,9 +1345,12 @@ internal fun SettingsContent(
                                     .height(48.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                // ST-8 (Dec 2026): same as the audio slider —
+                                // preview while dragging, persist on release.
                                 Slider(
                                     value = state.prefs.subtitleSizePercent.toFloat(),
-                                    onValueChange = { actions.onSetSubtitleSize(it.toInt()) },
+                                    onValueChange = { actions.onSetSubtitleSizePreview(it.toInt()) },
+                                    onValueChangeFinished = { actions.onSetSubtitleSize(state.prefs.subtitleSizePercent) },
                                     valueRange = 50f..200f,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1308,7 +1369,17 @@ internal fun SettingsContent(
                     // PinPadDialog, the decisions are KidsLockViewModel's.
                 }
                 if (showKidsLock) {
-                    kidsLockCard()
+                    // ST-5 (Dec 2026): the deep-link target from Profile's
+                    // Kids Lock row — the card reports its window position
+                    // so the screen can scroll to it, the same shape as
+                    // the contact card below.
+                    Box(
+                        modifier = Modifier.onGloballyPositioned {
+                            kidsLockCardTopInWindow = it.boundsInWindow().top
+                        },
+                    ) {
+                        kidsLockCard()
+                    }
                 }
                 if (showWatchHistory) {
                     // ── Watch history ────────────────────────────────────────────────
@@ -1430,35 +1501,7 @@ internal fun SettingsContent(
                 }
             }
 
-            SettingsGroup(index = 3, visible = showAppearanceGroup) {
-                SettingsGroupHeader(
-                    text = "Appearance",
-                    iconRes = R.drawable.ic_action_sun,
-                )
-                // Appearance — the one place the app's look is decided.
-                SettingsCard(title = "Appearance") {
-                    // Wallpaper colour is a brand decision, not a user one: this brand file
-                    // locks the palette (features.dynamic_color=false), and a switch that is
-                    // overruled by the build it ships in is worse than no switch. It appears
-                    // the moment a re-skin permits it.
-                    if (Brand.dynamicColorAllowed) {
-                        SwitchRow(
-                            checked = state.prefs.dynamicColor,
-                            onCheckedChange = actions.onSetDynamicColor,
-                            label = "Dynamic colour from wallpaper",
-                        )
-                    } else {
-                        // ST1: no switch to show — the brand locks the palette, so the
-                        // card says so instead of offering a control that does nothing.
-                        Text(
-                            "Jade is the app's colour — your wallpaper doesn't change it.",
-                            style = settingsHelperStyle(),
-                        )
-                    }
-                }
-            }
-
-            SettingsGroup(index = 4, visible = showAboutGroup) {
+            SettingsGroup(index = 3, visible = showAboutGroup) {
                 SettingsGroupHeader(
                     text = "About",
                     iconRes = R.drawable.ic_action_info,
@@ -1522,6 +1565,15 @@ internal fun SettingsContent(
                             ContactDialog(
                                 email = state.disclaimer.effective().email,
                                 onDismiss = actions.onCloseContactForm,
+                                // ST-7 (Dec 2026): a phone with no mail app
+                                // used to fail silently — the snackbar says so.
+                                onEmailFailed = {
+                                    snackbarScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            "No email app on this device — copy the address above instead.",
+                                        )
+                                    }
+                                },
                             )
                         }
                     }
@@ -2431,19 +2483,18 @@ internal fun SwitchRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit, lab
 
 /**
  * The Account card's doors to the Dashboard and Profile screens.
- * Free launch: the whole row hides while the quality gate is OFF — the
- * account screens those doors open are hidden while every viewer is
- * premium — so the gate decision lives here, where the paywall tests can
- * pin it without rendering the whole Settings screen. (The Coins door
- * lived here until coins were removed 2026-11-17.)
+ * ST-3 (Dec 2026): the doors are always there now. They used to hide
+ * while the quality gate was OFF, on the theory that the account screens
+ * they open are hidden while every viewer is premium — but both screens
+ * work fine for guests and stay reachable via the Profile tab, so in the
+ * free launch Settings showed no account navigation at all. Only the VIP
+ * card above stays gated; these doors are navigation, not a paywall.
  */
 @Composable
 internal fun AccountNavRow(
-    paywallVisible: Boolean,
     onOpenDashboard: () -> Unit,
     onOpenProfile: () -> Unit,
 ) {
-    if (!paywallVisible) return
     // Session 123: the account screens live here — the dashboard that
     // answers "where do I stand?", and the profile.
     Row {
@@ -2684,17 +2735,21 @@ internal fun ProfileLinkDialog(account: AccountUiState, viewModel: SettingsViewM
  *
  * This REPLACES the in-app contact form (five categories, subject,
  * body, POST /api/v1/contact): contact now goes by email to the same
- * address the disclaimer already names. The form state
- * (ContactUiState, submitContact) and the endpoint stay in the
- * ViewModel/API, unused — so the form can come back if the owner
- * wants it, and this slice deletes no machinery. (Settings review, Nov
- * 2026, D7: the state is kept deliberately — only the dead language
- * setters went. The form is the return path, not dead weight.)
+ * address the disclaimer already names. The form state and its submit
+ * path are gone (removal candidate 7, Dec 2026 — the form had no UI
+ * left); only the dialog's own open/message state remains in
+ * [ContactUiState], and the endpoint stays in the API — Help's report
+ * and Detail's broken-stream report still POST to it.
  */
 @Composable
 internal fun ContactDialog(
     email: String,
     onDismiss: () -> Unit,
+    /**
+     * ST-7 (Dec 2026): runs when no mail app answers the mailto intent —
+     * the caller says so (a snackbar), instead of the tap dying silently.
+     */
+    onEmailFailed: () -> Unit = {},
 ) {
     // A blank panel email is never shown as an empty pill: the shipped
     // default is the app's real contact address.
@@ -2792,7 +2847,12 @@ internal fun ContactDialog(
                     Button(
                         shape = RaddTokens.Shape.Pill,
                         onClick = {
-                            runCatching { uriHandler.openUri("mailto:$shownEmail") }
+                            // ST-7 (Dec 2026): the failure path used to be
+                            // nothing at all — a phone with no mail app got
+                            // no answer to the tap. The caller owns the message.
+                            if (runCatching { uriHandler.openUri("mailto:$shownEmail") }.isFailure) {
+                                onEmailFailed()
+                            }
                         },
                         modifier = Modifier
                             .weight(1f)

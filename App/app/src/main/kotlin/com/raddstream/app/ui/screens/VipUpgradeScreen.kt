@@ -786,6 +786,39 @@ private fun PendingCard(
     currency: String,
     onCancel: () -> Unit,
 ) {
+    // ST-9 (Dec 2026): "Remove request" asks first — low stakes (the
+    // reference is local-only, never sent), but a tap should still mean
+    // it. Same confirm shape as the Cancel VIP Pass dialog above.
+    var showRemoveConfirm by remember { mutableStateOf(false) }
+    if (showRemoveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRemoveConfirm = false },
+            title = { Text("Remove this request?") },
+            text = {
+                Text(
+                    "This reference is held on this device only and was never " +
+                        "sent to the operator. Removing it deletes it here — " +
+                        "it does not cancel a transfer you already made.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RaddTokens.Shape.Pill,
+                    onClick = {
+                        showRemoveConfirm = false
+                        onCancel()
+                    },
+                ) {
+                    Text("Yes, remove it")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveConfirm = false }) {
+                    Text("Keep it")
+                }
+            },
+        )
+    }
     val plan = VipPlan.fromStorage(pending.plan)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -837,7 +870,7 @@ private fun PendingCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = onCancel) { Text("Remove request") }
+            TextButton(onClick = { showRemoveConfirm = true }) { Text("Remove request") }
         }
     }
 }

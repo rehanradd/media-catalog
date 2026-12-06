@@ -176,19 +176,20 @@ class SettingsRound2Test {
     }
 
     @Test
-    fun groupOrderIsAccountPlaybackDownloadsAppearanceAbout() {
+    fun groupOrderIsAccountPlaybackDownloadsAbout() {
         render()
         // Card titles, one per group, in §0.8 order — each is unique text.
-        // "Appearance" matches the header too, so the card is the later node.
+        // RC9 (Dec 2026): the Appearance group is gone — brand-locked,
+        // it rendered only "Jade is the app's colour" — so the order is
+        // Account, Playback, Downloads, About.
         val order = listOf(
             documentOrderIndex("VIP membership"),
             documentOrderIndex("Content preference"),
             documentOrderIndex("Offline"),
-            documentOrderIndex("Appearance"),
             documentOrderIndex("Help"),
         )
         assertEquals(
-            "groups are not in Account, Playback, Downloads, Appearance, About order: $order",
+            "groups are not in Account, Playback, Downloads, About order: $order",
             order.sorted(),
             order,
         )

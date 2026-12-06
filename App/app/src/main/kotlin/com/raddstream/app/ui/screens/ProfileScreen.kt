@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,9 +28,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,6 +146,36 @@ fun ProfileContent(
      */
     onRetryLoad: () -> Unit = {},
 ) {
+    // ST-2 (Dec 2026): sign-out asks first here too — the code was
+    // shown once and is unrecoverable, so an accidental tap must not
+    // strand the account. Same shape as Settings' confirm.
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("Sign out?") },
+            text = {
+                Text(
+                    "Your saved list and kept files stay on this device. " +
+                        "Make sure you have saved your account code first — " +
+                        "it was shown only once, and without it you can't sign back in.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showSignOutConfirm = false
+                    onSignOut()
+                }) {
+                    Text("Yes, sign out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Stay signed in")
+                }
+            },
+        )
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -277,6 +312,17 @@ fun ProfileContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
+                                // ST-4 (Dec 2026): the label finally has a
+                                // reader. The Settings field promises it is
+                                // "shown on this device only… tell your own
+                                // account apart" — this is where it shows.
+                                if (state.accountLabel.isNotBlank()) {
+                                    Text(
+                                        "Your label for this account: ${state.accountLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                         Text(
@@ -360,9 +406,11 @@ fun ProfileContent(
                 )
             }
             if (state.signedIn) {
+                // ST-2 (Dec 2026): the tap only opens the confirm —
+                // the dialog above does the signing out.
                 Button(
                     shape = RaddTokens.Shape.Pill,
-                    onClick = onSignOut,
+                    onClick = { showSignOutConfirm = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Sign out")

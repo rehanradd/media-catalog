@@ -20,16 +20,23 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * Settings mockup slice (branch settings-mockup-20261115): the Stitch
- * Settings mockup shows no premium anywhere — no VIP card, no coins, no
- * Dashboard/Profile doors — while the quality gate is OFF (free launch).
- * The VIP card was already gated on `paywallVisible`; the Account card's
- * Dashboard / Profile / Coins row was not, so it showed under free launch.
- * These tests pin the row's gate, and the audio-level percent the mockup's
- * restructured row prints. The ContactDialog tests below pin the follow-up
- * restyle: the dialog shows the disclaimer's address (never the
- * support@raddstream.com the mockup invented), "Write email" opens the
- * mail app with it, the pill copies it, and "Close" dismisses. Runs on the
- * JVM under Robolectric because this project has no emulator image.
+ * Settings mockup shows no premium anywhere — no VIP card, no coins — while
+ * the quality gate is OFF (free launch). The VIP card was already gated on
+ * `paywallVisible`; the Account card's Dashboard / Profile row was not, so
+ * it showed under free launch.
+ *
+ * ST-3 (Dec 2026) reverses the doors' gate: the Dashboard and Profile
+ * screens work fine for guests and stay reachable via the Profile tab, so
+ * hiding the doors in the free launch left Settings with no account
+ * navigation at all. The doors are always there now — only the VIP card
+ * stays gated — and these tests pin that. The audio-level percent the
+ * mockup's restructured row prints is pinned below. The ContactDialog
+ * tests pin the follow-up restyle: the dialog shows the disclaimer's
+ * address (never the support@raddstream.com the mockup invented), "Write
+ * email" opens the mail app with it, the pill copies it, "Close"
+ * dismisses, and a phone with no mail app gets the failure callback
+ * (ST-7) instead of silence. Runs on the JVM under Robolectric because
+ * this project has no emulator image.
  *
  * Requires an x86_64 runner. Robolectric's native runtime has no Linux/aarch64
  * build (robolectric/robolectric#9166) and it fails while the runner boots, so
@@ -42,20 +49,21 @@ class SettingsMockupTest {
     val compose = createComposeRule()
 
     @Test
-    fun accountNavRowHidesWhenGateOff() {
-        // Free launch: gate OFF means every viewer is premium — the
-        // Dashboard / Profile / Coins doors must not show at all.
+    fun accountNavRowShowsEvenWhenGateOff() {
+        // ST-3 (Dec 2026): the Dashboard / Profile doors are navigation,
+        // not a paywall — they show while the gate is OFF too, because
+        // both screens work for guests and the Profile tab already
+        // reaches them. Only the VIP card stays gated.
         compose.setContent {
             RaddStreamTheme {
                 AccountNavRow(
-                    paywallVisible = false,
                     onOpenDashboard = {},
                     onOpenProfile = {},
                 )
             }
         }
-        compose.onNodeWithText("Dashboard").assertDoesNotExist()
-        compose.onNodeWithText("Profile").assertDoesNotExist()
+        compose.onNodeWithText("Dashboard").assertIsDisplayed()
+        compose.onNodeWithText("Profile").assertIsDisplayed()
         compose.onNodeWithText("Coins").assertDoesNotExist()
     }
 
@@ -64,7 +72,6 @@ class SettingsMockupTest {
         compose.setContent {
             RaddStreamTheme {
                 AccountNavRow(
-                    paywallVisible = true,
                     onOpenDashboard = {},
                     onOpenProfile = {},
                 )
@@ -136,6 +143,32 @@ class SettingsMockupTest {
         }
         compose.onNodeWithText("Write email").performClick()
         assertEquals(listOf("mailto:radddao1@gmail.com"), opened)
+    }
+
+    @Test
+    fun contactDialogWriteEmailFailureCallsBack() {
+        // ST-7 (Dec 2026): a phone with no mail app used to fail silently
+        // — the tap did nothing and said nothing. The failure callback
+        // fires instead, so the caller can say so (a snackbar).
+        var failed = false
+        val throwing = object : UriHandler {
+            override fun openUri(uri: String) {
+                throw IllegalStateException("no mail app")
+            }
+        }
+        compose.setContent {
+            RaddStreamTheme {
+                CompositionLocalProvider(LocalUriHandler provides throwing) {
+                    ContactDialog(
+                        email = "radddao1@gmail.com",
+                        onDismiss = {},
+                        onEmailFailed = { failed = true },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Write email").performClick()
+        assertTrue(failed)
     }
 
     @Test

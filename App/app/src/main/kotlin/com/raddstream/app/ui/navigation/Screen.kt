@@ -82,6 +82,9 @@ sealed class Screen(val route: String) {
 
         /** [ARG_SCROLL_TO] value that lands on the contact card. */
         const val SCROLL_TO_CONTACT = "contact"
+
+        /** [ARG_SCROLL_TO] value that lands on the Kids Lock card (ST-5). */
+        const val SCROLL_TO_KIDS_LOCK = "kids_lock"
     }
     /**
      * The debug-only field-test harness (plan §8). It exists in every build
