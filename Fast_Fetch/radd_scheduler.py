@@ -206,7 +206,14 @@ def submit_job(spool_dir, job_type: str, target_id: str, *,
     :class:`SpoolFull` (the caller logs "spool full" with a metric —
     the watchdog never overwrites or deletes requests to make room).
     Unknown job types raise :class:`UnknownJobType`. A resubmitted
-    completed execution_id raises :class:`DuplicateJob`.
+    completed execution_id is accepted here and skipped at run time:
+    :meth:`Daemon.run_job` sees the completed ID in the ops
+    ``daemon_jobs`` table, never re-runs the handler, and deletes the
+    redundant spool file (``{"status": "duplicate"}``). Submit time
+    cannot check completion — it knows only the spool dir, not the ops
+    DB path — so the run-time check is the enforcement point, and the
+    ``DuplicateJob`` exception stays defined for callers that want to
+    raise on a duplicate they detect themselves.
     """
     if job_type not in JOB_TYPES:
         raise UnknownJobType(f"unknown job type {job_type!r}")
@@ -366,6 +373,7 @@ class Daemon:
 
     def write_heartbeat(self) -> None:
         """Heartbeat file (timestamp + last completed job + queue depth)."""
+        _ensure_spool_dirs(self.spool_dir)
         depth = spool_depth(self.spool_dir)
         payload = {
             "timestamp": time.time(),
