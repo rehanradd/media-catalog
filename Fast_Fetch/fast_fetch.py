@@ -10596,6 +10596,28 @@ def _is_transient_verdict(verdict) -> bool:
     """
     return isinstance(verdict, dict) and bool(verdict.get("transient"))
 
+
+def _is_rate_limited_verdict(verdict) -> bool:
+    """True when a probe/unwrapper verdict names an upstream 429, not a
+    failure: the host asked us to slow down, and the copy is not dead.
+
+    Three shapes, one verdict: a probe verdict's ``failure ==
+    "rate_limited"`` (``current_hosts.classify_probe`` names a 429
+    exactly that way, distinct from ``dead_file``); an unwrapper
+    verdict's ``http_status == 429``; and the HubCDN unwrap's
+    ``error == "hubcdn_rate_limited"`` (its own gateway limiter).
+    Deliberately separate from ``_is_transport_verdict``: the network
+    answered fine here — and, like a transport error, a 429 must never
+    earn the copy a 12h negative-cache record (PL-14, 2026-12-07).
+    """
+    if not isinstance(verdict, dict):
+        return False
+    if verdict.get("failure") == "rate_limited":
+        return True
+    if verdict.get("http_status") == 429:
+        return True
+    return verdict.get("error") == "hubcdn_rate_limited"
+
 #: Host health (Session 103, in-process only): per-service timestamps of
 #: failures this process has recorded, pruned to the last hour. A service
 #: that failed 3+ times recently is demoted to the back of the failover
@@ -10649,6 +10671,13 @@ RESOLVE_LANDING_MAX_RETRIES = 0
 #: retry count is capped, so one dead hop costs two attempts, not three.
 RESOLVE_UNWRAP_MAX_RETRIES = 1
 
+#: Seconds to sit out before re-probing a URL the host just rate-limited
+#: (PL-14, 2026-12-07). A 429 is "ask again shortly", not "dead": the
+#: device session showed first play refused after ~19 s and succeeding
+#: on Retry ~10-15 s later, so one short backoff inside the probe is
+#: worth more than a second press. Patched to 0 in tests.
+RATE_LIMIT_RETRY_DELAY_SECONDS = 2.0
+
 
 def _stage2_hint(url: str) -> str:
     return "playlist" if str(url or "").split("?")[0].endswith(".m3u8") else "file"
@@ -10666,6 +10695,14 @@ def _stage2_probe(url: str) -> dict:
             # Session 107: one retry on a transport error (HTTP 0). The
             # network blipped, not the link — a single re-probe is cheaper
             # than a 12h negative-cache refusal of a live copy.
+            verdict = _probe(url, None, _stage2_hint(url))
+        elif not verdict.get("ok") and _is_rate_limited_verdict(verdict):
+            # PL-14 (2026-12-07): one retry on a rate limit (HTTP 429),
+            # after a short backoff. The host asked us to slow down, not
+            # to go away — a second probe a couple of seconds later is
+            # cheaper than failing the press and letting the client
+            # retry from scratch. Same one-retry budget as transport.
+            time.sleep(RATE_LIMIT_RETRY_DELAY_SECONDS)
             verdict = _probe(url, None, _stage2_hint(url))
         return verdict
     except Exception:
@@ -11685,7 +11722,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 _cached_probe_failed_url = _cached_live
                 needs_refresh = True
                 _last_failure_verdict = _verdict
-                if not _is_transport_verdict(_verdict):
+                if (not _is_transport_verdict(_verdict)
+                        and not _is_rate_limited_verdict(_verdict)):
                     _record_resolve_failure(src["id"], "probe_failed")
         except Exception:
             pass
@@ -11752,7 +11790,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
         _cached_probe_failed_url = _cached_live
         needs_refresh = True
         _last_failure_verdict = _cached_verdict
-        if not _is_transport_verdict(_cached_verdict):
+        if (not _is_transport_verdict(_cached_verdict)
+                and not _is_rate_limited_verdict(_cached_verdict)):
             _record_resolve_failure(src["id"], "probe_failed")
 
     # Needs fresh unwrap
@@ -12111,6 +12150,15 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                             # the mirror loop; the shared block below
                             # must not re-probe the winner.
                             _hubcdn_verdict_ready = True
+                elif res.get("error") == "hubcdn_rate_limited":
+                    # PL-14 (2026-12-07): the gateway's own limiter
+                    # tripped mid-unwrap — a 429, not a dead link. Name
+                    # it as the most recent verdict so the fall-through
+                    # below records nothing for it (no 12h negative
+                    # cache) and the envelope carries the retryable
+                    # signal instead of a dead-link verdict.
+                    _last_failure_verdict = {
+                        "failure": "rate_limited", "http_status": 429}
             elif (service == "direct_cloud" or "direct-cloud" in source_u.lower()
                   or "direct-cloud" in cached_u.lower()):
                 _unwrap_branch_taken = True
@@ -12166,7 +12214,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
-                elif not _is_transport_verdict(verdict):
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
                     _record_resolve_failure(src["id"], "unwrap_failed")
             elif (service == "pixeldrain" or "pixeldrain" in source_u.lower()
                   or "pixeldrain" in cached_u.lower()):
@@ -12510,7 +12559,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
-                elif not _is_transport_verdict(verdict):
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
                     _record_resolve_failure(src["id"], "unwrap_failed")
             elif hr and (service in (hr.SERVICE_STREAM, hr.SERVICE_STREAMWISH,
                                      hr.SERVICE_VIDMOLY)
@@ -12584,7 +12634,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
-                elif not _is_transport_verdict(verdict):
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
                     _record_resolve_failure(src["id"], "unwrap_failed")
             elif hr and (service == hr.SERVICE_VIDHIDE
                          or "vidhide" in source_u.lower()
@@ -12605,7 +12656,8 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
-                elif not _is_transport_verdict(verdict):
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
                     _record_resolve_failure(src["id"], "unwrap_failed")
             elif hr and (service == hr.SERVICE_UPLOADFLIX
                          or "uploadflix" in source_u.lower()
@@ -13131,9 +13183,13 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
         # the copy must not spend 12h in the negative cache for a failure
         # that says nothing about it. Same for a transient verdict (a
         # FilePress prepare still warming when the poll budget ran out):
-        # slowness is not a failure either.
+        # slowness is not a failure either. Same for a rate-limited
+        # verdict (PL-14, 2026-12-07): a 429 says "ask again shortly",
+        # and recording it would bury a live copy for 12h on the exact
+        # press the user retries seconds later.
         if (not _is_transport_verdict(_last_failure_verdict)
-                and not _is_transient_verdict(_last_failure_verdict)):
+                and not _is_transient_verdict(_last_failure_verdict)
+                and not _is_rate_limited_verdict(_last_failure_verdict)):
             _record_resolve_failure(
                 src["id"],
                 "unwrap_failed" if (_unwrap_branch_taken or stage1_tried)
@@ -13689,6 +13745,15 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
         pass
     stale_url = _rewrite_host(src.get("final_url") or src.get("source_url"))
     bridge_stale = bool(stale_url) and is_bridge_url(stale_url)
+    # PL-14 (2026-12-07): when the most recent verdict is a rate limit,
+    # say so on the envelope — the caller (prepare's second-chance
+    # round, the stream handler's circuit) must be able to tell "ask
+    # again shortly" from "dead". The failure cause becomes the real
+    # 429 instead of the default "not_media", which would otherwise
+    # strike the resolved_cache circuit on a live link.
+    _rate_limited = _is_rate_limited_verdict(_last_failure_verdict)
+    if _rate_limited:
+        probe_fail_cause = 429
     if v2 or bridge_stale:
         # v1 keeps its frozen stale-URL behaviour for a real media address, but a
         # bridge page is never a playable answer in either contract: ExoPlayer
@@ -13703,6 +13768,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
             "stale": True,
             "unprobed": unprobed,
             "fail_cause": probe_fail_cause,
+            **({"rate_limited": True} if _rate_limited else {}),
         }
     # Stage-2: v1's last-resort stale answer is no longer served blind.
     # Probe it: a passing probe of an acceptable kind keeps the old

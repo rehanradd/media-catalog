@@ -1523,6 +1523,26 @@ class TestTransportIsNotEvidence(unittest.TestCase):
             resolved_cache.note_failure_from_probe(conn, 77, env), 0)
         self.assertEqual(sqlite3_conn_row(conn, 77)["fail_count"], 0)
 
+    def test_rate_limited_cause_never_strikes(self):
+        """PL-14 (2026-12-07): an upstream 429 (`fail_cause` 429, the
+        code the resolver now stamps when its most recent verdict was
+        rate-limited) is not evidence the link is dead — it must never
+        strike the circuit, so three rate-limited presses do not park a
+        live copy behind MAX_FAIL_COUNT and the user's Retry still finds
+        the row servable. The accrual side is unchanged: a 404 still
+        trips at three (see test_endpoint_status_int_still_trips_at_three)."""
+        conn = self._banked_conn()
+        now = time.time()
+        for cause in (429, "429", "rate_limited"):
+            with self.subTest(cause=cause):
+                self.assertEqual(
+                    resolved_cache.note_failure_from_probe(
+                        conn, 77, self._envelope(cause)), 0,
+                    f"an upstream {cause!r} may not strike a live link")
+        self.assertEqual(sqlite3_conn_row(conn, 77)["fail_count"], 0)
+        self.assertIsNotNone(resolved_cache.lookup_cache(conn, 77, now=now),
+                             "a rate-limited link must stay servable")
+
     def test_transport_vocabulary_is_link_states_own_words(self):
         """No new taxonomy (crown item 1): every refused cause must be a word
         `link_state` already uses — and one it maps to `unverified`, not

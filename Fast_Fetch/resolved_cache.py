@@ -1078,6 +1078,13 @@ def note_failure_from_probe(conn: sqlite3.Connection, link_id: int,
         return 0          # ambiguous: absent cause never strikes (see above)
     if isinstance(cause, str) and cause in TRANSPORT_CAUSES:
         return 0          # our transport failed — not evidence about the link
+    if cause == 429 or cause == "429" or cause == "rate_limited":
+        # PL-14 (2026-12-07): an upstream 429 is "ask again shortly",
+        # not evidence the link is dead. Three rate-limited presses
+        # must not park a live copy behind MAX_FAIL_COUNT the way three
+        # dead probes do — the Retry the user already taps is the
+        # recovery, and a struck circuit would refuse it.
+        return 0
     return note_failure(conn, link_id)
 
 

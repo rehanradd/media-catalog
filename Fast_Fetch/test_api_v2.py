@@ -2103,6 +2103,68 @@ class V2DownloadPrepareTests(V2WireFixture):
         self.assertLess(elapsed, 14.0,
                         "the call did not return promptly after the resolve")
 
+    def test_rate_limited_candidate_is_retried_once_within_the_deadline(self):
+        # PL-14 (2026-12-07): a candidate that dies on an upstream 429
+        # gets exactly one second chance inside the same 15 s deadline,
+        # after a backoff — the press succeeds on its own instead of
+        # making the user press again. The device session showed the
+        # Retry succeeding ~10-15 s after the refusal, so the limiter
+        # clears inside the budget. The stub fails EVERY candidate the
+        # first time it is tried and succeeds on the second try of the
+        # SAME ledger id, so only the second-chance round — never a
+        # backup candidate — can verify the quality. FAILS without it
+        # (the quality stays unverified after the first 429s).
+        attempts = {}
+
+        def _flaky(source_id, **kwargs):
+            attempts[source_id] = attempts.get(source_id, 0) + 1
+            if attempts[source_id] == 1:
+                return {"success": False, "error": "no_playable_source",
+                        "code": "no_playable_source",
+                        "rate_limited": True, "fail_cause": 429}
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "DUNE-CDN/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 1}
+
+        with unittest.mock.patch.object(
+                api_v2, "_PREPARE_RATE_LIMIT_RETRY_DELAY_SECONDS", 0), \
+                unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source", side_effect=_flaky):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual([q["quality"] for q in reply.json["qualities"]],
+                         ["1080p"])
+        self.assertEqual(max(attempts.values()), 2,
+                         "a rate-limited candidate must be tried twice: "
+                         "once, then once more after the backoff")
+
+    def test_dead_candidate_is_not_retried(self):
+        # The mirror rule: a candidate that fails DEAD (not rate-limited)
+        # is final for this call — the second chance is for a limiter
+        # that clears, not for re-proving a dead link on the user's time.
+        # Every resolve call must name a DISTINCT candidate (tier, then
+        # backups); a repeat would be a retry.
+        tried = []
+
+        def _dead(source_id, **kwargs):
+            tried.append(source_id)
+            return {"success": False, "error": "no_playable_source",
+                    "code": "no_playable_source", "fail_cause": "not_media"}
+
+        with unittest.mock.patch.object(
+                api_v2, "_PREPARE_RATE_LIMIT_RETRY_DELAY_SECONDS", 0), \
+                unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source", side_effect=_dead):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+        self.assertEqual(len(tried), len(set(tried)),
+                         "a dead candidate must never be resolved twice")
+
     def test_filename_is_clean_and_sanitized(self):
         cases = [
             ("Daredevil: Born Again", "720p", "video/x-matroska", None,

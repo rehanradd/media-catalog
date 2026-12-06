@@ -1719,7 +1719,142 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertIsNone(row["failure_class"], row)
         self.assertIsNone(row["failure_resolver_v"], row)
 
-    def test_stale_resolver_version_row_is_reprobed(self):
+    def test_stage2_probe_retries_once_on_rate_limited(self):
+        """PL-14 (2026-12-07): a rate limit (HTTP 429) is retried once
+        inside _stage2_probe, after a short backoff — the host asked us
+        to slow down, not to go away — and a second-try success is
+        served instead of failing the press. The 429 the device session
+        showed is exactly this verdict; the probe used to spend its
+        one retry on 403/transport only and fail a 429 outright."""
+        rate_limited = {"ok": False, "kind": None, "mime": None,
+                        "size": None, "resumable": False, "renditions": [],
+                        "failure": "rate_limited"}
+        success = {"ok": True, "kind": "file", "mime": "video/mp4",
+                   "size": 1234, "resumable": True, "renditions": [],
+                   "failure": None}
+        # The setUp stub replaces _stage2_probe; stop it so this test
+        # calls the real one, and restart it before tearDown stops it.
+        self.stage2_probe_patch.stop()
+        try:
+            with patch.object(fast_fetch,
+                              "RATE_LIMIT_RETRY_DELAY_SECONDS", 0), \
+                 patch.object(current_hosts, "probe_media",
+                              side_effect=[rate_limited, success]) as probe:
+                verdict = fast_fetch._stage2_probe(
+                    "https://cdn.example/site_a/retry-once.mp4")
+        finally:
+            self.stage2_probe_patch.start()
+        self.assertTrue(verdict.get("ok"), verdict)
+        self.assertEqual(verdict.get("kind"), "file", verdict)
+        self.assertEqual(probe.call_count, 2, probe.call_args_list)
+
+    def test_rate_limited_probe_writes_no_negative_cache_row(self):
+        """PL-14 (2026-12-07): a 429 on the cached probe writes NO
+        negative-cache row — the copy must not spend 12h refused for
+        being rate-limited once. Same shape as the transport test:
+        a real probe failure (probe_error) still records, as before."""
+        media_data = self.media("site_a", "https://site-a.example/example-film/")
+        media_data["releases"][0]["sources"] = [{
+            "source_name": "Example CDN",
+            "service": "test-service",
+            "resource_id": "site_a-id",
+            "source_url": "https://site_a.example/source",
+            "final_url": "https://cdn.example/site_a/no-poison.mp4",
+            "is_temporary": 0,
+        }]
+        fast_fetch.save_scraped_data(media_data)
+        with fast_fetch.get_db() as conn:
+            source = conn.execute("SELECT id FROM download_sources LIMIT 1").fetchone()
+        rate_limited = {"ok": False, "kind": None, "mime": None,
+                        "size": None, "resumable": False, "renditions": [],
+                        "failure": "rate_limited"}
+        probe = Mock(return_value=rate_limited)
+        with patch.object(fast_fetch, "_stage2_probe", probe):
+            res = fast_fetch.resolve_live_source(source["id"])
+        self.assertFalse(res["success"], res)
+        self.assertEqual(res["code"], "no_playable_source", res)
+        self.assertEqual(probe.call_count, 1, probe.call_args_list)
+        with fast_fetch.get_db() as conn:
+            row = conn.execute(
+                "SELECT last_failed_at, failure_class, failure_resolver_v "
+                "FROM download_sources WHERE id = ?",
+                (source["id"],)).fetchone()
+        self.assertIsNone(row["last_failed_at"], row)
+        self.assertIsNone(row["failure_class"], row)
+        self.assertIsNone(row["failure_resolver_v"], row)
+
+    def test_rate_limited_resolve_marks_envelope_and_records_nothing(self):
+        """PL-14 (2026-12-07): under the v2 contract a resolve that died
+        on an upstream 429 answers no_playable_source AND names it —
+        `rate_limited: True` with `fail_cause` 429 — so the caller can
+        retry it instead of treating it as dead, and the negative cache
+        still records nothing for the copy."""
+        media_data = self.media("site_a", "https://site-a.example/example-film/")
+        media_data["releases"][0]["sources"] = [{
+            "source_name": "Example CDN",
+            "service": "test-service",
+            "resource_id": "site_a-id",
+            "source_url": "https://site_a.example/source",
+            "final_url": "https://cdn.example/site_a/no-poison.mp4",
+            "is_temporary": 0,
+        }]
+        fast_fetch.save_scraped_data(media_data)
+        with fast_fetch.get_db() as conn:
+            source = conn.execute("SELECT id FROM download_sources LIMIT 1").fetchone()
+        rate_limited = {"ok": False, "kind": None, "mime": None,
+                        "size": None, "resumable": False, "renditions": [],
+                        "failure": "rate_limited"}
+        with patch.object(fast_fetch, "_stage2_probe",
+                          Mock(return_value=rate_limited)):
+            res = fast_fetch.resolve_live_source(source["id"], v2=True)
+        self.assertFalse(res["success"], res)
+        self.assertEqual(res["code"], "no_playable_source", res)
+        self.assertTrue(res.get("rate_limited"), res)
+        self.assertEqual(res.get("fail_cause"), 429, res)
+        with fast_fetch.get_db() as conn:
+            row = conn.execute(
+                "SELECT last_failed_at, failure_class "
+                "FROM download_sources WHERE id = ?",
+                (source["id"],)).fetchone()
+        self.assertIsNone(row["last_failed_at"], row)
+        self.assertIsNone(row["failure_class"], row)
+
+    def test_hubcdn_rate_limited_unwrap_records_nothing(self):
+        """PL-14 (2026-12-07): a HubCDN unwrap that trips the gateway's
+        own limiter (`hubcdn_rate_limited`, with the 60 s pacer blackout
+        behind it) records no negative-cache row either — the press
+        fails retryable, and the envelope names the rate limit so the
+        caller retries the copy instead of skipping it for 12h."""
+        media_data = self.media("site_a", "https://site-a.example/example-film/")
+        media_data["releases"][0]["sources"] = [{
+            "source_name": "HubCDN",
+            "service": "hubcdn",
+            "resource_id": "site_a-id",
+            "source_url": "https://hubcdn.io/cloud/abc123",
+            "final_url": "https://hubcdn.io/cloud/abc123",
+            "is_temporary": 1,
+        }]
+        fast_fetch.save_scraped_data(media_data)
+        with fast_fetch.get_db() as conn:
+            source = conn.execute("SELECT id FROM download_sources LIMIT 1").fetchone()
+        limited = {"ok": False, "r2_url": None, "google_url": None,
+                   "gofile_url": None, "telegram_url": None,
+                   "r2_bucket": None, "title": None, "size_str": None,
+                   "error": "hubcdn_rate_limited"}
+        with patch.object(fast_fetch, "unwrap_hubcdn",
+                          return_value=limited):
+            res = fast_fetch.resolve_live_source(source["id"], v2=True)
+        self.assertFalse(res["success"], res)
+        self.assertEqual(res["code"], "no_playable_source", res)
+        self.assertTrue(res.get("rate_limited"), res)
+        self.assertEqual(res.get("fail_cause"), 429, res)
+        with fast_fetch.get_db() as conn:
+            row = conn.execute(
+                "SELECT last_failed_at, failure_class "
+                "FROM download_sources WHERE id = ?",
+                (source["id"],)).fetchone()
+        self.assertIsNone(row["last_failed_at"], row)
+        self.assertIsNone(row["failure_class"], row)
         """Session 107 (item 5): a failure recorded by an older resolver
         is stale — a new unwrapper may have landed since — so the next
         press clears it and re-probes the copy once instead of refusing
