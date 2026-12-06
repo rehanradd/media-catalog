@@ -17,8 +17,9 @@
 # Choices:
 #   - instance_type mac_mini_m2: the free-tier machine. linux_x2/linux_x4
 #     need billing enabled, so they are NOT used here.
-#   - java 17: Gradle 9.3.1 + AGP 9.1.1 need JDK 17+. GitHub CI uses JDK 21
-#     only because Paparazzi needs it; Codemagic does not run Paparazzi.
+#   - java 21: the Paparazzi Gradle plugin 2.0.0-alpha05.1 needs JVM 21 at
+#     configuration time even for assembleDebug (build #2 failed on Java 17).
+#     GitHub CI also uses JDK 21 for the same reason.
 #   - Build is :app:assembleDebug only, mirroring .github/workflows/ci.yml
 #     (same task, same App/ working directory). Unit tests, lint and
 #     Paparazzi stay on GitHub CI.
@@ -32,7 +33,7 @@ workflows:
     max_build_duration: 60
     working_directory: App
     environment:
-      java: 17
+      java: 21
       groups:
         - google_services
       vars:
