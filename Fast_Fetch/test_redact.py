@@ -434,6 +434,196 @@ class ProjectionTests(FixtureMixin):
             os.unlink(path)
 
 
+    # ── G1.2: the cross-key residual on the v1 posts path ───────────────
+    # The 2,407 public posts folded into flagged works stay exposed on
+    # `/api/v1/posts` under `adult_clause` alone: the denylist is
+    # work-level and a post-level flag cannot see it. `adult_post_clause`
+    # closes it through the projection's work→post map. These tests pin
+    # the clause itself; the viewer tests below pin the two serving paths.
+
+    def _residual_db(self):
+        """A temp DB: one residual post per covering mechanism, one clean
+        control, one id-coincidence trap. Returns the path."""
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                     "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+        conn.execute("CREATE TABLE cat_works (id INTEGER PRIMARY KEY, "
+                     "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+        conn.execute("CREATE TABLE cat_work_sites (work_id INTEGER, "
+                     "post_id INTEGER, PRIMARY KEY (work_id, post_id))")
+        conn.execute("CREATE INDEX idx_cat_work_sites_post "
+                     "ON cat_work_sites(post_id)")
+        conn.execute("CREATE TABLE adult_denylist (work_id INTEGER PRIMARY KEY, "
+                     "source TEXT, decided_at TEXT)")
+        # 11: unflagged post folded into a FLAGGED work (flagged-source leg).
+        # 12: unflagged post folded into a DENYLISTED work (denylist leg).
+        # 13: unflagged post folded into a CLEAN work (must stay visible).
+        # 14: unflagged post with NO work mapping (own flag only).
+        # 15: flagged post (own flag hides it, whatever the fold says).
+        # 16: unflagged post whose id equals denylisted work 12's id in the
+        #     works table — but with NO fold mapping: the id coincidence
+        #     must not hide it.
+        conn.execute("INSERT INTO posts VALUES (11, 'Residual One', 0)")
+        conn.execute("INSERT INTO posts VALUES (12, 'Residual Two', 0)")
+        conn.execute("INSERT INTO posts VALUES (13, 'Clean Film', 0)")
+        conn.execute("INSERT INTO posts VALUES (14, 'Workless Film', 0)")
+        conn.execute("INSERT INTO posts VALUES (15, 'Flagged Film', 1)")
+        conn.execute("INSERT INTO posts VALUES (16, 'Coincidence Film', 0)")
+        conn.execute("INSERT INTO cat_works VALUES (91, 'Flagged Work', 1)")
+        conn.execute("INSERT INTO cat_works VALUES (12, 'Denylisted Work', 0)")
+        conn.execute("INSERT INTO cat_works VALUES (93, 'Clean Work', 0)")
+        conn.execute("INSERT INTO adult_denylist VALUES "
+                     "(12, 'g11-derivation-20261205', '2026-12-05T23:30:00+05:00')")
+        conn.execute("INSERT INTO cat_work_sites VALUES (91, 11)")
+        conn.execute("INSERT INTO cat_work_sites VALUES (12, 12)")
+        conn.execute("INSERT INTO cat_work_sites VALUES (93, 13)")
+        conn.commit()
+        conn.close()
+        return path
+
+    def _shown_posts(self, path, clause_fn):
+        conn = sqlite3.connect(path)
+        try:
+            return [r[0] for r in conn.execute(
+                f"SELECT id FROM posts p WHERE {clause_fn} ORDER BY id")]
+        finally:
+            conn.close()
+
+    def test_post_clause_hides_both_residual_legs_and_keeps_the_rest(self):
+        path = self._residual_db()
+        try:
+            # The gap, shown first: the flag-only predicate serves both
+            # residual posts (11, 12) — this is the G1.2 exposure.
+            self.assertEqual(
+                self._shown_posts(path, redact.adult_clause("p")),
+                [11, 12, 13, 14, 16])
+            # The fold leg closes it: 11 (flagged work) and 12 (denylisted
+            # work) go; the clean, workless and coincidence posts stay.
+            self.assertEqual(
+                self._shown_posts(path, redact.adult_post_clause("p")),
+                [13, 14, 16])
+        finally:
+            os.unlink(path)
+
+    def test_post_clause_is_most_restrictive_wins(self):
+        # A post folded into a clean work AND a flagged work is hidden:
+        # one non-public fold is enough, whatever the other fold says.
+        path = self._residual_db()
+        try:
+            conn = sqlite3.connect(path)
+            conn.execute("INSERT INTO cat_work_sites VALUES (91, 13)")
+            conn.commit()
+            conn.close()
+            self.assertEqual(
+                self._shown_posts(path, redact.adult_post_clause("p")),
+                [14, 16])
+        finally:
+            os.unlink(path)
+
+    def test_post_visibility_falls_back_when_no_projection(self):
+        # A bare ledger database (no cat_works / cat_work_sites /
+        # adult_denylist) still serves on the post's own flag — the fold
+        # leg is skipped, never an error, and the predicate is exactly
+        # the flag-only clause.
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            conn = sqlite3.connect(path)
+            conn.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                         "title TEXT, is_18_plus INTEGER DEFAULT 0)")
+            conn.execute("INSERT INTO posts VALUES (1, 'Clean', 0)")
+            conn.execute("INSERT INTO posts VALUES (2, 'Flagged', 1)")
+            conn.commit()
+            self.assertEqual(redact.post_visibility_clause(conn, "p"),
+                             redact.adult_clause("p"))
+            shown = [r[0] for r in conn.execute(
+                f"SELECT id FROM posts p WHERE "
+                f"{redact.post_visibility_clause(conn, 'p')} ORDER BY id")]
+            self.assertEqual(shown, [1])
+            conn.close()
+        finally:
+            os.unlink(path)
+
+
+class G12ViewerResidualTests(FixtureMixin):
+    """G1.2 on the two v1 serving paths: the list and the detail-by-id.
+
+    The fixture ledger has three posts (two clean, one flagged). The
+    second clean post is folded into a flagged work — the residual —
+    and a fourth clean post is folded into a denylisted work. Both must
+    be invisible on `/api/v1/posts` and on `/api/v1/posts/<id>`, while
+    the first clean post keeps serving.
+    """
+
+    def setUp(self):
+        self.make_ledger()
+        # NOTE: the fixture's second post is the SAME row as the first
+        # (same clean title + year dedupes to one post id), so the
+        # residual posts are two fresh distinct titles, not second_id.
+        self.residual_flagged_id = fast_fetch.save_scraped_data(
+            media("9xmovies", "https://9xmovies.example/residual-film/",
+                  clean_title="Residual Flagged Film",
+                  final_url="https://pixeldrain.com/u/ReSiDuAl01"))
+        self.fourth_id = fast_fetch.save_scraped_data(
+            media("bolly4u", "https://bolly4u.example/fourth-film/",
+                  clean_title="Fourth Film",
+                  final_url="https://pixeldrain.com/u/FoUrTh12"))
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS cat_works "
+                         "(id INTEGER PRIMARY KEY, title TEXT, "
+                         "is_18_plus INTEGER DEFAULT 0)")
+            conn.execute("CREATE TABLE IF NOT EXISTS cat_work_sites "
+                         "(work_id INTEGER, post_id INTEGER, "
+                         "PRIMARY KEY (work_id, post_id))")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_cat_work_sites_post "
+                         "ON cat_work_sites(post_id)")
+            conn.execute("CREATE TABLE IF NOT EXISTS adult_denylist "
+                         "(work_id INTEGER PRIMARY KEY, source TEXT, "
+                         "decided_at TEXT)")
+            conn.execute("INSERT INTO cat_works VALUES (91, 'Flagged Work', 1)")
+            conn.execute("INSERT INTO cat_works VALUES (12, 'Denylisted Work', 0)")
+            conn.execute("INSERT INTO cat_works VALUES (93, 'Clean Work', 0)")
+            conn.execute("INSERT INTO adult_denylist VALUES "
+                         "(12, 'g11-derivation-20261205', "
+                         "'2026-12-05T23:30:00+05:00')")
+            conn.execute("INSERT INTO cat_work_sites VALUES (91, ?)",
+                         (self.residual_flagged_id,))
+            conn.execute("INSERT INTO cat_work_sites VALUES (12, ?)",
+                         (self.fourth_id,))
+            conn.execute("INSERT INTO cat_work_sites VALUES (93, ?)",
+                         (self.post_id,))
+            conn.commit()
+
+    def _list_ids(self):
+        answer = viewer.api_v1_get_posts(limit=100)
+        return [int(r["id"]) for r in answer["results"]], answer["total"]
+
+    def test_v1_list_hides_the_residual_posts(self):
+        ids, total = self._list_ids()
+        self.assertNotIn(self.residual_flagged_id, ids)
+        self.assertNotIn(self.fourth_id, ids)
+        self.assertIn(self.post_id, ids)
+        self.assertNotIn(self.adult_id, ids)
+
+    def test_v1_list_total_excludes_the_residual_posts(self):
+        _, total = self._list_ids()
+        # Only the one clean post is public on this fixture: the flagged
+        # post, the flagged-work residual and the denylisted-work residual
+        # are all out of the count, so the total can never advertise them.
+        self.assertEqual(total, 1)
+
+    def test_v1_detail_hides_the_residual_posts(self):
+        self.assertIsNone(
+            viewer.api_v1_get_post_detail(self.residual_flagged_id))
+        self.assertIsNone(viewer.api_v1_get_post_detail(self.fourth_id))
+        self.assertIsNone(viewer.api_v1_get_post_detail(self.adult_id))
+        detail = viewer.api_v1_get_post_detail(self.post_id)
+        self.assertIsNotNone(detail)
+        self.assertEqual(int(detail["id"]), int(self.post_id))
+
+
 class DisplayTextTests(unittest.TestCase):
     """The rules that clean a *sentence*, not a word.
 

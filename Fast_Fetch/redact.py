@@ -1725,10 +1725,88 @@ def adult_work_clause(alias: str = "w") -> str:
     Work-level ONLY. Do NOT use this for posts: post ids != work ids, so the
     denylist leg would wrongly hide posts whose post id happens to equal a
     denylisted work id — and it would change the projector, which must KEEP
-    denylisted works, flagged. Post paths keep using `adult_clause` alone.
+    denylisted works, flagged. Post paths use `adult_post_clause` (G1.2),
+    which reaches the same two legs through the projection's work→post map.
     """
     return (f"({adult_clause(alias)} AND {alias}.id NOT IN "
             f"(SELECT work_id FROM adult_denylist))")
+
+
+#: The three tables the post fold leg reads. All three are projection /
+#: maintenance tables, never ledger release/source rows — so the leg is not
+#: a request-time ledger read, which §3.1 forbids. `cat_work_sites` is the
+#: projector's own work→post map; `cat_works.is_18_plus` is the precomputed
+#: work flag; `adult_denylist` is the G1.1 maintenance table.
+_POST_FOLD_TABLES = ("cat_work_sites", "cat_works", "adult_denylist")
+
+
+def _has_projection(conn) -> bool:
+    """True when the projection tables the post fold leg reads all exist.
+
+    The serving database always has them; a bare ledger database (tests,
+    a staging import) does not. The fold leg is skipped there — the post's
+    own flag is then the only signal, exactly the pre-G1.2 behaviour —
+    rather than failing the whole query on a missing table.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type IN ('table', 'view') AND name IN (?, ?, ?)",
+            _POST_FOLD_TABLES).fetchall()
+    except sqlite3.Error:
+        return False
+    return {r[0] for r in rows} == set(_POST_FOLD_TABLES)
+
+
+def adult_post_clause(alias: str = "p") -> str:
+    """The public-visibility predicate for POSTS (G1.2): the post's own flag
+    plus the fold leg.
+
+    A post is publicly visible only if it is unflagged AND no work it is
+    folded into is non-public — a flagged work (`cat_works.is_18_plus = 1`,
+    whose flag comes from a flagged folded post: a flagged ledger
+    release/source) or a denylisted work (`adult_denylist`). This is the
+    G1.2 coverage of the cross-key residual: the 2,407 public posts folded
+    into flagged works stay exposed on `/api/v1/posts` under `adult_clause`
+    alone, because the denylist is work-level and a post-level flag cannot
+    see it. The fold leg reaches the work through `cat_work_sites`
+    (indexed on `post_id`), so it is an index-backed anti-join per row,
+    not a scan — and it reads only projection/maintenance tables, never
+    ledger release/source rows at request time.
+
+    A post folded into BOTH a public and a non-public work is hidden:
+    most-restrictive-wins, the plan's rule for identity (§3.1). A post
+    with no work mapping at all is served on its own flag — there is no
+    work to fold it into, and the v1 list is the only surface that serves
+    unprojected posts.
+
+    The adult-only domain leg is VACUOUS today (no `is_adult_only` flag
+    exists anywhere yet — Phase 2 §2.1), so it contributes no rows; see
+    the G1.2 coverage report. Do not add a domain clause here until the
+    registry carries the flag.
+    """
+    return (
+        f"({adult_clause(alias)} AND NOT EXISTS ("
+        f"SELECT 1 FROM cat_work_sites s"
+        f" JOIN cat_works w ON w.id = s.work_id"
+        f" WHERE s.post_id = {alias}.id"
+        f" AND (COALESCE(w.is_18_plus, 0) = 1"
+        f" OR w.id IN (SELECT work_id FROM adult_denylist))))"
+    )
+
+
+def post_visibility_clause(conn, alias: str = "p") -> str:
+    """The v1 post predicate for this database: the fold leg when the
+    projection exists, the post's own flag alone when it does not.
+
+    Every public post-reading path calls this instead of `adult_clause`
+    directly, so the list, the detail-by-id, the search helpers, the
+    rails and the counts cannot drift apart. `conn` is the caller's open
+    connection; the check is three `sqlite_master` probes, no table read.
+    """
+    if conn is not None and _has_projection(conn):
+        return adult_post_clause(alias)
+    return adult_clause(alias)
 
 
 def link_is_adult(source_id: int, db_path) -> bool:

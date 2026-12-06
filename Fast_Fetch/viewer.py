@@ -3402,7 +3402,7 @@ def _fuzzy_post_ids(conn, query):
         placeholders = ", ".join("?" for _ in ids)
         rows = conn.execute(
             f"SELECT p.id, p.clean_title FROM posts p"
-            f" WHERE {redact.adult_clause('p')}"
+            f" WHERE {redact.post_visibility_clause(conn, 'p')}"
             f" AND p.id IN ({placeholders})",
             ids).fetchall()
         order = {pid: i for i, pid in enumerate(ids)}
@@ -3517,12 +3517,12 @@ def _resolve_work_ref(conn, work_ref: str):
         return None
     if key.startswith("imdb:"):
         row = conn.execute(
-            f"SELECT id FROM posts p WHERE {redact.adult_clause('p')} AND p.imdb_id = ?"
+            f"SELECT id FROM posts p WHERE {redact.post_visibility_clause(conn, 'p')} AND p.imdb_id = ?"
             " ORDER BY id DESC LIMIT 1", (key[5:],)).fetchone()
         return int(row["id"]) if row else None
     if key.startswith("tmdb:"):
         row = conn.execute(
-            f"SELECT id FROM posts p WHERE {redact.adult_clause('p')} AND p.tmdb_id = ?"
+            f"SELECT id FROM posts p WHERE {redact.post_visibility_clause(conn, 'p')} AND p.tmdb_id = ?"
             " ORDER BY id DESC LIMIT 1", (key[5:],)).fetchone()
         return int(row["id"]) if row else None
     parts = key.split(":")
@@ -3535,7 +3535,7 @@ def _resolve_work_ref(conn, work_ref: str):
         "radd_norm_title", 1, catalog_v2.normalize_title, deterministic=True)
     sql = ("SELECT id, clean_title, title, year, content_type, is_animated"
            " FROM posts p"
-           f" WHERE {redact.adult_clause('p')}"
+           f" WHERE {redact.post_visibility_clause(conn, 'p')}"
            " AND radd_norm_title(COALESCE(p.clean_title, p.title)) = ?")
     params = [title]
     if year != "ny":
@@ -4059,7 +4059,7 @@ def _newest_suggestions(conn, base_url: str = "", limit: int = 5) -> list[dict]:
         hidden_params = ids
     id_rows = conn.execute(
         "SELECT p.id FROM posts p"
-        f" WHERE {redact.adult_clause('p')}{hidden_sql}"
+        f" WHERE {redact.post_visibility_clause(conn, 'p')}{hidden_sql}"
         f" ORDER BY {_NEWEST_YEAR_SQL} DESC, p.id DESC LIMIT ?",
         hidden_params + [limit]).fetchall()
     ids = [int(r["id"]) for r in id_rows]
@@ -4314,9 +4314,20 @@ def _trending_warm(content_types=("", "movie", "series")):
         hidden = panel_feed.hidden_work_ids()
     except Exception:  # noqa: BLE001 — unwired panel means no hides
         hidden = set()
+    # G1.2: the warm builds the trending order the list serves, so it uses
+    # the same post-visibility predicate — decided here on a short
+    # connection, because this helper builds its where-clauses before any
+    # request connection exists. A DB hiccup falls back to the flag-only
+    # clause; the page-serve re-check still filters, so the fallback only
+    # ever over-counts the cached total, never serves a residual post.
+    try:
+        with get_db() as _warm_conn:
+            _trending_vis = redact.post_visibility_clause(_warm_conn, "p")
+    except Exception:  # noqa: BLE001 — unwired DB means flag-only, as before
+        _trending_vis = redact.adult_clause("p")
     for content_type in content_types:
         try:
-            where_clauses = [redact.adult_clause("p")]
+            where_clauses = [_trending_vis]
             facet_clauses, facet_params = _facet_filter_clauses(
                 content_type=content_type)
             where_clauses.extend(facet_clauses)
@@ -4489,7 +4500,7 @@ def _trending_cached_page(conn, where_sql, params, content_type,
         marks = ",".join("?" for _ in window)
         live = {int(r["id"]) for r in conn.execute(
             f"SELECT p.id FROM posts p WHERE p.id IN ({marks})"
-            f" AND {redact.adult_clause('p')}",
+            f" AND {redact.post_visibility_clause(conn, 'p')}",
             window).fetchall()}
         for pid in window:
             if len(page_ids) >= limit:
@@ -4736,7 +4747,7 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
 
         conn.set_progress_handler(_search_deadline, 1000)
         # Adult-flagged posts are stored in the DB but never exposed via the API
-        where_clauses = [redact.adult_clause("p")]
+        where_clauses = [redact.post_visibility_clause(conn, "p")]
         params = []
         # How many params the search clause (index 1) owns. The fallbacks
         # below slice `params` at this count, so it is the count of the
@@ -6441,7 +6452,7 @@ def api_v1_get_related(work_id, page: int = 1, limit: int = 20,
                 "(CASE WHEN p.year BETWEEN ? AND ? THEN 1 ELSE 0 END)")
             score_params.extend([seed_year - 2, seed_year + 2])
         score_sql = " + ".join(score_parts) if score_parts else "0"
-        where_clauses = [redact.adult_clause("p"), "p.id != ?"]
+        where_clauses = [redact.post_visibility_clause(conn, "p"), "p.id != ?"]
         where_params = [seed_id]
         hidden = panel_feed.hidden_work_ids()
         if hidden:
@@ -6568,7 +6579,7 @@ def _facets_build(*, deadline_seconds=SEARCH_DEADLINE_SECONDS) -> dict:
                 return 1 if time.monotonic() > deadline else 0
 
             conn.set_progress_handler(_facets_deadline, 1000)
-        adult = redact.adult_clause("p")
+        adult = redact.post_visibility_clause(conn, "p")
         hidden = panel_feed.hidden_work_ids()
         hidden_sql = ""
         hidden_params: list = []
@@ -7160,6 +7171,21 @@ def api_v1_get_post_detail(post_id: int, full: bool = False,
                 "SELECT " + _POST_DETAIL_COLS + " FROM posts WHERE id = ?",
                 (post_id,)).fetchone()
         if not post or post["is_18_plus"]:
+            return None
+        # G1.2: a post folded into a non-public work is hidden here too.
+        # The v1 detail is a public surface, and a direct-ID lookup must
+        # not bypass the list predicate (the G1.1 probe standard: a hidden
+        # work is hidden on detail, search, play, download AND direct-ID
+        # lookup). One indexed lookup against the same predicate the list
+        # uses, so the two cannot drift apart; on a database without the
+        # projection the predicate falls back to the post's own flag, which
+        # this row already passed. The operator (full) path refuses here
+        # exactly as it refuses a flagged post — the operator sees the row
+        # through /api/data, never through this route.
+        if conn.execute(
+                f"SELECT 1 FROM posts p WHERE p.id = ?"
+                f" AND {redact.post_visibility_clause(conn, 'p')}",
+                (post_id,)).fetchone() is None:
             return None
         if full:
             p_dict = dict(post)
@@ -8796,7 +8822,7 @@ def _ledger_link_breakdown(conn):
             " FROM download_sources d"
             " JOIN releases r ON r.id = d.release_id"
             " JOIN posts p ON p.id = r.post_id"
-            f" WHERE {redact.adult_clause('p')}"
+            f" WHERE {redact.post_visibility_clause(conn, 'p')}"
             " GROUP BY state").fetchall():
         name = str(row["state"] or "unchecked")
         count = int(row["n"] or 0)
@@ -8818,11 +8844,11 @@ def _counted_stats(conn):
         ).fetchone()[0]
     except Exception:
         posts_c = conn.execute(
-            "SELECT COUNT(*) FROM posts WHERE " + redact.adult_clause("posts")
+            "SELECT COUNT(*) FROM posts WHERE " + redact.post_visibility_clause(conn, "posts")
         ).fetchone()[0]
     rels_c = conn.execute(
         f"SELECT COUNT(*) FROM releases r JOIN posts p ON p.id = r.post_id"
-        f" WHERE {redact.adult_clause('p')}"
+        f" WHERE {redact.post_visibility_clause(conn, 'p')}"
     ).fetchone()[0]
     by_state, resumable_c, temp_c = _ledger_link_breakdown(conn)
     return {

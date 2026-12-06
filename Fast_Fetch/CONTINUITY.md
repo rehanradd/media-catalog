@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 321 session files (318 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 322 session files (319 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
 - **2026-12-05 — rotated out:** the oldest session entries (Vidout test isolation + Projection carry-over fix) — verbatim in `checkpoints/20261205-continuity-rotation-download-verified-links.md`.
 - **2026-12-05 — rotated out:** the oldest session entry (Phase-2 backfill speed-ups) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-projection-carryover.md`.
 - **2026-12-05 — rotated out:** the oldest session entry (Site-pass date validation) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-phase2-speedups.md`.
@@ -79,9 +80,9 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-05 - Verified-only download prepare (download-verified-links, unlanded)
-- New POST /api/v2/download/prepare in api_v2.py: release_id (work_id fallback) -> 200, {ok, release_id, qualities:[{quality, filename, stream_id, size_bytes}]} — only VERIFIED qualities, best-first; [] when nothing verifies. Unknown/adult -> 404; no target -> 400.
-- Verification: phase 1 lookup_cache(want="download") for all slots (kind='file', mime not a page); phase 2 live-resolves the rest via resolve_live_source(v2=True, want="download", deadline=...). Page kinds (iframe/embed/external/viewer/page) never reach a resolve. stream_id = mint_token(ledger id), the /play handle; failover mints the winner row's handle.
-- Timeout (10 s hard): _PREPARE_TIMEOUT_SECONDS = 9.0; deadline passed to the resolver AND enforced by a ThreadPoolExecutor with future.result(timeout=remaining) — a slow unwrap is abandoned, never awaited. (Timeout test: 5 s stub, 1 s deadline, ~1 s.)
-- Filename: clean work title + quality + extension; strips / \ : * ? " < > | + control chars, collapses whitespace, trims dots/spaces; extension from resolved mime, else URL suffix, else ".mp4". Candidates: named print + same-coverage siblings; no gated prints for free callers.
-- Tests: 14 new in V2DownloadPrepareTests + structural updates. Local: api_v2 146/146, database 258/258, redact+tiers+resolved_cache 341/341, download_endpoint 32/32. Uncommitted; no live DB. Left out: nginx allow-listing, app wiring.
+## 2026-12-06 - Phase 0 gates G1.2-G1.4 (adult-g12-g14, unlanded)
+- G1.2: `redact.adult_post_clause()` hides unflagged posts folded into flagged/denylisted works (index-backed anti-join); applied to every public v1 post path in viewer.py + did_you_mean. media_search is the exception — its scan is flag-only by a five-statement contract, so the fold lives on the evidence read (`_work_evidence` carries work_flag/work_denied; `search_by_media` drops non-public candidates before scoring). 6 new tests in test_redact.py; 4 in test_media_search.py. Live: merged 2,415 residual posts, 0 still served; launch-v2 0 residual.
+- Backend CI 47604753871 FAILED (media_search 2v3/5v6); fixed by evidence filter above; Android 47604862995 SUCCESS.
+- G1.3: `adult_reconciliation.py` — every exposed case HIDDEN or explicitly QUARANTINED (per-key, all-rows-or-nothing). Live merged: 2,460 cases, 2,443 HIDDEN, 13 QUARANTINED, 4 EXPOSED (posts 225531, 226778, 227041, 462364 — agree-gated rows in clean works; fix is the agreement-gated fold --apply, owner-authorized only). Launch-v2: 35 cases, 0 exposed. Evidence: ~/workspace/g12-g14-evidence/recon-{launch-v2,merged}.json.
+- G1.4: `confirmed_public.py` + domain_confirmations.json (EMPTY — no site qualifies) + docs/confirmed-public-rule.md; 16 new tests in test_adult_fold_guard.py. Not wired into any serving predicate.
+- Local: 239 + 213 + 204 tests pass except 6 pre-existing HTTP-edge flakes on base 062cbeda (sandbox server-boot timeouts).

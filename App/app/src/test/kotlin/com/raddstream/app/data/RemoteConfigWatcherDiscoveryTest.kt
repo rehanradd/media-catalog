@@ -54,8 +54,11 @@ import org.robolectric.annotation.Config
  * window: the foreign-server test then reads ccwu.cc instead of the saved
  * foreign address. It passed on two identical-code tips and failed on the
  * third — a race, not a watcher bug (the guard held: lastRecoveryAttemptMs
- * stayed 0). A plain Application keeps the real watcher out of the process,
- * so the fixture's save is the only write. Brand still resolves: every
+ * stayed 0). The plain Application alone did not stop it: other test
+ * classes use the real Application in the same JVM, so the real watcher
+ * still started there. The real fix is in RaddStreamApplication: it does
+ * not start the watcher in a unit-test JVM (see isUnitTest), so the
+ * fixture's save is the only write. Brand still resolves: every
  * Brand getter falls back to its BuildConfig constant, generated from the
  * same brand.properties as the runtime brand.json.
  */
