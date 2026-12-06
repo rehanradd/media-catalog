@@ -128,6 +128,52 @@ PY
   return 1
 }
 
+# Tap the first UI node whose visible text or content-desc STARTS WITH the
+# given prefix (uiautomator dump -> centre tap). For rows whose full text
+# varies, e.g. the "Video: 1080p Full HD" quality selector.
+tap_text_prefix() {
+  local want="$1" tries=0
+  while [ "$tries" -lt 10 ]; do
+    rm -f /tmp/ui.xml
+    timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+    adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || true
+    XY=$(python3 - "$want" <<'PY'
+import sys, xml.etree.ElementTree as ET
+want = sys.argv[1]
+try:
+    root = ET.parse('/tmp/ui.xml').getroot()
+except Exception:
+    sys.exit(0)
+for n in root.iter('node'):
+    t = n.get('text') or ''
+    cd = n.get('content-desc') or ''
+    if t.startswith(want) or cd.startswith(want):
+        b = n.get('bounds', '')
+        nums = b.replace('[', ' ').replace(']', ' ').replace(',', ' ').split()
+        if len(nums) == 4:
+            x = (int(nums[0]) + int(nums[2])) // 2
+            y = (int(nums[1]) + int(nums[3])) // 2
+            print(f"{x} {y}")
+            break
+PY
+)
+    if [ -n "$XY" ]; then
+      adb shell input tap $XY
+      return 0
+    fi
+    if [ -f /tmp/ui.xml ]; then
+      echo "tap_text_prefix '$want' try $((tries + 1))/10: not found (ui.xml $(wc -c < /tmp/ui.xml) bytes, $(grep -o '<node' /tmp/ui.xml | wc -l) nodes)" >&2
+    else
+      echo "tap_text_prefix '$want' try $((tries + 1))/10: not found (no ui.xml pulled — dump to $UI_DUMP failed)" >&2
+    fi
+    tries=$((tries + 1))
+    sleep 3
+  done
+  echo "WARN: prefix '$want' not found after retries" >&2
+  if [ -f /tmp/ui.xml ]; then cp /tmp/ui.xml "$OUT/ui-dump-prefix-$(echo "$want" | tr ' ' '_' | tr -d ':').xml" 2>/dev/null || true; fi
+  return 1
+}
+
 # Package currently in the foreground, or empty if it cannot be read.
 focused_pkg() {
   local focus app
@@ -574,7 +620,13 @@ if [ "$WAITED" -eq 1 ]; then
 fi
 verdict "DETAIL-OK: '$TITLE' detail loaded"
 
-# --- Download: wait for the verified-only button, tap it, pick quality ---
+# --- Download: pick the wanted quality in the browse sheet, then download ---
+# The pill Download acts on the SELECTED band (DetailQualitySelector): with
+# one keepable quality it starts at once, with two or more it opens the
+# Download sheet. Tapping Download first (run 5) downloaded the top band
+# (1080p, 2.9 GB) with no sheet at all. So select the band first via the
+# "Video:" row (browse sheet, pick only), then tap Download, then handle
+# either outcome (auto-start or Download sheet).
 DL_READY=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   DBSTATE="$(download_button_state)"
@@ -589,7 +641,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
       fail "Download button says 'No download available' for '$TITLE' ($BAND) — prepare verified nothing live"
       ;;
     loading)
-      echo "Download button still 'Preparing download...' — waiting" >&2
+      echo "Download button still preparing — waiting" >&2
       sleep 5
       ;;
     *)
@@ -601,12 +653,58 @@ done
 if [ "$DL_READY" -ne 1 ]; then
   fail "Download button never became ready for '$TITLE' ($BAND)"
 fi
+# Select the wanted band: the "Video:" row opens the browse sheet (pick
+# only — a row tap selects the band and closes the sheet, no download).
+tap_text_prefix "Video: " || fail "'Video:' quality row not found"
+sleep 2
+tap_text "$QUALITY_ROW" || fail "quality row '$QUALITY_ROW' not in the browse sheet"
+sleep 3
+# The band change re-prepares: wait for the Download button again.
+DL_READY=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  DBSTATE="$(download_button_state)"
+  case "$DBSTATE" in
+    ready)
+      DL_READY=1
+      break
+      ;;
+    none)
+      fail "Download button says 'No download available' for '$TITLE' ($BAND) after selecting $QUALITY_ROW"
+      ;;
+    *)
+      sleep 5
+      ;;
+  esac
+done
+if [ "$DL_READY" -ne 1 ]; then
+  fail "Download button never became ready for '$TITLE' ($BAND) after selecting $QUALITY_ROW"
+fi
 tap_text "Download" || fail "Download button tap failed"
 sleep 4
 screenshot "08-download-sheet.png"
-# The quality sheet lists the verified qualities by display name.
-tap_text "$QUALITY_ROW" || fail "quality row '$QUALITY_ROW' not on the Download sheet"
-sleep 5
+# Either the download started at once (single keepable quality) or the
+# Download sheet opened with the verified quality rows.
+if ui_has_text "Downloading "; then
+  echo "Download auto-started after one tap" >&2
+elif tap_text "$QUALITY_ROW"; then
+  echo "Download sheet: tapped $QUALITY_ROW" >&2
+  sleep 5
+else
+  fail "neither a download started nor the '$QUALITY_ROW' row appeared after tapping Download"
+fi
+# Confirm the download is for the wanted band — the banner names it
+# ("Downloading 720p HD · ..."). A wrong-band download is a fail, not a pass.
+BAND_OK=0
+for _ in 1 2 3 4 5 6; do
+  if ui_has_text "Downloading $QUALITY_ROW"; then BAND_OK=1; break; fi
+  if ui_has_text "Downloading "; then
+    fail "download started for the wrong band (wanted $QUALITY_ROW)"
+  fi
+  sleep 5
+done
+if [ "$BAND_OK" -ne 1 ]; then
+  fail "no download started for '$TITLE' ($BAND)"
+fi
 verdict "DOWNLOAD-STARTED: '$TITLE' $BAND"
 # Wait for the download to finish: the ledger is the app's own truth
 # (state READY), plus the file on disk. Poll up to 10 minutes — the
