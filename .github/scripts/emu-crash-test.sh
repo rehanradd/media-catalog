@@ -185,7 +185,8 @@ ui_has_text() {
 
 # One fresh dump, classified for the detail settle wait (run 44726083176):
 # "error" — "Couldn't load this title" is on screen; "loaded" — real body
-# content is on screen (the "Play" action or the "Seasons" header,
+# content is on screen (the "Play" action — "Play", "Play · 1080p", ... —
+# or the "Seasons" header,
 # neither of which the skeleton ever paints); "loading" — anything else,
 # including a failed or empty dump, and including a screen whose skeleton
 # testTags are simply absent. Only POSITIVE evidence counts as loaded.
@@ -195,7 +196,7 @@ detail_state() {
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { echo "loading"; return; }
   [ -s /tmp/ui.xml ] || { echo "loading"; return; }
   if grep -qi "Couldn't load this title" /tmp/ui.xml; then echo "error"; return; fi
-  if grep -q 'text="Play"\|text="Seasons"' /tmp/ui.xml; then echo "loaded"; return; fi
+  if grep -q 'text="Play\|text="Seasons"' /tmp/ui.xml; then echo "loaded"; return; fi
   echo "loading"
 }
 
@@ -364,7 +365,7 @@ download_button_state() {
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { echo "missing"; return; }
   [ -s /tmp/ui.xml ] || { echo "missing"; return; }
   if grep -q 'text="No download available"' /tmp/ui.xml; then echo "none"; return; fi
-  if grep -q 'text="Preparing download..."' /tmp/ui.xml; then echo "loading"; return; fi
+  if grep -q 'text="Preparing download..."\|text="Preparing..."' /tmp/ui.xml; then echo "loading"; return; fi
   if python3 - <<'PY' 2>/dev/null
 import sys, xml.etree.ElementTree as ET
 try:
