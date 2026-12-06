@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowStatFs
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -85,6 +86,18 @@ class DeviceDownloadRefreshTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         app = ApplicationProvider.getApplicationContext()
+        // DL-1 (7 Dec 2026): enqueue now checks the fit first — ShadowStatFs
+        // keys stats off the path string handed to `new StatFs(path)`, and
+        // an unregistered path reads 0 bytes free, which would refuse every
+        // seed. The repo reads the external files dir (the public Movies
+        // volume), so register 4 GiB free there before anything enqueues —
+        // far above the 1 GB fake file + 500 MB floor.
+        val externalDir = app.getExternalFilesDir(null)?.apply { mkdirs() }
+        if (externalDir != null) {
+            val bs = ShadowStatFs.BLOCK_SIZE
+            val blocks = (4L * 1024 * 1024 * 1024 / bs).toInt()
+            ShadowStatFs.registerStats(externalDir.absolutePath, blocks, blocks, blocks)
+        }
         val settings = ServerSettingsRepository(context)
         provider = FakeApiProvider(settings, goodMeta("handle-1"))
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -200,6 +213,57 @@ class DeviceDownloadRefreshTest {
         val started = shadowOf(app).nextStartedService
         assertEquals("com.raddstream.app.downloads.START", started?.action)
         assertEquals(id, started?.getStringExtra("download_id"))
+    }
+
+    // DL-1 (7 Dec 2026): the up-front fit check — a download that cannot
+    // fit is refused in plain words before any byte moves, instead of
+    // dying halfway and reading as a network drop.
+
+    @Test
+    fun `enqueue refuses a file that cannot fit, in plain words`() = runBlocking {
+        // Shrink the registered free space below the 1 GB fake file + floor.
+        // 100 MiB registered; formatBytes is decimal, so the message reads
+        // 105 MB — the number the viewer actually sees.
+        val externalDir = app.getExternalFilesDir(null)!!
+        val bs = ShadowStatFs.BLOCK_SIZE
+        val blocks = (100L * 1024 * 1024 / bs).toInt() // 100 MiB free
+        ShadowStatFs.registerStats(externalDir.absolutePath, blocks, blocks, blocks)
+
+        val result = repo.enqueue("handle-1", "Echoes of Silence", "1080p")
+
+        assertTrue(result is DeviceDownloadResult.Refused)
+        assertEquals(
+            "Not enough space. This needs 1.0 GB, you have 105 MB free.",
+            (result as DeviceDownloadResult.Refused).message,
+        )
+        // Nothing was ever enqueued — no row, no service start.
+        assertTrue(repo.downloads.value.isEmpty())
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    // DL-7 (7 Dec 2026): a Resume tap that starts nothing answers with an
+    // outcome — an exhausted row must not sit unchanged in silence.
+
+    @Test
+    fun `resume on an exhausted failed entry answers Exhausted and starts nothing`() = runBlocking {
+        val id = seed("handle-1")
+        // Five resume/fail cycles take attempts 1 → 6, the cap.
+        repeat(5) {
+            repo.markFailed(id, 100_000_000L, 1_000_000_000L, "HTTP 500", errorKind = "transfer_failed")
+            repo.requestResume(id)
+        }
+        repo.markFailed(id, 100_000_000L, 1_000_000_000L, "HTTP 500", errorKind = "transfer_failed")
+        assertEquals(6, repo.entity(id)!!.attempts)
+        val callsBefore = provider.resolveCalls
+        drainStartedServices()
+
+        val outcome = repo.requestResume(id)
+
+        assertEquals(DeviceResumeOutcome.Exhausted, outcome)
+        assertEquals(DeviceDownloadState.FAILED, repo.entity(id)!!.state)
+        // No seventh resolve, no seventh service start.
+        assertEquals(callsBefore, provider.resolveCalls)
+        assertNull(shadowOf(app).nextStartedService)
     }
 
     @Test

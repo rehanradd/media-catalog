@@ -1313,6 +1313,14 @@ class PlaybackService : MediaSessionService() {
                         expectedTotalBytes = rendition.print.sizeBytes.takeIf { it > 0L },
                         resumable = playback.resumable || playback.acceptsRanges == true,
                         printLabel = rendition.displayLabel(),
+                        // DL-4 (7 Dec 2026): the playing title rides along —
+                        // the seed used to carry no title at all, so every
+                        // background keep row read "Untitled download".
+                        // titleHint is set in handleLoad before any load
+                        // reaches this line; its Brand.name default is the
+                        // app name, never a title, so it stays blank and the
+                        // row falls back honestly instead of wearing it.
+                        title = titleHint.takeIf { it.isNotBlank() && it != Brand.name }.orEmpty(),
                     ),
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {

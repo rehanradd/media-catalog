@@ -348,4 +348,23 @@ class DownloadsRulesTest {
         assertNull(deviceFailureReasonFor("HTTP 404"))
         assertNull(deviceFailureReasonFor("Unexpected content type: text/html"))
     }
+
+    // DL-6 (7 Dec 2026): the removal notice names the title the row
+    // carried, so the viewer can tell which download went — and an
+    // untitled row never announces "Removed Untitled download."
+
+    @Test
+    fun `removal notice names the removed title`() {
+        assertEquals(
+            "Removed Final Destination.",
+            removedDownloadMessage("Final Destination", "720p HD"),
+        )
+    }
+
+    @Test
+    fun `removal notice never names an untitled row`() {
+        assertEquals("Download removed.", removedDownloadMessage("", "720p HD"))
+        assertEquals("Download removed.", removedDownloadMessage("Video", "720p HD"))
+        assertEquals("Download removed.", removedDownloadMessage("720p HD", "720p HD"))
+    }
 }

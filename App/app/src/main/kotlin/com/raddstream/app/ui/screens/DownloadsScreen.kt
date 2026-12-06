@@ -548,15 +548,17 @@ internal fun StorageCard(
             )
             if (storage != null) {
                 TextButton(
-                    // Phase 4 (Downloads #9): the button explains how to
-                    // free space — it deletes nothing itself, so the label
-                    // says what it does instead of promising an action.
+                    // DL-2 (7 Dec 2026): the button explains how to free
+                    // space — it deletes nothing itself, so the label says
+                    // what it does instead of promising an action. The old
+                    // "Free up space" read as a button that frees space;
+                    // tapping it only showed a message.
                     onClick = onFreeUpSpace,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .semantics { contentDescription = "How to free space" },
                 ) {
-                    Text("Free up space")
+                    Text("How to free space")
                 }
             }
         }
