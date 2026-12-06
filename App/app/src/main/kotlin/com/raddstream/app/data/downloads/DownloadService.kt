@@ -911,13 +911,38 @@ class DownloadService : Service() {
         }
 
         /**
+         * DL-1 (7 Dec 2026): whether a failure is a full disk (ENOSPC) —
+         * the write threw "No space left on device", or an ErrnoException
+         * carrying errno 28 is somewhere in the cause chain (MediaStore
+         * wraps the errno this way). A disk-full write and a network drop
+         * must never store the same kind: the first is a save failure, the
+         * second a transfer failure, and the row paints a different
+         * sentence for each. Pure, so a unit test pins it.
+         */
+        internal fun isNoSpaceLeftOnDevice(failure: Throwable): Boolean {
+            var current: Throwable? = failure
+            while (current != null) {
+                val errno = current as? android.system.ErrnoException
+                if (errno != null && errno.errno == android.system.OsConstants.ENOSPC) return true
+                if (current.message?.contains("no space left on device", ignoreCase = true) == true) return true
+                current = current.cause
+            }
+            return false
+        }
+
+        /**
          * Phase 4 (Downloads #5): a download failure → its stable kind.
          * A 404/410 means the banked link is dead (retry must re-resolve);
          * 403 is a refusal, not a retry; 429 is honoured, never hammered;
-         * anything else is a dropped transfer. Pure, so a unit test pins it.
+         * anything else is a dropped transfer. DL-1 (7 Dec 2026): a full
+         * disk is checked FIRST — a mid-write ENOSPC is a failed save
+         * ("Could not save the file on this device. Check storage and
+         * retry."), never a transfer failure, whatever else the exception
+         * carries. Pure, so a unit test pins it.
          */
-        internal fun downloadFailureKind(failure: Throwable): String = when (failure) {
-            is DownloadHttpException -> when (failure.code) {
+        internal fun downloadFailureKind(failure: Throwable): String = when {
+            isNoSpaceLeftOnDevice(failure) -> DeviceDownloadErrorKind.SAVE_FAILED
+            failure is DownloadHttpException -> when (failure.code) {
                 404, 410 -> DeviceDownloadErrorKind.LINK_EXPIRED
                 403 -> DeviceDownloadErrorKind.HOST_REFUSED
                 429 -> DeviceDownloadErrorKind.RATE_LIMITED

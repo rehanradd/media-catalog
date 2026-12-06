@@ -250,6 +250,8 @@ internal sealed interface SegmentResult {
     data object HostRefusedParallel : SegmentResult
     data object SourceDead : SegmentResult
     data object NoRange : SegmentResult
+    /** DL-1 (7 Dec 2026): a segment write hit a full disk — a failed save, never a miss. */
+    data object NoSpace : SegmentResult
 }
 
 /**
@@ -307,7 +309,22 @@ class SegmentedDownloader(
             return SegmentedOutcome.Failed(journal, "The file changed on the server; the saved parts no longer match it.", "link_expired")
         }
 
-        RandomAccessFile(tempFile, "rw").use { it.setLength(journal.totalBytes) }
+        // DL-1 (7 Dec 2026): pre-allocation can itself hit a full disk —
+        // a setLength ENOSPC is a failed save, never a missing segment and
+        // never a row left DOWNLOADING. Any other I/O error here keeps the
+        // old behaviour (it propagates to the service).
+        try {
+            RandomAccessFile(tempFile, "rw").use { it.setLength(journal.totalBytes) }
+        } catch (io: IOException) {
+            if (DownloadService.isNoSpaceLeftOnDevice(io)) {
+                return SegmentedOutcome.Failed(
+                    journal,
+                    "No space left on device while writing.",
+                    DeviceDownloadErrorKind.SAVE_FAILED,
+                )
+            }
+            throw io
+        }
         val totalDone = AtomicLong(journal.bytesDownloaded())
         val states = journal.segments.associateBy { it.range.index }.toMutableMap()
         val lock = Any()
@@ -347,6 +364,13 @@ class SegmentedDownloader(
         return when {
             results.any { it is SegmentResult.HostRefusedParallel } -> SegmentedOutcome.FallbackToSingle
             results.any { it is SegmentResult.NoRange } -> SegmentedOutcome.FallbackToSingle
+            // DL-1 (7 Dec 2026): a full disk mid-write is a failed save,
+            // never a partial — retrying the missing segments would only
+            // re-download into the same full disk. It wins over Partial:
+            // the row must read "Could not save the file", not "N of M
+            // parts did not finish".
+            results.any { it is SegmentResult.NoSpace } ->
+                SegmentedOutcome.Failed(finalJournal, "No space left on device while writing.", DeviceDownloadErrorKind.SAVE_FAILED)
             results.any { it is SegmentResult.SourceDead } ->
                 SegmentedOutcome.Failed(finalJournal, "The source is no longer available.", "link_expired")
             results.any { it is SegmentResult.Missing } ->
@@ -396,6 +420,15 @@ class SegmentedDownloader(
                         kotlinx.coroutines.delay(backoffMs(attempt, e.retryAfterMs))
                     }
                 }
+            } catch (io: IOException) {
+                // DL-1 (7 Dec 2026): the write itself threw — a full disk
+                // surfaces here as an IOException from raf.write, propagated
+                // through the fetcher's write callback. It is a failed save,
+                // never a missing segment: no retry, no Partial. Any other
+                // I/O error from the fetch is a miss, exactly as before (the
+                // old runCatching turned it into Missing without retrying).
+                if (DownloadService.isNoSpaceLeftOnDevice(io)) return SegmentResult.NoSpace
+                return SegmentResult.Missing(segment.range.index, done)
             }
         }
     }

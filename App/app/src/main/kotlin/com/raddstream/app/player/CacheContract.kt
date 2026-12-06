@@ -127,6 +127,15 @@ data class PreviewRequest(
     /** Print label so the engine's library UI can show what this file is. */
     val printLabel: String,
     /**
+     * DL-4 (7 Dec 2026): the work's title, so the preview row carries the
+     * name it belongs to. The engine used to seed every preview with a
+     * blank title, and every background keep row read "Untitled download".
+     * Blank stays blank here — a caller that truly knows no title passes
+     * nothing, and the row falls back honestly instead of wearing a label
+     * as a name.
+     */
+    val title: String = "",
+    /**
      * Pre-resolve better (2026-11-13): true when this seed is the
      * detail-open first seed. The engine then caps this seed's first fill
      * at the small first-seed window instead of the full ahead window —

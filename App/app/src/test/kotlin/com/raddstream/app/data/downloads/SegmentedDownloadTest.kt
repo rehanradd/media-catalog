@@ -138,6 +138,8 @@ class SegmentedDownloadTest {
         /** Segments that never succeed. */
         private val alwaysFail: Set<Int> = emptySet(),
         private val rangeSupported: Boolean = true,
+        /** Segment index -> raw IOException to throw from the fetch (DL-1: a disk-full write). */
+        private val throwIo: Map<Int, IOException> = emptyMap(),
     ) : SegmentFetcher {
         val fetchedIndices = ArrayList<Int>()
         private val attempts = HashMap<Int, Int>()
@@ -154,6 +156,7 @@ class SegmentedDownloadTest {
             val attempt = (attempts[range.index] ?: 0) + 1
             attempts[range.index] = attempt
             fetchedIndices.add(range.index)
+            throwIo[range.index]?.let { throw it }
             if (range.index in alwaysFail) {
                 throw SegmentFetchException(SegmentFailureKind.IO, message = "always down")
             }
@@ -226,6 +229,51 @@ class SegmentedDownloadTest {
             // The journal still proves the done segments — a resume trusts it.
             assertEquals(listOf(2), partial.journal.missingIndices())
             assertEquals(786_435L, partial.journal.bytesDownloaded())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // DL-1 (7 Dec 2026): a full disk mid-write is a failed save, never a
+    // missing segment — the row must read "Could not save the file", not
+    // "N of M parts did not finish", and a retry must not re-download
+    // into the same full disk.
+
+    @Test
+    fun `a disk-full write fails the download as save_failed, never partial`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(
+                fileBytes,
+                throwIo = mapOf(1 to IOException("No space left on device")),
+            )
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a full disk must fail, not end partial: $outcome", outcome is SegmentedOutcome.Failed)
+            val failed = outcome as SegmentedOutcome.Failed
+            assertEquals(DeviceDownloadErrorKind.SAVE_FAILED, failed.kind)
+            // The finished segments' bytes and journal stay — a retry after
+            // freeing space resumes from them, it does not start over.
+            assertEquals(listOf(1), failed.journal.missingIndices())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a plain io failure is still a missing segment, not a save failure`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(
+                fileBytes,
+                throwIo = mapOf(2 to IOException("socket closed")),
+            )
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a network io failure must end partial: $outcome", outcome is SegmentedOutcome.Partial)
+            assertEquals(listOf(2), (outcome as SegmentedOutcome.Partial).missingSegments)
         } finally {
             dir.deleteRecursively()
         }

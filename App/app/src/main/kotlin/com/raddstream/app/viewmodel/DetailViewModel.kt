@@ -3595,6 +3595,10 @@ class DetailViewModel @Inject constructor(
                     resumable = winner.resumable,
                     printLabel = winner.label ?: best.rawTitle ?: "Top link",
                     firstSeed = true,
+                    // DL-4 (7 Dec 2026): the work's title rides along — the
+                    // first seed used to carry no title, so its row read
+                    // "Untitled download" in the Downloads list.
+                    title = downloadWorkTitle(_uiState.value.post),
                 ),
             )
         }

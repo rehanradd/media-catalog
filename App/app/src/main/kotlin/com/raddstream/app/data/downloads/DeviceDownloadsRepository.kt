@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
@@ -230,6 +231,51 @@ sealed interface DeviceDownloadResult {
 }
 
 /**
+ * DL-7 (7 Dec 2026): what one Resume/Retry tap did, so the caller can say
+ * something true to the viewer. A tap that starts nothing must not stay
+ * silent — the old Unit return left an exhausted retry and a failed
+ * re-resolve with no visible answer at all, and the row sat unchanged.
+ * (Offline is answered before the call, by the caller's own connectivity
+ * check — the probe has no active network under Robolectric, so the repo
+ * must never gate on it.)
+ */
+sealed interface DeviceResumeOutcome {
+    /** The row re-queued and the service started (or will start) it. */
+    data object Started : DeviceResumeOutcome
+    /** The row is gone, or in a state Resume cannot move — nothing started. */
+    data object NotResumable : DeviceResumeOutcome
+    /** The row already used all six tries — there is no seventh. */
+    data object Exhausted : DeviceResumeOutcome
+    /** The fresh resolve failed — the row stays exactly as it was. */
+    data object ResolveFailed : DeviceResumeOutcome
+}
+
+/**
+ * DL-1 (7 Dec 2026): the device-file fit check — the mirror of Detail's
+ * freeSpaceVerdictFor for the repository, so every enqueue site gets the
+ * check, not only the Detail screen that already checks the prepare size
+ * (Smart Downloads never asked). The rule is the same: the file plus a
+ * 500 MB floor must fit in the external volume's free space; when the
+ * server named no size, only the floor is checked. A storage read that
+ * fails assumes room — the download's own failure is the honest answer
+ * then, not a false "not enough space". Pure, so a unit test pins it.
+ */
+internal sealed interface DeviceFileSpaceVerdict {
+    data object Ok : DeviceFileSpaceVerdict
+    data class NotEnough(val neededBytes: Long, val freeBytes: Long) : DeviceFileSpaceVerdict
+}
+
+/** The floor Detail's check uses (DOWNLOAD_SPACE_FLOOR_BYTES) — one rule, two doors. */
+internal const val DEVICE_DOWNLOAD_SPACE_FLOOR_BYTES: Long = 500L * 1024L * 1024L
+
+internal fun deviceFileFreeSpaceVerdict(freeBytes: Long, sizeBytes: Long?): DeviceFileSpaceVerdict {
+    val size = sizeBytes?.takeIf { it > 0 }
+    val required = (size ?: 0L) + DEVICE_DOWNLOAD_SPACE_FLOOR_BYTES
+    if (freeBytes >= required) return DeviceFileSpaceVerdict.Ok
+    return DeviceFileSpaceVerdict.NotEnough(size ?: DEVICE_DOWNLOAD_SPACE_FLOOR_BYTES, freeBytes)
+}
+
+/**
  * The persisted half of one public download. [url] is always our own redirector — the server's
  * resolve answer is used only to verify the handle and name the container, never to learn an
  * upstream location. The service owns the bytes; this class owns the durable state and the
@@ -382,6 +428,19 @@ class DeviceDownloadsRepository @Inject constructor(
             ) == PackageManager.PERMISSION_GRANTED
 
     /**
+     * DL-1: free bytes on the volume a device file lands on (the public
+     * Movies dir lives on external storage; the app-specific dir is the
+     * same volume, which is the same read Detail's check makes). A failed
+     * read assumes room — Long.MAX_VALUE passes the fit check, so a
+     * storage read that fails never refuses a download the disk could
+     * have held.
+     */
+    private fun externalFreeBytes(): Long = runCatching {
+        val dir = context.getExternalFilesDir(null) ?: return Long.MAX_VALUE
+        StatFs(dir.path).availableBytes
+    }.getOrDefault(Long.MAX_VALUE)
+
+    /**
      * D10: [posterUrl] is the catalog poster's URL when the caller already
      * knows it — the Detail screen's post, or Smart Downloads' fetched
      * detail. It is stored on the row as-is, never fetched or validated
@@ -444,6 +503,18 @@ class DeviceDownloadsRepository @Inject constructor(
             ?: return@withContext DeviceDownloadResult.Refused(
                 "This copy is a web page or a segmented playlist, not one downloadable video file.",
             )
+        // DL-1 (7 Dec 2026): the up-front fit check, on the resolve's own
+        // size — Detail checks the prepare size first, but this is the
+        // backstop for every caller that never asked (Smart Downloads) and
+        // for a resolve whose size differs from the prepare's. A refusal
+        // names the real numbers, in the same words Detail uses.
+        when (val room = deviceFileFreeSpaceVerdict(externalFreeBytes(), meta.fileSizeBytes)) {
+            is DeviceFileSpaceVerdict.NotEnough -> return@withContext DeviceDownloadResult.Refused(
+                "Not enough space. This needs ${DownloadService.formatBytes(room.neededBytes)}, " +
+                    "you have ${DownloadService.formatBytes(room.freeBytes)} free.",
+            )
+            is DeviceFileSpaceVerdict.Ok -> Unit
+        }
 
         val cleanTitle = title.trim().ifBlank { "Video" }.let {
             // Frame-audit D3 (29 Nov 2026): never store the quality label
@@ -550,37 +621,47 @@ class DeviceDownloadsRepository @Inject constructor(
      * stays failed — there is no seventh try. A USER-PAUSED row may
      * always resume (a pause is not a failed attempt); its count is
      * still clamped, never stored past the cap.
+     *
+     * DL-7 (7 Dec 2026): the answer is an outcome, not silence — the
+     * caller (Downloads screen) says what happened when nothing starts:
+     * exhausted, or a resolve that failed. The old Unit return left both
+     * with no visible answer and the row sitting unchanged. (Offline is
+     * answered by the caller's own check before it calls here.)
      */
-    suspend fun requestResume(id: String) {
-        val current = load().firstOrNull { it.id == id } ?: return
+    suspend fun requestResume(id: String): DeviceResumeOutcome {
+        val current = load().firstOrNull { it.id == id } ?: return DeviceResumeOutcome.NotResumable
         if (current.state != DeviceDownloadState.PAUSED &&
             current.state != DeviceDownloadState.FAILED &&
             current.state != DeviceDownloadState.PARTIAL
         ) {
-            return
+            return DeviceResumeOutcome.NotResumable
         }
         if ((current.state == DeviceDownloadState.FAILED ||
                 current.state == DeviceDownloadState.PARTIAL) &&
             RetryPolicy.isExhausted(current.attempts)
         ) {
-            return
+            return DeviceResumeOutcome.Exhausted
         }
         if (current.errorKind == DeviceDownloadErrorKind.LINK_EXPIRED) {
-            reResolveAndRequeue(id, current.handle, current.backupHandles)
-            return
+            return if (reResolveAndRequeue(id, current.handle, current.backupHandles)) {
+                DeviceResumeOutcome.Started
+            } else {
+                DeviceResumeOutcome.ResolveFailed
+            }
         }
         if (current.errorKind == DeviceDownloadErrorKind.TRANSFER_FAILED) {
             val nextHandle = current.backupHandles.firstOrNull()
-            if (nextHandle != null) {
+            val started = if (nextHandle != null) {
                 reResolveAndRequeue(id, nextHandle, current.backupHandles.drop(1))
             } else {
                 reResolveAndRequeue(id, current.handle, current.backupHandles)
             }
-            return
+            return if (started) DeviceResumeOutcome.Started else DeviceResumeOutcome.ResolveFailed
         }
         // D12: a plain resume counts as an attempt too.
         update(id) { it.copy(state = DeviceDownloadState.QUEUED, error = null, errorKind = null, attempts = RetryPolicy.nextAttempt(it.attempts)) }
         runCatching { DownloadService.start(context, id) }
+        return DeviceResumeOutcome.Started
     }
 
     /**
@@ -589,12 +670,12 @@ class DeviceDownloadsRepository @Inject constructor(
      * handle) and the transport-stall failover (the next stored copy).
      * A failed resolve leaves the row FAILED exactly as it was — the row
      * already says so in viewer words. Do not start the service, do not
-     * loop.
+     * loop. Returns true only when the row re-queued against a fresh URL.
      */
-    private suspend fun reResolveAndRequeue(id: String, handle: String, remainingBackups: List<String>) {
+    private suspend fun reResolveAndRequeue(id: String, handle: String, remainingBackups: List<String>): Boolean {
         val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
         if (meta == null || !meta.success || meta.streamId == null) {
-            return
+            return false
         }
         // Same refusal as enqueue (inventory 1-2): a re-resolve that
         // substitutes a different file must not re-queue the row against
@@ -602,14 +683,14 @@ class DeviceDownloadsRepository @Inject constructor(
         // in viewer words. Do not start the service, do not loop.
         val resolved = meta.resolvedStreamId
         if (resolved != null && resolved != handle) {
-            return
+            return false
         }
-        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return
+        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return false
         val downloadUrl = if (meta.decrypt?.lowercase() == "aes-ctr") {
             // Mega AES-CTR entries take the proxy branch: their URL is a
             // loopback proxy URL, not the redirector. Detect via the
             // fresh resolve metadata, never by sniffing the URL string.
-            MegaProxyHolder.start(meta) ?: return
+            MegaProxyHolder.start(meta) ?: return false
         } else {
             withVipPass(
                 downloadRedirectUrl(baseUrl, handle),
@@ -634,6 +715,7 @@ class DeviceDownloadsRepository @Inject constructor(
             )
         }
         runCatching { DownloadService.start(context, id) }
+        return true
     }
 
     fun requestRemove(id: String) {

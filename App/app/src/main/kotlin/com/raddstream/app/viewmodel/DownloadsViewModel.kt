@@ -9,12 +9,15 @@ import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.CacheOrigin
 import com.raddstream.app.data.cache.CacheTaskEntity
 import com.raddstream.app.data.cache.CacheTaskState
+import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.KeepTtlHolder
+import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.cache.OfflineCacheEngine
 import com.raddstream.app.data.downloads.DOWNLOAD_STALL_AFTER_MS
 import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
+import com.raddstream.app.data.downloads.DeviceResumeOutcome
 import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.downloads.SmartDownloadsRunner
 import com.raddstream.app.data.downloads.isUnknownQualityLabel
@@ -292,6 +295,27 @@ class DownloadsViewModel @Inject constructor(
      */
     private val knownReadyIds = mutableSetOf<String>()
     private var seededReady = false
+    /**
+     * DL-3 (7 Dec 2026): the two lists arrive on separate flows, and the
+     * first noteReady call used to seed from whichever list had arrived
+     * — so a row that was already finished before Downloads opened (a
+     * completed file from an earlier session) announced "Download
+     * complete." the moment the other list landed. The seed waits until
+     * BOTH flows have emitted at least once; until then noteReady says
+     * nothing at all.
+     */
+    private var seenTasksEmission = false
+    private var seenDeviceEmission = false
+    /**
+     * DL-6 (7 Dec 2026): rows the viewer already removed, waiting for
+     * their flow to confirm the deletion (id → removal time). The row
+     * leaves the list the moment the tap lands; the flow's next emission
+     * prunes the id once the row is really gone. A removal the engine
+     * never confirms stops hiding after the window, so a failed delete
+     * cannot hide a row forever — the row comes back instead.
+     */
+    private val pendingRemovedKeepIds = mutableMapOf<String, Long>()
+    private val pendingRemovedDeviceIds = mutableMapOf<String, Long>()
     private val _completionEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     /**
      * D15: one event per row that finishes while the screen is open — the
@@ -324,7 +348,10 @@ class DownloadsViewModel @Inject constructor(
                 .catch { emit(emptyList()) }
                 .collect { rows ->
                     lastTasks = rows
+                    seenTasksEmission = true
                     val items = rows.mapNotNull(::toKeptItem)
+                        .filterNot { isPendingRemoved(pendingRemovedKeepIds, it.id) }
+                    prunePendingRemoved(pendingRemovedKeepIds, rows.map { it.id.toString() }.toSet())
                     _uiState.update { it.copy(items = items, isLoading = false) }
                     noteReady()
                     sweepWatched(items)
@@ -332,7 +359,10 @@ class DownloadsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             deviceDownloads.downloads.collect { rows ->
-                _uiState.update { it.copy(deviceDownloads = rows, isLoading = false) }
+                seenDeviceEmission = true
+                val visible = rows.filterNot { isPendingRemoved(pendingRemovedDeviceIds, it.id) }
+                prunePendingRemoved(pendingRemovedDeviceIds, rows.map { it.id }.toSet())
+                _uiState.update { it.copy(deviceDownloads = visible, isLoading = false) }
                 noteReady()
             }
         }
@@ -348,12 +378,45 @@ class DownloadsViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, storage = readStorage()) }
-            val items = lastTasks.mapNotNull(::toKeptItem)
+            reprojectKeeps()
             _uiState.update {
-                it.copy(items = items, isRefreshing = false, refreshTick = System.currentTimeMillis())
+                it.copy(isRefreshing = false, refreshTick = System.currentTimeMillis())
             }
             noteReady()
         }
+    }
+
+    /**
+     * DL-6: re-project the last task rows (the same projection the flow
+     * collect runs), honouring rows the viewer already removed. Used by
+     * pull-to-refresh and by the cancel-failure path, where the row must
+     * come back at once instead of waiting for the engine's next emission.
+     */
+    private fun reprojectKeeps() {
+        val items = lastTasks.mapNotNull(::toKeptItem)
+            .filterNot { isPendingRemoved(pendingRemovedKeepIds, it.id) }
+        prunePendingRemoved(pendingRemovedKeepIds, lastTasks.map { it.id.toString() }.toSet())
+        _uiState.update { it.copy(items = items) }
+    }
+
+    /**
+     * DL-6: true while a removed row is still hidden, waiting for its flow
+     * to confirm the deletion. An entry older than the window stops hiding
+     * — the removal never landed, so the row comes back on the next
+     * emission instead of staying hidden forever.
+     */
+    private fun isPendingRemoved(pending: MutableMap<String, Long>, id: String): Boolean {
+        val addedAt = pending[id] ?: return false
+        if (System.currentTimeMillis() - addedAt > PENDING_REMOVAL_WINDOW_MS) {
+            pending.remove(id)
+            return false
+        }
+        return true
+    }
+
+    /** DL-6: drop pending ids the fresh emission no longer carries — the deletion landed. */
+    private fun prunePendingRemoved(pending: MutableMap<String, Long>, liveIds: Set<String>) {
+        pending.keys.retainAll(liveIds)
     }
 
     /**
@@ -366,6 +429,11 @@ class DownloadsViewModel @Inject constructor(
      * region reads aloud.
      */
     private fun noteReady() {
+        // DL-3: no seed, no announcement, until both lists have arrived —
+        // seeding on one list alone announced rows that were already
+        // finished before this screen opened ("Download complete." over a
+        // list in which nothing finished while the screen was open).
+        if (!seenTasksEmission || !seenDeviceEmission) return
         val state = _uiState.value
         val readyNow = state.items
             .filter { it.state == KeepState.READY || it.state == KeepState.EXPIRING }
@@ -462,9 +530,36 @@ class DownloadsViewModel @Inject constructor(
 
     fun cancel(item: KeptItem) {
         val taskId = item.id.toLongOrNull() ?: return
+        // DL-6: the tap registers at once — the row leaves the list now,
+        // with a notice naming it, instead of waiting on the engine's
+        // delete to reach the list (the device showed ~20–30 s of nothing).
+        // A cancel that fails puts the row back at once (see below).
+        acknowledgeRemoval(item.id, item.title, item.printLabel, isKeep = true)
         viewModelScope.launch {
             runCatching { cacheRepository.cancel(taskId) }
-                .onFailure { _uiState.update { s -> s.copy(statusMessage = "Could not cancel that download.") } }
+                .onFailure {
+                    pendingRemovedKeepIds.remove(item.id)
+                    reprojectKeeps()
+                    _uiState.update { s -> s.copy(statusMessage = "Could not cancel that download.") }
+                }
+        }
+    }
+
+    /**
+     * DL-6: hide the row now and name the removal in the notice, so the
+     * viewer can tell the tap registered. The pending entry keeps the row
+     * hidden until the flow confirms it is gone (or the window expires).
+     */
+    private fun acknowledgeRemoval(id: String, title: String, printLabel: String, isKeep: Boolean) {
+        val pending = if (isKeep) pendingRemovedKeepIds else pendingRemovedDeviceIds
+        pending[id] = System.currentTimeMillis()
+        val message = removedDownloadMessage(title, printLabel)
+        _uiState.update { s ->
+            if (isKeep) {
+                s.copy(items = s.items.filterNot { it.id == id }, statusMessage = message)
+            } else {
+                s.copy(deviceDownloads = s.deviceDownloads.filterNot { it.id == id }, statusMessage = message)
+            }
         }
     }
 
@@ -596,6 +691,16 @@ class DownloadsViewModel @Inject constructor(
     fun retry(item: KeptItem) {
         val taskId = item.id.toLongOrNull() ?: return
         viewModelScope.launch {
+            // DL-7: a Retry with no connection must say so at once — the
+            // engine's resolve would only fail the same way, silently,
+            // and the row would sit unchanged (the device showed exactly
+            // that: no visible state, no message).
+            if (ConnectivityProbe.current(context) == NetworkClass.NONE) {
+                _uiState.update { s ->
+                    s.copy(statusMessage = "No connection — check Wi-Fi/mobile data and retry.")
+                }
+                return@launch
+            }
             runCatching { cacheRepository.resume(taskId) }
                 .onFailure { _uiState.update { s -> s.copy(statusMessage = "Could not resume that download.") } }
         }
@@ -617,12 +722,36 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun resumeDownload(item: DeviceDownload) {
-        // Phase 4 (Downloads #5): resume is suspend — a 404/410 retry
-        // re-resolves the handle before re-queueing (see requestResume).
-        viewModelScope.launch { deviceDownloads.requestResume(item.id) }
+        // DL-7: a Retry that starts nothing must say why — the old call
+        // returned Unit, so an exhausted row (Attempt 6 of 6) and an
+        // offline row both sat unchanged with no visible answer at all.
+        viewModelScope.launch {
+            if (ConnectivityProbe.current(context) == NetworkClass.NONE) {
+                _uiState.update { s ->
+                    s.copy(statusMessage = "No connection — check Wi-Fi/mobile data and retry.")
+                }
+                return@launch
+            }
+            when (deviceDownloads.requestResume(item.id)) {
+                DeviceResumeOutcome.Exhausted ->
+                    _uiState.update { s ->
+                        s.copy(statusMessage = "No tries left — remove this download and try again.")
+                    }
+                DeviceResumeOutcome.ResolveFailed ->
+                    _uiState.update { s ->
+                        s.copy(statusMessage = "Couldn't reach the server just now — try again.")
+                    }
+                DeviceResumeOutcome.Started, DeviceResumeOutcome.NotResumable -> Unit
+            }
+        }
     }
 
     fun removeDownload(item: DeviceDownload) {
+        // DL-6: the tap registers at once — the row leaves the list now,
+        // with a notice naming it. A device row that is still writing is
+        // removed by the service; the pending entry keeps the row hidden
+        // until the service confirms it is gone.
+        acknowledgeRemoval(item.id, item.title, item.printLabel, isKeep = false)
         deviceDownloads.requestRemove(item.id)
     }
 
@@ -748,6 +877,8 @@ class DownloadsViewModel @Inject constructor(
 
     companion object {
         const val EXPIRING_SOON_MILLIS = 60 * 60_000L // last hour before auto-delete reads "Expiring"
+        /** DL-6: a removed row stays hidden this long without a confirming emission. */
+        const val PENDING_REMOVAL_WINDOW_MS = 30_000L
     }
 }
 
@@ -807,6 +938,16 @@ internal fun freeUpSpaceMessage(downloadsBytes: Long): String =
     } else {
         "Nothing downloaded here yet — there is nothing to free up."
     }
+
+/**
+ * DL-6: the removal notice — it names the title the row carried, so the
+ * viewer can tell which download went. An untitled row says only that a
+ * download went, never "Removed Untitled download."
+ */
+internal fun removedDownloadMessage(title: String, printLabel: String): String {
+    val clean = displayDownloadTitle(title, printLabel)
+    return if (clean == "Untitled download") "Download removed." else "Removed $clean."
+}
 
 /** Decimal size words, the same units the rows use (1 GB = 1,000,000,000 bytes). */
 internal fun formatDownloadSize(bytes: Long): String = when {

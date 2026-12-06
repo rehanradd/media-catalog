@@ -75,4 +75,50 @@ class DownloadNotificationTextTest {
             DownloadService.downloadFailureKind(IOException("socket closed")),
         )
     }
+
+    // DL-1 (7 Dec 2026): a full disk mid-write is a failed save, never a
+    // transfer failure — the row must read "Could not save the file on
+    // this device", not "The connection dropped".
+
+    @Test
+    fun noSpaceLeftMapsToSaveFailed() {
+        assertEquals(
+            DeviceDownloadErrorKind.SAVE_FAILED,
+            DownloadService.downloadFailureKind(IOException("No space left on device")),
+        )
+    }
+
+    @Test
+    fun noSpaceLeftWrappedInAnotherIOExceptionStillMapsToSaveFailed() {
+        assertEquals(
+            DeviceDownloadErrorKind.SAVE_FAILED,
+            DownloadService.downloadFailureKind(
+                IOException("write failed", IOException("No space left on device")),
+            ),
+        )
+    }
+
+    @Test
+    fun noSpaceLeftCheckIsCaseInsensitive() {
+        assertEquals(
+            DeviceDownloadErrorKind.SAVE_FAILED,
+            DownloadService.downloadFailureKind(IOException("NO SPACE LEFT ON DEVICE")),
+        )
+        assertEquals(
+            DeviceDownloadErrorKind.TRANSFER_FAILED,
+            DownloadService.downloadFailureKind(IOException("no space in the buffer")),
+        )
+    }
+
+    @Test
+    fun httpFailureWrappedAroundNoSpaceIsStillASaveFailure() {
+        // ENOSPC wins over the HTTP code: the disk, not the server, is why
+        // this download died.
+        assertEquals(
+            DeviceDownloadErrorKind.SAVE_FAILED,
+            DownloadService.downloadFailureKind(
+                DownloadHttpException(500).apply { initCause(IOException("No space left on device")) },
+            ),
+        )
+    }
 }

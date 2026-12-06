@@ -159,7 +159,11 @@ class OfflineCacheEngine @Inject constructor(
         // ahead of the mark.
         repository.preview(
             handle = handle,
-            title = "",
+            // DL-4 (7 Dec 2026): the title rides along — the old hardcoded
+            // blank is why every background keep row read "Untitled
+            // download". A preview seeded without a title still falls back
+            // honestly at the row; nothing here invents one.
+            title = request.title,
             sizeBytes = totalBytes,
             resumable = request.resumable,
             printLabel = request.printLabel,

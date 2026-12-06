@@ -2401,6 +2401,16 @@ class PlayerViewModel @Inject constructor(
                             expectedTotalBytes = answer.fileSizeBytes?.takeIf { it > 0L },
                             resumable = answer.resumable ?: false,
                             printLabel = label,
+                            // DL-4 (7 Dec 2026): the successor's title rides
+                            // along — the prepared title when this probe is
+                            // for the prepared episode, else the title now
+                            // playing. The seed used to carry no title, so
+                            // its row read "Untitled download".
+                            title = prepared
+                                ?.takeIf { it.handle == handle }
+                                ?.title?.takeIf { it.isNotBlank() }
+                                ?: _ui.value.pendingTitle?.takeIf { it.isNotBlank() }
+                                .orEmpty(),
                         ),
                     )
                 }
@@ -3560,7 +3570,18 @@ class PlayerViewModel @Inject constructor(
                 expectedTotalBytes = rendition.print.sizeBytes.takeIf { it > 0 },
                 resumable = rendition.playback.resumable || rendition.playback.acceptsRanges == true,
                 printLabel = rendition.displayLabel(),
-                title = _ui.value.pendingTitle ?: "",
+                // DL-4 (7 Dec 2026): the keep carries the title being kept —
+                // the staged title first, then the catalog post the sync
+                // scope names (an in-memory lookup, never a fetch), so a
+                // keep started where the staged title never landed still
+                // names its work instead of reading "Untitled download".
+                // A title that is still unknown stays blank: the row falls
+                // back honestly rather than wearing a quality label as a name.
+                title = _ui.value.pendingTitle?.takeIf { it.isNotBlank() }
+                    ?: store.currentSyncScope()?.postId?.takeIf { it > 0 }
+                        ?.let { catalogRepository.cachedPost(it) }
+                        ?.let { it.cleanTitle?.takeIf { t -> t.isNotBlank() } ?: it.title.takeIf { t -> t.isNotBlank() } }
+                    .orEmpty(),
                 // The staged sync scope carries this work's post id (Detail
                 // staged it at play time); without it the keep can never be
                 // matched by the Downloads auto-delete sweep, so it is kept.
