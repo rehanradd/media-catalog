@@ -7,11 +7,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.ui.theme.RaddStreamTheme
@@ -290,8 +288,12 @@ class LiveTvChannelCardTest {
     @Test
     fun deadChannelCardWearsUnavailableInsteadOfLive() {
         // NV-3 (Dec 2026): a channel this device learned is dead marks
-        // itself in the grid — "Unavailable" where a live channel wears
-        // "LIVE", and the spoken sentence says unavailable, not live.
+        // itself in the grid. The badge text is paint-only by design (its
+        // Row clears semantics — Robo run 2, same as the "LIVE" badge it
+        // replaces, which no test can find with onNodeWithText either), so
+        // the pin is the card's spoken sentence: it says "unavailable",
+        // not "live". That sentence is what a screen-reader viewer hears
+        // before tapping, and it is also what the grid's dead tap keys on.
         val channel = LiveTvChannel(
             id = 2,
             name = "ARY Digital",
@@ -311,8 +313,6 @@ class LiveTvChannelCardTest {
                 )
             }
         }
-        compose.onNodeWithText("Unavailable").assertIsDisplayed()
-        compose.onNodeWithText("LIVE").assertDoesNotExist()
         compose.onNode(
             hasContentDescription("ARY Digital, unavailable · Entertainment · Pakistan · Urdu"),
         ).assertExists()
