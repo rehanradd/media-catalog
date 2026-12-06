@@ -18,9 +18,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -43,11 +46,43 @@ internal fun List<Post>.distinctById(): List<Post> = distinctBy { post -> post.i
  *  mid-scroll — that rule lives in [CatalogPagingSource] now. */
 data class BrowseUiState(
     val title: String = "Catalog",
+    /** The sort the grid is ordered by, as a wire value — the screen's sort chips read this. */
+    val sort: String = "trending",
 )
+
+/**
+ * BR-1 (Dec 2026): the trending untyped list's viewer-facing title.
+ * The raw internal name is "Most copies" — the torrent-index wording the
+ * Gemini review flagged — and Home maps the same rail to "Most available"
+ * ([viewerTitleForPanelSection]); Browse must say the same word for the
+ * same rail. Pure, so a test can pin it without a ViewModel.
+ */
+internal fun browseTitleFor(type: String?, sort: String?): String = when {
+    sort == "trending" && type == null -> "Most available"
+    else -> when (type) {
+        null -> "Recently added"
+        "movie" -> "Movies"
+        "series" -> "Series"
+        // `anime` is a filter, not a stored `content_type`: animation is a flag on
+        // the post, and the server answers the chip from that flag.
+        "anime" -> "Anime"
+        "complete_season" -> "Complete seasons"
+        "ongoing_season" -> "Ongoing seasons"
+        else -> "Catalog"
+    }
+}
+
+/**
+ * BR-3 (Dec 2026): the sort the grid actually runs under. Null means no
+ * sort on the route (the old behaviour) — and the Pager already ran that
+ * as "trending" for v2, so the effective sort is "trending", not null.
+ * Pure, so a test can pin it without a ViewModel.
+ */
+internal fun effectiveBrowseSort(sort: String?): String = sort?.takeIf { it.isNotBlank() } ?: "trending"
 
 @HiltViewModel
 class BrowseViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val catalogRepository: CatalogRepository,
     private val adCadence: AdCadenceGovernor,
     private val adFreeReader: AdFreeReader,
@@ -56,9 +91,45 @@ class BrowseViewModel @Inject constructor(
 
     private val type: String? = (savedStateHandle.get<String>(ARG_TYPE))?.takeIf { it.isNotBlank() && it != "all" }
     /** H10: the sort the rail was ordered by — null means no sort (the old behaviour). */
-    private val sort: String? = (savedStateHandle.get<String>(ARG_SORT))?.takeIf { it.isNotBlank() }
-    private val _uiState = MutableStateFlow(BrowseUiState(title = titleFor(type, sort)))
+    private val initialSort: String? = (savedStateHandle.get<String>(ARG_SORT))?.takeIf { it.isNotBlank() }
+
+    /**
+     * BR-3: the sort the grid runs under, as a StateFlow — the screen's
+     * sort chips write it, the Pager below rebuilds from it. It starts at
+     * the route's sort (or "trending", the effective order when the route
+     * carries none), and a change is written back to the SavedStateHandle
+     * so a rotation or process death keeps the viewer's sort.
+     */
+    private val _sort = MutableStateFlow(effectiveBrowseSort(initialSort))
+    val sort: StateFlow<String> = _sort.asStateFlow()
+
+    /**
+     * BR-3: the sort choices the grid offers — the rail's own sorts
+     * (Newest, Most available) plus the other two the list routes
+     * already answer (Highest IMDb, Title A–Z), in the same words the
+     * Search filter sheet uses for them. The rail's sort is the default
+     * selection, never a hidden one.
+     */
+    val availableSorts: List<SearchSort> = SearchSort.entries
+
+    private val _uiState = MutableStateFlow(
+        BrowseUiState(title = browseTitleFor(type, _sort.value), sort = _sort.value),
+    )
     val uiState = _uiState.asStateFlow()
+
+    /**
+     * BR-3: re-sort the grid in place. The Pager rebuilds from page 1
+     * under the new sort — the viewer never has to go back to Home or
+     * Search to change the order — and the title follows the sort, so a
+     * re-sorted "Most available" list reads "Recently added" when it is
+     * newest-first, exactly as the rail it came from would.
+     */
+    fun setSort(sort: SearchSort) {
+        if (sort.wireValue == _sort.value) return
+        _sort.value = sort.wireValue
+        savedStateHandle[ARG_SORT] = sort.wireValue
+        _uiState.update { it.copy(title = browseTitleFor(type, sort.wireValue), sort = sort.wireValue) }
+    }
 
     /**
      * Feel-instant S6: the category grid as a Pager. The type never changes
@@ -68,23 +139,32 @@ class BrowseViewModel @Inject constructor(
      * PagingData (`retry()` / `refresh()`); there is no `load()` to call.
      * MX #7 — Kids Lock: the mode rides the Pager — flipping it rebuilds
      * the grid from page 1 with the filter on, exactly as Search does.
+     * BR-3: the sort rides the Pager too — a re-sort rebuilds the grid
+     * from page 1 under the new order, the same way a Kids Lock flip does.
      */
-    val pagingData: Flow<PagingData<Post>> = settingsRepository.kidsModeActive
-        .flatMapLatest { kids ->
+    val pagingData: Flow<PagingData<Post>> = combine(
+        settingsRepository.kidsModeActive,
+        _sort,
+    ) { kids, sort -> kids to sort }
+        .flatMapLatest { (kids, sort) ->
             Pager(
                 config = CATALOG_PAGING_CONFIG,
                 pagingSourceFactory = {
                     CatalogPagingSource(
                         loadV2 = { cursor, limit ->
-                            // H10: the sort rides through — null keeps the
-                            // old "trending" default, "trending" is the
-                            // same order the rail showed.
-                            catalogRepository.browseWorksV2(type = type, sort = sort ?: "trending", limit = limit, cursor = cursor)
+                            // H10: the sort rides through — "trending" is
+                            // the same order the rail showed.
+                            catalogRepository.browseWorksV2(type = type, sort = sort, limit = limit, cursor = cursor)
                         },
                         loadV1 = { page, limit ->
                             // H10: the v1 fallback gets the sort too — a
                             // trending Browse must not silently re-sort to
                             // freshest-first when the server answers v1.
+                            // BR-3: the fallback gets the effective sort,
+                            // not the route's nullable one — a route with
+                            // no sort already presents itself as the
+                            // trending list, so v1 must answer that order
+                            // instead of its own default.
                             catalogRepository.getPosts(type = type, sort = sort, page = page, limit = limit)
                         },
                     )
@@ -116,22 +196,5 @@ class BrowseViewModel @Inject constructor(
     private companion object {
         const val ARG_TYPE = "type"
         const val ARG_SORT = "sort"
-        // H10: a trending Browse is the "Most copies" rail in full — the
-        // rail's own title, not "Recently added", which is the unsorted
-        // freshest-first list. A typed trending list keeps its type title.
-        fun titleFor(type: String?, sort: String?): String = when {
-            sort == "trending" && type == null -> "Most copies"
-            else -> when (type) {
-                null -> "Recently added"
-                "movie" -> "Movies"
-                "series" -> "Series"
-                // `anime` is a filter, not a stored `content_type`: animation is a flag on
-                // the post, and the server answers the chip from that flag.
-                "anime" -> "Anime"
-                "complete_season" -> "Complete seasons"
-                "ongoing_season" -> "Ongoing seasons"
-                else -> "Catalog"
-            }
-        }
     }
 }

@@ -105,11 +105,13 @@ class SearchPagingTest {
     }
 
     @Test
-    fun noCountLineAndNoPerGroupSubtitle() {
-        // P1-11 deletes the result count ("Showing 1 of 52 results")
-        // entirely; the old per-group "1 title" subtitle counted a third
-        // population and read as a competing total next to it, so it is
-        // gone too. The filter rail carries count context now.
+    fun noOldCountFormatAndNoPerGroupSubtitle() {
+        // P1-11 deletes the old result count ("Showing 1 of 52 results")
+        // and the per-group "1 title" subtitle, which counted a third
+        // population and read as a competing total next to it. SR-3 brings
+        // the count back as "N results" from the first page's total — but
+        // this fixture's first page reported no total, so no count line
+        // renders here at all.
         setResults(
             PagingData.from(
                 data = listOf(samplePost(1, "One Piece")),

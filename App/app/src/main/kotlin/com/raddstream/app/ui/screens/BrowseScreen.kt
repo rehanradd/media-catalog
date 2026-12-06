@@ -1,10 +1,14 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -45,9 +49,11 @@ import com.raddstream.app.ui.components.InlineLoadFailure
 import com.raddstream.app.ui.components.PosterCard
 import com.raddstream.app.ui.components.PosterCellSkeleton
 import com.raddstream.app.ui.components.PosterGridSkeleton
+import com.raddstream.app.ui.components.RaddChip
 import com.raddstream.app.ui.components.prefetchPosterArt
 import com.raddstream.app.ui.components.scrollAheadPrefetchUrls
 import com.raddstream.app.viewmodel.BrowseViewModel
+import com.raddstream.app.viewmodel.SearchSort
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +76,11 @@ fun BrowseScreen(
     // renders no row at all.
     val firstVisibleItem = gridState.firstVisibleItemIndex
     var lastReportedItem by remember { mutableStateOf(0) }
+    // BR-3: a re-sort rebuilds the grid from page 1 — the viewer restarts
+    // at the top of the new order, not mid-list in the old one.
+    LaunchedEffect(state.sort) {
+        gridState.scrollToItem(0)
+    }
     // Feel-instant S6: the list states come from the PagingData's loadState
     // now, not a ViewModel list. `itemCount` counts the placeholders too,
     // so the loaded count reads the loaded snapshot.
@@ -151,19 +162,69 @@ fun BrowseScreen(
                 message = "This category has no titles here yet.",
                 modifier = Modifier.padding(contentPadding),
                 action = {
-                    // The category is empty, not the app. The way forward is back to the picker.
-                    OutlinedButton(onClick = onBackClick) { Text("Browse all") }
+                    // BR-2: the label says what the tap does. It goes
+                    // back to the picker — it never opened an all-titles
+                    // browse, and "Browse all" promised one.
+                    OutlinedButton(onClick = onBackClick) { Text("Back") }
                 },
             )
-            else -> BrowsePosterGrid(
-                pagingItems = pagingItems,
-                gridState = gridState,
-                onPostClick = onPostClick,
-                modifier = Modifier.fillMaxSize().padding(contentPadding),
+            else -> Column(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
+                // BR-3: the sort is no longer frozen on entry — the chips
+                // re-sort this grid in place, and the grid restarts from
+                // page 1 under the new order.
+                BrowseSortRow(
+                    sorts = viewModel.availableSorts,
+                    selectedSort = state.sort,
+                    onSelectSort = viewModel::setSort,
+                )
+                BrowsePosterGrid(
+                    pagingItems = pagingItems,
+                    gridState = gridState,
+                    onPostClick = onPostClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * BR-3: the Browse sort row — the grid's sort choices as house filter
+ * chips, horizontally scrollable so all four fit a narrow phone. The
+ * selected chip is the sort the grid runs under; a tap re-sorts in place.
+ * Extracted so the row is testable without the ViewModel.
+ */
+@Composable
+internal fun BrowseSortRow(
+    sorts: List<SearchSort>,
+    selectedSort: String,
+    onSelectSort: (SearchSort) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag(BrowseSortRowTag),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        sorts.forEach { sort ->
+            RaddChip(
+                selected = sort.wireValue == selectedSort,
+                onClick = { onSelectSort(sort) },
+                label = {
+                    Text(sort.label, style = MaterialTheme.typography.labelMedium)
+                },
+                modifier = Modifier.testTag("$BrowseSortChipTagPrefix${sort.wireValue}"),
             )
         }
     }
 }
+
+/** Test tags on the Browse sort row and its chips, so a test taps the sort itself. */
+internal const val BrowseSortRowTag = "browseSortRow"
+internal const val BrowseSortChipTagPrefix = "browseSortChip:"
 
 /**
  * Flow mockup (Nov 2026): the category grid itself — two columns of the

@@ -30,7 +30,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -358,6 +361,16 @@ data class SearchUiState(
     val serverTotal: Int = 0,
     /** True when serverTotal is the server's cap (1000), not the real total. */
     val totalCapped: Boolean = false,
+    /**
+     * SR-3 (Dec 2026): the total the FIRST page reported — the count line
+     * reads this, never the appended rows. [serverTotal] keeps moving as
+     * pages land (it falls back to the loaded count when the server sends
+     * no estimate), so a line built on it would change under the viewer's
+     * scroll; the first page's total is the answer's size, and it never
+     * moves. Zero until the first page lands, so no count shows before
+     * there is an answer to count.
+     */
+    val firstPageTotal: Int = 0,
     val recents: List<String> = emptyList(),
     val hasSearched: Boolean = false,
     /** A VIP viewer has everything included, so the chip never shows for them. */
@@ -374,11 +387,13 @@ data class SearchUiState(
      * Feel-instant S3a/S3c: the titles this device already knows, matching
      * the current query from the local FTS index — painted the moment a
      * keystroke lands, while the server search is still debounced. A tap
-     * runs the server search for that title (the index carries no id to
-     * open). Cleared the moment a server search for the query answers:
-     * the server list is the complete answer, and the local rows are its
-     * instant preview, not a second list. Kept when the server search
-     * fails, so a dead connection still answers from the device.
+     * opens the title on Detail ([SearchViewModel.openLocalResult]
+     * resolves it through the server search); only when the server cannot
+     * resolve it does the tap fall back to re-running the search. Cleared
+     * the moment a server search for the query answers: the server list is
+     * the complete answer, and the local rows are its instant preview, not
+     * a second list. Kept when the server search fails, so a dead
+     * connection still answers from the device.
      */
     val localResults: List<LocalSearchResult> = emptyList(),
     /** The query [localResults] answers — the screen only shows them while it still matches. */
@@ -506,6 +521,15 @@ class SearchViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState = _uiState.asStateFlow()
+
+    /**
+     * SR-1 (Dec 2026): a local row the resolve turned into a page. The
+     * screen collects this and opens Detail through its own onPostClick —
+     * the same door every server row uses — so a local tap lands on the
+     * title, not on a second search.
+     */
+    private val _openPostEvents = MutableSharedFlow<Post>(extraBufferCapacity = 1)
+    val openPostEvents: SharedFlow<Post> = _openPostEvents.asSharedFlow()
 
     private var searchJob: Job? = null
     private var suggestJob: Job? = null
@@ -788,6 +812,40 @@ class SearchViewModel @Inject constructor(
         scheduleSearch(immediate = true)
     }
 
+    /**
+     * SR-1 (Dec 2026): an "On this device" row IS a page to open. The
+     * local index carries no id — by design, it is only ever a title to
+     * search for — so the tap resolves the title through the same lookup
+     * the server search uses ([CatalogRepository.searchWorksV2], v1 as the
+     * fallback, exactly the order the PagingSource tries them) and opens
+     * the exact-title match on Detail. The resolve is query-only, not
+     * filtered: the viewer tapped a title they already saw, and a filter
+     * that excludes it must not strand the tap. When the server cannot
+     * resolve it — offline, or the index outlived the title — the tap
+     * falls back to the old behaviour and re-runs the search for it, so a
+     * local row never goes dead.
+     */
+    fun openLocalResult(result: LocalSearchResult) {
+        viewModelScope.launch {
+            val match = resolveLocalTitle(result)
+            if (match != null) {
+                _openPostEvents.emit(match)
+            } else {
+                runSuggestion(result.title)
+            }
+        }
+    }
+
+    private suspend fun resolveLocalTitle(result: LocalSearchResult): Post? {
+        val posts = catalogRepository.searchWorksV2(query = result.title, limit = LOCAL_SEARCH_LIMIT)
+            ?.posts
+            ?: runCatching {
+                catalogRepository.getPosts(query = result.title, page = 1, limit = LOCAL_SEARCH_LIMIT)
+            }.getOrNull()?.results
+            ?: return null
+        return resolveLocalMatch(posts, result.title, result.year)
+    }
+
     /** Show only exact matches on a fuzzy page (the empty state — every fuzzy row is one-edit-away). */
     fun showExactOnly() {
         _uiState.update { it.copy(showExactOnly = true) }
@@ -1002,6 +1060,13 @@ class SearchViewModel @Inject constructor(
                 // growing past it.
                 serverTotal = meta.totalEstimate ?: meta.loadedCount,
                 totalCapped = meta.totalCapped,
+                // SR-3: the count line's total is pinned to the first page
+                // only — an append must never move it.
+                firstPageTotal = if (meta.isFirstPage) {
+                    meta.totalEstimate ?: meta.loadedCount
+                } else {
+                    it.firstPageTotal
+                },
                 // The fuzzy flag and the suggestion ride only on the first
                 // page: an append's v1 page carries the same values, but the
                 // first page is the one that defines the answer.
@@ -1265,8 +1330,9 @@ internal const val MAX_SUGGESTIONS = 8
 /**
  * Feel-instant S3a/S3c: one row of the instant local answer — a title this
  * device already knows, with the year, type and poster the row paints.
- * There is deliberately no id: the index carries none, and a tap runs the
- * server search for the title instead of opening a page.
+ * There is deliberately no id: the index carries none, and a tap resolves
+ * the title through the server search instead of opening a stored page
+ * ([SearchViewModel.openLocalResult]).
  */
 data class LocalSearchResult(
     val title: String,
@@ -1274,6 +1340,25 @@ data class LocalSearchResult(
     val type: String?,
     val posterUrl: String?,
 )
+
+/**
+ * SR-1 (Dec 2026): the exact-title match for a local row, as a pure
+ * function so a test can pin it without a ViewModel. The match is on the
+ * display title, case-insensitive — the title the viewer read on the row.
+ * Two different works can share one title ("SpongeBob SquarePants" 1999
+ * and 2024), so when the row carries a year it breaks the tie; a row
+ * without one takes the server's first exact match. Null when no row
+ * matches exactly — the caller then re-runs the search instead of
+ * opening a near-miss.
+ */
+internal fun resolveLocalMatch(posts: List<Post>, title: String, year: Int?): Post? {
+    val exact = posts.filter { it.displayTitle.equals(title, ignoreCase = true) }
+    if (exact.isEmpty()) return null
+    if (year != null) {
+        exact.firstOrNull { it.year == year }?.let { return it }
+    }
+    return exact.first()
+}
 
 /**
  * Feel-instant S3b: a local row as a suggestion chip. The id is a negative
