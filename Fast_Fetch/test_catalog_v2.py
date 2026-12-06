@@ -21,6 +21,7 @@ from pathlib import Path
 os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 
 import adult_denylist
+import backfill_dub_status
 import catalog_api
 import catalog_v2
 import dedup_fold
@@ -3324,6 +3325,168 @@ class DenylistTests(ProjectionTestCase):
         # A second --apply is a no-op (idempotent upsert).
         self.assertEqual(adult_denylist.main([db, "--apply"]), 0)
         self.assertEqual(adult_denylist.current_denylist(self.conn), [work_id])
+
+class DubStatusMigrationTests(unittest.TestCase):
+    """Auto-grow pipeline (2026-12-07, design §6): `cat_works.dub_status`.
+
+    The column is the pipeline's admission field: 'dual' / 'hindi_dubbed' /
+    'not_hindi_dubbed', NULL while undetermined. Fresh databases get it
+    from the DDL with a CHECK; legacy databases get it from the guarded
+    ALTER in `_migrate_projection_columns`; the backfill derives it from
+    DB-held evidence and never guesses.
+    """
+
+    LEGACY_WORKS = """CREATE TABLE cat_works (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        work_key TEXT UNIQUE NOT NULL,
+        title TEXT NOT NULL,
+        industry TEXT,
+        country TEXT,
+        is_18_plus INTEGER NOT NULL DEFAULT 0
+    )"""
+
+    def _columns(self, conn, table):
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    def test_fresh_ddl_has_dub_status_column_with_check(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(catalog_v2.DDL)
+        self.assertIn("dub_status", self._columns(conn, "cat_works"))
+        for key, title, dub in [
+                ("imdb:tt1", "Dual Film", "dual"),
+                ("imdb:tt2", "Hindi Film", "hindi_dubbed"),
+                ("imdb:tt3", "Plain Film", "not_hindi_dubbed")]:
+            conn.execute("INSERT INTO cat_works (work_key, title, dub_status,"
+                         " updated_at) VALUES (?, ?, ?, 0)", (key, title, dub))
+        conn.execute("INSERT INTO cat_works (work_key, title, updated_at)"
+                     " VALUES ('imdb:tt4', 'Unknown Film', 0)")
+        self.assertIsNone(conn.execute(
+            "SELECT dub_status FROM cat_works WHERE work_key = 'imdb:tt4'"
+        ).fetchone()[0])
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO cat_works (work_key, title, dub_status,"
+                         " updated_at) VALUES ('imdb:tt5', 'Bogus Film',"
+                         " 'bogus', 0)")
+        conn.close()
+
+    def test_migrate_adds_column_to_legacy_db_and_is_idempotent(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute(self.LEGACY_WORKS)
+        conn.execute("INSERT INTO cat_works (work_key, title) VALUES ('imdb:tt1', 'Old Film')")
+        conn.commit()
+        catalog_v2._migrate_projection_columns(conn)
+        self.assertIn("dub_status", self._columns(conn, "cat_works"))
+        self.assertIsNone(conn.execute(
+            "SELECT dub_status FROM cat_works WHERE work_key = 'imdb:tt1'"
+        ).fetchone()[0])
+        # Second run is a no-op, not an error.
+        catalog_v2._migrate_projection_columns(conn)
+        self.assertIn("dub_status", self._columns(conn, "cat_works"))
+        conn.close()
+
+    def test_derive_dual_audio_tag(self):
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Hindi Dubbed Dual Audio [Hindi-English] Download"])
+        self.assertEqual(status, "dual")
+
+    def test_derive_hindi_dubbed_tag(self):
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Hindi Dubbed Download"])
+        self.assertEqual(status, "hindi_dubbed")
+
+    def test_derive_conflicting_tags_dual_wins(self):
+        # One post says Hindi Dubbed, another says Dual Audio: the dual
+        # track exists, so the work is dual (design §6).
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film Hindi Dubbed Download",
+             "Some Film Dual Audio Hindi-English Download"])
+        self.assertEqual(status, "dual")
+
+    def test_derive_bollywood_original_without_tag(self):
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Download"], None, "Bollywood", "India")
+        self.assertEqual(status, "not_hindi_dubbed")
+
+    def test_derive_english_only_language_label(self):
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Download"], "English", "Hollywood", "USA")
+        self.assertEqual(status, "not_hindi_dubbed")
+
+    def test_derive_bare_hindi_label_is_undeterminable(self):
+        # A bare "Hindi" label could be a Hindi-only dub or an unlabelled
+        # dual track — the design forbids guessing (rule 6).
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Download"], "Hindi", "Hollywood", "USA")
+        self.assertIsNone(status)
+
+    def test_derive_no_evidence_is_undeterminable(self):
+        status, _ = backfill_dub_status.derive_dub_status(
+            ["Some Film (2024) Download"], None, "Hollywood", "USA")
+        self.assertIsNone(status)
+
+    def _backfill_db(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute(self.LEGACY_WORKS)
+        conn.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)")
+        conn.execute("CREATE TABLE cat_work_sites (work_id INTEGER NOT NULL,"
+                     " post_id INTEGER NOT NULL)")
+        works = [
+            (1, "imdb:tt1", "Dual Film", "Hollywood", "USA", 0),
+            (2, "imdb:tt2", "Hindi Film", "Bollywood", "India", 0),
+            (3, "imdb:tt3", "Plain Bollywood", "Bollywood", "India", 0),
+            (4, "imdb:tt4", "Plain Hollywood", "Hollywood", "USA", 0),
+            (5, "imdb:tt5", "Adult Dual", "Hollywood", "USA", 1),
+        ]
+        conn.executemany(
+            "INSERT INTO cat_works (id, work_key, title, industry, country,"
+            " is_18_plus) VALUES (?, ?, ?, ?, ?, ?)", works)
+        conn.executemany(
+            "INSERT INTO posts (id, title) VALUES (?, ?)", [
+                (11, "Dual Film (2024) Dual Audio [Hindi-English] Download"),
+                (12, "Hindi Film (2024) Hindi Dubbed Download"),
+                (13, "Plain Bollywood (2024) Download"),
+                (14, "Plain Hollywood (2024) Download"),
+                (15, "Adult Dual (2024) Dual Audio Download"),
+            ])
+        conn.executemany(
+            "INSERT INTO cat_work_sites (work_id, post_id) VALUES (?, ?)",
+            [(1, 11), (2, 12), (3, 13), (4, 14), (5, 15)])
+        conn.commit()
+        return conn
+
+    def test_backfill_writes_derived_values_and_leaves_unknown_null(self):
+        conn = self._backfill_db()
+        summary = backfill_dub_status.backfill(conn, apply=True)
+        self.assertEqual(summary["scanned"], 4)  # adult work skipped
+        self.assertEqual(summary["written"], 3)
+        self.assertEqual(summary["by_value"],
+                         {"dual": 1, "hindi_dubbed": 1, "not_hindi_dubbed": 1})
+        self.assertEqual(summary["undeterminable"], 1)
+        self.assertEqual(summary["skipped_adult"], 1)
+        got = {r[0]: r[1] for r in conn.execute(
+            "SELECT id, dub_status FROM cat_works ORDER BY id")}
+        self.assertEqual(got[1], "dual")
+        self.assertEqual(got[2], "hindi_dubbed")
+        self.assertEqual(got[3], "not_hindi_dubbed")
+        self.assertIsNone(got[4])  # Hollywood, no tag: undeterminable
+        self.assertIsNone(got[5])  # adult: skipped, still NULL
+        # Second run is idempotent: nothing left to write.
+        summary2 = backfill_dub_status.backfill(conn, apply=True)
+        self.assertEqual(summary2["scanned"], 1)
+        self.assertEqual(summary2["written"], 0)
+        conn.close()
+
+    def test_backfill_dry_run_writes_nothing(self):
+        conn = self._backfill_db()
+        summary = backfill_dub_status.backfill(conn, apply=False)
+        self.assertEqual(summary["written"], 0)
+        self.assertEqual(summary["by_value"],
+                         {"dual": 1, "hindi_dubbed": 1, "not_hindi_dubbed": 1})
+        self.assertEqual(conn.execute(
+            "SELECT COUNT(*) FROM cat_works WHERE dub_status IS NOT NULL"
+        ).fetchone()[0], 0)
+        conn.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

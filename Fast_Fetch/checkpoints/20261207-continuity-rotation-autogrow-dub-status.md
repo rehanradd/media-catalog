@@ -1,0 +1,5 @@
+## 2026-12-06 - Prepare timeout 9 s → 15 s (fix/prepare-timeout-15s)
+- Root cause (proven live, emulator run 10): release 619440's 720p print has exactly one streamable link (cdn_direct → expiring Google usercontent URL); a cold link needs a 7–8 s live re-unwrap that tipped over the 9 s deadline under sweep load → prepare [] and "No download available". The concurrent-slots fix parallelises ACROSS slots, not within one slow print.
+- Fix: `_PREPARE_TIMEOUT_SECONDS` 9.0 → 15.0 (api_v2.py) and `DOWNLOAD_PREPARE_TIMEOUT_MS` 12_000 → 20_000 (DetailPreResolve.kt + DetailViewModel.kt comment). Branch + both CIs only — NO merge, NO live changes (gates after the orphan APPLY gate).
+- New test `test_ten_second_resolve_still_verifies_within_shipped_deadline` (10 s stub, shipped 15 s deadline): FAILS on old 9 s, PASSES on 15 s. The 9.0 pin updated to 15.0. Local: test_api_v2.py 154/154 OK.
+- Follow-up (NOT this lane, data bug): work 9298 (Final Destination Bloodlines) serves a MISFILED "Revelations" file (release 352490).

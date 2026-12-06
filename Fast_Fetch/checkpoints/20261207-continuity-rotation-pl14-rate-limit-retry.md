@@ -1,0 +1,4 @@
+## 2026-12-07 - PL-14 server: a 429 is not a dead link (fix/prepare-server)
+- Root cause (session 53ec5e09): first Play spun ~19 s, then the "slow down" sheet (HTTP 429), then Retry played. A transient 429 was terminal server-side: `_stage2_probe` retried 403/transport once, never `rate_limited`; a 429 recorded `probe_failed`/`unwrap_failed` (12 h negative cache); HubCDN 429 stops the unwrap + 60 s blackout; circuit struck on 429; prepare never re-tried a 429 in 15 s.
+- Fix: probe retries `rate_limited` once after 2 s; 429s exempt from all six negative-cache recordings; 429 resolves answer `rate_limited: True` + `fail_cause` 429; circuit never strikes on 429; prepare retries 429 candidates once after 2 s inside deadline/cap, dead never.
+- Tests (7 new): test_database x4, test_resolved_cache x1, test_api_v2 x2. Local: test_database OK (skip 1), api_v2 156/156, test_resolved_cache 144/144, docs_invariants 22/22, +8 suites OK. Rotated Prepare-timeout entry (324->325).

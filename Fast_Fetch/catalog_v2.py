@@ -230,6 +230,15 @@ CREATE TABLE IF NOT EXISTS cat_works (
     runtime_minutes INTEGER,
     director TEXT,
     cast_names TEXT,
+    -- Auto-grow pipeline (2026-12-07, design §6): per-work dub status —
+    -- 'dual' (Hindi + English tracks), 'hindi_dubbed' (Hindi dubbed only),
+    -- 'not_hindi_dubbed' (not Hindi dubbed). Required by the extended
+    -- meta-complete bar; NULL means undetermined (the title stays out until
+    -- the pipeline derives it — never guessed). The CHECK admits NULL and
+    -- the three values only. The API does not publish this column (no VIEWS
+    -- allowlist entry); it is the pipeline's admission field.
+    dub_status TEXT CHECK (dub_status IS NULL
+        OR dub_status IN ('dual', 'hindi_dubbed', 'not_hindi_dubbed')),
     poster_url TEXT,
     backdrop_urls TEXT,
     site_count INTEGER NOT NULL DEFAULT 1,
@@ -806,6 +815,13 @@ def _migrate_projection_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE cat_works ADD COLUMN director TEXT")
     if _has_table(conn, "cat_works") and "cast_names" not in _columns(conn, "cat_works"):
         conn.execute("ALTER TABLE cat_works ADD COLUMN cast_names TEXT")
+    # Auto-grow pipeline (2026-12-07): dub_status, same guarded ALTER
+    # pattern as director / cast_names — a no-op when the column already
+    # exists, so re-running the migration is safe. Plain TEXT here (no
+    # CHECK): the DDL above carries the CHECK for fresh databases, and
+    # the backfill/fixer only ever writes one of the three values.
+    if _has_table(conn, "cat_works") and "dub_status" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN dub_status TEXT")
     # G3 (2026-12-06): the precomputed safety columns (plan §3.1). Same
     # guarded ALTER pattern as director / cast_names — a no-op when the
     # column already exists, so re-running the migration is safe.
