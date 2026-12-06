@@ -509,7 +509,7 @@ internal fun SettingsContent(
     // caller asked for; Kids Lock wins when both are set (they never are).
     LaunchedEffect(scrollToContact, scrollToKidsLock, contactCardTopInWindow, kidsLockCardTopInWindow, columnTopInWindow) {
         if ((!scrollToContact && !scrollToKidsLock) || deepLinkScrolled) return@LaunchedEffect
-        val cardTop = if (scrollToKidsLock) kidsLockCardTopInWindow else contactCardTopInWindow
+        val cardTop = (if (scrollToKidsLock) kidsLockCardTopInWindow else contactCardTopInWindow)
             ?: return@LaunchedEffect
         val columnTop = columnTopInWindow ?: return@LaunchedEffect
         // The card's offset inside the column's content is its window
