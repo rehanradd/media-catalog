@@ -1,0 +1,138 @@
+# Emulator crash test — APK 2701 (1-23 init-order fix), on-demand, free
+#
+# What it proves: download a movie -> force-close the app -> reopen it ->
+# confirm it opens to the home screen (no cold-start crash) -> play the
+# downloaded file. PASS = opens clean after a download-only cycle AND the
+# download plays. This is the test that refuted the DataStore (1-22) and
+# Room (1-23) fixes, so only it proves the init-order fix (tip 8b90b702).
+#
+# Harness shape (PROVEN, not guessed): mirrors emulator-check.yml, the only
+# emulator lane with green runs (44815175556 + 44801478145, 20 Nov, API 30,
+# Pixel 5, 9m40s total, boot completed in 28s). The emulator-downloads lane
+# failed 13x because it FORCED software emulation (ANDROID_I_WANT_MY_TCG)
+# and ran API 34 / Pixel 7 with default RAM: 614s TCG boot, uiautomator
+# SIGKILLed by the low-memory killer (exit 137), System UI ANRs, frozen
+# screen. The check shape does the opposite: KVM udev rule, system libs
+# (libpulse etc.), ram-size 4096M, -no-window, public DNS — and the runner
+# DOES expose KVM (run 44815175556: "disable Linux hardware acceleration:
+# false", boot 28408 ms). Do NOT set ANDROID_I_WANT_MY_TCG here.
+#
+# The title + quality come from workflow inputs, and MUST be a pair the
+# live /api/v2/download/prepare endpoint verified right now (verified-only
+# downloads: the Download button stays "No download available" otherwise).
+# Never guess a title. If the detail shows "No download available" the run
+# fails as DOWNLOAD-NONE with evidence — that is a real finding, not a
+# harness bug.
+#
+# Drive logic lives in .github/scripts/emu-crash-test.sh, run as ONE line
+# (android-emulator-runner executes `script:` line by line in fresh shells,
+# so variables do not survive across lines — same lesson as emu-drive.sh).
+#
+# Cost: $0. Runs on workflow_dispatch only.
+
+name: Emulator crash test — download, force-stop, reopen, play
+
+on:
+  workflow_dispatch:
+    inputs:
+      search_title:
+        description: "Title to search and download (must verify via /api/v2/download/prepare first)"
+        required: true
+        default: "Final Destination"
+      quality:
+        description: "Quality row to tap on the Download sheet (band as prepare returns it, e.g. 480p)"
+        required: false
+        default: "1080p"
+
+permissions:
+  contents: read
+
+jobs:
+  crash-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up JDK 17 (temurin)
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore Gradle caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-java17-${{ hashFiles('App/gradle/wrapper/gradle-wrapper.properties', 'App/gradle/libs.versions.toml', 'App/**/*.gradle.kts', 'App/**/*.gradle', 'App/settings.gradle.kts') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-java17-
+            gradle-${{ runner.os }}-
+
+      - name: Install Android SDK (platform-tools, android-35, build-tools 35.0.0)
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd  # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Restore google-services.json (CI secret, never committed)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then echo "GOOGLE_SERVICES_JSON secret is empty" >&2; exit 1; fi
+          echo "$GOOGLE_SERVICES_JSON" | base64 -d > App/app/google-services.json
+
+      - name: Build debug APK
+        working-directory: App
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain
+
+      - name: Enable KVM
+        # Proven shape from emulator-check.yml (run 44815175556 booted in
+        # 28s with hardware acceleration): without this the emulator falls
+        # back to software rendering.
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install emulator system libraries
+        # Same as emulator-check.yml: the ubuntu-24.04 runner image does
+        # not ship PulseAudio, and qemu links libpulse at load time even
+        # with -noaudio.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpulse0 libasound2t64 libgl1 libx11-6 libxcb1 libxext6 \
+            libxi6 libxrender1 libxtst6 libnss3 libnspr4 libdbus-1-3 \
+            libxcb-cursor0
+
+      - name: Boot emulator, download, force-stop, reopen, play
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2
+        with:
+          api-level: "30"
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 2
+          ram-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -dns-server 8.8.8.8,8.8.4.4 -no-snapshot -noaudio -no-boot-anim -no-window
+          # ONE line on purpose: the action runs `script:` line by line in
+          # fresh shells — the drive logic lives in
+          # .github/scripts/emu-crash-test.sh so its variables/functions persist.
+          script: bash .github/scripts/emu-crash-test.sh "${{ inputs.search_title }}" "${{ inputs.quality }}"
+
+      - name: Upload screenshots + video + logcat + verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: emulator-crash-test-${{ github.run_number }}
+          path: emu-crash-test/
+          if-no-files-found: warn
+          retention-days: 14
