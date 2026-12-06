@@ -756,5 +756,86 @@ class EvidenceBridgeIndex(_Scaled):
 
 
 
+class ResidualHiddenByEvidence(unittest.TestCase):
+    """G1.2: a candidate folded into a non-public work never reaches results.
+
+    The candidate scan is flag-only by contract (five statements; the
+    evidence bridge is the only `cat_work_sites` reader), so the fold leg
+    lives on the evidence read: `_work_evidence` carries each work's
+    non-public signal and `search_by_media` drops the candidate before
+    scoring. Both legs are proven here — a flagged work and a denylisted
+    (unflagged) work — and the statement counts are pinned, so a future
+    SQL fold leg fails loudly here instead of silently re-breaking the
+    two contract tests it broke on the first attempt.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "residual.db"
+        fast_fetch.init_db(self.db_path)
+        conn = sqlite3.connect(self.db_path)
+        catalog_v2.ensure_schema(conn)
+        posts = [
+            (1, "Residual Flagged Film", 0),
+            (2, "Residual Denied Film", 0),
+            (3, "Flagged Source Film", 1),
+            (4, "Clean Control Film", 0),
+        ]
+        conn.executemany(
+            "INSERT INTO posts (url, slug, title, clean_title, year,"
+            " content_type, is_18_plus) VALUES (?, ?, ?, ?, 2024, 'movie', ?)",
+            [(f"https://residual.test/{pid}", f"r-{pid}", title, title, flag)
+             for pid, title, flag in posts])
+        conn.executemany(
+            "INSERT INTO cat_works (id, work_key, title, work_type,"
+            " is_18_plus, updated_at) VALUES (?, ?, ?, 'movie', ?, 1730000000)",
+            [(91, "flagged-work", "Flagged Work", 1),
+             (92, "denied-work", "Denied Work", 0),
+             (93, "clean-work", "Clean Work", 0)])
+        conn.executemany(
+            "INSERT INTO cat_work_sites (work_id, source_site, post_id,"
+            " page_url) VALUES (?, 'residual.test', ?, ?)",
+            [(91, 1, "https://residual.test/1"),
+             (91, 3, "https://residual.test/3"),
+             (92, 2, "https://residual.test/2"),
+             (93, 4, "https://residual.test/4")])
+        conn.execute(
+            "INSERT INTO adult_denylist (work_id, source, decided_at)"
+            " VALUES (92, 'g12-test', '2026-12-06')")
+        conn.commit()
+        conn.row_factory = sqlite3.Row
+        self.conn = conn
+
+    def tearDown(self):
+        self.conn.close()
+
+    def titles(self, result):
+        return [r["clean_title"] for r in result["results"]]
+
+    def test_both_residual_legs_are_hidden(self):
+        result = media_search.search_by_media(self.conn, title="Residual Film")
+        self.assertEqual(result["total"], 0, result)
+        self.assertEqual(result["candidates"], 0, result)
+
+    def test_the_flagged_source_itself_stays_hidden(self):
+        result = media_search.search_by_media(self.conn,
+                                              title="Flagged Source Film")
+        self.assertEqual(result["total"], 0, result)
+
+    def test_the_clean_control_still_serves(self):
+        result = media_search.search_by_media(self.conn,
+                                              title="Clean Control Film")
+        self.assertEqual(self.titles(result), ["Clean Control Film"])
+
+    def test_the_filter_costs_no_statement(self):
+        spy = _Spy(self.conn)
+        media_search.search_by_media(spy, title="Clean Control Film")
+        self.assertEqual(len(spy.calls), 5,
+                         [c[0][:60] for c in spy.calls])
+        evidence = [c for c in spy.calls if "cat_work_sites" in c[0]]
+        self.assertEqual(len(evidence), 2, "both evidence statements, no more")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

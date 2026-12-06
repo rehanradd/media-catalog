@@ -164,8 +164,17 @@ def _candidates(conn, clean: str, window: int, full: bool) -> tuple:
     the work before the join instead of after it.
     """
     wanted = clean.lower()
+    # Flag-only on purpose (G1.2): this scan is under a five-statement
+    # contract and the evidence bridge must be the only `cat_work_sites`
+    # reader, so the fold leg cannot live here — a `NOT EXISTS` on the
+    # bridge would be a third `cat_work_sites` statement and the
+    # projection probe a sixth statement, and both contract tests fail.
+    # The fold is enforced from the evidence instead (see
+    # `_work_evidence`): a candidate folded into a flagged or denylisted
+    # work is dropped in `search_by_media` before scoring, on data the
+    # search already fetches. No new statement, no new bridge mention.
     sql = (f"SELECT {_row_columns(full)} FROM posts p"
-           f" WHERE {redact.post_visibility_clause(conn, 'p')}"
+           f" WHERE {redact.adult_clause('p')}"
            f" AND (p.clean_title LIKE ? ESCAPE '\\' OR p.title LIKE ? ESCAPE '\\')"
            f" ORDER BY p.id DESC LIMIT ?")
     contains = _contains_pattern(clean)
@@ -210,7 +219,8 @@ def _counts_for(conn, post_ids: list) -> dict:
 
 
 def _empty_evidence() -> dict:
-    return {"runtime_minutes": None, "languages": set(), "resolutions": set()}
+    return {"runtime_minutes": None, "languages": set(), "resolutions": set(),
+            "non_public": False}
 
 
 def _work_evidence(conn, post_ids: list) -> dict:
@@ -224,6 +234,18 @@ def _work_evidence(conn, post_ids: list) -> dict:
     Runtime and the work's own `languages` come from `cat_works`; the rung and the
     print's `audio_languages` come from `cat_releases`, which is the row that
     actually carries per-print facts.
+
+    G1.2 fold, enforced here: the same read also carries each work's
+    non-public signal — `cat_works.is_18_plus` and `adult_denylist`
+    membership — so a candidate folded into a non-public work is dropped
+    by `search_by_media` before scoring. Most-restrictive-wins: ANY
+    non-public work hides the post. This is the fold leg for this module
+    because the candidate scan cannot carry it (see `_candidates`): the
+    scan is under a five-statement contract and the evidence bridge must
+    be the only `cat_work_sites` reader. Adding two columns to a read
+    that already runs costs no statement and no new bridge mention; a
+    post with no bridge row at all keeps `non_public` False and is served
+    on its own flag, exactly as the v1 list serves it.
     """
     if not post_ids:
         return {}
@@ -233,7 +255,10 @@ def _work_evidence(conn, post_ids: list) -> dict:
         f"""
         SELECT cs.post_id AS post_id,
                w.runtime_minutes AS runtime_minutes,
-               w.languages AS languages
+               w.languages AS languages,
+               w.is_18_plus AS work_flag,
+               EXISTS (SELECT 1 FROM adult_denylist d
+                        WHERE d.work_id = w.id) AS work_denied
         FROM cat_work_sites cs
         JOIN cat_works w ON w.id = cs.work_id
         WHERE cs.post_id IN ({marks})
@@ -242,6 +267,8 @@ def _work_evidence(conn, post_ids: list) -> dict:
     ).fetchall()
     for r in rows:
         entry = out.setdefault(int(r["post_id"]), _empty_evidence())
+        if r["work_flag"] or r["work_denied"]:
+            entry["non_public"] = True
         if entry["runtime_minutes"] is None and r["runtime_minutes"]:
             try:
                 entry["runtime_minutes"] = float(r["runtime_minutes"])
@@ -369,6 +396,14 @@ def search_by_media(conn, title: str = "", duration_s=None, resolution=None,
     counts = _counts_for(conn, ids)
 
     evidence = _work_evidence(conn, ids)
+    # G1.2: drop candidates folded into a non-public work (flagged work
+    # or denylisted work) before scoring — the fold leg for this module,
+    # carried by the evidence read (see `_candidates` for why the scan
+    # cannot carry it). A workless candidate has no evidence entry and
+    # stays: it is served on its own flag.
+    rows = [r for r in rows
+            if not (evidence.get(int(r["id"])) or _empty_evidence())
+            .get("non_public")]
     scored = []
     for r in rows:
         pid = int(r["id"])
