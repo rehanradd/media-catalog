@@ -245,9 +245,12 @@ internal fun downloadPreparePrint(
                 freeQualityCap,
             )?.let { return it }
         }
-        bestPrintOfBand(layout, wanted, premiumAccess, freeQualityCap)?.let {
-            return playStartPrint(layout, it, premiumAccess, freeQualityCap)
-        }
+        // Return the banded print directly — NOT via playStartPrint:
+        // its 2-arg allowsResolution hardcodes a 480p free cap, so a
+        // within-cap 720p pick (cap 720p) would step down to the 480p
+        // print. bestPrintOfBand already gated the print with the real
+        // cap, so there is nothing left to step down from.
+        bestPrintOfBand(layout, wanted, premiumAccess, freeQualityCap)?.let { return it }
     }
     if (layout?.isSeriesLike == true && nextEpisode != null) {
         val episodePrints = layout.seasons
