@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -172,6 +173,18 @@ internal fun ActorContent(
                 // unavailable — the works below still load either way.
                 val bio = state.person?.biography
                 when {
+                    state.personState == PersonState.Loading -> {
+                        // AC-3, same rule as the photo: while the lookup
+                        // is in flight the bio is a skeleton, not the
+                        // "No biography available." line — the lookup has
+                        // not answered yet, so claiming there is no bio
+                        // would be the same premature negative as the
+                        // initials circle was for the photo.
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ShimmerBox(modifier = Modifier.fillMaxWidth().height(16.dp))
+                            ShimmerBox(modifier = Modifier.fillMaxWidth(0.7f).height(16.dp))
+                        }
+                    }
                     state.personState == PersonState.Found &&
                         !bio.isNullOrBlank() -> {
                         ExpandableBio(text = bio)

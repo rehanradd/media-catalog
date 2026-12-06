@@ -3,6 +3,8 @@ package com.raddstream.app.ui.screens
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalInspectionMode
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.raddstream.app.network.models.Person
@@ -142,20 +144,25 @@ class ActorPaparazziTest {
         // AC-2 + AC-3 (sweep, 7 Dec 2026): while the TMDb lookup is in
         // flight the header paints a skeleton circle — never the initials
         // (they would read as "no photo") — and the works grid paints
-        // skeletons, never a bare progress bar.
+        // skeletons, never a bare progress bar. Inspection mode: the
+        // skeletons gate on a real-time delay ([ShimmerBox]) and Paparazzi
+        // renders with a frozen clock, so without it the golden would pin
+        // blank space instead of the skeletons.
         paparazzi.snapshot {
             themed {
-                ActorContent(
-                    state = ActorUiState(
-                        rawName = "Shah Rukh Khan",
-                        personState = PersonState.Loading,
-                        worksLoading = true,
-                    ),
-                    onBackClick = {},
-                    onPostClick = {},
-                    onOpenSearch = {},
-                    onRetryWorks = {},
-                )
+                CompositionLocalProvider(LocalInspectionMode provides true) {
+                    ActorContent(
+                        state = ActorUiState(
+                            rawName = "Shah Rukh Khan",
+                            personState = PersonState.Loading,
+                            worksLoading = true,
+                        ),
+                        onBackClick = {},
+                        onPostClick = {},
+                        onOpenSearch = {},
+                        onRetryWorks = {},
+                    )
+                }
             }
         }
     }
@@ -164,13 +171,15 @@ class ActorPaparazziTest {
     fun actorWorksLoading() {
         paparazzi.snapshot {
             themed {
-                ActorContent(
-                    state = foundState.copy(works = emptyList(), worksLoading = true),
-                    onBackClick = {},
-                    onPostClick = {},
-                    onOpenSearch = {},
-                    onRetryWorks = {},
-                )
+                CompositionLocalProvider(LocalInspectionMode provides true) {
+                    ActorContent(
+                        state = foundState.copy(works = emptyList(), worksLoading = true),
+                        onBackClick = {},
+                        onPostClick = {},
+                        onOpenSearch = {},
+                        onRetryWorks = {},
+                    )
+                }
             }
         }
     }
