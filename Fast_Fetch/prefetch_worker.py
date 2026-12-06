@@ -92,6 +92,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import signal
 import sqlite3
@@ -235,6 +236,84 @@ def _prefetch_paused():
             target_type="prefetch_global", target_id="all")
     except Exception:
         return False
+
+
+# ── plan §3.1: the ledger is read-only here; cache state lives in the ──
+# ops file. The daemon is the only ledger writer; background workers
+# write tap-time state to the ops file and read the ledger read-only.
+
+def _ledger_path(fast_fetch=None):
+    """The ledger path this run reads: --db (via RADD_DB_PATH, set by
+    main() before fast_fetch is imported), else fast_fetch's frozen
+    config value, else config's own default. The env var wins: the
+    test harness points it at a scratch ledger after fast_fetch was
+    already imported with the default frozen in."""
+    env = os.environ.get("RADD_DB_PATH")
+    if env:
+        return Path(env).expanduser().resolve()
+    if fast_fetch is not None:
+        return Path(fast_fetch.DB_PATH).expanduser().resolve()
+    import config
+    return Path(config.DB_PATH).expanduser().resolve()
+
+
+@contextlib.contextmanager
+def _ledger_ro_conn(ledger_path=None, *, fast_fetch=None):
+    """A read-only ledger connection (URI mode=ro) for the worker's
+    reads. Never opened read-write: opening RW would create the file
+    when missing and take a write-capable handle on the daemon's file."""
+    if ledger_path is None:
+        ledger_path = _ledger_path(fast_fetch)
+    conn = sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True,
+                           timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _has_table(conn, table) -> bool:
+    """True when `conn` carries a table named `table`. Never raises."""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (str(table),)).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+
+
+def _ledger_has_table(ledger_conn, table) -> bool:
+    """True when the ledger connection carries `table`.
+
+    The cache used to live beside the ledger, so code that assumed it
+    there must ask first: a ledger with no cache table at all answers a
+    miss through the ops file, never an exception.
+    """
+    return _has_table(ledger_conn, table)
+
+
+def _resolved_cache_conn(ledger_conn, *, write=False):
+    """The ops connection for the cache (plan §3.1).
+
+    write=False returns an `ops_db.ops_read` connection (read-only ops
+    conn, no flock — the first run bootstraps the schema through one
+    short ops_write when the ops file has no cache table yet, so a
+    lookup on a fresh deploy is a miss, not an error); write=True
+    returns an `ops_db.ops_write` context manager holding the ops flock
+    for one short bounded bank. Returns a context manager in both
+    cases — the caller uses it with `with`.
+
+    `ops_db` is imported lazily: it imports `config`, and config
+    freezes DB_PATH at import time, so an eager import here would
+    freeze the default DB before main() honours --db (the same trap as
+    panel_feed, above).
+    """
+    import ops_db
+    if write:
+        return ops_db.ops_write(ledger_conn)
+    return ops_db.ops_read(ledger_conn)
 
 _STOP = False
 
@@ -540,7 +619,7 @@ def horizon_seconds_left(row: dict, now: float) -> float:
 def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
                    load_ceiling, max_wait_seconds: float | None = None,
                    fail_backoff, verbose, _failure_backoff,
-                   delay=0.0):
+                   delay=0.0, ledger_path=None):
     """Resolve one source and bank it.
 
     Returns one of "resolved", "failed", "resolved_gated",
@@ -550,7 +629,7 @@ def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
     parallel fan-out call the same code: wait for a quiet machine, resolve
     (v2, the honest contract — a failed unwrap answers no_playable_source
     instead of success+stale, and the cache never stores a URL we believe
-    is dead), and bank the answer on the caller's own connection. A broken
+    is dead), and bank the answer on the caller's own ops connection. A broken
     resolve never kills the daemon; it is a cold link with a backoff.
     `delay` staggers parallel starts so two workers do not hit the same
     host in the same instant.
@@ -585,13 +664,27 @@ def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
         result = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
     if result.get("success"):
         _failure_backoff.pop(source_id, None)
-        # Each worker banks on its own connection: the shared sweep
-        # connection is not shared across threads.
-        with fast_fetch.get_db() as task_conn:
-            resolved_cache.init_resolved_cache(task_conn)
-            stored = resolved_cache.record_resolved_cache(
-                task_conn, source_id, result, source="pool")
-            task_conn.commit()
+        # Each worker banks on its own ops connection: the shared sweep
+        # connection is not shared across threads, and the ledger is
+        # never written — the daemon is the only ledger writer (plan
+        # §3.1). The read-only ledger connection is only the size
+        # guard's read half for record_resolved_cache. A bank that
+        # fails (ops flock busy, ledger gone mid-sweep) counts as a
+        # failed row with the backoff held — a broken bank never kills
+        # the daemon, same as a broken resolve.
+        try:
+            with _ledger_ro_conn(ledger_path,
+                                 fast_fetch=fast_fetch) as ledger_conn:
+                with _resolved_cache_conn(ledger_conn,
+                                          write=True) as ops_conn:
+                    stored = resolved_cache.record_resolved_cache(
+                        ops_conn, source_id, result, source="pool",
+                        ledger_conn=ledger_conn)
+        except Exception as exc:  # noqa: BLE001 — a failed bank is a cold link
+            _failure_backoff[source_id] = time.time() + fail_backoff
+            log(f"bank failed for #{source_id} '{title}': "
+                f"{type(exc).__name__}: {exc}")
+            return "failed" if not blocked else "failed_gated"
         if stored is False:
             # Branch 2 (self-healing): the bank refused a non-media
             # URL — a resolve that banks nothing counts as a failed
@@ -615,21 +708,59 @@ def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
     return "failed" if not blocked else "failed_gated"
 
 
-def _demand_pin_ids(conn, *, limit: int = 20) -> tuple[int, ...]:
+def _demand_pin_ids(ops_conn, ledger_conn, *, limit: int = 20) -> tuple[int, ...]:
     """Post ids the shared demand ledger says are hot, hottest first.
 
     The pool's demand consumer: a fill/top-up with --demand warms these
     first (after operator pins). Capped at the --pins cap (20) so demand
     can never crowd out the priority pick the way an unbounded list could.
-    Never raises: an unreadable ledger answers (), and `hot_works` itself
-    already excludes flagged works and their unflagged twins.
+    Never raises: an unreadable ledger answers (), and a candidate whose
+    work is flagged — or twins a flagged work — is dropped, the same
+    exclusion as `select_priority_posts`.
+
+    Split-file shape (plan §3.1): the demand rows live in the ops file
+    (`shared_warm_demand`) while the adult exclusion reads the ledger
+    (`posts`), so the aggregate runs on the ops connection and each
+    candidate is checked against the ledger. `hot_works` cannot do
+    this itself — it joins both tables in one connection, and post-G3
+    they live in different files — so the window math and the
+    presses-ordering here mirror it exactly.
     """
     try:
         import resolved_cache
-        return tuple(w["work_id"] for w in resolved_cache.hot_works(
-            conn, hours=resolved_cache.DEMAND_WINDOW_HOURS,
-            min_presses=resolved_cache.DEMAND_MIN_PRESSES,
-            limit=int(limit)))
+        if not _ledger_has_table(ledger_conn, "posts"):
+            return ()
+        if not _has_table(ops_conn, "shared_warm_demand"):
+            return ()
+        hours = resolved_cache.DEMAND_WINDOW_HOURS
+        stamp = time.localtime(time.time() - float(hours) * 3600)
+        cutoff_day = time.strftime("%Y-%m-%d", stamp)
+        rows = ops_conn.execute(
+            "SELECT d.work_id, SUM(d.cold_presses) AS presses"
+            " FROM shared_warm_demand d"
+            " WHERE (d.day, d.hour) >= (?, ?)"
+            " GROUP BY d.work_id HAVING presses >= ?"
+            " ORDER BY presses DESC, d.work_id ASC LIMIT ?",
+            (cutoff_day, stamp.tm_hour,
+             int(resolved_cache.DEMAND_MIN_PRESSES),
+             int(limit))).fetchall()
+        ids: list[int] = []
+        for row in rows:
+            work_id = int(row[0])
+            post = ledger_conn.execute(
+                "SELECT canonical_key FROM posts WHERE id = ?"
+                " AND is_18_plus = 0", (work_id,)).fetchone()
+            if post is None:
+                continue
+            key = post[0]
+            if key is not None:
+                twin = ledger_conn.execute(
+                    "SELECT 1 FROM posts WHERE is_18_plus = 1"
+                    " AND canonical_key = ? LIMIT 1", (key,)).fetchone()
+                if twin is not None:
+                    continue
+            ids.append(work_id)
+        return tuple(ids)
     except Exception:      # noqa: BLE001 — an unreadable ledger is no demand
         return ()
 
@@ -640,8 +771,14 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                   _failure_backoff: dict[int, float],
                   workers: int = 1, warmup_count: int | None = None,
                   mode: str = "sweep", pins: tuple[int, ...] = (),
-                  demand: bool = False) -> dict:
+                  demand: bool = False,
+                  ledger_path: str | Path | None = None) -> dict:
     """One sweep: select the priority titles, resolve the cold ones.
+
+    `ledger_path` is the ledger to read (None: --db / RADD_DB_PATH /
+    fast_fetch's config value). The ledger is opened mode=ro for the
+    whole sweep and never written; cache lookups read the ops file and
+    banks go through `ops_write` inside `_resolve_one` (plan §3.1).
 
     `workers` is the resolve fan-out — the operator's `prefetch_concurrency`
     knob (panel, clamped 1..2); 1 is the shipped serial loop, and anything
@@ -678,11 +815,15 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
         return stats
     workers = max(1, int(workers or 1))
     now = time.time()
-    with fast_fetch.get_db() as conn:
-        resolved_cache.init_resolved_cache(conn)
-        conn.commit()
+    if ledger_path is None:
+        ledger_path = _ledger_path(fast_fetch)
+    # The ledger is read-only for the whole sweep (mode=ro): the daemon
+    # is the only ledger writer (plan §3.1), so no init/commit runs on
+    # it here — the cache table it used to carry lives in the ops file.
+    with _ledger_ro_conn(ledger_path) as conn:
         if mode == "fill" and demand:
-            demand_ids = _demand_pin_ids(conn)
+            with _resolved_cache_conn(conn) as ops_conn:
+                demand_ids = _demand_pin_ids(ops_conn, conn)
             pins = tuple(dict.fromkeys((*pins, *demand_ids)))
         if mode == "fill" and pins:
             pinned = select_priority_posts(conn, len(pins), only_ids=pins)
@@ -705,28 +846,34 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
             log(f"selected {len(posts)} priority titles")
         # Phase 1 (serial, cheap): which posts need a resolve at all. A
         # fill warms up to two links per title (start rung + auto rung);
-        # a sweep warms the one Tier-1 winner.
+        # a sweep warms the one Tier-1 winner. Lookups run on one short
+        # ops_read, closed before Phase 2 so its read snapshot cannot
+        # pin the ops WAL while the resolves run. A ledger with no cache
+        # table at all is a miss here, never an exception — the table
+        # lives in the ops file, and ops_read bootstraps it on first run.
         todo = []
-        for post in posts:
-            if _STOP:
-                break
-            if mode == "fill":
-                source_ids = fill_links_for_post(conn, tiers, post["post_id"])
-            else:
-                one = tier1_source_id(conn, tiers, post["post_id"])
-                source_ids = [one] if one is not None else []
-            if not source_ids:
-                stats["skipped_no_link"] += 1
-                continue
-            stats["tier1"] += 1
-            for source_id in source_ids:
-                hit = resolved_cache.lookup_cache(conn, source_id, now=now)
-                if hit is not None and horizon_seconds_left(hit, now) >= min_fresh:
-                    stats["warm"] += 1
+        with _resolved_cache_conn(conn) as ops_conn:
+            for post in posts:
+                if _STOP:
+                    break
+                if mode == "fill":
+                    source_ids = fill_links_for_post(conn, tiers, post["post_id"])
+                else:
+                    one = tier1_source_id(conn, tiers, post["post_id"])
+                    source_ids = [one] if one is not None else []
+                if not source_ids:
+                    stats["skipped_no_link"] += 1
                     continue
-                if now < _failure_backoff.get(source_id, 0.0):
-                    continue
-                todo.append((source_id, post["title"]))
+                stats["tier1"] += 1
+                for source_id in source_ids:
+                    hit = resolved_cache.lookup_cache(
+                        ops_conn, source_id, now=now, ledger_conn=conn)
+                    if hit is not None and horizon_seconds_left(hit, now) >= min_fresh:
+                        stats["warm"] += 1
+                        continue
+                    if now < _failure_backoff.get(source_id, 0.0):
+                        continue
+                    todo.append((source_id, post["title"]))
         # A fill resolves hubcloud-family links last: their FSL/FSLv2 URLs
         # live ~5 h, the shortest banked lives, so their clock must start
         # as late as possible. Stable sort keeps pick order inside each group.
@@ -761,7 +908,8 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                     load_ceiling=load_ceiling,
                     max_wait_seconds=max_wait_seconds,
                     fail_backoff=fail_backoff,
-                    verbose=verbose, _failure_backoff=_failure_backoff)
+                    verbose=verbose, _failure_backoff=_failure_backoff,
+                    ledger_path=ledger_path)
                 if outcome == "stopping":
                     break
                 if outcome == "timed_out":
@@ -788,6 +936,7 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                         max_wait_seconds=max_wait_seconds,
                         fail_backoff=fail_backoff, verbose=verbose,
                         _failure_backoff=_failure_backoff,
+                        ledger_path=ledger_path,
                         delay=RESOLVE_DELAY_SECONDS * (i % workers)): None
                     for i, (source_id, title) in enumerate(todo)}
                 for fut in as_completed(futures):
@@ -842,7 +991,8 @@ def _run_one_sweep(*, args, limit, workers, warmup_count, failure_backoff,
                              _failure_backoff=failure_backoff,
                              workers=workers, warmup_count=warmup_count,
                              mode="fill" if fill else "sweep", pins=pins,
-                             demand=demand)
+                             demand=demand,
+                             ledger_path=getattr(args, "db", None))
     finally:
         if lock_handle is not None:
             lock_handle.close()
