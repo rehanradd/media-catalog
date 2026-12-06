@@ -91,6 +91,7 @@ import com.raddstream.app.player.loopTargetMs
 import com.raddstream.app.player.mergePostPlayPreviews
 import com.raddstream.app.player.resolveStartBand
 import com.raddstream.app.player.shouldAutoAdvance
+import com.raddstream.app.player.showInPlaybackNext
 import com.raddstream.app.player.subtitle.OverlayCue
 import com.raddstream.app.player.subtitle.OverlaySubtitleFile
 import com.raddstream.app.player.subtitle.SubtitleFormat
@@ -177,25 +178,31 @@ class PlayerViewModel @Inject constructor(
 
     private val store: PlayerSessionStore = PlayerSessionStore.Instance
 
-    // MX #9 — Cast: the server's chromecast switch and the network's
-    // discoverable receivers, as the ViewModel last saw them. The button
-    // needs both plus an unlocked player; the store's gate needs the
-    // switch plus the lock only (a session cannot exist without a device).
+    // MX #9 — Cast: the server's chromecast switch and whether the Cast
+    // framework can initialise on this device, as the ViewModel last saw
+    // them. The button needs the switch plus an unlocked player plus a
+    // working Cast framework; it does NOT need a receiver already
+    // discovered — Home shows the same route-picker whenever Cast can
+    // initialise, and the picker itself says "no devices" when there is
+    // nothing to cast to (PL-20: gating on a discovered receiver hid the
+    // button on every receiver-less network, including the device that
+    // proved it). The store's gate needs the switch plus the lock only
+    // (a session cannot exist without a device).
     private var castFeatureEnabled: Boolean = true
-    private var castDevicesAvailable: Boolean = false
+    private var castInitialised: Boolean = false
     private val castAvailabilityTracker = CastAvailabilityTracker(appContext)
 
     /**
      * MX #9 — recompute the Cast gate after any input moves: the server
-     * switch, a receiver appearing or vanishing, or the lock changing.
+     * switch, Cast initialising, or the lock changing.
      * The store's answer is what the service enforces (it ends a live
      * session the moment the lock lands); the UI's answer additionally
-     * needs a receiver to exist at all.
+     * needs Cast to initialise at all.
      */
     private fun recomputeCastAllowed() {
         val allowed = castFeatureEnabled && !_ui.value.locked
         store.setCastAllowed(allowed)
-        _ui.update { it.copy(castAvailable = castDevicesAvailable && allowed) }
+        _ui.update { it.copy(castAvailable = castInitialised && allowed) }
     }
 
     private var controller: MediaController? = null
@@ -556,11 +563,13 @@ class PlayerViewModel @Inject constructor(
                 _ui.update { it.copy(pureCinemaAllowed = allowed) }
             }
         }
-        // MX #9 — Cast: the server's chromecast switch, a receiver
-        // appearing or vanishing on this network, and the session state
-        // the service publishes. Collected, not sampled, so a receiver
-        // appearing mid-play offers the button, and a switch flipped off
-        // takes it away without a relaunch.
+        // MX #9 — Cast: the server's chromecast switch, the Cast
+        // framework initialising on this device, and the session state
+        // the service publishes. Collected, not sampled, so Cast
+        // initialising mid-play offers the button, and a switch flipped
+        // off takes it away without a relaunch. A receiver appearing or
+        // vanishing does NOT move the button (PL-20): the picker owns
+        // that answer, and the button must be there to open it.
         viewModelScope.launch {
             settingsRepository.castFeatureEnabled.collect { enabled ->
                 castFeatureEnabled = enabled
@@ -568,8 +577,8 @@ class PlayerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            castAvailabilityTracker.devicesAvailable.collect { available ->
-                castDevicesAvailable = available
+            castAvailabilityTracker.initialised.collect { ready ->
+                castInitialised = ready
                 recomputeCastAllowed()
             }
         }
@@ -981,6 +990,12 @@ class PlayerViewModel @Inject constructor(
                     _ui.update {
                         val duration = if (live) it.durationMs
                             else if (c.duration > 0) c.duration else it.durationMs
+                        // MX #4: the Skip button follows the playhead — the
+                        // segment whose window holds this position (see the
+                        // copy below).
+                        val skipCandidate = activeSegment(
+                            it.bundle?.segments.orEmpty(), position,
+                        )?.takeIf { skipTargetMs(it, duration) != null }
                         it.copy(
                             positionMs = position,
                             bufferedMs = bufferedOf(c),
@@ -1008,9 +1023,24 @@ class PlayerViewModel @Inject constructor(
                             // nowhere). The ticker visits every 200 ms,
                             // and every window is seconds long, so no
                             // window is ever missed between ticks.
-                            activeSkipSegment = activeSegment(
-                                it.bundle?.segments.orEmpty(), position,
-                            )?.takeIf { skipTargetMs(it, duration) != null },
+                            // PL-3 (player polish): a dismissed Skip pill stays
+                            // dismissed while its window is still the active
+                            // one; a new window (or none) clears the
+                            // dismissal, so the next episode's intro still
+                            // offers its skip. Same rule for the Next-episode
+                            // pill: the dismissal clears when the last-30s
+                            // window closes, so seeking back into it offers
+                            // the pill again.
+                            activeSkipSegment =
+                                if (skipCandidate == it.dismissedSkipSegment) null else skipCandidate,
+                            dismissedSkipSegment =
+                                if (skipCandidate != it.dismissedSkipSegment) null else it.dismissedSkipSegment,
+                            nextEpisodePillDismissed =
+                                if (!showInPlaybackNext(position, duration, it.nextEpisodeTitle != null, it.isEnded, it.locked)) {
+                                    false
+                                } else {
+                                    it.nextEpisodePillDismissed
+                                },
                         )
                     }
                     // A-B repeat (§5 P14): the ticker already visits every 200 ms, so
@@ -1237,7 +1267,7 @@ class PlayerViewModel @Inject constructor(
      * player loads is our own redirector for that handle, built here — never a URL that
      * came from a scraper, and never one that names where the file lives.
      */
-    fun startStreamHandle(streamId: String, title: String, startOverrideMs: Long? = null) {
+    fun startStreamHandle(streamId: String, title: String, startOverrideMs: Long? = null, isQualitySwitch: Boolean = false) {
         viewModelScope.launch {
             // Session 126 (audit bug d): re-seed BEFORE the early-return guard — the
             // position may have moved on another device since this handle was opened,
@@ -1257,6 +1287,7 @@ class PlayerViewModel @Inject constructor(
                     title,
                     resumeKey = streamId,
                     overrideMs = startOverrideMs,
+                    isQualitySwitch = isQualitySwitch,
                 )
                 return@launch
             }
@@ -1306,7 +1337,7 @@ class PlayerViewModel @Inject constructor(
                 .withStagedCoverage(streamId)
                 .withStagedTracks(streamId)
                 .withStagedSegments(streamId)
-            beginBundle(bundle, title, resumeKey = streamId, overrideMs = startOverrideMs)
+            beginBundle(bundle, title, resumeKey = streamId, overrideMs = startOverrideMs, isQualitySwitch = isQualitySwitch)
         }
     }
 
@@ -1651,7 +1682,14 @@ class PlayerViewModel @Inject constructor(
             store.stageTitleMeta(rung.streamId, meta)
             rung.backupHandles.forEach { store.stageTitleMeta(it, meta) }
         }
-        startStreamHandle(rung.streamId, title, startOverrideMs = positionMs.takeIf { it > 1_000 })
+        // PL-4 (player polish): a quality pick used to switch with no word —
+        // the viewer could not tell whether the tap had landed. The toast
+        // names the rung (or Auto) and fires only on a real switch: the
+        // same-rung early return above stays silent, and the not-offered /
+        // locked returns above already speak for themselves.
+        val label = if (auto) "Auto" else rung.band
+        viewModelScope.launch { _events.emit(PlayerEvent.Message("Quality: $label")) }
+        startStreamHandle(rung.streamId, title, startOverrideMs = positionMs.takeIf { it > 1_000 }, isQualitySwitch = true)
     }
 
     fun showQualitySheet() {
@@ -1702,6 +1740,10 @@ class PlayerViewModel @Inject constructor(
         title: String,
         resumeKey: String,
         overrideMs: Long? = null,
+        // PL-10 (player polish): a mid-play quality switch is a new address
+        // for the same scene, not a new start — the load must not re-arm
+        // the start phase or the deadline clock (see [loadNow]).
+        isQualitySwitch: Boolean = false,
     ) {
         // B5: starting any playback is the first play — the first-run Pick 3
         // card waits for it, so a first play from Live TV or a detail page
@@ -1754,7 +1796,10 @@ class PlayerViewModel @Inject constructor(
         when {
             // A quality switch lands on a new address mid-scene: the position is the one
             // thing it must not lose, so it is an override, never a "resume from?" prompt.
-            overrideMs != null -> loadNow(title, resumeKey, resumePosition = 0, override = overrideMs)
+            overrideMs != null -> loadNow(
+                title, resumeKey, resumePosition = 0, override = overrideMs,
+                isQualitySwitch = isQualitySwitch,
+            )
 
             resume > RESUME_PROMPT_THRESHOLD_MS ->
                 _ui.update { it.copy(resumeOfferMs = resume, pendingResumeKey = resumeKey, pendingTitle = title) }
@@ -1766,7 +1811,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun loadNow(title: String, resumeKey: String, resumePosition: Long, override: Long?) {
+    private fun loadNow(
+        title: String,
+        resumeKey: String,
+        resumePosition: Long,
+        override: Long?,
+        // PL-10 (player polish): a mid-play quality switch is a new address
+        // for the same scene, not a new start — see the clock-arming guard
+        // below.
+        isQualitySwitch: Boolean = false,
+    ) {
         // P-1 (emulator audit): speed is per-title, not per-session. The
         // controller outlives the title, so a 2x choice on one title rode
         // into the next with no indication. A new title resets to 1.0; a
@@ -1778,13 +1832,21 @@ class PlayerViewModel @Inject constructor(
             }
         }
         store.requestLoad(title = title, resumePositionMs = resumePosition, startOverrideMs = override)
-        // Salaar (2026-11-13): the start clock arms in the ticker when
-        // Media3 holds a URL, not here — the tap is not the load. Record
-        // the request time only, so a load that never reaches Media3 still
-        // gives up at thirty seconds (see the ticker's fallback).
-        loadRequestedAtMs = SystemClock.elapsedRealtime()
-        startAttemptAtMs = null
-        startClockPending = true
+        // PL-10 (player polish): a mid-play quality switch is a new address
+        // for the same scene, not a new start — the start phase and the
+        // deadline clock stay where they were (the ticker already keeps
+        // lastFirstFrameMs across the switch, so the phase stays NONE and
+        // the give-up deadline does not re-arm). A fresh load re-arms
+        // everything, as before.
+        if (!isQualitySwitch) {
+            // Salaar (2026-11-13): the start clock arms in the ticker when
+            // Media3 holds a URL, not here — the tap is not the load. Record
+            // the request time only, so a load that never reaches Media3 still
+            // gives up at thirty seconds (see the ticker's fallback).
+            loadRequestedAtMs = SystemClock.elapsedRealtime()
+            startAttemptAtMs = null
+            startClockPending = true
+        }
         playedReportHandle = null // a new attempt may play a handle that already failed
         // Session 155: a new attempt starts with no start error — a stale
         // one from the last attempt must not ride into its give-up report.
@@ -1799,12 +1861,18 @@ class PlayerViewModel @Inject constructor(
                 pendingResumeKey = null,
                 giveUp = null,
                 pendingTitle = title,
-                startElapsedMs = 0,
+                startElapsedMs = if (isQualitySwitch) it.startElapsedMs else 0,
                 // P-3: same reset as the stage clock — the notice's elapsed
                 // line counts from the new request, not the last attempt.
-                startRequestElapsedMs = 0,
+                startRequestElapsedMs = if (isQualitySwitch) it.startRequestElapsedMs else 0,
                 deadlineGiveUp = false,
                 isOffline = offlineNow,
+                // PL-3 (player polish): a fresh load is a new title or a new
+                // attempt — a pill dismissed for the old scene must not stay
+                // dismissed. A quality switch keeps the scene, so it keeps
+                // the dismissals.
+                dismissedSkipSegment = if (isQualitySwitch) it.dismissedSkipSegment else null,
+                nextEpisodePillDismissed = if (isQualitySwitch) it.nextEpisodePillDismissed else false,
             )
         }
         activeResumeKey = resumeKey
@@ -2039,6 +2107,13 @@ class PlayerViewModel @Inject constructor(
         val clamped = speed.coerceIn(0.25f, 4f)
         _ui.update { it.copy(boosting = false) }
         c.playbackParameters = PlaybackParameters(clamped)
+        // PL-4 (player polish): a speed pick used to apply with no word —
+        // the viewer could not tell whether the tap had landed. The toast
+        // names the speed ("1×", never "1.0×").
+        // Only caller is the Speed sheet (PlayerSheets.kt), which is always
+        // a user pick, so this is never an auto-apply.
+        val label = if (clamped == clamped.toInt().toFloat()) "${clamped.toInt()}" else "$clamped"
+        viewModelScope.launch { _events.emit(PlayerEvent.Message("Speed: ${label}×")) }
     }
 
     /** Long-press speed boost (MX): the screen MUST call [endBoost] on release. */
@@ -2812,6 +2887,47 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * PL-4 (player polish): the pinch zoom path — the same mode change as
+     * [setAspect], but it says so. A pinch is easy to do by accident, and
+     * the old path flipped FIT ↔ ZOOM with zero on-screen acknowledgment,
+     * leaving the viewer with a cropped picture and no hint how to undo
+     * it. The toast names the undo ("tap Fit to reset") on the way in and
+     * confirms the reset on the way out. The zoom chip and the More sheet
+     * keep calling [setAspect] — they are visible controls, not gestures,
+     * so they need no toast.
+     */
+    fun setAspectFromPinch(mode: AspectMode) {
+        _ui.update { it.copy(aspect = mode, videoPan = Offset.Zero) }
+        val message = if (mode == AspectMode.ZOOM) {
+            "Zoomed in — tap Fit to reset"
+        } else {
+            "Fit to screen"
+        }
+        viewModelScope.launch { _events.emit(PlayerEvent.Message(message)) }
+    }
+
+    /**
+     * PL-3 (player polish): the Skip pill's X — a refusal, not a seek.
+     * The pill stays down while this window is still the active one (the
+     * ticker clears the dismissal when a different window, or none, is
+     * active, so the next episode's intro still offers its skip).
+     */
+    fun dismissSkipSegment() {
+        _ui.update { state ->
+            state.copy(dismissedSkipSegment = state.activeSkipSegment)
+        }
+    }
+
+    /**
+     * PL-3 (player polish): the Next-episode pill's X — a refusal, not an
+     * advance. The dismissal clears when the last-30s window closes (see
+     * the ticker), so seeking back into the window offers it again.
+     */
+    fun dismissNextEpisodePill() {
+        _ui.update { it.copy(nextEpisodePillDismissed = true) }
+    }
+
+    /**
      * P10 (round 2): the two-finger pan while zoomed — a fraction of the
      * surface, clamped to ±0.25 so the picture can be dragged but never
      * lost off-screen. Leaving ZOOM resets it (see [setAspect]).
@@ -2917,12 +3033,24 @@ class PlayerViewModel @Inject constructor(
 
     // ── Tracks: audio & subtitle selection ───────────────────────────────────────
 
-    fun selectAudioTrack(option: TrackUiOption?, persist: Boolean = true) =
-        selectTrack(C.TRACK_TYPE_AUDIO, option, persist)
+    /**
+     * PL-4 (player polish): the Audio sheet's pick. [announce] is true only
+     * from the sheet, so a viewer pick says its name out loud ("Audio:
+     * Hindi") while the load-time auto-apply ([applyPreferredAudioTrack])
+     * stays silent. [cycleAudioTrack] keeps its own toast and passes the
+     * default, so it never announces twice.
+     */
+    fun selectAudioTrack(option: TrackUiOption?, persist: Boolean = true, announce: Boolean = false) =
+        selectTrack(C.TRACK_TYPE_AUDIO, option, persist, announce)
 
-    /** null → subtitles off. */
-    fun selectSubtitleTrack(option: TrackUiOption?, persist: Boolean = true) =
-        selectTrack(C.TRACK_TYPE_TEXT, option, persist)
+    /**
+     * PL-4 (player polish): the Subtitles sheet's pick — same announce
+     * discipline as [selectAudioTrack]; a sheet pick says "Subtitles:
+     * English" (or "Subtitles off") while the load-time honoring
+     * ([applyPreferredSubtitleTrack]) stays silent. null → subtitles off.
+     */
+    fun selectSubtitleTrack(option: TrackUiOption?, persist: Boolean = true, announce: Boolean = false) =
+        selectTrack(C.TRACK_TYPE_TEXT, option, persist, announce)
 
     /**
      * PL-15 (7 Dec 2026): the language of the viewer's latest hand pick
@@ -3095,7 +3223,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun selectTrack(trackType: Int, option: TrackUiOption?, persist: Boolean = true) {
+    private fun selectTrack(trackType: Int, option: TrackUiOption?, persist: Boolean = true, announce: Boolean = false) {
         val c = controller ?: return
         var builder = c.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(trackType)
@@ -3120,6 +3248,19 @@ class PlayerViewModel @Inject constructor(
         if (!persist) return
         val language = persistedLanguageFor(option)
         if (trackType == C.TRACK_TYPE_AUDIO && language != null) manualAudioLanguage = language
+        // PL-4 (player polish): a sheet pick says its name out loud; an
+        // auto-apply at load passes announce = false and stays silent, and
+        // the audio cycle keeps its own toast (see [cycleAudioTrack]).
+        // A policy re-application returns above, so it never announces.
+        if (announce) {
+            val message = when {
+                trackType == C.TRACK_TYPE_AUDIO ->
+                    "Audio: ${AudioTrackMatcher.displayAudioName(option?.language, option?.label) ?: "Unknown"}"
+                option == null -> "Subtitles off"
+                else -> "Subtitles: ${AudioTrackMatcher.displayAudioName(option.language, option.label) ?: "Unknown"}"
+            }
+            viewModelScope.launch { _events.emit(PlayerEvent.Message(message)) }
+        }
         // Remember the pick: the next episode (and the next visit) auto-applies this
         // language, not the old Settings choice. The sync delay is deliberately never
         // saved — it belongs to this viewing. Turning subtitles off is a pick too: it
@@ -3489,8 +3630,11 @@ class PlayerViewModel @Inject constructor(
                     return@launch
                 }
                 // Session 123 (PL-1): the episode no longer advances the instant it
-                // ends. The viewer gets ten seconds and a Cancel first — the advance
-                // waits for the countdown to finish.
+                // ends. The viewer gets ten seconds and a Cancel first — and PL-8
+                // (player polish): the countdown never advances on its own. At
+                // zero it yields to the EndedButtons, so the next episode starts
+                // only on an explicit tap (Play now during the countdown, or
+                // Next Episode after it).
                 startAutoplayCountdown(action)
             }
 
@@ -3540,14 +3684,16 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * The autoplay-next countdown (Session 123, PL-1).
+     * The autoplay-next countdown (Session 123, PL-1; PL-8 player polish).
      *
-     * The state is the pure [AutoplayCountdown] ticking once a second; the
-     * advance it fires is exactly the path that used to run the instant the
-     * episode ended — the between-episodes break decision, then the advance —
-     * only delayed by ten seconds. Cancelling the job (the viewer's Cancel, a
-     * manual Next, a new bundle, or the ViewModel dying) drops the held action
-     * without firing it: a countdown that never reaches zero advances nothing.
+     * The state is the pure [AutoplayCountdown] ticking once a second. The
+     * countdown is a heads-up, not a fuse: at zero it yields to the
+     * EndedButtons, exactly as Cancel does — the next episode starts only
+     * on an explicit tap (Play now during the countdown, or Next Episode
+     * after it). Cancelling the job (the viewer's Cancel, a manual Next, a
+     * new bundle, or the ViewModel dying) drops the held action without
+     * firing it: a countdown that never reaches zero advances nothing,
+     * and neither does one that does.
      */
     private fun startAutoplayCountdown(action: NextEpisodeAction.NextBundleRequest) {
         clearAutoplayCountdown()
@@ -3559,14 +3705,12 @@ class PlayerViewModel @Inject constructor(
                 delay(1_000L)
                 countdown = countdown.tick() ?: break
             }
-            _ui.update { it.copy(autoplayCountdownSeconds = null) }
-            val held = pendingAutoplayAction
+            // PL-8 (player polish): "do nothing and something happens" ends
+            // here. The old code advanced the episode at zero (Session 126's
+            // sponsor-seam removal kept the advance, just unblocked it);
+            // now zero yields to the buttons and the held action is dropped.
             pendingAutoplayAction = null
-            if (held == null) return@launch
-            // Session 126 (PL-2): the countdown used to ask the sponsor seam here and
-            // hold the advance behind a fake ad. There is no ad to show and no network
-            // to fill one, so the advance runs now, exactly as the viewer expected.
-            advanceCrossEpisode(held)
+            _ui.update { it.copy(autoplayCountdownSeconds = null, endedHasNextEpisode = true) }
         }
     }
 
@@ -3582,24 +3726,6 @@ class PlayerViewModel @Inject constructor(
         autoplayCountdownJob = null
         pendingAutoplayAction = null
         _ui.update { it.copy(autoplayCountdownSeconds = null) }
-    }
-
-    /**
-     * The successor hand-off itself: the prepared bundle opened at 85% wins, then a cold resolve,
-     * and only then the app route.
-     */
-    private suspend fun advanceCrossEpisode(action: NextEpisodeAction.NextBundleRequest) {
-        // The prepared successor (resolved at 85%) opens without a catalog lookup;
-        // a cold END still resolves on demand before falling back to the app route.
-        if (openNextEpisode(action.season, action.nextEpisode, action.postId)) return
-        _events.emit(
-            PlayerEvent.PlayNextEpisode(
-                workKey = action.workKey,
-                postId = action.postId,
-                season = action.season,
-                episode = action.nextEpisode,
-            ),
-        )
     }
 
     /** "Mark current position as Episode N start" — calibrates the pack offset. */
@@ -3679,8 +3805,11 @@ class PlayerViewModel @Inject constructor(
     fun refreshKeepState() {
         keepJob?.cancel()
         latestSnapshot = null
-        // Player review D3: keepRequested is the user-tap flag keepStatusVisible
-        // gates on (P1-16: the gate moved with the status into the time row).
+        // Player review D3: keepRequested is the user-tap flag the old time-row
+        // status gated on (P1-16: the gate moved with the status into the
+        // time row; removal candidate 14 removed the row — it duplicated
+        // the Downloads tab — and the flag now only marks whose tap the
+        // keep was).
         // A new title, episode or rendition has had no tap yet — a stale
         // true from the previous title would un-silence its automatic
         // ahead-window keep. (A rendition Auto switches to mid-keep returns

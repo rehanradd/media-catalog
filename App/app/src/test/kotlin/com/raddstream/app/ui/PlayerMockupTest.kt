@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.raddstream.app.R
 import com.raddstream.app.player.DecoderMode
@@ -26,6 +27,7 @@ import com.raddstream.app.player.QualityOption
 import com.raddstream.app.player.SleepTimerState
 import com.raddstream.app.ui.screens.BottomControls
 import com.raddstream.app.ui.screens.CenterPlayPause
+import com.raddstream.app.ui.screens.NextEpisodePill
 import com.raddstream.app.ui.screens.SkipSegmentButton
 import com.raddstream.app.ui.screens.SwitchSourceRow
 import com.raddstream.app.ui.screens.TopBar
@@ -120,7 +122,6 @@ class PlayerMockupTest {
                     onSeekTo = {},
                     onSeekBy = {},
                     onSetUserVolume = {},
-                    onKeepCurrent = {},
                     onEnterPip = {},
                     onActivity = {},
                     onScrubCommit = {},
@@ -183,7 +184,6 @@ class PlayerMockupTest {
                     onSeekTo = {},
                     onSeekBy = {},
                     onSetUserVolume = {},
-                    onKeepCurrent = {},
                     onEnterPip = {},
                     onActivity = {},
                     onScrubCommit = {},
@@ -307,22 +307,20 @@ class PlayerMockupTest {
     }
 
     @Test
-    fun `a user-tapped keep shows its live progress in the player`() {
-        // Player review D3: the ring and the live rate were already built —
-        // only the early return hid them. A viewer who tapped Keep sees the
-        // copy running; the Downloads screen is not the only witness.
-        // P1-16 (audit B-21): the KeepChip row is gone — the status rides
-        // the scrubber/time row now, so this pins it there, not on a chip.
-        // Screenshot pass 2 (30 Nov 2026): the row carries the short form
-        // ("Saving a copy") — the long sentence truncated in its 110dp
-        // slot, so the time row reads the status, not the explanation.
+    fun `a user-tapped keep does not show its progress in the player`() {
+        // Removal candidate 14 (player polish): the time row no longer
+        // shows keep progress at all — it duplicated the Downloads tab,
+        // which shows the same keep with title, bytes, speed and actions.
+        // A viewer who tapped Keep watches the copy run in Downloads, not
+        // here; the player row is the time row again. The keep action
+        // itself lives in More → "Keep for offline".
         setBottom(
             vodBase().copy(
                 keep = KeepUiState.Keeping(40_000_000L, 3_050_000_000L, 1_200_000L),
                 keepRequested = true,
             ),
         )
-        compose.onNodeWithText("Saving a copy").assertIsDisplayed()
+        compose.onNodeWithText("Saving a copy").assertDoesNotExist()
     }
 
     @Test
@@ -332,10 +330,9 @@ class PlayerMockupTest {
         // lives in Downloads. keepRequested is false here because no tap
         // happened; refreshKeepState also resets it on every switch, so a
         // stale request from a previous title cannot un-silence this one.
-        // P1-16: the gate moved with the status into the time row.
-        // Screenshot pass 2 (30 Nov 2026): the silent check follows the
-        // short form — a wrongly-shown automatic keep would read
-        // "Saving a copy" now, and the old long sentence would miss it.
+        // Removal candidate 14 (player polish): the status is gone from
+        // the player entirely now, so silence is structural — there is
+        // no row left that could show it.
         setBottom(
             vodBase().copy(
                 keep = KeepUiState.Keeping(40_000_000L, 3_050_000_000L, 1_200_000L),
@@ -346,11 +343,12 @@ class PlayerMockupTest {
     }
 
     @Test
-    fun `a finished keep says so in the time row`() {
-        // P1-16: "Kept ✓" is the time row's word for a stored keep — the
-        // chip that used to carry it is gone, the fact is not.
+    fun `a finished keep does not say so in the time row`() {
+        // Removal candidate 14 (player polish): "Kept ✓" used to ride the
+        // time row — the Downloads tab is the only witness now, where the
+        // same keep shows with its title and actions.
         setBottom(vodBase().copy(keep = KeepUiState.Stored(playableOffline = true, note = null)))
-        compose.onNodeWithText("Kept ✓").assertIsDisplayed()
+        compose.onNodeWithText("Kept ✓").assertDoesNotExist()
     }
 
     @Test
@@ -587,5 +585,46 @@ class PlayerMockupTest {
         }
         compose.onNodeWithText("Skip Credits").assertIsDisplayed()
         compose.onNodeWithText("Skip Intro").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the skip pill dismisses without seeking`() {
+        // PL-3 (player polish): the pill's X is a refusal, not a seek —
+        // the old pill could only be dismissed by tapping it, which sought.
+        var skipped = false
+        var dismissed = false
+        compose.setContent {
+            RaddStreamTheme {
+                SkipSegmentButton(
+                    segment = MediaSegment(MediaSegmentType.INTRO, 228665L, 246498L),
+                    onSkip = { skipped = true },
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.player_close)).performClick()
+        assertTrue("tapping the pill's X must dismiss it", dismissed)
+        assertFalse("tapping the pill's X must not seek", skipped)
+    }
+
+    @Test
+    fun `the next-episode pill dismisses without advancing`() {
+        // PL-3 (player polish): same refusal rule as the skip pill — the
+        // old pill could only be dismissed by tapping it, which changed
+        // episode.
+        var advanced = false
+        var dismissed = false
+        compose.setContent {
+            RaddStreamTheme {
+                NextEpisodePill(
+                    bottomPadding = 152.dp,
+                    onClick = { advanced = true },
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.player_close)).performClick()
+        assertTrue("tapping the pill's X must dismiss it", dismissed)
+        assertFalse("tapping the pill's X must not advance the episode", advanced)
     }
 }

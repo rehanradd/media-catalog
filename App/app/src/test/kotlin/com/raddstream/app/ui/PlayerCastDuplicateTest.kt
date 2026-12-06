@@ -80,7 +80,6 @@ class PlayerCastDuplicateTest {
                     onSeekTo = {},
                     onSeekBy = {},
                     onSetUserVolume = {},
-                    onKeepCurrent = {},
                     onEnterPip = {},
                     onActivity = {},
                     onScrubCommit = {},

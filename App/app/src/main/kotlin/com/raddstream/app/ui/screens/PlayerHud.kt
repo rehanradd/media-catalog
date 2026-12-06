@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -198,6 +200,11 @@ internal sealed interface SubtitleHudValue {
  * caller's `LaunchedEffect(hud)`, so this is paint only: a tiny 16dp icon over a 3dp
  * vertical track, nothing else to read while a movie is playing. Cinema (Nov 2026):
  * the old 12sp text label is gone — the bar is the level, the icon says which one.
+ * PL-19 (player polish): the number is back, under the track — a swipe that shows
+ * no number leaves the viewer guessing whether it moved at all. The Boost strip
+ * has no number: a boost is on or off, never a percentage. The number is visual
+ * only (`clearAndSetSemantics`): the icon's spoken label ("Volume 80%") already
+ * carries it, and reading both would say it twice.
  */
 @Composable
 internal fun EdgeFeedbackLine(hud: Hud) {
@@ -245,6 +252,15 @@ internal fun EdgeFeedbackLine(hud: Hud) {
                         .fillMaxHeight(spec.fraction)
                         .align(Alignment.BottomCenter)
                         .background(trackColor),
+                )
+            }
+            if (spec.kind != EdgeKind.BOOST) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "${(spec.fraction * 100).toInt()}%",
+                    color = Color.White,
+                    fontSize = brandSp(12),
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         }
@@ -371,37 +387,63 @@ internal fun BoostBadge() {
  * with the segment's own label ("Skip Intro", never a generic "Skip").
  * A tap seeks to the window's end — or to the end of the file for an
  * open-ended credits window — through the ViewModel's [skipActiveSegment].
- * Internal (not private) so PlayerMockupTest can compose it directly.
+ * PL-3 (player polish): the X dismisses the pill WITHOUT seeking — the
+ * old pill could only be dismissed by tapping it, which sought. The seat
+ * is 152 dp, not 116: the subtitle seat slider runs to 30% of the video
+ * height, which puts two lines of subtitles right where the old 116 dp
+ * pill sat. Internal (not private) so PlayerMockupTest can compose it
+ * directly.
  */
 @Composable
-internal fun SkipSegmentButton(segment: MediaSegment, onSkip: () -> Unit) {
+internal fun SkipSegmentButton(
+    segment: MediaSegment,
+    onSkip: () -> Unit,
+    onDismiss: () -> Unit = {},
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
         Surface(
             color = RaddCurrent500,
             shape = MaterialTheme.shapes.small,
-            // Cinema (Nov 2026): same 116dp seat as the toasts — above the
-            // slimmer bottom bar.
-            modifier = Modifier.padding(end = 16.dp, bottom = 116.dp),
+            // PL-3: 152 dp clears even the highest subtitle seat (30% of a
+            // 360 dp landscape frame is 108 dp, plus two lines of text).
+            modifier = Modifier.padding(end = 16.dp, bottom = 152.dp),
         ) {
             Row(
-                Modifier
-                    .clickableNoRipple { onSkip() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painter = painterResource(R.drawable.ic_player_fast_forward), contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    stringResource(
-                        when (segment.type) {
-                            MediaSegmentType.INTRO -> R.string.player_skip_intro
-                            MediaSegmentType.RECAP -> R.string.player_skip_recap
-                            MediaSegmentType.CREDITS -> R.string.player_skip_credits
-                            MediaSegmentType.PREVIEW -> R.string.player_skip_preview
-                        },
-                    ),
-                    color = Color.Black, fontSize = brandSp(12), fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    Modifier.clickableNoRipple { onSkip() },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painter = painterResource(R.drawable.ic_player_fast_forward), contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(
+                            when (segment.type) {
+                                MediaSegmentType.INTRO -> R.string.player_skip_intro
+                                MediaSegmentType.RECAP -> R.string.player_skip_recap
+                                MediaSegmentType.CREDITS -> R.string.player_skip_credits
+                                MediaSegmentType.PREVIEW -> R.string.player_skip_preview
+                            },
+                        ),
+                        color = Color.Black, fontSize = brandSp(12), fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                // PL-3: the dismiss X — a refusal, not a seek. The label
+                // keeps its own clickable so the X never seeks by accident.
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_action_close),
+                        contentDescription = stringResource(R.string.player_close),
+                        tint = Color.Black.copy(alpha = 0.7f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }
@@ -409,15 +451,21 @@ internal fun SkipSegmentButton(segment: MediaSegment, onSkip: () -> Unit) {
 
 /**
  * REA #1: the in-playback Next Episode pill — the same bottom-right seat
- * as [SkipSegmentButton] (116 dp above the controls), dark instead of
+ * as [SkipSegmentButton] (152 dp above the controls), dark instead of
  * jade so the two never read as the same action. Shown only in the last
  * 30 s with a prepared successor (see [showInPlaybackNext]); the tap is
- * the same path as the end card's Next button. [bottomPadding] is 152 dp
- * when the Skip button is showing (116 + ~28 pill + 8 gap) and 116 dp
- * when it is not, so the pill never covers the Skip button.
+ * the same path as the end card's Next button. [bottomPadding] is 188 dp
+ * when the Skip button is showing (152 + ~28 pill + 8 gap) and 152 dp
+ * when it is not, so the pill never covers the Skip button. PL-3 (player
+ * polish): the X dismisses the pill WITHOUT advancing — the old pill
+ * could only be dismissed by tapping it, which changed episode.
  */
 @Composable
-internal fun NextEpisodePill(bottomPadding: Dp, onClick: () -> Unit) {
+internal fun NextEpisodePill(
+    bottomPadding: Dp,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit = {},
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
         Surface(
             color = RaddHudPillIdle,
@@ -425,14 +473,31 @@ internal fun NextEpisodePill(bottomPadding: Dp, onClick: () -> Unit) {
             modifier = Modifier.padding(end = 16.dp, bottom = bottomPadding),
         ) {
             Row(
-                Modifier
-                    .clickableNoRipple { onClick() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painter = painterResource(R.drawable.ic_player_skip_next), contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.player_next_episode), color = Color.White, fontSize = brandSp(12), fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.clickableNoRipple { onClick() },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painter = painterResource(R.drawable.ic_player_skip_next), contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.player_next_episode), color = Color.White, fontSize = brandSp(12), fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(4.dp))
+                // PL-3: the dismiss X — a refusal, not an advance. The label
+                // keeps its own clickable so the X never advances by accident.
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_action_close),
+                        contentDescription = stringResource(R.string.player_close),
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

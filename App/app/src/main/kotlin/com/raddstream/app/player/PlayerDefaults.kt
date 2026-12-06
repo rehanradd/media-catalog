@@ -7,17 +7,21 @@ package com.raddstream.app.player
  */
 
 /**
- * Whether the END that just happened advances on its own. Only a
- * [NextEpisodeAction.NextBundleRequest] ever auto-advances, and only while the
- * autoplay-next switch is on: an in-file seek is the service's own work, a
- * calibration prompt is a question, and anything else is the file ending. With the
- * switch off, the episode ends on the Next Episode button instead — no countdown
- * ambush, no "Are you still watching?".
+ * Whether the END that just happened shows the autoplay-next countdown
+ * card. Only a [NextEpisodeAction.NextBundleRequest] ever does, and only
+ * while the autoplay-next switch is on: an in-file seek is the service's
+ * own work, a calibration prompt is a question, and anything else is the
+ * file ending. With the switch off, the episode ends straight on the
+ * Next Episode button instead — no countdown ambush, no "Are you still
+ * watching?". PL-8 (player polish): the countdown is a heads-up, not a
+ * fuse — it never advances on its own, at zero it yields to the
+ * EndedButtons, and the next episode starts only on an explicit tap.
+ * This function still decides whether the countdown card appears at all.
  */
 fun shouldAutoAdvance(autoplayNext: Boolean, action: NextEpisodeAction): Boolean =
     autoplayNext && action is NextEpisodeAction.NextBundleRequest
 
-/** Seconds of warning before an auto-advance fires: long enough to read and cancel, short enough not to stall a binge. */
+/** Seconds of warning before the countdown yields to the end buttons: long enough to read and cancel, short enough not to stall a binge. */
 const val AUTOPLAY_COUNTDOWN_SECONDS = 10
 
 /**
@@ -46,9 +50,10 @@ const val MEDIA_READ_TIMEOUT_MS: Int = 60_000
 
 /**
  * One autoplay-next countdown, as pure state: the seconds left, and the tick
- * that moves it. [tick] returns null at zero — the moment the advance fires —
- * so the caller never has to compare against a magic number, and a JVM test
- * can run the whole countdown without a clock. A cancelled countdown is
+ * that moves it. [tick] returns null at zero — the moment the countdown
+ * yields to the end buttons (PL-8: it never advances on its own) — so the
+ * caller never has to compare against a magic number, and a JVM test can
+ * run the whole countdown without a clock. A cancelled countdown is
  * simply dropped, never ticked.
  */
 data class AutoplayCountdown(val secondsLeft: Int) {

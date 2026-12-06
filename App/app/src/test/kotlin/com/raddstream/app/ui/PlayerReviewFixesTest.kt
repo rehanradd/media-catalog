@@ -236,7 +236,6 @@ class PlayerReviewFixesTest {
                     onSeekTo = {},
                     onSeekBy = {},
                     onSetUserVolume = {},
-                    onKeepCurrent = {},
                     onEnterPip = {},
                     onActivity = {},
                     onScrubCommit = {},

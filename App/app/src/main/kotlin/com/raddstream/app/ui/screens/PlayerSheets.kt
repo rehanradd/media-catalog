@@ -425,8 +425,10 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                         label = AudioTrackMatcher.displayAudioName(track.language, track.label)
                             ?: track.label,
                         selected = track.id == state.selectedAudioId,
-                        // PL-2: a pick closes the sheet.
-                    ) { vm.selectAudioTrack(track); vm.hideSubtitleSheet() }
+                        // PL-2: a pick closes the sheet. PL-4: it announces
+                        // itself too — the merged pick both says its name
+                        // and closes the sheet.
+                    ) { vm.selectAudioTrack(track, announce = true); vm.hideSubtitleSheet() }
                 }
                 // The preferred-audio note names the preference only when it
                 // names a real language: a stored preference of "und" or
@@ -477,17 +479,19 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 // PL-15: same clean name as the audio rows — a subtitle
                 // track stamped "MoviezGuru.vip" reads "English" when it
                 // declares one, "Subtitle N" when it declares none.
+                // PL-2 + PL-4: a pick both announces itself and closes
+                // the sheet.
                 SheetRow(
                     label = AudioTrackMatcher.displayAudioName(track.language, track.label)
                         ?: track.label,
                     selected = track.id == state.selectedSubtitleId,
                 ) {
-                    vm.selectSubtitleTrack(track); vm.hideSubtitleSheet()
+                    vm.selectSubtitleTrack(track, announce = true); vm.hideSubtitleSheet()
                 }
             }
             if (state.selectedSubtitleId != null) {
                 SheetRow(label = stringResource(R.string.player_subtitle_turn_off)) {
-                    vm.selectSubtitleTrack(null); vm.hideSubtitleSheet()
+                    vm.selectSubtitleTrack(null, announce = true); vm.hideSubtitleSheet()
                 }
             }
 
@@ -684,7 +688,7 @@ internal fun TracksSheet(state: PlayerUiState, vm: PlayerViewModel) {
                     label = AudioTrackMatcher.displayAudioName(track.language, track.label)
                         ?: track.label,
                     selected = track.id == state.selectedAudioId,
-                ) { vm.selectAudioTrack(track); vm.hideTracksSheet() }
+                ) { vm.selectAudioTrack(track, announce = true); vm.hideTracksSheet() }
             }
             if (state.audioTracks.isNotEmpty()) {
                 SheetRow(label = stringResource(R.string.player_cycle_audio), enabled = state.canCycleAudio) {
@@ -917,6 +921,16 @@ internal fun MoreSheet(state: PlayerUiState, vm: PlayerViewModel, onEnterPip: ()
             SheetRow(label = stringResource(R.string.player_open_external_row)) {
                 vm.hideMoreSheet()
                 vm.openWithExternalPlayer()
+            }
+            // Removal candidate 14 (player polish): the keep status line
+            // under the scrubber is gone — it duplicated the Downloads
+            // tab — but the keep ACTION stays reachable in the player.
+            // "Keep for offline" starts the same keep the time row's tap
+            // used to start; its progress lives in Downloads, where it
+            // always did.
+            SheetRow(label = stringResource(R.string.player_keep_offline)) {
+                vm.hideMoreSheet()
+                vm.keepCurrent()
             }
             SheetRow(label = stringResource(R.string.player_pip)) {
                 vm.hideMoreSheet()

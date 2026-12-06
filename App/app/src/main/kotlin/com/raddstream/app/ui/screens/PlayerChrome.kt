@@ -38,10 +38,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,9 +83,7 @@ import com.raddstream.app.R
 import com.raddstream.app.brand.Brand
 import com.raddstream.app.player.AspectMode
 import com.raddstream.app.player.AudioTrackMatcher
-import com.raddstream.app.player.CacheAffordance
 import com.raddstream.app.player.GestureSettings
-import com.raddstream.app.player.KeepUiState
 import com.raddstream.app.player.PlayerStatusWord
 import com.raddstream.app.player.PlayerUiState
 import com.raddstream.app.player.liveMarkPaused
@@ -99,10 +99,7 @@ import com.raddstream.app.ui.theme.PlayerChromeTheme
 import com.raddstream.app.ui.theme.PlayerOnVideo
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddCurrent500
-import com.raddstream.app.ui.theme.RaddDanger
 import com.raddstream.app.ui.theme.RaddMotion
-import com.raddstream.app.ui.theme.RaddSuccess
-import com.raddstream.app.ui.theme.RaddTideIndigo
 import com.raddstream.app.ui.theme.brandSp
 import com.raddstream.app.ui.theme.paint
 import com.raddstream.app.ui.theme.pressScale
@@ -341,11 +338,14 @@ internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit
         // lost.
         // P0-10 (audit B-23): Cast is back in the top bar, far right -
         // removing it was a regression. The same standard route-picker
-        // Detail uses, composed only when a receiver is actually there
-        // (state.castAvailable already folds the server flag and the lock
-        // state), so the bar stays clean for everyone else. Bare 48dp like
-        // back and lock - the bar's own gradient scrim is the contrast
-        // plate, no extra circle.
+        // Detail uses, composed when Cast can initialise on this device
+        // (state.castAvailable folds the server flag, the lock state and
+        // Cast initialising — PL-20: gating on a discovered receiver hid
+        // the button on every receiver-less network, and the picker itself
+        // reports "no devices" when there is nothing to cast to), so the
+        // bar stays clean for everyone else. Bare 48dp like back and lock -
+        // the bar's own gradient scrim is the contrast plate, no extra
+        // circle.
         if (state.castAvailable) {
             PlayerCastButton()
         }
@@ -752,7 +752,6 @@ internal fun BottomControls(
     // never a ViewModel call, so the row stays a pure view of the state.
     onSeekBy: (Long) -> Unit,
     onSetUserVolume: (Float) -> Unit,
-    onKeepCurrent: () -> Unit,
     onEnterPip: () -> Unit,
     onActivity: () -> Unit,
     onScrubPreview: (Long) -> Unit = {},
@@ -769,9 +768,13 @@ internal fun BottomControls(
     LaunchedEffect(state.isPlaying) {
         if (state.isPlaying) xrayExpanded = false
     }
-    // P1-15 (audit B-18): tap on volume mutes; a long press opens the
-    // inline vertical slider, floating just above the volume button — no
-    // dialog, so the video stays visible while the level is adjusted.
+    // P1-15 (audit B-18): tap on volume opens the inline vertical
+    // slider, floating just above the volume button — no dialog, so the
+    // video stays visible while the level is adjusted. PL-19 (player
+    // polish): tap used to mute only, and the slider hid behind a
+    // long-press nobody discovers — a mute-only button is not a volume
+    // control. Mute lives inside the popup now; a long-press still
+    // opens it too.
     var showVolumeSlider by remember { mutableStateOf(false) }
     var volumeAnchor by remember { mutableStateOf<Rect?>(null) }
     val volumePercent = (state.userVolume * 100).toInt()
@@ -934,9 +937,10 @@ internal fun BottomControls(
             }
             // P1-16 (road to 100/100, audit B-21): the KeepChip row is
             // gone — its own 48dp row above the scrubber made the paused
-            // stack three rows tall. The keep status rides the
-            // scrubber/time row now ([KeepTimeRowStatus], below); nothing
-            // about the keep is deleted, only moved.
+            // stack three rows tall. Removal candidate 14 (player polish)
+            // removed the keep status from this row entirely: it duplicated
+            // the Downloads tab, and the keep action lives in More →
+            // "Keep for offline".
             // F19b (Batch A): the seek bar and its time row only exist once the
             // player knows a duration. A live stream never reports one
             // (ExoPlayer's duration stays TIME_UNSET, so durationMs stays 0),
@@ -1010,30 +1014,17 @@ internal fun BottomControls(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = brandSp(12)),
                     )
                     // P1-16 (road to 100/100, audit B-21): the keep status
-                    // rides this row now — the KeepChip row above the
-                    // scrubber is gone. Same gate, same words, same live
-                    // ring as the chip had; the tap still keeps the title.
-                    // A Blocked keep never rides here (see
-                    // [keepStatusVisible]) — its full-width line sits
-                    // below this row.
-                    if (keepStatusVisible(state)) {
-                        Spacer(Modifier.width(8.dp))
-                        KeepTimeRowStatus(state, onKeepCurrent)
-                    }
-                }
-                // Frame-audit P3 (29 Nov 2026): a blocked keep ("Keep
-                // interrupted — will resume") gets its own full-width line
-                // below the time row — the whole sentence, never truncated,
-                // on the same rail padding as the row above it.
-                if (keepBlockedVisible(state)) {
-                    KeepBlockedLine(state, onKeepCurrent, rail)
+                    // used to ride this row — removal candidate 14 (player
+                    // polish): it duplicated the Downloads tab's keep state
+                    // (same words, same progress, plus title, bytes, speed
+                    // and actions there), so the line is gone and the row
+                    // is the time row again. The keep action itself lives
+                    // in More → "Keep for offline".
                 }
             } else if (state.isLive) {
                 // Review fix (16 Nov): the single live mark in the whole
                 // chrome — jade while playing, muted grey reading PAUSED
                 // while paused, so a frozen live picture never reads live.
-                // P1-16: a live title with a keep rides the same row as
-                // the mark — live has no time row to carry the status.
                 // Video-audit #3 (27 Nov 2026): a buffering live picture
                 // is not paused — ExoPlayer reports isPlaying false while
                 // BUFFERING, so the mark used to flick LIVE ↔ PAUSED every
@@ -1045,15 +1036,6 @@ internal fun BottomControls(
                     modifier = Modifier.padding(start = rail, end = rail, bottom = 8.dp),
                 ) {
                     LiveMark(paused = liveMarkPaused(state.isPlaying, state.isBuffering, state.startPhase))
-                    if (keepStatusVisible(state)) {
-                        Spacer(Modifier.width(8.dp))
-                        KeepTimeRowStatus(state, onKeepCurrent)
-                    }
-                }
-                // Frame-audit P3: same full-width blocked line as the VOD
-                // time row above — a live title's keep can block too.
-                if (keepBlockedVisible(state)) {
-                    KeepBlockedLine(state, onKeepCurrent, rail)
                 }
             }
             // P1-15 (audit B-17): fixed positions — the row is the same seven
@@ -1063,7 +1045,8 @@ internal fun BottomControls(
             // (their single owners), and the row never re-resolves. Two
             // clusters, as before — transport on the left, tools on the
             // right. The volume button stays in the transport cluster: tap
-            // mutes, long-press opens the inline slider (B-18).
+            // opens the inline slider with its mute row (PL-19), long-press
+            // opens it too (B-18).
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1116,13 +1099,16 @@ internal fun BottomControls(
                         )
                     }
                     // The anchor box records where the volume button sits in
-                    // the window, so the long-press slider can float just
-                    // above it; the button itself is unchanged (tap = mute).
+                    // the window, so the slider can float just above it.
+                    // PL-19 (player polish): a tap opens the slider now —
+                    // tap used to mute only, and the slider hid behind a
+                    // long-press nobody discovers. Mute lives inside the
+                    // popup; a long-press still opens it too.
                     Box(
                         Modifier.onGloballyPositioned { volumeAnchor = it.boundsInWindow() },
                     ) {
                         PlayerControlButton(
-                            { onToggleMute() },
+                            { showVolumeSlider = true },
                             if (state.userVolume > 0f) stringResource(R.string.player_volume, volumePercent)
                             else stringResource(R.string.player_volume_muted),
                             onLongClick = { showVolumeSlider = true },
@@ -1195,26 +1181,36 @@ internal fun BottomControls(
                 }
             }
         }
-        // Volume long-press: an inline vertical slider floating just above
-        // the volume button, with the % in words, so the exact level is
-        // reachable without the gesture — and without a dialog blocking the
-        // video. Dragging writes straight to the same setUserVolume the
-        // gesture uses, so mute remembers the restore point. The 0–200%
-        // boost is gone from here: it lives in Settings → Audio now
-        // (P1-15, audit B-18), with its warning.
+        // Volume slider (P1-15, audit B-18; PL-19 player polish): an inline
+        // vertical slider floating just above the volume button, with the %
+        // in words, so the exact level is reachable without the gesture —
+        // and without a dialog blocking the video. Dragging writes straight
+        // to the same setUserVolume the gesture uses, so mute remembers the
+        // restore point. The 0–200% boost is gone from here: it lives in
+        // Settings → Audio now (P1-15, audit B-18), with its warning.
+        // PL-19: tap opens this now (it used to mute only), so the popup
+        // carries the mute toggle itself as its bottom row, and closes
+        // itself 2.5 s after the last change — a tap-opened popup must not
+        // linger until the viewer dismisses it by hand.
         //
         // The slider is a horizontal M3 Slider rotated -90°: the layout
         // stays 160dp wide (requiredWidth, so the 48dp card never squeezes
         // it), the draw turns it vertical with max at the top, and the
         // graphics-layer rotation maps a vertical drag onto the slider's
-        // own axis. The card is a fixed 56×208dp, anchored on the volume
+        // own axis. The card is a fixed 56×256dp, anchored on the volume
         // button's window position; a tap outside (or back) dismisses it.
         if (showVolumeSlider) {
+            // PL-19: the 2.5 s auto-dismiss — keyed on the level too, so a
+            // drag restarts the clock and the popup never closes mid-drag.
+            LaunchedEffect(showVolumeSlider, state.userVolume) {
+                delay(2500)
+                showVolumeSlider = false
+            }
             val anchor = volumeAnchor
             if (anchor != null) {
                 val density = LocalDensity.current
                 val popupWidthPx = with(density) { 56.dp.roundToPx() }
-                val popupHeightPx = with(density) { 208.dp.roundToPx() }
+                val popupHeightPx = with(density) { 256.dp.roundToPx() }
                 val popupLeft = (anchor.center.x - popupWidthPx / 2f)
                     .roundToInt().coerceAtLeast(0)
                 val popupTop = (anchor.top - popupHeightPx - with(density) { 8.dp.roundToPx() })
@@ -1227,7 +1223,7 @@ internal fun BottomControls(
                     Surface(
                         color = Color.Black.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.size(width = 56.dp, height = 208.dp),
+                        modifier = Modifier.size(width = 56.dp, height = 256.dp),
                     ) {
                         Column(
                             Modifier.padding(vertical = 12.dp),
@@ -1264,6 +1260,27 @@ internal fun BottomControls(
                                     modifier = Modifier
                                         .requiredWidth(160.dp)
                                         .rotate(-90f),
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            // PL-19: the mute toggle — tap used to be the
+                            // only mute, and it is still here, at the
+                            // bottom of the slider it used to hide. Muting
+                            // keeps the restore point (see setUserVolume),
+                            // so unmuting returns to the level it had.
+                            TextButton(
+                                onClick = { onToggleMute() },
+                                modifier = Modifier.heightIn(min = 32.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (state.userVolume > 0f) R.string.player_mute
+                                        else R.string.player_unmute,
+                                    ),
+                                    color = PlayerOnVideo.text,
+                                    fontSize = brandSp(12),
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -1313,138 +1330,6 @@ internal fun xrayContextLine(
     audio?.takeIf { it.isNotBlank() },
     subtitle?.takeIf { it.isNotBlank() },
 ).joinToString(" · ")
-
-/**
- * P1-16 (road to 100/100, audit B-21): whether the keep status shows in
- * the scrubber/time row. The exact gate the old KeepChip row used, moved
- * here with the status: App-design audit #7 — an automatic ahead-window
- * copy never announces itself when the viewer just pressed Play (its
- * progress lives in Downloads); Player review D3 — a keep the viewer
- * TAPPED is theirs to watch, so [KeepUiState.Keeping] shows only while
- * [PlayerUiState.keepRequested] is true, and `refreshKeepState` resets
- * that flag on every switch so a stale request cannot un-silence the
- * next title's automatic copy.
- */
-internal fun keepStatusVisible(state: PlayerUiState): Boolean {
-    val keep = state.keep
-    if (keep is KeepUiState.Unavailable) return false
-    // Frame-audit P3 (29 Nov 2026): a Blocked keep ("Keep interrupted —
-    // will resume") never rides the time row — its 30 characters cannot
-    // fit the row's 110dp slot and truncated to "Keep interrupted …".
-    // It gets its own full-width line below the row ([KeepBlockedLine]).
-    if (keep is KeepUiState.Blocked) return false
-    if (keep is KeepUiState.Keeping && !state.keepRequested) return false
-    return true
-}
-
-/** True when the keep is blocked — it owns the full-width line below the time row, never the row itself. */
-internal fun keepBlockedVisible(state: PlayerUiState): Boolean =
-    state.keep is KeepUiState.Blocked
-
-/**
- * Frame-audit P3 (29 Nov 2026): the blocked keep's own full-width line
- * below the time row. "Keep interrupted — will resume" is 30 characters
- * and cannot fit the time row's 110dp slot — it truncated to "Keep
- * interrupted …". Here it gets the whole row width, two lines max, no
- * width cap and no ellipsis: the full sentence, in the same danger tint
- * and with the same download icon the row status used, and the same tap
- * ([onKeepCurrent]).
- */
-@Composable
-internal fun KeepBlockedLine(
-    state: PlayerUiState,
-    onKeepCurrent: () -> Unit,
-    rail: Dp,
-) {
-    val keep = state.keep
-    if (keep !is KeepUiState.Blocked) return
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = rail, end = rail, bottom = 4.dp)
-            .clickableNoRipple(onClick = onKeepCurrent),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_action_download),
-            contentDescription = null,
-            tint = RaddDanger,
-            modifier = Modifier.size(14.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            CacheAffordance.chipText(keep),
-            color = PlayerOnVideo.mutedText,
-            fontSize = brandSp(11),
-            maxLines = 2,
-        )
-    }
-}
-
-/**
- * P1-16 (road to 100/100, audit B-21): the keep status as one small
- * element of the scrubber/time row, after the duration (beside the LIVE
- * mark on a live title, which has no time row). The KeepChip row above
- * the scrubber is gone; this is the same status in the row the audit
- * names — same words ([CacheAffordance.chipText]), same live ring
- * ([CacheAffordance.keepingProgress], only while the total is known —
- * a ring at 0% with an unknown total is the Session 120 lie in a
- * circle), same state tint the chip used, and the tap still runs
- * [onKeepCurrent]. The 12dp vertical padding gives the tap a ~40dp
- * target inside the row's 48dp height without growing the row.
- */
-@Composable
-internal fun KeepTimeRowStatus(
-    state: PlayerUiState,
-    onKeepCurrent: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (!keepStatusVisible(state)) return
-    val keep = state.keep
-    val stateTint = when (keep) {
-        is KeepUiState.Stored -> RaddSuccess
-        is KeepUiState.Blocked -> RaddDanger
-        is KeepUiState.Keeping -> RaddTideIndigo
-        else -> Color.White
-    }
-    Row(
-        modifier = modifier
-            .padding(vertical = 12.dp)
-            .clickableNoRipple(onClick = onKeepCurrent),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val progress = CacheAffordance.keepingProgress(keep)
-        if (progress != null) {
-            CircularProgressIndicator(
-                progress = progress,
-                modifier = Modifier.size(14.dp),
-                color = stateTint,
-                strokeWidth = 2.dp,
-            )
-        } else {
-            Icon(
-                painter = painterResource(R.drawable.ic_action_download),
-                contentDescription = null,
-                tint = stateTint,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Text(
-            // Screenshot pass 2 (30 Nov 2026): the full chipText sentences
-            // (the Stored one runs 41 chars) do not fit this row's 110dp
-            // slot and truncated mid-word. The short form carries the same
-            // status in ≤ 20 characters; the dropped half lives in the keep
-            // sheet the tap opens.
-            CacheAffordance.timeRowChipText(keep),
-            color = PlayerOnVideo.mutedText,
-            fontSize = brandSp(11),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 110.dp),
-        )
-    }
-}
 
 /**
  * P10 (round 2) — the zoom reset chip. Pinch is the only on-screen path

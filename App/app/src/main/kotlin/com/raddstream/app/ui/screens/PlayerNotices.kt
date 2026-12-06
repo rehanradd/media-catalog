@@ -79,6 +79,14 @@ internal fun StartNoticeCard(
 ) {
     val label = stepLabel ?: phase.label
     val spoken = if (title.isNullOrBlank()) label else stringResource(R.string.player_notice_spaced, label, title)
+    // PL-5 (player polish): the card grows while the viewer waits — the hint
+    // arrives ~2 s, the actions ~8 s, the elapsed line ~10 s — so on a short
+    // landscape screen it can outgrow the frame. The cap keeps it inside the
+    // screen (32 dp of air top and bottom, never below 200 dp or above
+    // 320 dp); the Column already scrolls, so a capped card scrolls
+    // instead of growing.
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val cardMaxHeight = (screenHeightDp.dp - 32.dp).coerceIn(200.dp, 320.dp)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // LC-1: the notice floats over the live video frame, so it gets its own
         // solid plate — bare white over a bright frame was ~1:1. Robo run 7
@@ -95,7 +103,8 @@ internal fun StartNoticeCard(
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .padding(horizontal = 24.dp, vertical = 16.dp)
-                .widthIn(max = 420.dp),
+                .widthIn(max = 420.dp)
+                .heightIn(max = cardMaxHeight),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -245,8 +254,9 @@ internal fun StartNoticeCard(
  * How tall the give-up card's action stack may grow before it scrolls.
  * Four and a half 48dp actions: on a ~360dp landscape screen the icon,
  * title and text above the stack leave about this much room, so the
- * fifth action ("Keep waiting") stays one scroll away instead of off
- * the bottom edge. See the confirmButton note in [GiveUpCard].
+ * stack scrolls instead of pushing the dialog off the bottom edge.
+ * "Keep waiting" is a fixed footer below the stack (PL-6), never one
+ * of the scrolling items. See the confirmButton note in [GiveUpCard].
  */
 private val GiveUpActionsMaxHeight = 216.dp
 
@@ -260,8 +270,15 @@ private val GiveUpActionsMaxHeight = 216.dp
  */
 private val GiveUpDialogHeaderReserve = 248.dp
 
-/** The actions cap never shrinks below two actions and a peek. */
-private val GiveUpActionsMinHeight = 120.dp
+/**
+ * PL-6 (player polish): the fixed "Keep waiting" footer's height — the
+ * scrollable stack's cap shrinks by exactly this, so the dialog can
+ * never outgrow a short landscape screen even with the footer pinned.
+ */
+private val GiveUpKeepWaitingFooterHeight = 48.dp
+
+/** The actions cap never shrinks below one action and a peek. The footer carries "Keep waiting" now (PL-6), so the stack's floor only has to hold the first recovery — and system Back is a second way out. */
+private val GiveUpActionsMinHeight = 72.dp
 
 @Composable
 internal fun GiveUpCard(
@@ -283,14 +300,17 @@ internal fun GiveUpCard(
     onHomeClick: (() -> Unit)? = null,
 ) {
     // PL-13 (Session 114): dismissing this card must leave the player — a failed
-    // play must never trap the viewer. The dialog itself never dismisses on Back
-    // or on an outside tap, so the screen-level back handler owns Back (exit) and
-    // the card's own Close button is the only way to keep waiting.
+    // play must never trap the viewer. PL-6 (player polish): Back and an
+    // outside tap now dismiss the card too (onDismissRequest =
+    // onBackToDetails, the same exit the screen-level back handler and
+    // the "Back to details" action use), so the exits are reachable
+    // without scrolling on a short landscape screen. The card's own
+    // "Keep waiting" stays the only way to stay.
     AlertDialog(
         onDismissRequest = onBackToDetails,
         properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
         ),
         // Cinema (Nov 2026): the dialog reads as a surface, not a slab on
         // black — the tonal container is the surface; the 1dp outline is gone.
@@ -347,8 +367,10 @@ internal fun GiveUpCard(
         // this dialog is short — up to six full-width 48dp actions plus
         // icon, title and one text line can exceed a ~360dp landscape
         // screen, and the lower actions ("Back to details", "Keep
-        // waiting") fall off the bottom edge, where a tap hits the scrim
-        // and — dismissOnClickOutside is false — does nothing at all.
+        // waiting") fell off the bottom edge. PL-6 (player polish):
+        // Back and an outside tap now dismiss the card (exit to
+        // details), and "Keep waiting" is a fixed footer — the exits no
+        // longer sit below the fold.
         // The stack scrolls inside a cap, so every action stays reachable
         // on a short screen; on a tall one the cap never binds and the
         // list shows whole, exactly as before.
@@ -358,14 +380,19 @@ internal fun GiveUpCard(
         // overflowed — "Keep waiting" was clipped in the pass screenshot.
         // The cap is screen-height-aware now: the header (icon + title +
         // text + dialog chrome, ~248dp worst case) is reserved first and
-        // the actions take the rest, never below 120dp (two actions +
+        // the actions take the rest, never below 72dp (one action +
         // a peek) and never above the old 216dp. On a tall portrait
         // screen the cap never binds; on a short landscape screen the
         // stack scrolls inside a cap the dialog can actually fit.
         confirmButton = {
+            // PL-6 (player polish): the footer reserves its own 48 dp, so
+            // the scrollable stack's cap shrinks by exactly that — the
+            // dialog can never outgrow a short landscape screen, and
+            // "Keep waiting" is pinned below the stack instead of being
+            // the last item one scroll away.
             val actionsCap = (
                 LocalConfiguration.current.screenHeightDp.dp -
-                    GiveUpDialogHeaderReserve
+                    GiveUpDialogHeaderReserve - GiveUpKeepWaitingFooterHeight
                 ).coerceIn(GiveUpActionsMinHeight, GiveUpActionsMaxHeight)
             // Audit Q8 (Dec 2026): the capped stack scrolled silently — on a short
             // landscape screen the third action ("Try another version") was cut
@@ -376,6 +403,7 @@ internal fun GiveUpCard(
             // the stack, so it adds no height to the dialog; the cue itself takes
             // no taps (no clickable), so the action beneath it stays tappable.
             val scrollState = rememberScrollState()
+            Column(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.fillMaxWidth(),
             ) {
@@ -454,12 +482,6 @@ internal fun GiveUpCard(
                         }
                     }
                 }
-                // Session 121 (P-19): "Close" said nothing about what happens next
-                // — this button dismisses the card and keeps waiting on the slow
-                // link, so it says so.
-                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.player_keep_waiting), color = Color.White.copy(alpha = 0.7f))
-                }
                 }
                 // Audit Q8: the scroll cue — shown only while there is more below,
                 // so a short stack never shows a cue it does not need.
@@ -490,6 +512,19 @@ internal fun GiveUpCard(
                         )
                     }
                 }
+            }
+            // PL-6: "Keep waiting" is a fixed footer below the scrollable
+            // stack, not its last item — on a short landscape screen the
+            // exits stay reachable without scrolling. Session 121 (P-19):
+            // "Close" said nothing about what happens next — this button
+            // dismisses the card and keeps waiting on the slow link, so it
+            // says so.
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().heightIn(min = MinControlTarget),
+            ) {
+                Text(stringResource(R.string.player_keep_waiting), color = Color.White.copy(alpha = 0.7f))
+            }
             }
         },
         dismissButton = {},
