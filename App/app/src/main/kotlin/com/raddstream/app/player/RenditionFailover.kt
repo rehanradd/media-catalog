@@ -294,7 +294,7 @@ private fun jsonErrorMessage(payload: String): String? {
 
 /** PL-17: the `error` field of a JSON error body, or the payload itself when it is a bare code. */
 private fun jsonErrorCode(payload: String): String? =
-    JSON_ERROR_FIELD.find(payload)?.groupValues.get(1)
+    JSON_ERROR_FIELD.find(payload)?.groupValues?.get(1)
         ?: payload.trim().takeIf { JSON_ERROR_BODY.matches(it) }
 
 /** PL-17: the sentence for one API `error` code. Unknown codes fall through to the generic. */
