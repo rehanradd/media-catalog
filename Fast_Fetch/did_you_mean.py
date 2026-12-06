@@ -82,7 +82,7 @@ def _trigram_rows(conn, grams, limit):
                           " FROM posts p")
                 group = ""
             fetched = conn.execute(
-                f"{select} WHERE {redact.adult_clause('p')}"
+                f"{select} WHERE {redact.post_visibility_clause(conn, 'p')}"
                 f" AND p.id IN ({placeholders}){group}",
                 ids).fetchall()
             break
@@ -114,7 +114,7 @@ def _candidate_rows(conn, like_sql, score_sql, patterns, limit, *,
         select = "SELECT p.clean_title, 0 AS rc, 0 AS sc FROM posts p"
         group = ""
     return conn.execute(
-        f"{select} WHERE {redact.adult_clause('p')}"
+        f"{select} WHERE {redact.post_visibility_clause(conn, 'p')}"
         f" AND ({like_sql}){group}"
         f" ORDER BY ({score_sql}) DESC, p.id DESC LIMIT ?",
         patterns + patterns + [int(limit)],
