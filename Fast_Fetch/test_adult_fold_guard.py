@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.resolve()))
 
 import backfill_adult_key  # noqa: E402
+import confirmed_public  # noqa: E402 — G1.4 guardrails under test below
 import fast_fetch          # noqa: E402 — via report(); keep the import honest
 import redact              # noqa: E402
 
@@ -407,6 +408,158 @@ class SplitLineTests(Fixture):
                       out["_printed"])
         # report mode performed no write at all:
         self.assertEqual(self.flags()[1], 0)
+
+
+class ConfirmedPublicTests(unittest.TestCase):
+    """G1.4 guardrails: confirmed_public is an explicit, expiring,
+    exact-domain confirmation that positive adult evidence always
+    overrides. Tests use temp JSON lists, never the real
+    domain_confirmations.json (which starts empty — see
+    Fast_Fetch/docs/confirmed-public-rule.md §8)."""
+
+    NOW = "2026-12-06T08:30:00Z"
+
+    def _list(self, entries, adult_only=()):
+        import json as _json
+        path = Path(tempfile.mkdtemp()) / "confirmations.json"
+        path.write_text(_json.dumps(
+            {"version": 1, "confirmations": entries,
+             "adult_only_domains": list(adult_only)}), encoding="utf-8")
+        self.addCleanup(lambda: __import__("shutil").rmtree(path.parent,
+                                                            ignore_errors=True))
+        return confirmed_public.load_confirmations(path)
+
+    def _entry(self, domain, expires="2027-03-06T00:00:00Z", **over):
+        entry = {"domain": domain, "confirmed_at": "2026-12-06T00:00:00Z",
+                 "expires_at": expires, "confirmed_by": "operator",
+                 "evidence": "test fixture"}
+        entry.update(over)
+        return entry
+
+    def test_valid_unexpired_exact_domain_counts(self):
+        data = self._list([self._entry("example.com")])
+        self.assertTrue(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_subdomain_does_not_inherit(self):
+        data = self._list([self._entry("example.com")])
+        for domain in ("sub.example.com", "www.example.com",
+                       "example.com.evil.com", "notexample.com"):
+            with self.subTest(domain=domain):
+                self.assertFalse(confirmed_public.is_confirmed_public(
+                    domain, has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_subdomain_needs_its_own_confirmation(self):
+        data = self._list([self._entry("example.com"),
+                           self._entry("sub.example.com")])
+        self.assertTrue(confirmed_public.is_confirmed_public(
+            "sub.example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_expired_confirmation_does_not_count(self):
+        data = self._list([self._entry("example.com",
+                                       expires="2026-12-01T00:00:00Z")])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_expiry_boundary_is_exclusive(self):
+        data = self._list([self._entry("example.com",
+                                       expires="2026-12-06T08:30:00Z")])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_missing_expiry_does_not_count(self):
+        entry = self._entry("example.com")
+        del entry["expires_at"]
+        data = self._list([entry])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_unparseable_expiry_does_not_count(self):
+        data = self._list([self._entry("example.com", expires="soon-ish")])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+        self.assertIsNone(confirmed_public.confirmation_expiry(
+            "example.com", data=data))
+
+    def test_adult_evidence_overrides_valid_confirmation(self):
+        data = self._list([self._entry("example.com")])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=True, now=self.NOW, data=data))
+
+    def test_adult_only_domain_can_never_be_confirmed(self):
+        data = self._list([self._entry("adult.example")],
+                          adult_only=["adult.example"])
+        # Even with a confirmation entry on file, the flip voids it.
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "adult.example", has_adult_evidence=False, now=self.NOW, data=data))
+        # And a new confirmation for it is refused outright.
+        with self.assertRaises(ValueError):
+            confirmed_public.confirm_domain(
+                "adult.example", expires_at="2027-03-06T00:00:00Z", data=data)
+        with self.assertRaises(ValueError):
+            confirmed_public.validate_confirmation(
+                self._entry("adult.example"), adult_only=["adult.example"])
+
+    def test_mark_adult_only_voids_existing_confirmation(self):
+        data = self._list([self._entry("example.com")])
+        self.assertTrue(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+        flipped = confirmed_public.mark_adult_only("example.com", data)
+        self.assertIn("example.com",
+                      confirmed_public.adult_only_domains(flipped))
+        # Entry kept as audit trail, but it no longer counts.
+        self.assertIsNotNone(confirmed_public.get_confirmation(
+            "example.com", data=flipped))
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=flipped))
+
+    def test_unknown_domain_is_not_confirmed(self):
+        data = self._list([self._entry("example.com")])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "other.org", has_adult_evidence=False, now=self.NOW, data=data))
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_empty_list_confirms_nothing(self):
+        data = self._list([])
+        self.assertEqual(confirmed_public.list_confirmations(data=data), [])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+
+    def test_real_default_list_is_empty_and_denies(self):
+        # The shipped domain_confirmations.json starts empty (rule §8).
+        data = confirmed_public.load_confirmations()
+        self.assertEqual(data["confirmations"], [])
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW))
+
+    def test_domain_match_is_case_insensitive_but_exact(self):
+        data = self._list([self._entry("Example.COM")])
+        self.assertTrue(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, data=data))
+        self.assertEqual(
+            confirmed_public.confirmation_expiry("EXAMPLE.com", data=data),
+            confirmed_public.parse_expiry("2027-03-06T00:00:00Z"))
+
+    def test_confirm_domain_refuses_missing_or_past_expiry(self):
+        data = self._list([])
+        with self.assertRaises(ValueError):
+            confirmed_public.confirm_domain("example.com", expires_at="",
+                                            data=data)
+        with self.assertRaises(ValueError):
+            confirmed_public.confirm_domain(
+                "example.com", expires_at="2020-01-01T00:00:00Z", data=data)
+
+    def test_corrupt_list_fails_closed(self):
+        import json as _json
+        path = Path(tempfile.mkdtemp()) / "confirmations.json"
+        path.write_text("{not json", encoding="utf-8")
+        self.addCleanup(lambda: __import__("shutil").rmtree(path.parent,
+                                                            ignore_errors=True))
+        with self.assertRaises(ValueError):
+            confirmed_public.load_confirmations(path)
+        self.assertFalse(confirmed_public.is_confirmed_public(
+            "example.com", has_adult_evidence=False, now=self.NOW, path=path))
 
 
 if __name__ == "__main__":
