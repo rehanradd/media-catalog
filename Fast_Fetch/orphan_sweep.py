@@ -393,9 +393,14 @@ def plan(conn, records):
     actions, review = [], []
     totals = {"orphans": 0, "merged": 0, "deleted": 0, "review": 0,
               "prints_repoint": 0, "prints_delete": 0,
-              "links_repoint": 0, "links_delete": 0,
+              "links_repoint": 0, "links_delete": 0, "links_deduped": 0,
               "works_delete": 0}
     survivor_before = {}
+    # (release_id, url) pairs each survivor will hold after the apply,
+    # keyed by survivor work id. Seeded from the survivor's current links
+    # and extended as re-points are planned, so a second orphan merging
+    # into the same survivor dedupes against the first one's re-points too.
+    survivor_url_sets = {}
     for rec in records:
         cls = rec["class"]
         if cls in ("conflict", "new_posts", "unknown", "missing_row"):
@@ -427,9 +432,15 @@ def plan(conn, records):
             s_stable = {}
             for p in sprints:
                 s_stable.setdefault(stable_sig(p), []).append(p["id"])
+            s_links = _load_links_by_release(conn, target)
             s_ledgers = {}
-            for rid, links in _load_links_by_release(conn, target).items():
+            for rid, links in s_links.items():
                 s_ledgers[rid] = {l["ledger_link_id"] for l in links}
+            url_set = survivor_url_sets.setdefault(target, set())
+            for rid, links in s_links.items():
+                for l in links:
+                    if l.get("url") is not None:
+                        url_set.add((rid, l["url"]))
             # Orphan prints: duplicate / drift / genuine.
             for p in _load_prints(conn, rec["id"]):
                 fs, ss = print_sig(p), stable_sig(p)
@@ -455,19 +466,34 @@ def plan(conn, records):
                 p = pmap[rid]
                 for l in links:
                     if p["disposition"] == "repoint":
-                        act["links"].append({"id": l["id"], "disposition": "repoint",
-                                            "survivor_release_id": rid})
-                        totals["links_repoint"] += 1
+                        spid = rid
+                        ledger_dup = False
                     else:
                         spid = p["survivor_release_id"]
-                        if l["ledger_link_id"] in s_ledgers.get(spid, set()):
-                            act["links"].append({"id": l["id"], "disposition": "delete",
-                                                "survivor_release_id": spid})
-                            totals["links_delete"] += 1
-                        else:
-                            act["links"].append({"id": l["id"], "disposition": "repoint",
-                                                "survivor_release_id": spid})
-                            totals["links_repoint"] += 1
+                        ledger_dup = l["ledger_link_id"] in s_ledgers.get(spid, set())
+                    if ledger_dup:
+                        act["links"].append({"id": l["id"], "disposition": "delete",
+                                            "survivor_release_id": spid})
+                        totals["links_delete"] += 1
+                    elif l.get("url") is not None and (spid, l["url"]) in url_set:
+                        # The survivor's print already holds this file URL
+                        # under a different raw link: re-pointing would
+                        # violate UNIQUE(cat_links.release_id, url) at apply
+                        # time (the 2026-12-06 apply failure — the plan only
+                        # compared ledger_link_ids, so the dry-run could not
+                        # see it). Drop the duplicate instead of re-pointing
+                        # it; the survivor keeps its copy. Counted separately
+                        # from links_delete so the gate report shows how many
+                        # re-points the collision class would have broken.
+                        act["links"].append({"id": l["id"], "disposition": "delete",
+                                            "survivor_release_id": spid})
+                        totals["links_deduped"] += 1
+                    else:
+                        act["links"].append({"id": l["id"], "disposition": "repoint",
+                                            "survivor_release_id": spid})
+                        totals["links_repoint"] += 1
+                        if l.get("url") is not None:
+                            url_set.add((spid, l["url"]))
             # Review rows move to the survivor (id-keyed, safe to revert).
             if _has_table(conn, "cat_review_queue"):
                 act["review_moved"] = _count_where(conn, "cat_review_queue", "work_id", rec["id"])
@@ -525,6 +551,39 @@ def _snapshot_row(conn, table, pk_value, pk="id"):
 
 def _write_archive_line(fh, obj):
     fh.write(json.dumps(obj) + "\n")
+
+
+def _append_archive_line(path, obj):
+    """Append one line to the rollback archive after apply_plan flushed it.
+
+    Safe only because apply_plan writes every pre-planned before-image and
+    flushes before the mutation loop, and writes nothing more to the file
+    while mutations run — so an append lands after all of them, in order.
+    """
+    with open(path, "a", encoding="utf-8") as fh:
+        _write_archive_line(fh, obj)
+
+
+def _dedupe_link(conn, link_id, rollback_path):
+    """Delete a link that duplicates a URL the survivor already holds, and
+    archive the full row (plus its evidence rows) so rollback() restores it.
+
+    The archive's pre-written entry for this link says "update" — it was
+    planned as a re-point. This compensating "delete" entry is appended
+    after it, so on rollback (reverse order) the row is re-inserted first
+    and the earlier "update" then sets the same work/release ids: a no-op
+    that leaves the restored row exact."""
+    row = conn.execute("SELECT * FROM cat_links WHERE id = ?", (link_id,)).fetchone()
+    if row is not None:
+        _append_archive_line(rollback_path, {"op": "delete", "table": "cat_links",
+                                             "row": dict(row)})
+    if _has_table(conn, "cat_link_evidence"):
+        for er in conn.execute("SELECT * FROM cat_link_evidence WHERE link_id = ?",
+                               (link_id,)):
+            _append_archive_line(rollback_path, {"op": "delete", "table": "cat_link_evidence",
+                                                 "row": dict(er)})
+        conn.execute("DELETE FROM cat_link_evidence WHERE link_id = ?", (link_id,))
+    conn.execute("DELETE FROM cat_links WHERE id = ?", (link_id,))
 
 
 def apply_plan(conn, plan, *, backup_path, rollback_path):
@@ -633,8 +692,17 @@ def apply_plan(conn, plan, *, backup_path, rollback_path):
         # ── Mutations, one transaction ──
         conn.execute("BEGIN IMMEDIATE")
         try:
+            deduped_total = 0
             for act in plan["actions"]:
-                _apply_action(conn, act, now, rollback_path)
+                deduped_total += _apply_action(conn, act, now, rollback_path)
+            if deduped_total:
+                # Links the plan marked as re-points but that duplicated a
+                # URL the survivor already held: they were deleted, not
+                # re-pointed. (Normally plan() dedupes these in advance;
+                # this is the safety net for a plan that missed one.)
+                plan["totals"]["links_repoint"] -= deduped_total
+                plan["totals"]["links_deduped"] = (
+                    plan["totals"].get("links_deduped", 0) + deduped_total)
             _post_checks(conn, plan)
             conn.commit()
         except Exception:
@@ -648,8 +716,12 @@ def apply_plan(conn, plan, *, backup_path, rollback_path):
 
 
 def _apply_action(conn, act, now, rollback_path):
+    """Apply one action. Returns the number of links deduped at apply time
+    (re-points that turned out to duplicate a URL the survivor already
+    held — see the collision check below)."""
     oid, target = act["id"], act["target"]
     pmap = {p["id"]: p for p in act["prints"]}
+    deduped = 0
     # Prints first (links reference them).
     for p in act["prints"]:
         if p["disposition"] == "repoint":
@@ -659,8 +731,26 @@ def _apply_action(conn, act, now, rollback_path):
             conn.execute("DELETE FROM cat_releases WHERE id = ?", (p["id"],))
     for l in act["links"]:
         if l["disposition"] == "repoint":
-            conn.execute("UPDATE cat_links SET work_id = ?, release_id = ? WHERE id = ?",
-                         (target, l["survivor_release_id"], l["id"]))
+            row = conn.execute("SELECT url FROM cat_links WHERE id = ?", (l["id"],)).fetchone()
+            url = row[0] if row else None
+            clash = None
+            if url is not None:
+                clash = conn.execute(
+                    "SELECT id FROM cat_links WHERE release_id = ? AND url = ? AND id != ?",
+                    (l["survivor_release_id"], url, l["id"])).fetchone()
+            if clash is not None:
+                # The survivor's print already holds this file URL under a
+                # different raw link: the re-point would violate
+                # UNIQUE(cat_links.release_id, url) (the 2026-12-06 apply
+                # failure). Drop the duplicate instead — the survivor keeps
+                # its copy. The disposition is flipped in the in-memory plan
+                # so _post_checks (which counts dispositions) stays honest.
+                _dedupe_link(conn, l["id"], rollback_path)
+                l["disposition"] = "delete"
+                deduped += 1
+            else:
+                conn.execute("UPDATE cat_links SET work_id = ?, release_id = ? WHERE id = ?",
+                             (target, l["survivor_release_id"], l["id"]))
         else:
             conn.execute("DELETE FROM cat_link_evidence WHERE link_id = ?", (l["id"],))
             conn.execute("DELETE FROM cat_links WHERE id = ?", (l["id"],))
@@ -697,6 +787,7 @@ def _apply_action(conn, act, now, rollback_path):
         "INSERT INTO orphan_sweep_journal (merged_work_id, survivor_work_id, merged_work_key,"
         " survivor_work_key, rule, swept_at, rollback_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (oid, target, act["work_key"], act.get("survivor_key"), act["class"], now, str(rollback_path)))
+    return deduped
 
 
 def _post_checks(conn, plan):
