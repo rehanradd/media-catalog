@@ -395,7 +395,7 @@ fun HeroCarousel(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(96.dp),
+                    .height(96.dp), // token-exempt: legibility-fade height, fixed component geometry, not spacing
             ) {
                 Box(
                     Modifier.fillMaxSize().background(
