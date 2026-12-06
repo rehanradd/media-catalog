@@ -18,6 +18,8 @@
          identically. The slider is the level control; it says so. -->
     <string name="player_volume_level">Volume level, %1$d percent</string>
     <string name="player_volume_muted">Volume muted</string>
+    <!-- PL-19 (player polish): the edge feedback's bare number ("80%"). -->
+    <string name="player_percent">%1$d%%</string>
     <!-- PL-19 (player polish): the volume popup's mute toggle. -->
     <string name="player_mute">Mute</string>
     <string name="player_unmute">Unmute</string>

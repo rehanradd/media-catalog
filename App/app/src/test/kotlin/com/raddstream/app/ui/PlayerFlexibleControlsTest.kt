@@ -56,7 +56,11 @@ class PlayerFlexibleControlsTest {
             "onTogglePlayPause()" to "Play/Pause",
             "onSeekBy(-10_000)" to "Back 10",
             "onSeekBy(10_000)" to "Forward 10",
-            "onToggleMute()" to "Volume",
+            // PL-19 (player polish): the volume control's tap opens the
+            // slider popup now — tap used to mute only. Mute lives inside
+            // the popup, so the row pins the tap that opens the slider, not
+            // the mute call (which now sits in the popup, after More).
+            "showVolumeSlider = true" to "Volume",
             "onShowSubtitleSheet()" to "Captions/Audio",
             "onToggleFullscreen()" to "Fullscreen",
             "onShowMoreSheet()" to "More",

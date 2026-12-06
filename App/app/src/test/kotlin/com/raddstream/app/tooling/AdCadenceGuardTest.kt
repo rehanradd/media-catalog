@@ -221,7 +221,7 @@ class AdCadenceGuardTest {
     }
 
     @Test
-    fun `the interstitial seam has no caller in the player, and the advance runs directly`() {
+    fun `the interstitial seam has no caller in the player, and the countdown never advances on its own`() {
         // Session 126 (PL-2): the between-episodes break was a placeholder for an ad
         // that does not exist, holding a real episode advance behind a fake gate. The
         // seam is removed from the player: no request, no held hand-off, no dismiss.
@@ -230,10 +230,16 @@ class AdCadenceGuardTest {
             .forEach { word ->
                 assertFalse("the player must not name $word anywhere", player.any { word in it })
             }
-        // Positive control: the countdown advances the episode directly, and the
-        // hand-off itself is still the same single implementation.
-        assertTrue(player.any { "advanceCrossEpisode(held)" in it })
-        assertTrue(player.any { "private suspend fun advanceCrossEpisode(" in it })
+        // Positive control: PL-8 (player polish) — the countdown never advances on
+        // its own any more, so the Session 126 "advance runs directly" control is
+        // retired with the function it named. At zero the countdown yields to the
+        // end buttons, and the only way forward is the explicit Next Episode path,
+        // still the same single implementation (prepared bundle first, then the
+        // app route).
+        assertFalse("the auto-advance itself must be gone", player.any { "advanceCrossEpisode" in it })
+        assertTrue("at zero the countdown must yield to the end buttons", player.any { "endedHasNextEpisode = true" in it })
+        assertTrue("the explicit Next Episode path must still exist", player.any { "fun requestNextEpisode()" in it })
+        assertTrue("and it must still open the prepared bundle first", player.any { "openNextEpisode(season, nextEpisode, target.id.takeIf { it > 0 })" in it })
     }
 
     @Test

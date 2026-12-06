@@ -257,7 +257,7 @@ internal fun EdgeFeedbackLine(hud: Hud) {
             if (spec.kind != EdgeKind.BOOST) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${(spec.fraction * 100).toInt()}%",
+                    text = stringResource(R.string.player_percent, (spec.fraction * 100).toInt()),
                     color = Color.White,
                     fontSize = brandSp(12),
                     modifier = Modifier.clearAndSetSemantics {},
