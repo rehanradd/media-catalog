@@ -162,15 +162,21 @@ fun ProfileContent(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    showSignOutConfirm = false
-                    onSignOut()
-                }) {
+                Button(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                ) {
                     Text("Yes, sign out")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) {
+                TextButton(
+                    onClick = { showSignOutConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Stay signed in")
                 }
             },

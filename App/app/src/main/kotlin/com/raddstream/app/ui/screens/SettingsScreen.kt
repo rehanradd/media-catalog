@@ -577,6 +577,7 @@ internal fun SettingsContent(
             confirmButton = {
                 Button(
                     shape = RaddTokens.Shape.Pill,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         showSignOutConfirm = false
                         actions.onSignOut()
@@ -586,7 +587,10 @@ internal fun SettingsContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) {
+                TextButton(
+                    onClick = { showSignOutConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Stay signed in")
                 }
             },
