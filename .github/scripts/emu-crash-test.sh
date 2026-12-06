@@ -174,6 +174,39 @@ PY
   return 1
 }
 
+# Current text of the search field (the EditText node), or empty.
+# Prefers the first EditText holding text; the search box is the only
+# input on the search screen.
+search_field_text() {
+  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+  adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || true
+  python3 - <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse('/tmp/ui.xml').getroot()
+except Exception:
+    sys.exit(0)
+texts = []
+for n in root.iter('node'):
+    if n.get('class') == 'android.widget.EditText':
+        texts.append(n.get('text') or '')
+for t in texts:
+    if t:
+        print(t)
+        break
+else:
+    print('')
+PY
+}
+# Clear the search field: DEL once per character of its current text.
+clear_search_field() {
+  local cur="$1" i=0 n=${#cur}
+  while [ "$i" -lt "$n" ]; do
+    adb shell input keyevent 67
+    i=$((i + 1))
+  done
+}
+
 # Package currently in the foreground, or empty if it cannot be read.
 focused_pkg() {
   local focus app
@@ -565,8 +598,27 @@ sleep 4
 screenshot "05-search.png"
 tap_text "Search titles or people" || fail "search field not found"
 sleep 2
-adb shell input text "${TITLE// /%s}"
-sleep 3
+# adb shell input text drops characters under load (run 7 typed "Final D"
+# for "Final Destination", and the results loaded for the truncated query).
+# Verify the field holds the full title and re-type it (clear + full
+# re-type) until it does — never search on a truncated query.
+TYPE_OK=0
+for TYPE_TRY in 1 2 3; do
+  adb shell input text "${TITLE// /%s}"
+  sleep 3
+  FIELD="$(search_field_text)"
+  if [ "$FIELD" = "$TITLE" ]; then
+    TYPE_OK=1
+    break
+  fi
+  echo "search field holds '$FIELD', not '$TITLE' — clearing and re-typing (try $TYPE_TRY/3)" >&2
+  clear_search_field "$FIELD"
+  sleep 1
+done
+if [ "$TYPE_OK" -ne 1 ]; then
+  cp /tmp/ui.xml "$OUT/search-field-truncated-ui.xml" 2>/dev/null || true
+  fail "search field never held the full title '$TITLE' (last saw '$(search_field_text)')"
+fi
 adb shell input keyevent 66
 sleep 6
 screenshot "06-search-results.png"
