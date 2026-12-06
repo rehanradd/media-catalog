@@ -408,9 +408,24 @@ class TestHostHealthPages(unittest.TestCase):
         svc, owner, _aud = make_service()
         svc.live = LiveStores(host_registry_path=reg_path)
         res = svc.list_hosts(owner)
+        # list_hosts annotates with the REAL clock (services.NOW), while
+        # the fixture's last_verified dates are fixed — so the STALE count
+        # moves as the wall clock passes the 7-day boundary for a fixture
+        # host. The vcloud pair (verified 2026-11-29T08:45:32Z) crossed it
+        # on 2026-12-06T08:45:32Z: branch-tip Backend CI at 08:17 UTC saw
+        # 3, the main merge CI at 09:26 UTC saw 5 — same code, same
+        # fixture. Derive the expectation from the annotator at the same
+        # real now instead of hardcoding a count that rots; this still
+        # proves list_hosts applies the annotator's flags. (The same rot
+        # would have broken the hardcoded flagged count next, when
+        # clean.example crosses on 2026-12-09.)
+        now = int(datetime.now(timezone.utc).timestamp())
+        expected = annotate_host_health(AUDIT_HOSTS, now=now)
+        exp_stale = sum(1 for h in expected if "STALE" in _codes(h))
+        exp_flagged = sum(1 for h in expected if h.get("flags"))
         self.assertEqual(res["count"], 7)
-        self.assertEqual(res["flagged_count"], 6)
-        self.assertEqual(res["flag_counts"]["STALE"], 3)
+        self.assertEqual(res["flagged_count"], exp_flagged)
+        self.assertEqual(res["flag_counts"]["STALE"], exp_stale)
         self.assertEqual(res["flag_counts"]["CIRCULAR"], 2)
         login = svc.login("owner", "correct horse battery staple")
         app = AdminApp(svc)
@@ -421,7 +436,7 @@ class TestHostHealthPages(unittest.TestCase):
         self.assertEqual(status, 200)
         html = payload.decode()
         self.assertIn("Host health", html)
-        self.assertIn("6 of 7 mappings flagged", html)
+        self.assertIn("%d of 7 mappings flagged" % exp_flagged, html)
         self.assertIn("STALE", html)
         self.assertIn("CIRCULAR", html)
         self.assertIn("UNVERIFIED-ACTIVE", html)

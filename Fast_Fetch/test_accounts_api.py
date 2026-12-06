@@ -563,7 +563,18 @@ class VipPass(EdgeFixture, unittest.TestCase):
         payload = json.loads(raw.decode("utf-8"))
         for needle in NEEDLES | {str(self.key)}:
             self.assertNotIn(needle.lower(), raw.decode("utf-8").lower(), needle)
-        self.assertIsNone(redact.parse_vip_pass(payload["pass"][:-2] + "AA", SECRET))
+        # Corrupt a middle character, never the tail: the pass is unpadded
+        # base64, so its last character carries only 4 data bits — a pass
+        # already ending in "AA" (about 1 mint in 1000, proven by minting
+        # 2000 passes) survives a [:-2] + "AA" rewrite byte-for-byte and
+        # still parses, which is exactly how this test went red on CI
+        # (parse returned the expiry instead of None). A middle character
+        # encodes full tag bytes, so any different value there always
+        # breaks the HMAC.
+        tampered = (payload["pass"][:15]
+                    + ("A" if payload["pass"][15] != "A" else "B")
+                    + payload["pass"][16:])
+        self.assertIsNone(redact.parse_vip_pass(tampered, SECRET))
 
 
 class CancelVipApiTests(EdgeFixture, unittest.TestCase):
