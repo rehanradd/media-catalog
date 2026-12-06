@@ -178,7 +178,9 @@ PY
 # Prefers the first EditText holding text; the search box is the only
 # input on the search screen.
 search_field_text() {
-  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+  # Every adb call here is || true: under set -e a single flaky adb
+  # failure must not kill the script — the caller judges by the text.
+  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1 || true
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || true
   python3 - <<'PY'
 import sys, xml.etree.ElementTree as ET
@@ -199,11 +201,41 @@ else:
 PY
 }
 # Clear the search field: DEL once per character of its current text.
+# Run 8 died HERE: one flaky `adb shell input keyevent 67` (exit 1) met
+# set -e and killed the whole script 2s into the retry, before any
+# re-type. Every adb call is || true now, and the clear verifies the
+# field is actually empty (second DEL round if not). Always returns 0 —
+# the caller re-reads the field and decides.
 clear_search_field() {
-  local cur="$1" i=0 n=${#cur}
-  while [ "$i" -lt "$n" ]; do
-    adb shell input keyevent 67
-    i=$((i + 1))
+  local cur="$1" i=0 n=0 round
+  for round in 1 2; do
+    i=0
+    n=${#cur}
+    while [ "$i" -lt "$n" ]; do
+      adb shell input keyevent 67 || true
+      i=$((i + 1))
+    done
+    cur="$(search_field_text)"
+    if [ -z "$cur" ]; then
+      return 0
+    fi
+  done
+  return 0
+}
+# Type the title word by word: adb shell input text drops characters under
+# load (run 7: "Final D", run 8: "Final "), and smaller per-call payloads
+# with a settle between words are far less likely to lose the tail.
+# Every adb call is || true — the verify step, not set -e, judges the type.
+type_title() {
+  local first=1 word
+  for word in $TITLE; do
+    if [ "$first" -eq 1 ]; then
+      adb shell input text "$word" || true
+      first=0
+    else
+      adb shell input text "%s$word" || true
+    fi
+    sleep 1
   done
 }
 
@@ -598,28 +630,40 @@ sleep 4
 screenshot "05-search.png"
 tap_text "Search titles or people" || fail "search field not found"
 sleep 2
-# adb shell input text drops characters under load (run 7 typed "Final D"
-# for "Final Destination", and the results loaded for the truncated query).
-# Verify the field holds the full title and re-type it (clear + full
-# re-type) until it does — never search on a truncated query.
+# adb shell input text drops characters under load (run 7 typed "Final D",
+# run 8 typed "Final " for "Final Destination", and the results loaded
+# for the truncated query). Verify the field holds the full title and
+# re-type it (clear + full re-type) until it does — never search on a
+# truncated query. Every adb call in this path is || true: run 8 proved
+# a single flaky adb under set -e kills the script mid-retry.
 TYPE_OK=0
 for TYPE_TRY in 1 2 3; do
-  adb shell input text "${TITLE// /%s}"
-  sleep 3
   FIELD="$(search_field_text)"
   if [ "$FIELD" = "$TITLE" ]; then
     TYPE_OK=1
     break
   fi
-  echo "search field holds '$FIELD', not '$TITLE' — clearing and re-typing (try $TYPE_TRY/3)" >&2
-  clear_search_field "$FIELD"
-  sleep 1
+  if [ -n "$FIELD" ]; then
+    echo "search field holds '$FIELD', not '$TITLE' — clearing (try $TYPE_TRY/3)" >&2
+    clear_search_field "$FIELD"
+    FIELD="$(search_field_text)"
+    if [ -n "$FIELD" ]; then
+      echo "clear left '$FIELD' — will retry the clear next round" >&2
+      continue
+    fi
+  fi
+  type_title
+  sleep 2
 done
+FIELD="$(search_field_text)"
+if [ "$FIELD" = "$TITLE" ]; then
+  TYPE_OK=1
+fi
 if [ "$TYPE_OK" -ne 1 ]; then
   cp /tmp/ui.xml "$OUT/search-field-truncated-ui.xml" 2>/dev/null || true
-  fail "search field never held the full title '$TITLE' (last saw '$(search_field_text)')"
+  fail "search field never held the full title '$TITLE' (last saw '$FIELD')"
 fi
-adb shell input keyevent 66
+adb shell input keyevent 66 || fail "could not press Enter in search"
 sleep 6
 screenshot "06-search-results.png"
 tap_result "$TITLE" || fail "no '$TITLE' result to open"
