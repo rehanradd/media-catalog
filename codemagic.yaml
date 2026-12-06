@@ -1,0 +1,68 @@
+# Codemagic build for Radd Stream (Android, debug APK).
+#
+# App: "media-catalog" on Codemagic, connected to rehanradd/media-catalog.
+# The Android project lives in App/ (Gradle wrapper, AGP 9.1.1, Gradle 9.3.1).
+# This file MUST stay at the repo root — Codemagic only reads codemagic.yaml
+# from the root directory.
+#
+# First-build setup (one time, in the Codemagic dashboard):
+#   App settings -> Environment variables -> create group "google_services"
+#   and add GOOGLE_SERVICES_JSON = base64 of google-services.json (mark it
+#   Secret). The file is gitignored and lives nowhere in the repo or on the
+#   VM; the only retrievable copy is a fresh download from the Firebase
+#   console (project for com.raddstream.app). Without that variable the
+#   build fails fast in "Restore google-services.json" with instructions
+#   instead of failing cryptically inside Gradle.
+#
+# Choices:
+#   - instance_type mac_mini_m2: the free-tier machine. linux_x2/linux_x4
+#     need billing enabled, so they are NOT used here.
+#   - java 17: Gradle 9.3.1 + AGP 9.1.1 need JDK 17+. GitHub CI uses JDK 21
+#     only because Paparazzi needs it; Codemagic does not run Paparazzi.
+#   - Build is :app:assembleDebug only, mirroring .github/workflows/ci.yml
+#     (same task, same App/ working directory). Unit tests, lint and
+#     Paparazzi stay on GitHub CI.
+#   - Trigger: push to main only. A merge to main starts a build
+#     automatically (the Codemagic GitHub App supplies the webhook).
+
+workflows:
+  android-debug:
+    name: Android Debug
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: App
+    environment:
+      java: 17
+      groups:
+        - google_services
+      vars:
+        GRADLE_OPTS: "-Xmx4g -Dorg.gradle.daemon=false"
+    cache:
+      cache_paths:
+        - ~/.gradle/caches
+        - ~/.gradle/wrapper
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Restore google-services.json
+        script: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "GOOGLE_SERVICES_JSON is not set."
+            echo "Add it to the 'google_services' environment variable group in the Codemagic app settings (base64 of google-services.json, marked Secret), then re-run this build."
+            exit 1
+          fi
+          python3 -c "import base64, os; open('app/google-services.json','wb').write(base64.b64decode(os.environ['GOOGLE_SERVICES_JSON']))"
+          ls -la app/google-services.json
+      - name: Make gradlew executable
+        script: chmod +x gradlew
+      - name: Build debug APK
+        script: ./gradlew :app:assembleDebug
+    artifacts:
+      # Artifact paths are relative to the clone directory (not the working
+      # directory), so this is the App/-prefixed path.
+      - App/app/build/outputs/apk/debug/*.apk
