@@ -31,6 +31,7 @@ import catalog_v2
 import fast_fetch
 import fts_search
 import link_health
+import ops_db
 import redact
 import resolved_cache
 import viewer
@@ -1965,20 +1966,24 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         """Bank a `resolved_cache` row for one ledger link, the way the
         stream route banks a resolution. `reverify_after_offset` is
         seconds from now: negative means the row is already past
-        re-verify."""
+        re-verify.
+
+        G3 (§3.1): the cache lives in the ops file — bank there, so
+        the rank (`_stream_live_rank`, which reads ops) sees the row.
+        """
         ledger_id = self.link_of[tag]["ledger_link_id"]
         now = time.time()
         # The stream route's bank path ensures the cache schema on first
         # use; the fixture DB has no `resolved_cache` table until then.
-        resolved_cache.init_resolved_cache(self.conn)
-        self.conn.execute(
-            "INSERT INTO resolved_cache (link_id, url, category, kind,"
-            " resolved_at, expires_at, reverify_after, fail_count, ip_bound)"
-            " VALUES (?, ?, 'A', 'file', ?, ?, ?, ?, 0)",
-            (ledger_id,
-             "https://video-downloads.googleusercontent.com/" + tag,
-             now, now + 3600, now + reverify_after_offset, fail_count))
-        self.conn.commit()
+        with ops_db.ops_write(ledger_conn=self.conn) as ops:
+            resolved_cache.init_resolved_cache(ops)
+            ops.execute(
+                "INSERT INTO resolved_cache (link_id, url, category, kind,"
+                " resolved_at, expires_at, reverify_after, fail_count, ip_bound)"
+                " VALUES (?, ?, 'A', 'file', ?, ?, ?, ?, 0)",
+                (ledger_id,
+                 "https://video-downloads.googleusercontent.com/" + tag,
+                 now, now + 3600, now + reverify_after_offset, fail_count))
 
     def _bundle(self, release):
         bundle = catalog_api.play_bundle(self.conn, release_id=release["id"],

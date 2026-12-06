@@ -277,8 +277,22 @@ ROUTE_ARITY = {
 def session(db_path):
     """One connection per request, committed on success — the same contract
     `viewer.get_db` runs for v1, kept local so this module mounts without the
-    viewer having to hand a connection to every route."""
-    conn = sqlite3.connect(db_path)
+    viewer having to hand a connection to every route.
+
+    G3 (§3.1): the daemon is the only ledger writer, so this opens the
+    ledger read-only (`mode=ro`). Every write the API used to do on this
+    connection moved out: tap-time state goes to the ops file
+    (`ops_db.ops_write`), ledger changes go through the spool
+    (`radd_scheduler.submit_job`). `db_pragmas.apply_serve_pragmas` is
+    already safe on a read-only handle (its one write-needing pragma is
+    guarded). A `commit` on a read-only handle with no writes is a no-op,
+    so the success path is unchanged. `:memory:` cannot be opened
+    `mode=ro` (there is no file to open read-only), so it keeps the plain
+    connect — a test-only shape; every real caller passes a file."""
+    if str(db_path) == ":memory:":
+        conn = sqlite3.connect(db_path)
+    else:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         # Session 125: serve-path pragmas via the shared helper (same
@@ -1634,12 +1648,16 @@ def resolve_target(conn, *, link_id: int, operator: bool):
                 # Measured evidence: this press proved the stored URL
                 # dead, so the bank records it (the same write the
                 # dead-handle client report makes) and the next press
-                # skips the probe and the serve alike. Best-effort: a
-                # record failure must never break the fall-through below.
+                # skips the serve. G3 (§3.1): the record is the ops-side
+                # retirement (`_retire_cache_row`) — the API writes no
+                # ledger negative-cache row — so the next press still
+                # probes the static URL once (the ledger has no fresh
+                # record for `_ledger_known_dead` to read), but the
+                # banked row is refused at once and the fall-through
+                # below re-proves the copy or its siblings. Best-effort:
+                # a record failure must never break the fall-through below.
                 try:
-                    import fast_fetch
-                    fast_fetch._record_resolve_failure_on(
-                        conn, int(source_id), "probe_failed")
+                    _retire_cache_row(conn, int(source_id))
                 except Exception:  # noqa: BLE001
                     pass
         # Dead, unknown, or known-dead: fall through to live resolve,
@@ -1676,7 +1694,13 @@ def resolve_target(conn, *, link_id: int, operator: bool):
 def ensure_side_tables(conn) -> None:
     """Client telemetry is ingest, not projection, so it gets its own tables and
     never a `cat_*` one: `catalog_v2.project(reset=True)` rebuilds those from
-    scratch and would erase the evidence reports exist to accumulate."""
+    scratch and would erase the evidence reports exist to accumulate.
+
+    G3 (§3.1): `conn` is the OPS connection (opened by `ops_db.ops_write`),
+    never the ledger — the table lives in the ops file beside the ledger,
+    so a re-projection still cannot erase it, and the API writes no
+    ledger row. Callers must open the ops connection first; this only
+    runs the DDL on the connection they hand in."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS client_link_reports (
@@ -1698,11 +1722,31 @@ def ensure_side_tables(conn) -> None:
 
 def record_link_report(conn, *, link_id: int, work_id, event: str, latency_ms,
                        detail: str, client_ref: str) -> int:
+    """Record one client link report. `conn` is the OPS connection.
+
+    G3 (§3.1) — why this is an ops table, not a spool `apply_verdicts`
+    job: the `link_state._apply_batch` update shape does NOT fit a
+    client report. A report is telemetry (a `client_link_reports`
+    journal row) plus one evidence sample — `_apply_batch` journals no
+    client reports, and it unconditionally moves the sweep cursor to
+    `cursor_to` (`link_state._write_cursor` sets `last_id` outright),
+    so a job submitted without a real cursor would rewind the sweep to
+    0; a single client event is also not a verdict (one "failed" must
+    not mark a link dead). The report therefore lands in the ops file
+    via `ops_db.ops_write`, where the daemon can consume it later, and
+    the `cat_link_evidence` ledger insert is gone from this path — the
+    daemon owns that table now, through `_apply_batch`'s `sync_proj`
+    evidence writes. The `cat_link_evidence` branch below is kept only
+    as a no-op guard: on an ops connection the table is absent, so the
+    check answers False and nothing is written; it must never be
+    re-pointed at a ledger connection from here.
+    """
     # Both strings are typed by a client about somebody's server, and this row is
     # read back: `cat_link_evidence.error` (which the wire then prints as
     # `probe_error`) is the scrubbed copy, so storing the raw one here would keep a
     # provenance string in our catalog under a different name.
     detail_text = redact.scrub_text(str(detail or ""))[:200]
+    ensure_side_tables(conn)
     cursor = conn.execute(
         "INSERT INTO client_link_reports (link_id, work_id, event, latency_ms, detail,"
         " client_ref, reported_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1717,6 +1761,33 @@ def record_link_report(conn, *, link_id: int, work_id, event: str, latency_ms,
             (int(link_id), time.time(), 1 if event in ("played", "resolved") else 0,
              latency_ms, detail_text or None))
     return int(cursor.lastrowid or 0)
+
+
+def _retire_cache_row(ledger_conn, link_id: int) -> None:
+    """Retire one banked row at once, through the ops file (G3 §3.1).
+
+    The pre-G3 equivalent wrote the LEDGER negative cache
+    (`fast_fetch._record_resolve_failure_on`), which made
+    `lookup_cache` refuse the banked row at once via
+    `_ledger_recently_failed`. The API can no longer write the ledger,
+    so the same refusal is bought on the ops side instead: strike the
+    resolved-cache circuit to its `MAX_FAIL_COUNT` budget in one short
+    ops write, which `lookup_cache` refuses exactly like a fresh
+    negative-cache record. What this does NOT replace: the ledger
+    negative cache itself — the /play walk's
+    `_release_has_unfailed_candidate` still reads the ledger, so a
+    retired-here link may still be *walked to* as a candidate (its
+    banked row is refused, so the walk live-resolves and fails over
+    instead of serving it). The daemon owns the ledger record; this
+    keeps the client-facing refusal immediate. Callers treat any
+    failure as best-effort and swallow it.
+    """
+    import ops_db
+    import resolved_cache
+    with ops_db.ops_write(ledger_conn=ledger_conn,
+                          timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+        for _ in range(resolved_cache.MAX_FAIL_COUNT):
+            resolved_cache.note_failure(ops_conn, int(link_id))
 
 
 # ── routing ──────────────────────────────────────────────────────────────────
@@ -2204,7 +2275,6 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
             return True
 
         if head == "links" and len(segments) == 3 and segments[2] == "report":
-            ensure_side_tables(conn)
             # H4 R7: the handle the app sends is the bundle's `stream_id`,
             # minted from `ledger_link_id` — a `download_sources` id — not a
             # `cat_links` id. `link_id` below is that ledger id throughout;
@@ -2231,11 +2301,27 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
             latency = _int_or_none(body.get("ms") if body.get("ms") is not None
                                    else body.get("latency_ms"))
             try:
-                report_id = record_link_report(
-                    conn, link_id=int(row["id"]), work_id=row["work_id"], event=event,
-                    latency_ms=max(0, latency) if latency is not None else None,
-                    detail=str(body.get("error") or "")[:200],
-                    client_ref=str(body.get("device") or "")[:64])
+                # G3 (§3.1): the report lands in the OPS file, not the
+                # ledger — `record_link_report` takes the ops connection.
+                import ops_db
+                with ops_db.ops_write(
+                        ledger_conn=conn,
+                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                    report_id = record_link_report(
+                        ops_conn, link_id=int(row["id"]), work_id=row["work_id"],
+                        event=event,
+                        latency_ms=max(0, latency) if latency is not None else None,
+                        detail=str(body.get("error") or "")[:200],
+                        client_ref=str(body.get("device") or "")[:64])
+            except ops_db.OpsLockBusy:
+                # The ops flock did not free inside the tap-time budget —
+                # same degradation as the old lock loss: the report is
+                # telemetry, and a dropped connection is worse than a lost
+                # report. 503 with Retry-After so the client retries.
+                problem(handler, code="unavailable", rid=rid, instance=path,
+                        detail="The report could not be recorded right now.",
+                        headers=[("Retry-After", "60")])
+                return True
             except sqlite3.OperationalError as error:
                 # Sweep 2026-11-30: the write lost a lock race to the sweep /
                 # merge writer (busy_timeout is already 30000) — live, 2 in
@@ -2249,6 +2335,29 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
                         detail="The report could not be recorded right now.",
                         headers=[("Retry-After", "60")])
                 return True
+            # G3 (§3.1): the measured axis — one `cat_link_evidence` row
+            # per report (`ok` for a source that played, not for one that
+            # stalled or failed) — is a ledger write, so it goes through
+            # the daemon as a `record_evidence` spool job (P2). The
+            # error text is the scrubbed copy, exactly as
+            # `record_link_report` stores it. Best-effort: the report
+            # itself is already recorded (ops); a full spool must not
+            # lose the client's acknowledgement, and the next report
+            # re-measures.
+            try:
+                import radd_scheduler
+
+                radd_scheduler.submit_job(
+                    _spool_dir_for_conn(conn), "record_evidence",
+                    "link:%d" % int(row["id"]),
+                    payload={"link_id": int(row["id"]),
+                             "ok": 1 if event in ("played", "resolved") else 0,
+                             "latency_ms": (max(0, latency)
+                                            if latency is not None else None),
+                             "error": redact.scrub_text(
+                                 str(body.get("error") or ""))[:200] or None})
+            except Exception:  # noqa: BLE001 — evidence is best-effort
+                pass
             if event == "failed":
                 # §6 fix 2: a client "failed" report is measured evidence —
                 # the player actually tried this link — so it strikes the
@@ -2256,27 +2365,36 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
                 # MAX_FAIL_COUNT docstring promises. Other events ("played",
                 # "stalled", "resolved") never strike. A cache problem must
                 # never break the report itself.
+                #
+                # G3 (§3.1): the strike lands on the OPS connection. A
+                # "dead_handle" report — a 404/403/410 from OUR redirector,
+                # the resolver's own verdict that the source is gone, the
+                # same evidence class as a probe failure — retires the
+                # banked row at once (`_retire_cache_row`, MAX_FAIL_COUNT
+                # strikes in one ops write) instead of after three
+                # strikes, which is the half of the old ledger negative
+                # cache (`_record_resolve_failure_on`) this path can still
+                # buy: `lookup_cache` refuses the banked row immediately.
+                # The other half — the next /play walk skipping this
+                # winner via the ledger negative cache — is NOT bought
+                # here: the walk reads the ledger, and the API writes no
+                # ledger row. The walk still fails over (the banked row
+                # is refused, so it live-resolves onto the next
+                # candidate); the ledger record itself is the daemon's
+                # to write, from the ops report row. Other failure
+                # classes record evidence only, never strike.
                 try:
-                    import resolved_cache
-                    resolved_cache.note_failure(conn, int(link_id))
+                    if failure_class == "dead_handle":
+                        _retire_cache_row(conn, int(link_id))
+                    else:
+                        import ops_db
+                        import resolved_cache
+                        with ops_db.ops_write(
+                                ledger_conn=conn,
+                                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                            resolved_cache.note_failure(ops_conn, int(link_id))
                 except Exception:  # noqa: BLE001
                     pass
-                if failure_class == "dead_handle":
-                    # H4 R7: a 404/403/410 from OUR redirector is the resolver's
-                    # own verdict that the source is gone — the same evidence
-                    # class as a probe failure — so it also writes the negative
-                    # cache, on this connection (see
-                    # `_record_resolve_failure_on`): the next /play walk and the
-                    # next re-resolve skip this winner, and `lookup_cache`
-                    # refuses its banked row at once instead of after three
-                    # strikes. Other classes record evidence only, never strike
-                    # the negative cache.
-                    try:
-                        import fast_fetch
-                        fast_fetch._record_resolve_failure_on(
-                            conn, int(link_id), "probe_failed")
-                    except Exception:  # noqa: BLE001
-                        pass
             json_response(handler, {"ok": True, "recorded": True,
                                     "report_id": report_id, "event": event,
                                     "link_ref": link_ref_for(int(row["id"]), secret)},
@@ -2554,6 +2672,7 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
     keeps its 2 s budget, and the live verification already happened at
     detail time (warm) or at serve time (detail ladder).
     """
+    import ops_db
     import resolved_cache
     import serve_verify
     now = time.time()
@@ -2567,26 +2686,38 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
             """, (int(release_id),)).fetchall()
     except Exception:      # noqa: BLE001 — an unreadable ledger means "unknown"
         return False
-    for row in rows:
-        if row["ledger_link_id"] is None:
-            continue
-        if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
-            continue
-        if str(row["state"]) in tiers.UNPLAYABLE_STATES:
-            continue
-        try:
-            hit = resolved_cache.lookup_cache(
-                conn, int(row["ledger_link_id"]), want="watch")
-        except Exception:      # noqa: BLE001 — a cache fault is "unknown"
-            continue
-        if not hit:
-            continue
-        try:
-            resolved_at = float(hit.get("resolved_at"))
-        except (TypeError, ValueError):
-            continue
-        if 0 <= now - resolved_at <= serve_verify.VERIFIED_FRESHNESS_S:
-            return True
+    # G3 (§3.1): the cache lives in the ops file — one read-only ops
+    # connection for the whole walk, opened once, not once per link.
+    # The H4 R7 recently-failed guard reads the LEDGER connection
+    # (`ledger_conn=conn`): without it the guard would fail open on
+    # the ops connection and a recently-failed row would count as
+    # verified.
+    try:
+        ops_ctx = ops_db.ops_read(ledger_conn=conn)
+    except Exception:      # noqa: BLE001 — an unreadable ops file means "unknown"
+        return False
+    with ops_ctx as ops_conn:
+        for row in rows:
+            if row["ledger_link_id"] is None:
+                continue
+            if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
+                continue
+            if str(row["state"]) in tiers.UNPLAYABLE_STATES:
+                continue
+            try:
+                hit = resolved_cache.lookup_cache(
+                    ops_conn, int(row["ledger_link_id"]), want="watch",
+                    ledger_conn=conn)
+            except Exception:      # noqa: BLE001 — a cache fault is "unknown"
+                continue
+            if not hit:
+                continue
+            try:
+                resolved_at = float(hit.get("resolved_at"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= now - resolved_at <= serve_verify.VERIFIED_FRESHNESS_S:
+                return True
     return False
 
 
@@ -2609,6 +2740,7 @@ def _release_has_servable_banked_candidate(conn, release_id) -> bool:
     disagree. The display rung (`catalog_api._annotate_print_verification`)
     keeps the fresh rule; this is preference only, never a refusal.
     """
+    import ops_db
     import resolved_cache
     try:
         rows = conn.execute(
@@ -2620,20 +2752,30 @@ def _release_has_servable_banked_candidate(conn, release_id) -> bool:
             """, (int(release_id),)).fetchall()
     except Exception:      # noqa: BLE001 — an unreadable ledger means "unknown"
         return False
-    for row in rows:
-        if row["ledger_link_id"] is None:
-            continue
-        if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
-            continue
-        if str(row["state"]) in tiers.UNPLAYABLE_STATES:
-            continue
-        try:
-            hit = resolved_cache.lookup_cache(
-                conn, int(row["ledger_link_id"]), want="watch")
-        except Exception:      # noqa: BLE001 — a cache fault is "unknown"
-            continue
-        if hit:
-            return True
+    # G3 (§3.1): the cache lives in the ops file — one read-only ops
+    # connection for the whole walk (the H4 R7 recently-failed guard
+    # reads the ledger connection, as in
+    # `_release_has_verified_candidate`).
+    try:
+        ops_ctx = ops_db.ops_read(ledger_conn=conn)
+    except Exception:      # noqa: BLE001 — an unreadable ops file means "unknown"
+        return False
+    with ops_ctx as ops_conn:
+        for row in rows:
+            if row["ledger_link_id"] is None:
+                continue
+            if not catalog_api._link_playable(row):  # playable-unify 2026-12-01
+                continue
+            if str(row["state"]) in tiers.UNPLAYABLE_STATES:
+                continue
+            try:
+                hit = resolved_cache.lookup_cache(
+                    ops_conn, int(row["ledger_link_id"]), want="watch",
+                    ledger_conn=conn)
+            except Exception:      # noqa: BLE001 — a cache fault is "unknown"
+                continue
+            if hit:
+                return True
     return False
 
 
@@ -2968,8 +3110,17 @@ def route_enrich(handler, conn, body: dict, *, rid: str, path: str,
     detail shows blank fields, and patches the screen from the `filled`
     values when it returns — the next projection run carries them into
     cat_works. The fill itself is metadata_backfill.fill_one (the batch's
-    four passes at group scope, same disambiguation, same guards), writing
-    through this request's session, which commits on success.
+    four passes at group scope, same disambiguation, same guards).
+
+    G3 (§3.1): the API never writes the ledger. The fill is computed
+    read-only in-request (`fill_one(..., apply=False)` — the passes
+    only read the ledger plus upstream sources), the response carries
+    the computed values exactly as before, and the persistence is a
+    best-effort `apply_metadata_fill` spool job (P1) for the daemon,
+    which applies the plan with fill-only-empty guards. A full spool
+    (or any submit failure) still returns 200 with the values — the
+    app re-fires enrich on the next detail open, so the fill is
+    retried, not lost.
 
     Identity: exactly one of `work_id` (resolved to posts through
     cat_work_sites) or `post_id` (the post plus its canonical_key
@@ -3046,9 +3197,9 @@ def route_enrich(handler, conn, body: dict, *, rid: str, path: str,
     try:
         result = mb.fill_one(conn, sources=sources, datasets=None,
                              budget=budget, cache=cache, deadline=deadline,
-                             **fill_kwargs)
+                             apply=False, **fill_kwargs)
     except sqlite3.OperationalError:
-        # A contended write (sweep/merge holding the lock past the
+        # A contended read (sweep/merge holding the lock past the
         # 3 s window): degrade to "no fill" instead of a 500 or a
         # hang — nothing was written, the session rolls back cleanly.
         problem(handler, code="unavailable", rid=rid, instance=path,
@@ -3060,6 +3211,23 @@ def route_enrich(handler, conn, body: dict, *, rid: str, path: str,
         problem(handler, code="not_found", rid=rid, instance=path,
                 detail="No such work in the catalog.")
         return
+    # G3 (§3.1): persist the computed plan through the daemon — the
+    # API never writes the ledger. Best-effort: the response already
+    # carries the values, so a full spool degrades to "persist later"
+    # (the app re-fires enrich on the next detail open), never to a
+    # failed request.
+    plan = result.get("plan") or {}
+    if plan:
+        try:
+            import radd_scheduler
+
+            target = ("work:%d" % work_id if work_id is not None
+                      else "post:%d" % post_id)
+            radd_scheduler.submit_job(
+                _spool_dir_for_conn(conn), "apply_metadata_fill", target,
+                payload={"updates": plan})
+        except Exception:  # noqa: BLE001 — persistence is best-effort
+            pass
     # The wire answer never carries a ledger row id.
     ambiguous = [{k: v for k, v in entry.items() if k != "post_id"}
                  for entry in result["ambiguous"]]
@@ -3357,8 +3525,16 @@ def _prepare_cache_hit(conn, ledger_id):
     from before the shape law must not outvote the mime.
     """
     try:
+        import ops_db
         import resolved_cache
-        hit = resolved_cache.lookup_cache(conn, int(ledger_id), want="download")
+        # G3 (§3.1): the cache lives in the ops file. The H4 R7
+        # recently-failed guard reads the ledger connection
+        # (`ledger_conn=conn`), so a banked row a probe just proved
+        # dead is refused at once, as before.
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            hit = resolved_cache.lookup_cache(ops_conn, int(ledger_id),
+                                              want="download",
+                                              ledger_conn=conn)
     except Exception:  # noqa: BLE001 — a cache fault is "unknown"
         return None
     if not hit or hit.get("kind") != "file":
@@ -3532,6 +3708,54 @@ def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
     return slots
 
 
+def _work_is_safety_flagged(conn, work_id) -> bool:
+    """G3 safety recheck: is this work flagged, by the PRECOMPUTED columns only?
+
+    Runs immediately before any playable/downloadable link leaves
+    (`route_play`, `route_download_prepare`), against the one read-only
+    ledger lookup the task allows — no request-time reads of
+    `posts`/`releases`/`download_sources`, and no re-derivation of the
+    flag from titles. Two shapes, in order:
+
+    * `cat_works.has_flagged_source` — the precomputed column the
+      projector maintains (plan §3.1; catalog_v2 lane). Its sibling
+      column `safety_change_id` is change tracking for the daemon, not
+      a verdict input here: the wire's verdict is the flag itself.
+    * the G1.1 interim: the `adult_denylist` table — public works
+      (`is_18_plus = 0`) that contain >= 1 flagged folded post. The
+      same table `redact.adult_work_clause` reads, so the recheck
+      agrees with the scope every public read already applies.
+
+    A missing row, a missing table, or any read fault answers False
+    ("unknown", not "flagged") — the scope on the reads is the primary
+    gate, and this is the second line of defence; a fault here must
+    not 404 a work the scope already cleared. The caller applies the
+    operator rule: the recheck only ever refuses a PUBLIC caller —
+    the operator port may see a flagged/denylisted work (the panel's
+    job is to see it), so `route_*` calls this only when
+    `operator` is False.
+    """
+    if work_id is None:
+        return False
+    try:
+        columns = {row[1] for row in conn.execute(
+            "PRAGMA table_info(cat_works)").fetchall()}
+    except sqlite3.Error:
+        return False
+    try:
+        if "has_flagged_source" in columns:
+            row = conn.execute(
+                "SELECT has_flagged_source FROM cat_works WHERE id = ?",
+                (int(work_id),)).fetchone()
+            return bool(row and row[0])
+        row = conn.execute(
+            "SELECT 1 FROM adult_denylist WHERE work_id = ? LIMIT 1",
+            (int(work_id),)).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+
+
 def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                            operator: bool, query=None, secret: str = "") -> None:
     """POST /api/v2/download/prepare — verified-only download qualities.
@@ -3569,14 +3793,17 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     slots = _prepare_quality_slots(conn, print_ids, operator=operator,
                                    is_vip=is_vip, secret=secret)
     # The work title is the filename's first word, read once: every
-    # slot belongs to the same work.
+    # slot belongs to the same work. The work id rides along for the
+    # safety recheck at the return, below.
     title = ""
+    work_id = None
     if print_ids:
         row = conn.execute(
-            "SELECT w.title FROM cat_releases r JOIN cat_works w"
+            "SELECT w.id, w.title FROM cat_releases r JOIN cat_works w"
             " ON w.id = r.work_id WHERE r.id = ?",
             (int(print_ids[0]),)).fetchone()
         title = str(row["title"] or "") if row else ""
+        work_id = int(row["id"]) if row is not None else None
     verified = {}
     # Phase 1 — the bank: instant, no network. Every slot's candidates
     # are checked before any live resolve starts, so a warm 720p is
@@ -3655,6 +3882,17 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     echo_release = release_id
     if echo_release is None and print_ids:
         echo_release = int(print_ids[0])
+    # G3 safety recheck, immediately before the download info leaves:
+    # a flagged work never returns a downloadable link. The public
+    # scope already excluded it at the read, so this fires only on a
+    # scope miss — and then the answer is the same `not_found` an
+    # unknown print gets, never a reason that names the flag. The
+    # operator port is exempt (the panel's job is to see the work);
+    # the refusal here is public-only.
+    if not operator and _work_is_safety_flagged(conn, work_id):
+        problem(handler, code="not_found", rid=rid, instance=path,
+                detail="No such print in the catalog.")
+        return
     json_response(handler, {
         "ok": True,
         "release_id": echo_release,
@@ -3865,6 +4103,20 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
         problem(handler, code=code or "not_found", rid=rid, instance=path,
                 detail="No playable print exists for that target.")
         return
+    # G3 safety recheck, immediately before any playable/downloadable
+    # link leaves: a flagged work never returns one. The public scope
+    # already excluded it at every read above, so this fires only on a
+    # scope miss — and then the answer is the same `not_found` an
+    # unknown target gets, never a reason that names the flag. Placed
+    # here, before the gated / download-only / playable returns below,
+    # so all three are covered by the one check. The operator port is
+    # exempt: the panel may see a flagged work, and operator play of
+    # one is the tested bypass (`test_release_id_never_returns_an_
+    # adult_flagged_sibling`); the refusal here is public-only.
+    if not operator and _work_is_safety_flagged(conn, bundle.get("work_id")):
+        problem(handler, code="not_found", rid=rid, instance=path,
+                detail="No playable print exists for that target.")
+        return
     if bundle.get("playable") and _bundle_is_gated(
             conn, bundle, is_vip=is_vip, operator=operator):
         # Session 123: the mint refuses what the press would refuse. The
@@ -4018,12 +4270,42 @@ def apply_prefer(bundle: dict, prefer: str) -> None:
     bundle["ladder_exhausted"] = not playable
 
 
+def _spool_dir_for_conn(conn):
+    """The daemon spool directory beside this request's ledger.
+
+    The ledger path comes from the connection itself (`PRAGMA
+    database_list`), so a route that only holds `conn` still finds
+    the right spool; `RADD_SPOOL_DIR` wins when set, exactly as in
+    `ops_db.default_spool_dir`."""
+    import ops_db
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row[1] == "main" and row[2]:
+                return ops_db.default_spool_dir(row[2])
+    except sqlite3.Error:
+        pass
+    return ops_db.default_spool_dir()
+
+
 def route_offset(handler, conn, body: dict, raw_episode_id: str, *, rid: str,
                  path: str, operator: bool) -> None:
     """POST /episodes/{id}/offset — a learned pack offset into `cat_offsets`.
 
     The row is addressed by our own episode id and stored against the work's
     identity; the identity string itself is never echoed back.
+
+    G3 (§3.1): the API never writes the ledger — the offset is a spool
+    `record_offset` job (P1) for the daemon, which applies it through
+    `catalog_v2.record_offset`. The answer is still 200 once the job is
+    queued: the client learns the offset was accepted, not the daemon's
+    apply time. A full spool degrades to 503 with Retry-After so the
+    client retries instead of losing the report. Dedupe key is
+    work:season:episode — an identical pending re-report coalesces,
+    a different episode of the same work does not, and a newer value
+    for the same episode while one is pending is dropped in favour of
+    the queued one (spool has no replace; the next report re-learns
+    it).
     """
     episode_id = _int_or_none(raw_episode_id)
     offset = _int_or_none(body.get("offset_seconds"))
@@ -4054,12 +4336,24 @@ def route_offset(handler, conn, body: dict, raw_episode_id: str, *, rid: str,
     # site through our own catalog. Scrub it at ingest, the same rule
     # `record_link_report` applies to a reported error string.
     chapter_text = redact.scrub_text(str(chapter))[:200].strip() if chapter else ""
-    catalog_v2.record_offset(conn, work_key=str(row["work_key"]),
-                             episode_number=int(row["number"]),
-                             offset_seconds=int(offset),
-                             season_number=int(row["season_number"] or 0),
-                             release_label=str(body.get("release_label") or ""),
-                             chapter_title=chapter_text or None)
+    import radd_scheduler
+    season_number = int(row["season_number"] or 0)
+    episode_number = int(row["number"])
+    try:
+        radd_scheduler.submit_job(
+            _spool_dir_for_conn(conn), "record_offset",
+            f"{row['work_key']}:s{season_number}e{episode_number}",
+            payload={"work_key": str(row["work_key"]),
+                     "episode_number": episode_number,
+                     "offset_seconds": int(offset),
+                     "season_number": season_number,
+                     "release_label": str(body.get("release_label") or ""),
+                     "chapter_title": chapter_text or None})
+    except radd_scheduler.SpoolFull:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The offset could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
     json_response(handler, {"ok": True, "recorded": True,
                             "episode_id": int(row["id"]),
                             "season": int(row["season_number"] or 0),

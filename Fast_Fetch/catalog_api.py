@@ -1263,11 +1263,19 @@ def _stream_live_rank(conn, ledger_link_id, *, now=None) -> int:
     """
     if ledger_link_id is None:
         return 1
+    import ops_db
     import resolved_cache
     moment = float(now if now is not None else time.time())
     try:
-        hit = resolved_cache.lookup_cache(
-            conn, int(ledger_link_id), want="watch", now=moment)
+        # G3 (§3.1): the cache lives in the ops file — the lookup reads
+        # ops, with the LEDGER connection for the H4 R7 recently-failed
+        # guard (it reads `download_sources`). Without it the guard
+        # would fail open on the ops connection and a recently-failed
+        # row would rank servable — a dead copy first.
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            hit = resolved_cache.lookup_cache(
+                ops_conn, int(ledger_link_id), want="watch", now=moment,
+                ledger_conn=conn)
     except Exception:  # noqa: BLE001 — a cache fault is "unknown", rank 1
         hit = None
     if hit:
@@ -2449,20 +2457,25 @@ def _annotate_print_verification(conn, prints, *, now: float | None = None) -> N
     # The cache read degrades on its own: a missing or unreadable
     # resolved_cache means "nothing fresh" (checking), never a reason
     # to blank the annotation the ledger read already earned.
+    # G3 (§3.1): the cache lives in the ops file — read it through an
+    # ops connection derived from this ledger connection.
     fresh_at: dict[int, float] = {}
     try:
+        import ops_db
+
         ledger_ids = [lid for lids in playable_by_release.values()
                       for lid in lids]
         if ledger_ids:
             cache_marks = ", ".join("?" for _ in ledger_ids)
-            cache_rows = conn.execute(
-                f"SELECT link_id, resolved_at FROM resolved_cache"
-                f" WHERE link_id IN ({cache_marks})"
-                f" AND reverify_after > ? AND fail_count < ?"
-                f" AND kind IN ('file', 'playlist')"
-                f" AND (ip_bound IS NULL OR ip_bound = 0)",
-                (*ledger_ids, moment,
-                 resolved_cache.MAX_FAIL_COUNT)).fetchall()
+            with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+                cache_rows = ops_conn.execute(
+                    f"SELECT link_id, resolved_at FROM resolved_cache"
+                    f" WHERE link_id IN ({cache_marks})"
+                    f" AND reverify_after > ? AND fail_count < ?"
+                    f" AND kind IN ('file', 'playlist')"
+                    f" AND (ip_bound IS NULL OR ip_bound = 0)",
+                    (*ledger_ids, moment,
+                     resolved_cache.MAX_FAIL_COUNT)).fetchall()
             for row in cache_rows:
                 try:
                     resolved_at = float(row["resolved_at"])
@@ -2529,6 +2542,7 @@ def _fresh_verified_at(conn, ledger_ids, *, now: float | None = None) -> dict:
     or playlist, not IP-bound, resolved inside the 600 s freshness
     window. Fail-open: any error answers {} (no stamp), never a guess.
     """
+    import ops_db
     import resolved_cache
     import serve_verify
     import time as _time
@@ -2538,13 +2552,16 @@ def _fresh_verified_at(conn, ledger_ids, *, now: float | None = None) -> dict:
         return {}
     try:
         marks = ", ".join("?" for _ in ids)
-        rows = conn.execute(
-            f"SELECT link_id, resolved_at FROM resolved_cache"
-            f" WHERE link_id IN ({marks})"
-            f" AND reverify_after > ? AND fail_count < ?"
-            f" AND kind IN ('file', 'playlist')"
-            f" AND (ip_bound IS NULL OR ip_bound = 0)",
-            (*ids, moment, resolved_cache.MAX_FAIL_COUNT)).fetchall()
+        # G3 (§3.1): the cache lives in the ops file — read it through
+        # an ops connection derived from this ledger connection.
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            rows = ops_conn.execute(
+                f"SELECT link_id, resolved_at FROM resolved_cache"
+                f" WHERE link_id IN ({marks})"
+                f" AND reverify_after > ? AND fail_count < ?"
+                f" AND kind IN ('file', 'playlist')"
+                f" AND (ip_bound IS NULL OR ip_bound = 0)",
+                (*ids, moment, resolved_cache.MAX_FAIL_COUNT)).fetchall()
     except Exception:      # noqa: BLE001 — fail-open: nothing fresh
         return {}
     fresh: dict[int, float] = {}
