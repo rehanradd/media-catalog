@@ -816,18 +816,6 @@ internal fun HomeContent(
                         onPostClick = onPostClick,
                         autoplay = heroAutoplay,
                         intervalMs = heroIntervalMs,
-                        // HM-3: the slide's Watch Now + My List, wired
-                        // through the callbacks HomeScreen already carried
-                        // (onWatchNowClick was plumbed but never passed
-                        // here, so the hero had no action at all). The
-                        // saved state reads live from the ViewModel's
-                        // favourite sets, like Pick 3 below.
-                        onWatchNowClick = onWatchNowClick,
-                        onToggleFavorite = { onToggleFavorite(it) },
-                        isFavorite = { post ->
-                            post.id in state.favoriteIds ||
-                                (post.workRef != null && post.workRef in state.favoriteWorkRefs)
-                        },
                         sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = animatedVisibilityScope,
                     )
