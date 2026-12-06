@@ -1194,7 +1194,9 @@ class DetailCapTests(Fixture):
         # built from the capped list would stop at 998. (Episodes above
         # 999 are not episodes at all: works.parse_episode caps at 999,
         # pre-existing, so the guide tops out there by design.)
-        with viewer.get_db() as conn:
+        # G3: `viewer.get_db()` is read-only now — the fixture writes
+        # through its own connection.
+        with self.conn as conn:
             ids = [r[0] for r in conn.execute(
                 "SELECT id FROM releases WHERE post_id = ? ORDER BY id",
                 (big_id,)).fetchall()]

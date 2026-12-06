@@ -1248,7 +1248,8 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
                  allow_ip_bound: bool = False,
                  client_ip=None,
                  now: float | None = None,
-                 diagnosis=None) -> dict | None:
+                 diagnosis=None,
+                 ledger_conn: sqlite3.Connection | None = None) -> dict | None:
     """Return a servable cache row for ``link_id``, or None (miss).
 
     ``want`` mirrors the stage-2 gate: ``"download"`` accepts a single file
@@ -1274,6 +1275,12 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
     ``no_row`` / ``expired`` / ``fail_count`` / ``kind`` / ``ip_bound`` /
     ``recently_failed`` / ``viewer_shape`` / ``lookup_error`` — or
     ``hit`` when a row is returned. Passing nothing changes nothing.
+
+    G3: ``conn`` is the ops connection (the cache lives in the ops file);
+    ``ledger_conn`` is the ledger connection, used only by the H4 R7
+    recently-failed guard (it reads ``download_sources``). When
+    ``ledger_conn`` is None the guard reads ``conn`` itself — the pre-G3
+    shape, where one connection held both tables.
     """
     if want not in ("watch", "download", "either"):
         want = "either"
@@ -1309,7 +1316,9 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         if diagnosis is not None:
             diagnosis["lookup"] = "ip_bound"
         return None
-    if _ledger_recently_failed(conn, int(link_id), now=now):
+    if _ledger_recently_failed(
+            ledger_conn if ledger_conn is not None else conn,
+            int(link_id), now=now):
         # H4 R7: the banked row is fresh and its circuit is closed, but the
         # ledger just proved this link dead (a probe failure, or one dead-handle
         # client report) — serving it would hand the next press the same dead

@@ -1159,7 +1159,8 @@ def record_probe_failure(conn, source_id: int, reason: str, *,
 def verify_candidate(source_id: int, *, resolver=None, prober=None,
                      conn=None, now: float | None = None,
                      record_evidence: bool = True,
-                     live: bool = True) -> dict:
+                     live: bool = True,
+                     ledger_conn=None) -> dict:
     """Verify one link (a ``download_sources`` id) is playable right now.
 
     Order: (1) a fresh banked resolution — no network; (2) the host
@@ -1177,6 +1178,16 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
     known-down host answers ``unchecked`` — no network is touched, so
     the caller never waits on a probe. The live pass runs in the
     background and banks its verdicts for the next call.
+
+    G3: ``conn`` is the ops connection (cache + host circuit live in the
+    ops file); ``ledger_conn`` is the ledger connection, used only for
+    the bridge-host read (step 2) and threaded into the banked-size guard
+    of the banking calls. When ``ledger_conn`` is None the bridge-host
+    read uses ``conn`` itself — the pre-G3 shape, where one connection
+    held both tables. ``record_probe_failure`` keeps its single
+    connection (the ops one): its ledger halves (negative cache,
+    evidence journal) fail soft on a connection without those tables,
+    by design — under G3 those writes belong to the daemon, via spool.
     """
     moment = time.time() if now is None else float(now)
     source_id = int(source_id)
@@ -1201,7 +1212,8 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
     if conn is not None:
         try:
             import resolved_cache
-            hit = resolved_cache.lookup_cache(conn, source_id, want="watch")
+            hit = resolved_cache.lookup_cache(
+                conn, source_id, want="watch", ledger_conn=ledger_conn)
         except Exception:      # noqa: BLE001 — a cache fault is "not banked"
             hit = None
         if hit:
@@ -1214,14 +1226,16 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
                 return result
     # 2. Host circuit — checked against the bridge host we already know.
     bridge_host = ""
-    if conn is not None:
+    _ledger = ledger_conn if ledger_conn is not None else conn
+    if _ledger is not None:
         try:
-            row = conn.execute("SELECT source_url FROM download_sources"
-                               " WHERE id = ?", (source_id,)).fetchone()
+            row = _ledger.execute("SELECT source_url FROM download_sources"
+                                  " WHERE id = ?", (source_id,)).fetchone()
             bridge_host = _host_of(row[0]) if row is not None else ""
         except sqlite3.Error:
             bridge_host = ""
-        if bridge_host and circuit_open(conn, bridge_host, now=moment):
+        if bridge_host and conn is not None \
+                and circuit_open(conn, bridge_host, now=moment):
             result.update({"verified": False, "reason": "host_circuit_open"})
             return result
     if not live:
@@ -1257,7 +1271,8 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
                 import resolved_cache
                 banked = dict(res)
                 banked["url"] = final_url
-                resolved_cache.record_resolved_cache(conn, source_id, banked)
+                resolved_cache.record_resolved_cache(
+                    conn, source_id, banked, ledger_conn=ledger_conn)
             except Exception:      # noqa: BLE001 — banking is best-effort
                 pass
             record_host_success(conn, _host_of(final_url))
@@ -1282,7 +1297,7 @@ def verify_candidate(source_id: int, *, resolver=None, prober=None,
                         banked = dict(res2)
                         banked["url"] = final_url2
                         resolved_cache.record_resolved_cache(
-                            conn, source_id, banked)
+                            conn, source_id, banked, ledger_conn=ledger_conn)
                     except Exception:  # noqa: BLE001 — banking is best-effort
                         pass
                     record_host_success(conn, _host_of(final_url2))

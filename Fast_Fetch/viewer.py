@@ -237,7 +237,29 @@ def stream_expires_in(res: dict) -> float | None:
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    """The catalog (ledger) connection: read-only, one per request.
+
+    G3 (plan §3.1): the daemon is the ONLY ledger writer. The viewer
+    serves reads from the ledger and writes tap-time state to the ops
+    file instead (see :func:`_ops_read_ctx` / :func:`_ops_write_ctx`).
+    ``mode=ro`` enforces that at the SQLite layer: a write attempt
+    raises ``OperationalError: attempt to write a readonly database``
+    instead of silently contending with the daemon. A missing ledger
+    file raises here too — the viewer never creates the catalog; the
+    daemon (or a CLI) owns schema creation, and
+    :func:`_ensure_schema` verifies rather than bootstraps.
+
+    ``db_pragmas.apply_serve_pragmas`` is safe on read-only handles
+    (its one write-only pragma, ``journal_mode``, is guarded), and the
+    ``PRAGMA optimize`` on close stays best-effort. There is nothing
+    to commit or roll back: a read-only connection holds no write
+    transaction. ``:memory:`` keeps the plain connect — a read-only
+    URI open of ``:memory:`` would be a *different*, empty database.
+    """
+    if str(DB_PATH) == ":memory:":
+        conn = sqlite3.connect(":memory:")
+    else:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         # Session 125: serve-path pragmas via the shared helper (64 MiB
@@ -246,16 +268,14 @@ def get_db():
         # 5 s default). One helper for every serve path.
         db_pragmas.apply_serve_pragmas(conn)
         yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     finally:
         # 2026-11-15, SQLite report #4: PRAGMA optimize on connection close.
         # It is designed for exactly this — it only does work when the
         # planner's stats are stale (a few microseconds when there is nothing
         # to do), and it keeps the query plans honest between ANALYZE runs.
         # Guarded so a failed optimize can never break the close path.
+        # On a read-only handle the optimize is a no-op at most — it
+        # cannot write stats — and the guard below keeps that silent.
         try:
             conn.execute("PRAGMA optimize")
         except Exception:  # noqa: BLE001 — optimize is best-effort
@@ -263,15 +283,147 @@ def get_db():
         conn.close()
 
 
+def _ledger_file(ledger_conn):
+    """Filesystem path of a ledger connection, or None.
+
+    ``:memory:`` (and an unreadable connection) has no file. Callers
+    use this to tell the production shape — a real ledger file, whose
+    ops file lives beside it — from the offline tests' single-file
+    shape, where one ``:memory:``/scratch connection holds both the
+    ledger and the ops tables and must be used for both halves.
+    """
+    if ledger_conn is None:
+        return None
+    try:
+        for row in ledger_conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main" and row[2]:
+                return Path(row[2])
+    except sqlite3.Error:
+        return None
+    return None
+
+
+@contextmanager
+def _ops_read_ctx(ledger_conn=None):
+    """A read-only ops connection for this process's ledger.
+
+    From a ledger connection when one is held (the ops path is derived
+    from it), else from :data:`DB_PATH`. Never opens the ledger itself.
+    """
+    import ops_db
+    if ledger_conn is not None:
+        with ops_db.ops_read(ledger_conn) as conn:
+            yield conn
+    else:
+        with ops_db.ops_read(ledger_path=DB_PATH) as conn:
+            yield conn
+
+
+@contextmanager
+def _ops_write_ctx(ledger_conn=None, *, timeout_ms=None):
+    """A write ops connection for this process's ledger, under the ops flock.
+
+    From a ledger connection when one is held, else from :data:`DB_PATH`.
+    ``timeout_ms`` is the flock budget: pass
+    ``ops_db.OPS_LOCK_API_TIMEOUT_MS`` (250 ms) on tap-time paths, where a
+    busy flock means a skipped best-effort write, never a stalled press;
+    leave the background default (5000 ms) for background threads.
+    Keep the block to one short bounded write — the flock is held across
+    it — and never open a ledger write transaction inside it (there is
+    none to open: the ledger is read-only here). Never nest this inside
+    another ops write: the flock is per open-file description, so a
+    nested acquire would time out against our own hold.
+    """
+    import ops_db
+    kwargs = {} if timeout_ms is None else {"timeout_ms": timeout_ms}
+    if ledger_conn is not None:
+        with ops_db.ops_write(ledger_conn, **kwargs) as conn:
+            yield conn
+    else:
+        with ops_db.ops_write(ledger_path=DB_PATH, **kwargs) as conn:
+            yield conn
+
+
+@contextmanager
+def _ops_read_for(ledger_conn=None, ops_conn=None):
+    """Yield the ops connection to read on.
+
+    ``ops_conn`` wins when the caller already holds one. Otherwise a
+    real ledger file gets a fresh short ops read for it; a ``:memory:``
+    ledger (the offline tests' single-file shape) yields the ledger
+    connection itself, which holds both files' tables. Yields None
+    only when there is no connection at all — the caller then treats
+    the read as a miss, never as an error.
+    """
+    if ops_conn is not None:
+        yield ops_conn
+        return
+    if ledger_conn is not None and _ledger_file(ledger_conn) is not None:
+        with _ops_read_ctx(ledger_conn=ledger_conn) as own:
+            yield own
+        return
+    yield ledger_conn
+
+
+@contextmanager
+def _ops_write_for(ledger_conn=None, ops_conn=None, *, timeout_ms=None):
+    """Yield the ops connection to write on, for one short bounded write.
+
+    Same shape as :func:`_ops_read_for`, for writes: the caller's held
+    ops connection wins (never nest a second flock acquire inside it);
+    a real ledger file gets a fresh short ops write; a ``:memory:``
+    ledger yields itself (single-file test shape); no connection at
+    all opens an ops write for :data:`DB_PATH`.
+    """
+    if ops_conn is not None:
+        yield ops_conn
+        return
+    if ledger_conn is not None and _ledger_file(ledger_conn) is not None:
+        with _ops_write_ctx(ledger_conn=ledger_conn,
+                            timeout_ms=timeout_ms) as own:
+            yield own
+        return
+    if ledger_conn is not None:
+        yield ledger_conn
+        return
+    with _ops_write_ctx(timeout_ms=timeout_ms) as own:
+        yield own
+
+
+#: Ledger tables the viewer reads; `_ensure_schema` refuses to serve
+#: from a ledger that lacks them, instead of answering empty pages
+#: from an uninitialised file.
+_VIEWER_LEDGER_TABLES = ("posts", "releases", "download_sources")
+
+
 def _ensure_schema():
+    """Verify the ledger is usable; never create or migrate it.
+
+    G3 (plan §3.1): the daemon is the ONLY ledger writer. The old
+    shape ran ``fast_fetch.init_db`` here — a full DDL + defaults +
+    migration + backfill write — once per process. That write is gone:
+    a missing ledger file already raises in :func:`get_db` (``mode=ro``
+    cannot create it), and a file without the tables this process
+    reads raises here, loudly, instead of serving empty answers. The
+    schema is the daemon's (or a CLI's) job; the viewer only checks.
+    The redact needles are still repointed at this database (reads),
+    and the shortened-link cache — ops state now — is ensured in the
+    ops file through one short ops write, once per process.
+    """
     global _SCHEMA_READY_FOR
     if _SCHEMA_READY_FOR == DB_PATH:
         return
-    import fast_fetch
-    fast_fetch.init_db(DB_PATH)
-    redact.set_needles(redact.site_needles(DB_PATH), redact.site_text_needles(DB_PATH))
     with get_db() as conn:
-        ensure_shortened_links(conn)
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    missing = [t for t in _VIEWER_LEDGER_TABLES if t not in tables]
+    if missing:
+        raise RuntimeError(
+            "viewer ledger %s is missing tables: %s (the daemon owns "
+            "ledger schema creation)" % (DB_PATH, ", ".join(missing)))
+    redact.set_needles(redact.site_needles(DB_PATH), redact.site_text_needles(DB_PATH))
+    with _ops_write_ctx() as ops_conn:
+        ensure_shortened_links(ops_conn)
     _SCHEMA_READY_FOR = DB_PATH
 
 
@@ -497,7 +649,14 @@ def download_descriptor(source_id: int, res: dict, base_url: str = "",
 
 def ensure_shortened_links(conn) -> None:
     """The free-tier short-link cache. `original_url` is the key, so one media
-    URL is shortened once no matter how many viewers request it."""
+    URL is shortened once no matter how many viewers request it.
+
+    Generic over the connection it is handed: in production the table
+    lives in the ops file (see ``ops_db.ensure_ops_schema`` — the
+    same DDL), and this helper only creates it on demand for a caller
+    that holds that connection; the offline tests hand it their
+    single-file fixture connection.
+    """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS cat_shortened_links ("
         "original_url TEXT PRIMARY KEY, shortener_name TEXT, "
@@ -591,19 +750,43 @@ def call_shortener(network: str, token: str, original_url: str, *,
 
 
 def shorten_download_url(original_url: str, conn, *, now=None,
-                         fetcher=None) -> str | None:
+                         fetcher=None, ops_conn=None) -> str | None:
     """The shortened download target for a free user, or None for direct.
 
     Cache first: a URL this box already shortened costs one SELECT and burns no
     API quota. Otherwise configured networks are tried in rotation order and the
     first success is cached. A shortener that errors, times out or answers a
     shape we do not understand is skipped; when none succeeds the caller falls
-    back to the direct URL, so monetization can never break a download."""
+    back to the direct URL, so monetization can never break a download.
+
+    G3: `conn` is the read-only ledger connection — the shortener
+    targets are panel settings read off it. The cache itself is ops
+    state, in the ops file: the mint is request-time (the 302 must
+    carry the shortened target at once), so it goes through a direct
+    short ops write, NOT the spool — the spool is for work the daemon
+    does later, and a queued mint would answer this press with the
+    direct URL anyway. The ops flock is never held across the
+    shortener fetch: the cached read and the store each take their own
+    short ops connection, and the network call runs between them with
+    no lock held. A cache read that fails (a pre-G3 ops file without
+    the table yet, an unreadable ops file) reads as a miss, and a
+    store that fails is swallowed — the download still goes direct.
+    `ops_conn` lets a caller that already holds an ops connection
+    reuse it; when omitted the ops connections are opened here. In
+    the offline tests' single-file shape (`conn` a ``:memory:``
+    fixture) the same connection serves both halves.
+    """
     targets = admin_panel.shortener_targets(conn)
     if not targets:
         return None
-    ensure_shortened_links(conn)
-    cached = cached_shortened_link(conn, original_url)
+    try:
+        with _ops_read_for(ledger_conn=conn, ops_conn=ops_conn) as ops:
+            cached = (cached_shortened_link(ops, original_url)
+                      if ops is not None else None)
+    except sqlite3.Error:
+        # No cache table yet (a pre-G3 ops file) or an unreadable ops
+        # file: a miss, never an error — the mint below still runs.
+        cached = None
     if cached:
         return cached
     fetcher = fetcher or call_shortener
@@ -613,7 +796,17 @@ def shorten_download_url(original_url: str, conn, *, now=None,
         except Exception:      # noqa: BLE001 — a third party must not break downloads
             continue
         if shortened:
-            cache_shortened_link(conn, original_url, network, shortened)
+            import ops_db
+            try:
+                with _ops_write_for(
+                        ledger_conn=conn, ops_conn=ops_conn,
+                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops:
+                    if ops is not None:
+                        ensure_shortened_links(ops)
+                        cache_shortened_link(ops, original_url, network,
+                                             shortened)
+            except Exception:  # noqa: BLE001 — a failed cache write never breaks the download
+                pass
             return shortened
     return None
 
@@ -6760,7 +6953,7 @@ def _source_ladder_key(s):
             _SOURCE_SERVICE_RANK.get(s["service"], 99))
 
 
-def _source_host_ranks(conn, source_ids):
+def _source_host_ranks(conn, source_ids, *, ops_conn=None):
     """R1 (2026-11-18): per-source host rank for the v1 detail ladder.
 
     One batched `SELECT id, source_url FROM download_sources WHERE id IN
@@ -6771,6 +6964,12 @@ def _source_host_ranks(conn, source_ids):
     source_url; `_WITHHELD_PLAYABLE` withholds it from the wire) still
     holds. Fail-open: any error returns {} and every source sorts by
     the evidence ladder exactly as before.
+
+    G3: `conn` is the read-only ledger connection (the URL read);
+    `host_health` lives in the ops file, so the rank reads go through
+    `ops_conn` when the caller holds one, else a short ops read opened
+    here. In the offline tests' single-file shape the ledger
+    connection serves both halves.
     """
     ids = [int(sid) for sid in (source_ids or [])]
     if not ids:
@@ -6793,11 +6992,17 @@ def _source_host_ranks(conn, source_ids):
             continue
         if host:
             hosts.setdefault(host, serve_verify.HOST_UNMEASURED_RANK)
-    for host in hosts:
-        try:
-            hosts[host] = serve_verify.host_rank_score(conn, host)
-        except Exception:      # noqa: BLE001 — fail-open: unmeasured
-            hosts[host] = serve_verify.HOST_UNMEASURED_RANK
+    try:
+        with _ops_read_for(ledger_conn=conn, ops_conn=ops_conn) as ops:
+            for host in hosts:
+                try:
+                    hosts[host] = (serve_verify.host_rank_score(ops, host)
+                                   if ops is not None
+                                   else serve_verify.HOST_UNMEASURED_RANK)
+                except Exception:      # noqa: BLE001 — fail-open: unmeasured
+                    hosts[host] = serve_verify.HOST_UNMEASURED_RANK
+    except Exception:      # noqa: BLE001 — an ops fault leaves every host unmeasured
+        pass
     ranks = {}
     for row in rows:
         try:
@@ -7017,7 +7222,7 @@ def api_v1_get_post_detail(post_id: int, full: bool = False,
         return p_dict
 
 
-def _verify_tier_link(link, conn, *, live: bool = True):
+def _verify_tier_link(link, conn, *, live: bool = True, ops_conn=None):
     """Verify one ladder candidate; the default `_option_groups` verifier.
 
     Cached-first (research fold-in §1): the ledger row's own measured
@@ -7037,6 +7242,15 @@ def _verify_tier_link(link, conn, *, live: bool = True):
     the detail routes' `_preresolve_for_detail` warm (background
     threads, banks via `_resolve_and_bank`) and the press-time
     re-verify — never this call.
+
+    G3: `conn` is the read-only ledger connection (the row's own
+    verdict read); the cache + host circuit live in the ops file, so
+    `verify_candidate` runs on `ops_conn` with `conn` as its
+    ``ledger_conn``. In the offline tests' single-file shape
+    (`ops_conn` omitted, `conn` a ``:memory:`` fixture) the ledger
+    connection serves both halves. With neither ops connection
+    available the cache/circuit steps are skipped — the candidate
+    answers from its ledger verdict or ``unchecked``, never an error.
     """
     import serve_verify
     try:
@@ -7064,21 +7278,27 @@ def _verify_tier_link(link, conn, *, live: bool = True):
             if not live and str(row[0] or "").lower() in serve_verify.DEAD_STATES:
                 return {"verified": False, "reason": "dead",
                         "source_id": source_id}
+    if ops_conn is not None:
+        verify_conn = ops_conn
+    elif conn is not None and _ledger_file(conn) is None:
+        verify_conn = conn  # single-file shape (offline tests)
+    else:
+        verify_conn = None
     result = serve_verify.verify_candidate(
-        source_id, resolver=_resolve_coalesced, conn=conn,
-        record_evidence=False, live=live)
+        source_id, resolver=_resolve_coalesced, conn=verify_conn,
+        ledger_conn=conn, record_evidence=False, live=live)
     result["source_id"] = source_id
     return result
 
 
-def _verify_tier_link_cached(link, conn):
+def _verify_tier_link_cached(link, conn, ops_conn=None):
     """The detail fast path's verifier: cached verdicts only, no network.
 
     `_option_groups` answers from this synchronously; the live pass
     (`_verify_tier_link`, live=True) runs at press time and in the
     detail routes' `_preresolve_for_detail` warm.
     """
-    return _verify_tier_link(link, conn, live=False)
+    return _verify_tier_link(link, conn, live=False, ops_conn=ops_conn)
 
 
 def _source_host(conn, stream_id: str) -> str:
@@ -7110,7 +7330,7 @@ def _source_host(conn, stream_id: str) -> str:
 
 def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
                          verifier=None, conn=None, host_of=None,
-                         inline: bool = False):
+                         inline: bool = False, ops_conn=None):
     """Verify every tier's candidates; hide bands with no verified link
     and no unchecked candidate.
 
@@ -7146,9 +7366,29 @@ def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
     a parameter of that name with the module object, which is always
     truthy — that exact trap is why the first version of this flag
     silently never took effect.)
+
+    G3: `conn` is the read-only ledger connection (the host behind a
+    handle, the verifier's ledger verdict). The ops reads — host rank,
+    banked-kind lookup — run on `ops_conn` when the caller holds one;
+    the verifier keeps its two-argument ``(link, conn)`` contract, and
+    `_option_groups` wraps the default verifier in a closure that
+    carries the ops connection, so an injected verifier is unaffected.
+    The failure-evidence recording at the end takes one short ops
+    write (API flock budget): its ops halves (cache circuit, host
+    breaker) land; its ledger halves (negative cache, evidence
+    journal) fail soft on a connection without those tables — under
+    G3 those writes belong to the daemon, via spool. In the offline
+    tests' single-file shape (`ops_conn` omitted, `conn` a
+    ``:memory:`` fixture) the ledger connection serves both halves.
     """
     import serve_verify
     verify = verifier or _verify_tier_link
+    # The ops connection for the read helpers below: the caller's when
+    # held, else the ledger connection itself in the single-file shape.
+    ops_reads = ops_conn
+    if ops_reads is None and conn is not None \
+            and _ledger_file(conn) is None:
+        ops_reads = conn
 
     def _candidates(tier) -> list:
         seen: set = set()
@@ -7164,14 +7404,14 @@ def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
         return out[:serve_verify.VERIFY_CANDIDATES_PER_BAND]
 
     def _host_score(link) -> float:
-        if conn is None:
+        if ops_reads is None:
             return serve_verify.HOST_UNMEASURED_RANK
         try:
             host = host_of(link) if host_of is not None \
                 else _source_host(conn, link.get("stream_id") or "")
         except Exception:      # noqa: BLE001 — a host lookup fault is neutral
             host = ""
-        return serve_verify.host_rank_score(conn, host)
+        return serve_verify.host_rank_score(ops_reads, host)
 
     def _banked_file_bonus(link) -> float:
         """H4 R6: +0.10 when a FRESH banked resolution proves this candidate
@@ -7181,7 +7421,7 @@ def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
         fail count, IP-bound), so a stale or viewer-kind row earns nothing.
         A lookup fault is neutral, never an error: the verify probe still
         decides the candidate on its own evidence."""
-        if conn is None:
+        if ops_reads is None:
             return 0.0
         try:
             source_id = redact.parse_token(link.get("stream_id") or "",
@@ -7189,8 +7429,8 @@ def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
             if not source_id:
                 return 0.0
             import resolved_cache
-            hit = resolved_cache.lookup_cache(conn, int(source_id),
-                                              want="either")
+            hit = resolved_cache.lookup_cache(ops_reads, int(source_id),
+                                              want="either", ledger_conn=conn)
         except Exception:      # noqa: BLE001 — a cache fault is neutral
             return 0.0
         if hit is None:
@@ -7251,15 +7491,34 @@ def _verify_option_tiers(tier_rows, *, timeout: float = 10.0,
     if no_answer / len(jobs) > serve_verify.POISON_NO_ANSWER_FRACTION:
         return list(tier_rows), True
     # The batch is real evidence: record every failure now (the guard ran).
+    # One short ops write for the whole batch (no network inside, just
+    # upserts): the flock budget is the API one, so a contended flock
+    # drops the evidence rather than stalling the detail answer. The
+    # recording is best-effort throughout — a failure here must never
+    # change the ladder this function returns.
     if conn is not None:
+        evidence_rows = []
         for _key, result in sorted(results.items()):
             evidence = (result or {}).get("evidence")
             if evidence:
-                serve_verify.record_probe_failure(
-                    conn, int(evidence["source_id"]),
-                    str(evidence["reason"]),
-                    http_status=int(evidence.get("http_status") or 0),
-                    final_url=str(evidence.get("final_url") or ""))
+                evidence_rows.append(evidence)
+        if evidence_rows:
+            import ops_db
+            try:
+                with _ops_write_for(
+                        ledger_conn=conn,
+                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops:
+                    if ops is not None:
+                        for evidence in evidence_rows:
+                            serve_verify.record_probe_failure(
+                                ops, int(evidence["source_id"]),
+                                str(evidence["reason"]),
+                                http_status=int(
+                                    evidence.get("http_status") or 0),
+                                final_url=str(
+                                    evidence.get("final_url") or ""))
+            except Exception:  # noqa: BLE001 — evidence is best-effort
+                pass
     kept = []
     for tier_index, tier in enumerate(tier_rows):
         verified = []
@@ -7358,6 +7617,22 @@ def _option_groups(releases, rel_list, *, vip: bool = False,
     # verifier keeps the threaded path — its contract is the tests'.
     _verify_ctx = get_db() if verify else None
     _verify_conn = _verify_ctx.__enter__() if _verify_ctx is not None else None
+    # G3: the cached verify pass reads the ops file too (host rank,
+    # banked-kind lookup, banked resolution, host circuit), so it holds
+    # one ops read beside the ledger read for the whole call — the same
+    # one-connection-per-call shape as the ledger side, and the same
+    # reason (a per-candidate open would re-pay the connect per tier).
+    # The default verifier keeps its two-argument contract: the closure
+    # carries the ops connection, so an injected verifier is unaffected.
+    _verify_ops_ctx = None
+    _verify_ops = None
+    if verify:
+        try:
+            _verify_ops_ctx = _ops_read_ctx(ledger_conn=_verify_conn)
+            _verify_ops = _verify_ops_ctx.__enter__()
+        except Exception:  # noqa: BLE001 — an ops fault degrades the verify, never the detail
+            _verify_ops_ctx = None
+            _verify_ops = None
     try:
         for (season, episode), prints in scopes.items():
             ladders = []
@@ -7384,8 +7659,11 @@ def _option_groups(releases, rel_list, *, vip: bool = False,
                     # it live before serving bytes.
                     merged["tiers"], _poisoned = _verify_option_tiers(
                         merged["tiers"], timeout=verify_timeout,
-                        verifier=_verifier or _verify_tier_link_cached,
+                        verifier=(_verifier if _verifier is not None else
+                                  (lambda link, conn: _verify_tier_link_cached(
+                                      link, conn, ops_conn=_verify_ops))),
                         conn=_verify_conn, host_of=_host_of,
+                        ops_conn=_verify_ops,
                         inline=_verifier is None)
                     if not merged["tiers"]:
                         continue
@@ -7430,6 +7708,8 @@ def _option_groups(releases, rel_list, *, vip: bool = False,
                                               if item.get("stream_id")]
                 groups.append({"season": season, "episode": episode, **merged})
     finally:
+        if _verify_ops_ctx is not None:
+            _verify_ops_ctx.__exit__(None, None, None)
         if _verify_ctx is not None:
             _verify_ctx.__exit__(None, None, None)
     groups.sort(key=lambda group: tiers.scope_sort_key(group["season"],
@@ -7469,7 +7749,7 @@ def _is_non_media_mime(mime) -> bool:
             or ct == "application/xhtml+xml")
 
 
-def _preresolve_is_warm(source_id: int, conn=None) -> bool | None:
+def _preresolve_is_warm(source_id: int, conn=None, *, ops_conn=None) -> bool | None:
     """True when the resolved cache already holds a servable answer.
 
     ``conn`` is an optional shared connection: the detail preresolve pass
@@ -7483,14 +7763,35 @@ def _preresolve_is_warm(source_id: int, conn=None) -> bool | None:
     warm thread per tier and turns one fault into thousands (the
     2026-11-17 thread storm: 12,617 threads from ~5 detail opens).
     Any other failure keeps the old "not warm" answer.
+
+    G3: the cache lives in the ops file. ``conn`` is the shared
+    read-only ledger connection (the H4 R7 guard's ledger half) and
+    ``ops_conn`` the shared ops read connection when the caller holds
+    one; with neither, a short ops read is opened for this process's
+    ledger. In the offline tests' single-file shape (``conn`` a
+    ``:memory:`` fixture, no ``ops_conn``) the ledger connection
+    serves both halves. When the ledger file does not exist at all
+    there is nothing warm — False, and no file is created.
     """
     try:
         import resolved_cache
+        if ops_conn is not None:
+            return resolved_cache.lookup_cache(
+                ops_conn, int(source_id), want="watch",
+                ledger_conn=conn) is not None
         if conn is None:
-            with get_db() as own:
-                return _preresolve_is_warm(int(source_id), conn=own)
-        return resolved_cache.lookup_cache(conn, int(source_id),
-                                           want="watch") is not None
+            if not os.path.exists(DB_PATH):
+                return False
+            with _ops_read_ctx() as own:
+                return resolved_cache.lookup_cache(
+                    own, int(source_id), want="watch") is not None
+        if _ledger_file(conn) is None:
+            return resolved_cache.lookup_cache(
+                conn, int(source_id), want="watch") is not None
+        with _ops_read_ctx(ledger_conn=conn) as own:
+            return resolved_cache.lookup_cache(
+                own, int(source_id), want="watch",
+                ledger_conn=conn) is not None
     except sqlite3.Error:
         return None
     except Exception:      # noqa: BLE001 — a cache fault is "not warm", never an error
@@ -7536,42 +7837,133 @@ _ASYNC_RECHECK_SEMAPHORE = threading.BoundedSemaphore(
     _ASYNC_RECHECK_MAX_THREADS)
 
 
+def _refresh_banked_row(hit, *, ledger_conn=None, ops_conn=None, now=None):
+    """Re-apply `serve_verify.recheck_banked`'s refresh UPDATE, in a short ops write.
+
+    `recheck_banked` refreshes a verified aging row in place
+    (`resolved_at = now`, `expires_at` backfilled to the temporary
+    ceiling when a temporary row has none, `reverify_after`
+    recomputed from the same measured-expiry / category law) — but it
+    does that refresh on the connection it is handed, and the ops
+    flock must never be held across the re-probe that precedes it (up
+    to 5 s of network). So the verdict runs first with no connection
+    (see `_async_recheck` / `_servable_banked_hit`), and only a
+    verified row comes here, for the same UPDATE under a short ops
+    write. The `is_temporary` read prefers the ledger row (the
+    authoritative value) and falls back to the banked category,
+    exactly as `recheck_banked` does. Never raises: a failed refresh
+    only means the next press re-probes, as it would have without one.
+    """
+    try:
+        import resolved_cache
+        import serve_verify
+        moment = time.time() if now is None else float(now)
+        is_temporary = (str(hit.get("category") or "") == "B")
+        if ledger_conn is not None:
+            try:
+                ledger = ledger_conn.execute(
+                    "SELECT is_temporary FROM download_sources WHERE id = ?",
+                    (int(hit["link_id"]),)).fetchone()
+                if ledger is not None and ledger[0] is not None:
+                    is_temporary = bool(ledger[0])
+            except Exception:      # noqa: BLE001 — category fallback
+                pass
+        stored_expires_at = serve_verify._epoch_of(hit.get("expires_at"))
+        if is_temporary and stored_expires_at is None:
+            stored_expires_at = (moment
+                                 + resolved_cache._temporary_cap_seconds())
+        reverify_after = resolved_cache._compute_reverify_after(
+            resolved_at=moment, expires_at=stored_expires_at,
+            category=str(hit.get("category") or "A"),
+            is_temporary=is_temporary, now=moment)
+        with _ops_write_for(ledger_conn=ledger_conn,
+                            ops_conn=ops_conn) as ops:
+            if ops is None:
+                return
+            ops.execute(
+                "UPDATE resolved_cache SET resolved_at = ?, "
+                "expires_at = ?, reverify_after = ? WHERE link_id = ?",
+                (moment, stored_expires_at, reverify_after,
+                 int(hit["link_id"])))
+    except Exception:      # noqa: BLE001 — a refresh fault never blocks a serve
+        pass
+
+
+def _delete_banked_row(source_id, *, resolved_at, ledger_conn=None,
+                       ops_conn=None):
+    """Invalidate one banked row, in a short ops write. Never raises.
+
+    The delete is conditional on the row's `resolved_at`, so a fresh
+    bank that landed after the recheck started is never clobbered —
+    the same guard the old inline delete carried.
+    """
+    try:
+        with _ops_write_for(ledger_conn=ledger_conn,
+                            ops_conn=ops_conn) as ops:
+            if ops is None:
+                return
+            ops.execute(
+                "DELETE FROM resolved_cache WHERE link_id = ? "
+                "AND resolved_at = ?",
+                (int(source_id), float(resolved_at or 0)))
+    except Exception:      # noqa: BLE001 — best-effort
+        pass
+
+
 def _async_recheck(source_id, *, want, hit, prober=None, now=None):
     """Re-probe one aging banked row off the request path. Never raises.
 
-    Runs `serve_verify.recheck_banked` on the passed hit with a fresh
-    connection: a verified row is refreshed in place; a row the probe
-    refuses with endpoint evidence is invalidated (deleted) so the next
-    press misses the cache — the delete is conditional on the row's
-    `resolved_at`, so a fresh bank that landed after this recheck started
-    is never clobbered. The connection's busy_timeout is 5 s, not the
-    serve path's 30 s: a recheck that cannot get the lock quickly gives
-    up instead of holding a thread-budget slot behind the sweep.
-    ``now`` is the requesting press's clock (the same value the serve
-    decision used): the recheck is a continuation of that press, so it
-    judges the row on the same clock instead of a later wall-clock read
-    — and a test can pin the clock instead of racing the real one.
+    Runs `serve_verify.recheck_banked` on the passed hit: a verified
+    row is refreshed in place; a row the probe refuses with endpoint
+    evidence is invalidated (deleted) so the next press misses the
+    cache — the delete is conditional on the row's `resolved_at`, so a
+    fresh bank that landed after this recheck started is never
+    clobbered. ``now`` is the requesting press's clock (the same value
+    the serve decision used): the recheck is a continuation of that
+    press, so it judges the row on the same clock instead of a later
+    wall-clock read — and a test can pin the clock instead of racing
+    the real one.
+
+    G3: the verdict runs with no connection — `recheck_banked` would
+    refresh on the connection it is handed, and the ops flock must
+    never be held across the re-probe (up to 5 s of network). The
+    refresh / delete each take their own short ops write afterwards,
+    under the background flock budget. A connection created on the
+    request thread CANNOT be reused here (sqlite3
+    ``check_same_thread``: using it raises ProgrammingError, which
+    the write helpers swallow — the recheck would silently do
+    nothing, exactly the failure this shape fixes): like the pre-G3
+    code, this opens a fresh read-only ledger connection in THIS
+    thread for the refresh's `is_temporary` read and the ops-file
+    lookup, and falls back to no ledger connection when it cannot be
+    opened. The old shape's 5 s busy_timeout is the background ops
+    budget now: a recheck that cannot get the lock quickly gives up
+    instead of holding a thread-budget slot.
     """
     try:
         import serve_verify
-        with get_db() as conn:
-            try:
-                conn.execute("PRAGMA busy_timeout = 5000")
-            except Exception:      # noqa: BLE001 — the default still applies
-                pass
-            check = serve_verify.recheck_banked(
-                dict(hit), want=want, conn=conn, prober=prober, now=now)
+        check = serve_verify.recheck_banked(
+            dict(hit), want=want, prober=prober, now=now)
+        try:
+            ledger_ctx = get_db()
+            fresh_ledger = ledger_ctx.__enter__()
+        except Exception:      # noqa: BLE001 — no ledger in this thread
+            ledger_ctx = None
+            fresh_ledger = None
+        try:
             if not check.get("serve"):
-                # Endpoint-answered refusal: the row is dead. Delete it
-                # only if nothing re-banked it since (resolved_at match).
-                try:
-                    conn.execute(
-                        "DELETE FROM resolved_cache WHERE link_id = ? "
-                        "AND resolved_at = ?",
-                        (int(source_id),
-                         float(hit.get("resolved_at") or 0)))
-                except Exception:      # noqa: BLE001 — best-effort
-                    pass
+                # Endpoint-answered refusal: the row is dead.
+                _delete_banked_row(
+                    int(source_id), resolved_at=hit.get("resolved_at"),
+                    ledger_conn=fresh_ledger)
+            elif check.get("reason") == "reprobed":
+                # Verified: the row's clock moves to now, so the next press
+                # inside the window is instant again.
+                _refresh_banked_row(
+                    dict(hit), ledger_conn=fresh_ledger, now=now)
+        finally:
+            if ledger_ctx is not None:
+                ledger_ctx.__exit__(None, None, None)
     except Exception:      # noqa: BLE001 — a recheck fault changes nothing
         pass
 
@@ -7584,7 +7976,9 @@ def _schedule_async_recheck(source_id, *, want, hit, prober=None,
     in flight (inside the TTL), the thread budget is full, or the thread
     cannot start — a skipped recheck only means the next press re-probes.
     ``now`` is the requesting press's clock, passed through to the
-    recheck (see `_async_recheck`).
+    recheck (see `_async_recheck`). No connection is passed through:
+    the recheck opens its own ledger connection in the background
+    thread (a request-thread connection cannot cross threads).
     """
     key = (int(source_id), str(want))
     now_mono = time.monotonic()
@@ -7622,7 +8016,7 @@ def _schedule_async_recheck(source_id, *, want, hit, prober=None,
 
 def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
                          prober=None, client_ip=None, diagnosis=None,
-                         timing=None):
+                         timing=None, ops_conn=None):
     """The banked row servable right now, or None (H4 R9).
 
     ``resolved_cache.lookup_cache`` plus the serve-time re-probe: a fresh
@@ -7664,14 +8058,29 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
     milliseconds this call spent in the lookup and in the synchronous
     re-probe (0.0 when the re-probe went to the background). Passing
     nothing changes nothing.
+
+    G3: `conn` is the read-only ledger connection (the lookup's H4 R7
+    guard and the refresh's `is_temporary` read); the cache itself is
+    read on `ops_conn` when the caller holds one, else a short ops read
+    opened here. The blocking re-probe's verdict runs with no
+    connection — `recheck_banked` would refresh on the connection it
+    is handed, and the ops flock must never be held across the probe
+    — and a verified row is refreshed afterwards by
+    `_refresh_banked_row`, under its own short ops write. In the
+    offline tests' single-file shape (`ops_conn` omitted, `conn` a
+    ``:memory:`` fixture) the ledger connection serves both halves.
     """
     _lookup_started = time.monotonic()
     try:
         import resolved_cache
-        hit = resolved_cache.lookup_cache(conn, int(source_id), want=want,
-                                          allow_ip_bound=True,
-                                          client_ip=client_ip, now=now,
-                                          diagnosis=diagnosis)
+        with _ops_read_for(ledger_conn=conn,
+                           ops_conn=ops_conn) as ops:
+            if ops is None:
+                return None
+            hit = resolved_cache.lookup_cache(
+                ops, int(source_id), want=want, allow_ip_bound=True,
+                client_ip=client_ip, now=now, diagnosis=diagnosis,
+                ledger_conn=conn)
     except Exception:      # noqa: BLE001 — a cache fault is a miss
         if diagnosis is not None:
             diagnosis.setdefault("lookup", "lookup_error")
@@ -7705,8 +8114,14 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
             if timing is not None:
                 timing["recheck_ms"] = 0.0
             return hit
-        check = serve_verify.recheck_banked(hit, want=want, conn=conn,
+        # Verdict only, no connection: the refresh for a verified row
+        # follows below, under its own short ops write (see
+        # `_refresh_banked_row` — the flock must never span the probe).
+        check = serve_verify.recheck_banked(hit, want=want,
                                             now=now, prober=prober)
+        if check.get("serve") and check.get("reason") == "reprobed":
+            _refresh_banked_row(dict(hit), ledger_conn=conn,
+                                ops_conn=ops_conn, now=now)
     except Exception:      # noqa: BLE001 — a recheck fault serves the row
         if diagnosis is not None:
             diagnosis["recheck"] = "recheck_error"
@@ -7934,6 +8349,15 @@ def _resolve_and_bank(source_id: int) -> None:
     An endpoint-answered failure also writes its evidence (Player Fix v2
     §6.3): the warm is a probe, and a probe that proves a link dead must
     be visible to every path. Transport failures record nothing.
+
+    G3: the bank lands in the ops file (one short background write,
+    with the read-only ledger connection as the size guard's
+    ``ledger_conn``). The failure evidence goes through the ops
+    connection too: its ops halves (cache circuit, host breaker)
+    land; its ledger halves (negative cache, evidence journal) fail
+    soft on a connection without those tables — under G3 those writes
+    belong to the daemon, via spool, and the warm's own evidence path
+    (the next press's live resolve) still records them there.
     """
     try:
         import resolved_cache
@@ -7943,20 +8367,22 @@ def _resolve_and_bank(source_id: int) -> None:
         # corrupts the operator's audit trail; only a press rewrites it).
         res = _resolve_coalesced(int(source_id), want="watch", background=True)
         if res.get("success") and res.get("url") and not res.get("stale"):
-            with get_db() as conn:
-                # A failover winner banks under the winner's row, never
-                # the pressed one (see `_cache_link_id`).
-                resolved_cache.record_resolved_cache(
-                    conn, _cache_link_id(res, int(source_id)), res)
+            with get_db() as ledger_conn:
+                with _ops_write_ctx(ledger_conn=ledger_conn) as ops_conn:
+                    # A failover winner banks under the winner's row, never
+                    # the pressed one (see `_cache_link_id`).
+                    resolved_cache.record_resolved_cache(
+                        ops_conn, _cache_link_id(res, int(source_id)), res,
+                        ledger_conn=ledger_conn)
         elif isinstance(res, dict):
             cause = res.get("fail_cause")
             if isinstance(cause, int) or cause == "not_media":
                 import serve_verify
                 reason = ("http_%d" % cause) if isinstance(cause, int) \
                     else "webview"
-                with get_db() as conn:
+                with _ops_write_ctx() as ops_conn:
                     serve_verify.record_probe_failure(
-                        conn, int(source_id), reason,
+                        ops_conn, int(source_id), reason,
                         http_status=cause if isinstance(cause, int) else 0)
     except Exception:      # noqa: BLE001 — see _preresolve_is_warm
         pass
@@ -8032,25 +8458,34 @@ def _start_preresolve(source_id: int):
 _SHARED_WARM_MAX_SIBLINGS = 2
 
 
-def _note_shared_demand(conn, source_id: int) -> None:
+def _note_shared_demand(ledger_conn, source_id: int, *, ops_conn=None) -> None:
     """Record one cold press in the shared-warm demand ledger. Never raises.
 
-    `conn` is the caller's open connection (the cold-bank branch already
-    holds one); the work/band come from the pressed link's own release row.
-    A link with no release row records nothing — an unusable key must not
-    invent demand. The adult gate above the bank branch already ran, so a
-    flagged work can never reach this call; `hot_works` re-checks anyway.
+    `ledger_conn` is the caller's open read-only ledger connection
+    (the cold-bank branch already holds one); the work/band come from
+    the pressed link's own release row. The demand count itself is ops
+    state, written on `ops_conn` when the caller holds one, else a
+    short ops write opened here. A link with no release row records
+    nothing — an unusable key must not invent demand. The adult gate
+    above the bank branch already ran, so a flagged work can never
+    reach this call; `hot_works` re-checks anyway. In the offline
+    tests' single-file shape (`ops_conn` omitted, `ledger_conn` a
+    ``:memory:`` fixture) the ledger connection serves both halves.
     """
     try:
         import resolved_cache
-        row = conn.execute(
+        row = ledger_conn.execute(
             "SELECT r.post_id, r.quality, r.codec, r.size "
             "FROM download_sources s JOIN releases r ON r.id = s.release_id "
             "WHERE s.id = ?", (int(source_id),)).fetchone()
         if row is None:
             return
         band = tiers.band_of(row[1], row[2], row[3])
-        resolved_cache.note_cold_press(conn, work_id=int(row[0]), band=band)
+        with _ops_write_for(ledger_conn=ledger_conn,
+                            ops_conn=ops_conn) as ops:
+            if ops is not None:
+                resolved_cache.note_cold_press(ops, work_id=int(row[0]),
+                                              band=band)
     except Exception:      # noqa: BLE001 — a counter must never break playback
         return
 
@@ -8167,8 +8602,9 @@ def _preresolve_for_detail(p_dict: dict) -> dict:
     re-verifies them live, exactly as it would have without a warm.
     A tier whose warm lookup itself failed is listed under `skipped`
     and never spawns: a cache fault is unknown, not cold. The warm
-    checks share one connection (see `_shared_warm_conn`) so a
-    2,372-tier title does not pay a connect per tier.
+    checks share one connection per file (see `_shared_warm_conn` for
+    the ledger half; one ops read is held beside it for the cache
+    half) so a 2,372-tier title does not pay a connect per tier.
     """
     bands: list = []
     warmed: list = []
@@ -8206,26 +8642,28 @@ def _preresolve_for_detail(p_dict: dict) -> dict:
         seen.add(source_id)
         ranked.append((source_id, band))
     with _shared_warm_conn() as shared:
-        for source_id, band in ranked:
-            warm = _preresolve_is_warm(source_id, conn=shared)
-            if warm is None:
-                # The lookup itself failed: unknown, not cold — do not
-                # spawn a warm for a fault we cannot measure.
-                skipped.append(band)
-            elif warm:
-                warmed.append(band)
-            elif len(warming) < _PRERESOLVE_MAX_TIERS:
-                # The attempt is what counts toward the per-request cap:
-                # `_start_preresolve` may return None because the source
-                # is already warming elsewhere (that band IS warming) or
-                # because the process-wide budget is full (the press
-                # re-verifies it live). Either way no new thread is owed
-                # here, and the cap still bounds threads started by this
-                # request to _PRERESOLVE_MAX_TIERS.
-                _start_preresolve(source_id)
-                warming.append(band)
-            else:
-                cold.append(band)
+        with _ops_read_for(ledger_conn=shared) as ops_shared:
+            for source_id, band in ranked:
+                warm = _preresolve_is_warm(source_id, conn=shared,
+                                           ops_conn=ops_shared)
+                if warm is None:
+                    # The lookup itself failed: unknown, not cold — do not
+                    # spawn a warm for a fault we cannot measure.
+                    skipped.append(band)
+                elif warm:
+                    warmed.append(band)
+                elif len(warming) < _PRERESOLVE_MAX_TIERS:
+                    # The attempt is what counts toward the per-request cap:
+                    # `_start_preresolve` may return None because the source
+                    # is already warming elsewhere (that band IS warming) or
+                    # because the process-wide budget is full (the press
+                    # re-verifies it live). Either way no new thread is owed
+                    # here, and the cap still bounds threads started by this
+                    # request to _PRERESOLVE_MAX_TIERS.
+                    _start_preresolve(source_id)
+                    warming.append(band)
+                else:
+                    cold.append(band)
     auto = ((p_dict.get("option_groups") or [{}])[0].get("auto") or {})
     return {"status": "warm" if not warming else "warming",
             "band": auto.get("band"), "bands": bands,
@@ -9421,30 +9859,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
             hit = None
             if not full:
                 try:
-                    import resolved_cache
                     with get_db() as conn:
                         # H4 R9: lookup + the aging-row re-probe in one
                         # call — a refused row reads as a cache miss, so
                         # the live resolver below re-resolves and fails
                         # over instead of 302-ing a dead winner.
-                        hit = _servable_banked_hit(conn, int(source_id),
-                                                   want="watch",
-                                                   client_ip=_press_client_ip(self),
-                                                   diagnosis=stream_diag,
-                                                   timing=stream_timing)
+                        with _ops_read_ctx(ledger_conn=conn) as ops_conn:
+                            hit = _servable_banked_hit(
+                                conn, int(source_id), want="watch",
+                                client_ip=_press_client_ip(self),
+                                diagnosis=stream_diag,
+                                timing=stream_timing, ops_conn=ops_conn)
                         if hit is not None:
                             # Fill-hit measurement (play-fast §2 (j)):
                             # one aggregate counter bump per served press
                             # (pool vs JIT vs cold — no link id, no user).
-                            # This connection is fresh per `with` block, so
-                            # a 250 ms busy_timeout here cannot stall the
-                            # 302 behind a merge's write lock; a dropped
-                            # count only understates the share, never the
-                            # answer.
-                            conn.execute("PRAGMA busy_timeout = 250")
-                            resolved_cache.note_serve_outcome(
-                                conn, route="stream",
-                                served_from=hit.get("source") or "jit")
+                            # Its own short ops write, so a busy counter
+                            # cannot void a good hit; a dropped count
+                            # only understates the share, never the answer.
+                            try:
+                                import ops_db
+                                import resolved_cache
+                                with _ops_write_ctx(
+                                        ledger_conn=conn,
+                                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                                    ops_conn.execute("PRAGMA busy_timeout = 250")
+                                    resolved_cache.note_serve_outcome(
+                                        ops_conn, route="stream",
+                                        served_from=hit.get("source") or "jit")
+                            except Exception:  # noqa: BLE001 — a dropped count is fine
+                                pass
                 except Exception:      # noqa: BLE001
                     hit = None         # a cache problem must never break playback
 
@@ -9523,34 +9967,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     from fast_fetch import _bank_with_locked_retry
 
                     def _do_bank():
-                        # Fresh connection per attempt: a press bank
+                        # Fresh connections per attempt: a press bank
                         # arriving while the sweep holds BEGIN IMMEDIATE
                         # waits out the 30 s busy timeout without a
                         # retry, unlike the sweep writer (5) and init_db
                         # (3). The upsert is idempotent, so re-running
-                        # it after a partial commit is safe.
-                        with get_db() as conn:
+                        # it after a partial commit is safe. G3: the
+                        # bank lands in the ops file (short write, API
+                        # flock budget — a busy ops file skips the bank,
+                        # never the 302), with the read-only ledger
+                        # connection as the size guard's `ledger_conn`.
+                        with get_db() as ledger_conn:
                             # API-01: the row is minted for THIS press's client,
                             # so a same-IP later press can be served it — a copy
                             # is banked (the answer itself is untouched) and the
                             # cache keeps the IP only on ip_bound=1 rows.
                             banked = dict(res)
                             banked["minted_ip"] = _press_client_ip(self)
-                            # A failover winner banks under the winner's
-                            # row, never the pressed one (see
-                            # `_cache_link_id`).
-                            resolved_cache.record_resolved_cache(
-                                conn, _cache_link_id(res, int(source_id)),
-                                banked)
-                            # Fill-hit measurement: this press just paid for a
-                            # full resolve (see the hit branch above).
-                            conn.execute("PRAGMA busy_timeout = 250")
-                            resolved_cache.note_serve_outcome(
-                                conn, route="stream", served_from="cold")
-                            # H4 R5 shared warm: this cold press is the demand
-                            # signal — record it, then warm the print's other
-                            # bands so the next press at another band hits warm.
-                            _note_shared_demand(conn, int(source_id))
+                            import ops_db
+                            with _ops_write_ctx(
+                                    ledger_conn=ledger_conn,
+                                    timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                                # A failover winner banks under the winner's
+                                # row, never the pressed one (see
+                                # `_cache_link_id`).
+                                resolved_cache.record_resolved_cache(
+                                    ops_conn,
+                                    _cache_link_id(res, int(source_id)),
+                                    banked, ledger_conn=ledger_conn)
+                                # Fill-hit measurement: this press just paid for a
+                                # full resolve (see the hit branch above).
+                                ops_conn.execute("PRAGMA busy_timeout = 250")
+                                resolved_cache.note_serve_outcome(
+                                    ops_conn, route="stream",
+                                    served_from="cold")
+                                # H4 R5 shared warm: this cold press is the demand
+                                # signal — record it, then warm the print's other
+                                # bands so the next press at another band hits warm.
+                                _note_shared_demand(ledger_conn,
+                                                    int(source_id),
+                                                    ops_conn=ops_conn)
 
                     _bank_started = time.monotonic()
                     _bank_with_locked_retry(_do_bank)
@@ -9578,10 +10034,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # it can never change this response.
             elif not full:
                 try:
+                    import ops_db
                     import resolved_cache
-                    with get_db() as conn:
+                    with _ops_write_ctx(
+                            timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
                         resolved_cache.note_failure_from_probe(
-                            conn, int(source_id), res)
+                            ops_conn, int(source_id), res)
                 except Exception:      # noqa: BLE001
                     pass
 
@@ -9738,33 +10196,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not full:
                 hit = None
                 try:
-                    import resolved_cache
                     with get_db() as conn:
                         # H4 R9: lookup + the aging-row re-probe in one
                         # call — a refused row reads as a cache miss and
                         # the live resolver below takes over, so a dead
                         # banked file is never handed to a downloader.
-                        hit = _servable_banked_hit(conn, int(source_id),
-                                                   want="download",
-                                                   client_ip=_press_client_ip(self))
+                        with _ops_read_ctx(ledger_conn=conn) as ops_conn:
+                            hit = _servable_banked_hit(
+                                conn, int(source_id), want="download",
+                                client_ip=_press_client_ip(self),
+                                ops_conn=ops_conn)
                         if hit is not None and hit.get("kind") == "file":
                             # Fill-hit measurement (play-fast §2 (j)): one
                             # aggregate counter bump per served download
-                            # (pool vs JIT — no link id, no user). Counted
-                            # here, on the lookup connection itself: the
-                            # hit path's connection count is pinned at 3
-                            # (see HITPATH_CONNECTIONS.md), so this must
-                            # never open a fourth. The 250 ms busy_timeout
-                            # bounds the counter write behind a merge's
-                            # lock; a dropped count only understates the
-                            # share, never the answer. Its own try/except
-                            # so a counter fault can never turn a hit into
-                            # a miss.
+                            # (pool vs JIT — no link id, no user). Its own
+                            # short ops write, so a busy counter cannot
+                            # void a good hit; a dropped count only
+                            # understates the share, never the answer. Its
+                            # own try/except so a counter fault can never
+                            # turn a hit into a miss. (G3: the hit path
+                            # now opens one ops read (plus its existence
+                            # probe) + this ops write beside the ledger
+                            # read — the pinned connection count in
+                            # test_host_classifier.py counts them as ops
+                            # connects, not catalog ones.)
                             try:
-                                conn.execute("PRAGMA busy_timeout = 250")
-                                resolved_cache.note_serve_outcome(
-                                    conn, route="download",
-                                    served_from=hit.get("source") or "jit")
+                                import ops_db
+                                import resolved_cache
+                                with _ops_write_ctx(
+                                        ledger_conn=conn,
+                                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                                    ops_conn.execute("PRAGMA busy_timeout = 250")
+                                    resolved_cache.note_serve_outcome(
+                                        ops_conn, route="download",
+                                        served_from=hit.get("source") or "jit")
                             except Exception:      # noqa: BLE001
                                 pass
                 except Exception:      # noqa: BLE001
@@ -9810,28 +10275,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         from fast_fetch import _bank_with_locked_retry
 
                         def _do_bank():
-                            # Fresh connection per attempt: same lock
-                            # starvation as the stream route above.
-                            with get_db() as conn:
+                            # Fresh connections per attempt: same lock
+                            # starvation as the stream route above. G3:
+                            # the bank lands in the ops file (short
+                            # write, API flock budget), with the
+                            # read-only ledger connection as the size
+                            # guard's `ledger_conn`.
+                            with get_db() as ledger_conn:
                                 # API-01: same minting-IP stamp as the stream
                                 # route above — this row was minted for this
                                 # press's client.
                                 banked = dict(res)
                                 banked["minted_ip"] = _press_client_ip(self)
-                                # A failover winner banks under the
-                                # winner's row, never the pressed one
-                                # (see `_cache_link_id`).
-                                resolved_cache.record_resolved_cache(
-                                    conn, _cache_link_id(res, int(source_id)),
-                                    banked)
-                                # Fill-hit measurement: this download just paid
-                                # for a full resolve (see the hit note above).
-                                conn.execute("PRAGMA busy_timeout = 250")
-                                resolved_cache.note_serve_outcome(
-                                    conn, route="download", served_from="cold")
-                                # H4 R5 shared warm: same demand signal and
-                                # sibling warm as the stream route above.
-                                _note_shared_demand(conn, int(source_id))
+                                import ops_db
+                                with _ops_write_ctx(
+                                        ledger_conn=ledger_conn,
+                                        timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                                    # A failover winner banks under the
+                                    # winner's row, never the pressed one
+                                    # (see `_cache_link_id`).
+                                    resolved_cache.record_resolved_cache(
+                                        ops_conn,
+                                        _cache_link_id(res, int(source_id)),
+                                        banked, ledger_conn=ledger_conn)
+                                    # Fill-hit measurement: this download just paid
+                                    # for a full resolve (see the hit note above).
+                                    ops_conn.execute("PRAGMA busy_timeout = 250")
+                                    resolved_cache.note_serve_outcome(
+                                        ops_conn, route="download",
+                                        served_from="cold")
+                                    # H4 R5 shared warm: same demand signal and
+                                    # sibling warm as the stream route above.
+                                    _note_shared_demand(ledger_conn,
+                                                        int(source_id),
+                                                        ops_conn=ops_conn)
 
                         _bank_with_locked_retry(_do_bank)
                         # Same E92 rule as the stream route above: the warm
@@ -9846,10 +10323,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     # count, only a probe that ran and failed may, and it can
                     # never change this answer.
                     try:
+                        import ops_db
                         import resolved_cache
-                        with get_db() as conn:
+                        with _ops_write_ctx(
+                                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
                             resolved_cache.note_failure_from_probe(
-                                conn, int(source_id), res)
+                                ops_conn, int(source_id), res)
                     except Exception:      # noqa: BLE001
                         pass
 

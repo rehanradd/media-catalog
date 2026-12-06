@@ -138,8 +138,11 @@ class DetailProjectionTests(unittest.TestCase):
 
     def _plant_markers(self, post_id):
         """Long distinctive values in every column the public path must
-        never read (and in the operator path's raw rows, for parity)."""
-        with viewer.get_db() as conn:
+        never read (and in the operator path's raw rows, for parity).
+
+        G3: `viewer.get_db()` is read-only now, so the fixture writes
+        through a plain connection of its own."""
+        with sqlite3.connect(self.db_path) as conn:
             for col, val in (
                     ("raw_meta", "RAW-META-MARKER-" + LONG),
                     ("duration", "DURATION-MARKER-" + LONG),
@@ -259,7 +262,9 @@ class DetailProjectionTests(unittest.TestCase):
         }
         post_id = self._save(media)
         self._plant_markers(post_id)
-        with viewer.get_db() as conn:
+        # G3: `viewer.get_db()` is read-only now — same plain-connection
+        # fixture write as `_plant_markers`.
+        with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE releases SET created_at = '2026-01-01 00:00:00'"
                 " WHERE post_id = ? AND episode = 'E01'", (post_id,))

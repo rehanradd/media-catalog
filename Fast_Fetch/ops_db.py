@@ -244,6 +244,24 @@ def ledger_write_scope(where: str = "ledger write"):
 
 # ── the ops flock ─────────────────────────────────────────────────────────────
 
+def _ensure_shared_mode(path) -> None:
+    """Best-effort ``chmod 660`` on a shared ops file (fence, G3.2).
+
+    The ops file and its flock are written by BOTH the daemon user and
+    the API user (same group, ``raddread``). SQLite creates its files
+    mode 0644 & ~umask, so a file created under umask 022 lands 0644
+    and the other user cannot open it read-write — the first process
+    to touch the file must make it group-writable. Whoever creates
+    the file owns it, so this chmod succeeds for the creator; for any
+    other caller it is a no-op (EPERM ignored). Deployment order is
+    still daemon-first — this only removes the ordering hazard.
+    """
+    try:
+        os.chmod(path, 0o660)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def _ops_flock(ops_file, timeout_ms: int):
     """Hold an exclusive flock on ``<ops>.lock`` for the block.
@@ -258,6 +276,7 @@ def _ops_flock(ops_file, timeout_ms: int):
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout_ms / 1000.0
     handle = open(lock_file, "a+b")
+    _ensure_shared_mode(lock_file)
     try:
         while True:
             try:
@@ -328,6 +347,23 @@ CREATE TABLE IF NOT EXISTS daemon_metrics (
 );
 """
 
+#: Shortened download links (G3 viewer retarget). Shortening is
+#: operational state, not catalog state: the mint is request-time (a
+#: 302 must carry the shortened target at once, so this never goes
+#: through the spool), the cache only saves shortener quota, and a
+#: lost row costs one more API call, never a fact. Same shape as the
+#: ledger's old ``cat_shortened_links`` — the table moved files, the
+#: columns did not — so ``viewer.ensure_shortened_links`` keeps
+#: working on any connection it is handed.
+_SHORTENED_LINKS_DDL = """
+CREATE TABLE IF NOT EXISTS cat_shortened_links (
+    original_url TEXT PRIMARY KEY,
+    shortener_name TEXT,
+    shortened_url TEXT,
+    created_at INTEGER
+);
+"""
+
 
 def _exec_ddl(conn: sqlite3.Connection, ddl: str) -> None:
     """Execute a DDL block statement by statement.
@@ -365,6 +401,7 @@ def ensure_ops_schema(conn: sqlite3.Connection) -> None:
     _exec_ddl(conn, _WATCHDOG_STATE_DDL)
     _exec_ddl(conn, _DAEMON_JOBS_DDL)
     _exec_ddl(conn, _DAEMON_METRICS_DDL)
+    _exec_ddl(conn, _SHORTENED_LINKS_DDL)
     # clearance_loop_attempts lives in the ops file too (W13).
     try:
         import clearance_loop
@@ -438,6 +475,7 @@ def ops_write(ledger_conn=None, *, ledger_path=None, timeout_ms=None):
     ops_file.parent.mkdir(parents=True, exist_ok=True)
     with _ops_flock(ops_file, timeout_ms):
         conn = sqlite3.connect(ops_file, timeout=timeout_ms / 1000.0)
+        _ensure_shared_mode(ops_file)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute(

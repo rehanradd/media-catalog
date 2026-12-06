@@ -119,11 +119,23 @@ class ServePathPragmaTests(unittest.TestCase):
             _check_pragmas(self, conn)
 
     def test_viewer_get_db(self):
+        # G3: the viewer opens the ledger read-only and cannot set
+        # journal_mode — the daemon (the ledger writer) owns it. Pre-set
+        # WAL the way the daemon would; the read-only handle must
+        # inherit the file's mode, and every other pragma must still be
+        # the helper values.
+        rw = sqlite3.connect(self.db_path)
+        rw.execute("PRAGMA journal_mode=WAL")
+        rw.close()
         with patch.object(viewer, "DB_PATH", self.db_path):
             with viewer.get_db() as conn:
                 _check_pragmas(self, conn)
 
     def test_api_v2_session(self):
+        # G3: same read-only shape as the viewer (see above).
+        rw = sqlite3.connect(self.db_path)
+        rw.execute("PRAGMA journal_mode=WAL")
+        rw.close()
         with api_v2.session(self.db_path) as conn:
             _check_pragmas(self, conn)
 
