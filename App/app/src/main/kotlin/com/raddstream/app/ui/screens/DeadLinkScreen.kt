@@ -40,9 +40,9 @@ import com.raddstream.app.ui.theme.RaddTokens
  *
  * Flow mockup (Nov 2026): a centred empty state — jade reel in a rounded tile,
  * the reason in plain words — and one full-width jade button pinned to the
- * bottom. The button is labelled for what the viewer does next ("Browse similar
- * titles") and its action is the existing way home: Home is where similar
- * titles are browsed. The back arrow is the same way home.
+ * bottom. NV-7 (Dec 2026): the button used to read "Browse similar titles"
+ * while going to Home — there is no title, so nothing "similar" is shown.
+ * It now says what it does: "Go to Home". The back arrow is the same way home.
  */
 @Composable
 fun DeadLinkScreen(onHomeClick: () -> Unit) {
@@ -108,7 +108,7 @@ fun DeadLinkScreen(onHomeClick: () -> Unit) {
                 .height(56.dp),
         ) {
             Text(
-                stringResource(R.string.dead_link_browse_similar),
+                stringResource(R.string.dead_link_go_home),
                 style = MaterialTheme.typography.labelLarge,
             )
         }

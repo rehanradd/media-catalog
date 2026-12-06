@@ -7,9 +7,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.ui.theme.RaddStreamTheme
@@ -283,5 +286,36 @@ class LiveTvChannelCardTest {
             metas[0].boundsInRoot.height,
             1.0f,
         )
+    }
+
+    @Test
+    fun deadChannelCardWearsUnavailableInsteadOfLive() {
+        // NV-3 (Dec 2026): a channel this device learned is dead marks
+        // itself in the grid — "Unavailable" where a live channel wears
+        // "LIVE", and the spoken sentence says unavailable, not live.
+        val channel = LiveTvChannel(
+            id = 2,
+            name = "ARY Digital",
+            category = "entertainment",
+            country = "PK",
+            language = "Urdu",
+            logoUrl = "",
+            streamId = "stream-2",
+        )
+        compose.setContent {
+            RaddStreamTheme {
+                LiveTvChannelCard(
+                    channel = channel,
+                    onClick = {},
+                    modifier = Modifier.width(180.dp),
+                    isDead = true,
+                )
+            }
+        }
+        compose.onNodeWithText("Unavailable").assertIsDisplayed()
+        compose.onNodeWithText("LIVE").assertDoesNotExist()
+        compose.onNode(
+            hasContentDescription("ARY Digital, unavailable · Entertainment · Pakistan · Urdu"),
+        ).assertExists()
     }
 }

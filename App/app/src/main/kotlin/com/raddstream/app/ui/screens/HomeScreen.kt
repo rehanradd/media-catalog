@@ -223,6 +223,13 @@ fun HomeScreen(
      * renders its channels.
      */
     onLiveTvClick: () -> Unit = {},
+    /**
+     * NV-1 (Dec 2026): the My List strip's "See all" — NavGraph wires
+     * this to Screen.MyList. Null outside navigation (Paparazzi
+     * previews, tests that do not wire it): no "See all", so the
+     * goldens do not move.
+     */
+    onMyListClick: (() -> Unit)? = null,
     /** P0-2: the Live TV rail reads the existing Live TV data, cache-first. */
     liveTvViewModel: LiveTvViewModel = hiltViewModel(),
     /** The operator's hero knobs from the panel theme: 0 hides the hero slot. */
@@ -324,8 +331,10 @@ fun HomeScreen(
             onSearchClick = onSearchClick,
             onProfileClick = onProfileClick,
             onLiveTvClick = onLiveTvClick,
+            onMyListClick = onMyListClick,
             liveTvChannels = liveTvState.channels,
             liveTvFavoriteIds = liveTvState.favoriteChannelIds,
+            liveTvDeadChannelIds = liveTvState.deadChannelIds,
             onToggleLiveTvFavorite = { liveTvViewModel.toggleFavorite(it) },
             kidsMode = kidsMode,
             onExitKidsMode = onExitKidsMode,
@@ -434,10 +443,18 @@ internal fun HomeContent(
     onProfileClick: () -> Unit = {},
     /** P0-2: the Live TV rail's destination — see [HomeScreen.onLiveTvClick]. */
     onLiveTvClick: () -> Unit = {},
+    /**
+     * NV-1 (Dec 2026): the My List strip's "See all" — see
+     * [HomeScreen.onMyListClick]. Null outside navigation: no "See
+     * all", so the goldens do not move.
+     */
+    onMyListClick: (() -> Unit)? = null,
     /** P0-2: the Live TV rail's channels, from [LiveTvViewModel]. */
     liveTvChannels: List<LiveTvChannel> = emptyList(),
     /** P0-2: the starred channel ids, so the rail's stars read live. */
     liveTvFavoriteIds: Set<Int> = emptySet(),
+    /** NV-3 (Dec 2026): the learned-dead channel ids, so the rail's cards mark dead channels. */
+    liveTvDeadChannelIds: Set<Int> = emptySet(),
     /** P0-2: the rail star's tap. */
     onToggleLiveTvFavorite: (Int) -> Unit = {},
     /** MX #7 — Kids Lock: the banner and the filtered view ride this flag. */
@@ -937,6 +954,7 @@ internal fun HomeContent(
                         continueWatching = state.visibleContinueWatching,
                         onPostClick = onPostClick,
                         onPlayClick = onPlayClick,
+                        onSeeAll = onMyListClick,
                         // P2-12 (audit B-43): the strip shares Home's
                         // entered set — it is a rail, so it enters like
                         // one, once per visit.
@@ -1005,6 +1023,7 @@ internal fun HomeContent(
                     LiveTvRail(
                         channels = liveTvChannels,
                         favoriteChannelIds = liveTvFavoriteIds,
+                        deadChannelIds = liveTvDeadChannelIds,
                         onLiveTvClick = onLiveTvClick,
                         onToggleFavorite = onToggleLiveTvFavorite,
                     )
@@ -1405,6 +1424,8 @@ internal fun LiveTvRail(
     onLiveTvClick: () -> Unit,
     onToggleFavorite: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** NV-3 (Dec 2026): learned-dead channel ids — a rail card marks itself unavailable. */
+    deadChannelIds: Set<Int> = emptySet(),
 ) {
     if (channels.isEmpty()) return
     // Favourites first, then the rest, in registry order — the rail leads
@@ -1432,6 +1453,7 @@ internal fun LiveTvRail(
                 channel = channel,
                 onClick = onLiveTvClick,
                 isFavorite = channel.id in favoriteChannelIds,
+                isDead = channel.id in deadChannelIds,
                 onFavoriteClick = { onToggleFavorite(channel.id) },
             )
         }
@@ -1494,9 +1516,12 @@ internal fun HomeFilterRow(
  * dedupe against the rails below: the same title in "My List" and a
  * genre rail is legitimate, like Netflix. Progress comes only from a
  * real Continue Watching row ([continueWatchingMatchFor]) — never
- * invented. No "See all" on the header: the full list lives in the
- * Library tab, not on a Browse route, and the bottom nav already
- * reaches it. The strip renders only when `savedPosts` is non-empty;
+ * invented. NV-1 (Dec 2026): the header carries a "See all" ([onSeeAll])
+ * to the full My List — the strip used to have none, on the claim the
+ * full list lived in a Library tab, but there is no Library tab (the
+ * bottom bar is Home / Search / Downloads / Profile) and the only doors
+ * were Dashboard and Profile. Null outside navigation: no "See all", so
+ * the goldens do not move. The strip renders only when `savedPosts` is non-empty;
  * an empty My List is no strip, not an empty rail. The entrance matches
  * the rails (S7 spring, inspection-mode immediate, reduced-motion
  * fade-only) — the strip is a rail, so it enters like one.
@@ -1507,6 +1532,8 @@ internal fun MyListStrip(
     continueWatching: List<ResumeTile>,
     onPostClick: (Post) -> Unit,
     onPlayClick: (Post) -> Unit = {},
+    /** NV-1 (Dec 2026): the header's "See all" to the full My List. */
+    onSeeAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /**
      * P2-12 (audit B-43): the entered-ids set, copied from My List
@@ -1555,6 +1582,14 @@ internal fun MyListStrip(
             SectionHeader(
                 title = "My List",
                 modifier = Modifier.padding(horizontal = RaddTokens.Space.Gutter),
+                action = onSeeAll?.let { seeAll ->
+                    {
+                        SeeAllButton(
+                            onClick = seeAll,
+                            contentDescription = "See all My List",
+                        )
+                    }
+                },
             )
             MediaRail(
                 items = savedPosts,

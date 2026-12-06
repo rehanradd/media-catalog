@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,6 +107,7 @@ fun EmbedWebViewScreen(
     val loadingCopy = stringResource(R.string.embed_loading)
     val noticeCopy = stringResource(R.string.embed_hosted_notice)
     val retryCopy = stringResource(R.string.embed_retry)
+    val cancelCopy = stringResource(R.string.embed_cancel)
     val openCopy = stringResource(R.string.embed_open_in_browser)
     val backCopy = stringResource(R.string.player_back)
     val headerFallback = stringResource(R.string.embed_page_title)
@@ -180,6 +182,15 @@ fun EmbedWebViewScreen(
                     is EmbedPage.Resolving -> StatusPanel(
                         headline = loadingCopy,
                         detail = noticeCopy,
+                        // NV-6 (Dec 2026): the Resolving state used to
+                        // offer no way out but Back — if the redirector
+                        // hangs, the viewer waits with nothing to press.
+                        // Cancel leaves (the same exit as Back, visible);
+                        // Try again re-runs the resolve.
+                        actionLabel = cancelCopy,
+                        onAction = onBack,
+                        secondaryActionLabel = retryCopy,
+                        onSecondaryAction = viewModel::resolve,
                     )
 
                     is EmbedPage.Refused -> StatusPanel(
@@ -401,6 +412,10 @@ private fun StatusPanel(
     detail: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    // NV-6 (Dec 2026): the second action — the Resolving state needs
+    // both Cancel and Try again, and one slot cannot carry both.
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -432,8 +447,22 @@ private fun StatusPanel(
         )
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.height(20.dp))
-            Button(onClick = onAction, shape = RaddTokens.Shape.Pill) {
-                Text(actionLabel)
+            if (secondaryActionLabel != null && onSecondaryAction != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = onSecondaryAction, shape = RaddTokens.Shape.Pill) {
+                        Text(secondaryActionLabel)
+                    }
+                    Button(onClick = onAction, shape = RaddTokens.Shape.Pill) {
+                        Text(actionLabel)
+                    }
+                }
+            } else {
+                Button(onClick = onAction, shape = RaddTokens.Shape.Pill) {
+                    Text(actionLabel)
+                }
             }
         }
     }

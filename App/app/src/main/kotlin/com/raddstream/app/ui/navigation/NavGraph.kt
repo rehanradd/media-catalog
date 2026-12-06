@@ -832,6 +832,8 @@ fun RaddStreamNavGraph(
                     // P0-2/P0-4: the Live TV rail opens Live TV and the header
                     // avatar opens the Profile hub (was: rail no-op, avatar → Settings).
                     onLiveTvClick = { navController.navigate(Screen.LiveTv.route) },
+                    // NV-1 (Dec 2026): the Home My List strip's "See all".
+                    onMyListClick = { navController.navigate(Screen.MyList.route) },
                     onProfileClick = { navController.navigate(Screen.Profile.route) },
                     // S4(c): the fatal error's "Open Settings" action.
                     onOpenSettingsClick = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },

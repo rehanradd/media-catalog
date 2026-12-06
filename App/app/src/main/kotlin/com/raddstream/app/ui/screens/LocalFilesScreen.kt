@@ -13,8 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangementimport androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,9 +53,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -223,6 +218,19 @@ fun LocalFilesScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(40.dp),
                         )
+                    },
+                    // NV-4 (Dec 2026): the empty state offers its own next
+                    // step — a re-scan — instead of leaving the viewer to
+                    // find the top-bar refresh. A phone that just received
+                    // a video re-scans here instead of looking broken.
+                    action = {
+                        Button(
+                            onClick = { viewModel.refresh() },
+                            shape = RaddTokens.Shape.Pill,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.local_library_refresh))
+                        }
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -448,23 +456,10 @@ internal fun LocalVideoRow(file: LocalVideoFile, onPlay: () -> Unit) {
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { onPlay() }
-                    .semantics { role = Role.Button }
-                    .testTag("localFile_play"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_player_play_filled),
-                    contentDescription = stringResource(R.string.local_library_play_video, file.title),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+            // NV-5 (Dec 2026): the circular play button at the row end is
+            // gone — it did exactly what the whole row already does. The
+            // row stays the one tap target; the play mark on the thumbnail
+            // tile stays as paint, not a second button.
         }
     }
 }

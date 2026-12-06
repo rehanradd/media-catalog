@@ -254,7 +254,11 @@ class SubScreensMockupTest {
     }
 
     @Test
-    fun localLibraryFolderVideosShowPlayButtonPerRow() {
+    fun localLibraryFolderVideosHaveOneTapTargetPerRow() {
+        // NV-5 (Dec 2026): the circular play button at the row end is
+        // gone — it duplicated the row tap. Each row is one tap target
+        // (the thumbnail's play mark is paint, not a button), so no
+        // localFile_play node exists any more.
         compose.setContent {
             RaddStreamTheme {
                 LocalFolderVideosContent(
@@ -270,7 +274,9 @@ class SubScreensMockupTest {
         }
         compose.onNodeWithText("Maula Jatt").assertIsDisplayed()
         compose.onNodeWithText("Parizaad Ep 23").assertIsDisplayed()
-        assertEquals(2, compose.onAllNodesWithTag("localFile_play").fetchSemanticsNodes().size)
+        compose.onAllNodesWithTag("localFile_play").fetchSemanticsNodes().let { nodes ->
+            assertEquals(0, nodes.size)
+        }
     }
 
     @Test
@@ -307,7 +313,9 @@ class SubScreensMockupTest {
     }
 
     @Test
-    fun localLibraryFolderVideoPlayButtonPlaysThatFile() {
+    fun localLibraryRowTapPlaysThatFile() {
+        // NV-5 (Dec 2026): the row is the tap target now — the play
+        // button is gone, so the tap lands on the row itself.
         var played: LocalVideoFile? = null
         compose.setContent {
             RaddStreamTheme {
@@ -317,7 +325,7 @@ class SubScreensMockupTest {
                 )
             }
         }
-        compose.onNodeWithTag("localFile_play").performClick()
+        compose.onNodeWithText("Maula Jatt").performClick()
         assertEquals("Maula Jatt", played?.title)
     }
 
