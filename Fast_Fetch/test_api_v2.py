@@ -59,6 +59,7 @@ import catalog_v2
 import current_hosts
 import fast_fetch
 import metadata_backfill as mb
+import ops_db
 import redact
 import resolved_cache
 import viewer
@@ -421,18 +422,63 @@ class V2WireFixture(unittest.TestCase):
         connection that has never POSTed a report therefore has no table at all —
         which is exactly zero recorded rows, the answer this helper gives, so a
         count-what-was-recorded assertion never depends on which route ran first.
+
+        G3 (§3.1): the table lives in the OPS file now, not the ledger — the
+        report route writes it through `ops_db.ops_write`. The count reads
+        the ops file; a missing ops file/table is still zero rows.
         """
-        exists = self.conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
-            " AND name = 'client_link_reports'").fetchone()
-        if not exists:
-            return 0
         sql = "SELECT COUNT(*) FROM client_link_reports"
-        params = ()
+        params: tuple = ()
         if link_id is not None:
             sql += " WHERE link_id = ?"
             params = (int(link_id),)
-        return int(self.conn.execute(sql, params).fetchone()[0])
+        row = self._ops_fetchone(sql, params)
+        return int(row[0]) if row is not None else 0
+
+    # ---- G3 helpers: the ops file + the daemon spool ----------------------
+    # The resolved cache and the client-link-reports table live in the
+    # ops file beside the ledger now (plan §3.1), and ledger writes the
+    # API used to do inline (offsets, enrich plans) are daemon spool
+    # jobs. Fixtures that bank/read that state go through these helpers
+    # so the test sees the same rows the routes do.
+
+    def _bank_cache(self, ledger_id, data, *, now=None):
+        """Bank one servable file row for a ledger link, as a resolve would."""
+        now = time.time() if now is None else now
+        with ops_db.ops_write(
+                ledger_conn=self.conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, ledger_id, data, now=now, ledger_conn=self.conn)
+
+    def _lookup_cache(self, ledger_id, *, want="watch", now=None):
+        """The banked row the routes would serve, or None."""
+        with ops_db.ops_read(ledger_conn=self.conn) as ops:
+            return resolved_cache.lookup_cache(
+                ops, ledger_id, want=want, now=now)
+
+    def _ops_fetchone(self, sql, params=()):
+        """One row from the ops file (None when the table is absent)."""
+        try:
+            with ops_db.ops_read(ledger_conn=self.conn) as ops:
+                return ops.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return None
+
+    def _ops_execute(self, sql, params=()):
+        """One direct write on the ops file (fixture seeding only)."""
+        with ops_db.ops_write(ledger_conn=self.conn) as ops:
+            return ops.execute(sql, params)
+
+    def _drain_spool(self):
+        """Run the daemon over this fixture's spool (G3: ledger writes
+        the API spooled — offsets, enrich plans — land only after this)."""
+        import radd_scheduler
+
+        daemon = radd_scheduler.Daemon(
+            ledger_path=self.db_path,
+            spool_dir=ops_db.default_spool_dir(self.db_path))
+        return daemon.run_once()
 
     # ---- the corpus ---------------------------------------------------------
     def build_corpus(self):
@@ -1451,14 +1497,15 @@ class V2PlayMergedTiersTests(V2WireFixture):
         ledger_id = self._one(
             "SELECT id FROM download_sources WHERE resource_id = 'DUNE-CDN'")
         now = time.time()
-        self.conn.execute(
+        # G3 (§3.1): the cache lives in the ops file — seed the row
+        # there, so the play route (which reads ops) sees it.
+        self._ops_execute(
             "INSERT INTO resolved_cache (link_id, url, category, kind,"
             " resolved_at, expires_at, reverify_after, fail_count, ip_bound)"
             " VALUES (?, ?, 'A', 'file', ?, ?, ?, 0, 0)",
             (ledger_id,
              "https://video-downloads.googleusercontent.com/DUNE-CDN",
              now, now + 3600, now + 600))
-        self.conn.commit()
         reply = self.post("/api/v2/play",
                           {"work_id": self.work_ids["Dune Protocol"]})
         self.assertEqual(reply.json["tiers"][0]["link"]["verified_at"], now)
@@ -1729,8 +1776,9 @@ class V2DownloadPrepareTests(V2WireFixture):
                 "resolved_at": now - age_seconds}
         if size is not None:
             data["file_size_bytes"] = size
-        resolved_cache.record_resolved_cache(self.conn, ledger_id, data, now=now)
-        self.conn.commit()
+        # G3 (§3.1): the cache lives in the ops file — bank there, so the
+        # prepare route (which reads ops) sees the row.
+        self._bank_cache(ledger_id, data, now=now)
 
     def _ledger_id(self, tag):
         return self._one(
@@ -2046,8 +2094,10 @@ class V2StaticUrlProbeTests(V2WireFixture):
 
     `resolve_target` now probes the stored URL first (mocked here — no
     live network in tests): "alive" serves it exactly as before,
-    "dead" records the failure in the negative cache and falls through
-    to live resolve, "unknown" falls through without recording. A row
+    "dead" retires the banked row on the ops side (`_retire_cache_row`)
+    and falls through to live resolve — the ledger negative-cache
+    record is the daemon's write now, the API writes no ledger row —
+    "unknown" falls through without recording. A row
     the bank already proved dead skips the probe entirely. The probe
     itself is pinned by `V2StaticProbeUnitTests` below, through a fake
     opener.
@@ -2104,6 +2154,19 @@ class V2StaticUrlProbeTests(V2WireFixture):
         self.assertEqual(payload["poster_url"], work["poster_url"])
 
     def test_dead_static_url_falls_through_and_records_the_failure(self):
+        # G3 (§3.1): the failure is recorded on the OPS side — the dead
+        # probe retires the banked row at once, so the next press
+        # refuses it instead of re-probing it. The ledger
+        # negative-cache record is the daemon's write now: the API
+        # writes no ledger row for it.
+        source_id = self._one(
+            "SELECT id FROM download_sources WHERE resource_id = 'DUNE-CDN'")
+        self._bank_cache(
+            source_id,
+            {"url": "https://video-downloads.googleusercontent.com/DUNE-CDN",
+             "mime_type": "video/mp4", "service": "pixeldrain",
+             "expires_in": 3600.0})
+        self.assertIsNotNone(self._lookup_cache(source_id, want="watch"))
         resolver = unittest.mock.Mock(return_value=self._live_resolve())
         with unittest.mock.patch.object(
                 api_v2, "_probe_static_url",
@@ -2121,11 +2184,13 @@ class V2StaticUrlProbeTests(V2WireFixture):
         self.assertTrue(payload["resumable"])
         self.assertIsNone(payload["expires_in"])
         resolver.assert_called_once()
+        self.assertIsNone(
+            self._lookup_cache(source_id, want="watch"),
+            "the dead probe must retire the banked row at once")
         record = self._failure_record("DUNE-CDN")
-        self.assertIsNotNone(record["last_failed_at"])
-        self.assertEqual(record["failure_class"], "probe_failed")
-        self.assertEqual(record["failure_resolver_v"],
-                         fast_fetch.RESOLVER_VERSION)
+        self.assertIsNone(
+            record["last_failed_at"],
+            "the API writes no ledger negative-cache row (daemon-owned)")
 
     def test_unknown_static_url_falls_through_without_recording_a_failure(self):
         # A blocked (403/429) or unreachable host is evidence about the
@@ -2413,14 +2478,15 @@ class V2PlayBankedPrintPreferenceTests(V2WireFixture):
             " AND ledger_link_id IS NOT NULL ORDER BY id LIMIT 1",
             (release_id,))
         now = time.time()
-        resolved_cache.record_resolved_cache(
-            self.conn, ledger_id,
+        # G3 (§3.1): the cache lives in the ops file — bank there, so the
+        # walk (which reads ops) sees the row.
+        self._bank_cache(
+            ledger_id,
             {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
              "mime_type": "video/mp4", "service": "pixeldrain",
              "is_temporary": False, "expires_in": 7200.0,
              "resolved_at": now - age_seconds},
             now=now)
-        self.conn.commit()
 
     def _ledger_id(self, release_id):
         return self._one(
@@ -2478,8 +2544,8 @@ class V2PlayBankedPrintPreferenceTests(V2WireFixture):
         self._bank(sibling, age_seconds=9000)
         self.assertFalse(api_v2._release_has_servable_banked_candidate(
             self.conn, sibling))
-        self.assertIsNone(resolved_cache.lookup_cache(
-            self.conn, self._ledger_id(sibling), want="watch"))
+        self.assertIsNone(self._lookup_cache(
+            self._ledger_id(sibling), want="watch"))
 
 
 # ── 2. provenance: nothing that names a source ever leaves ──────────────────
@@ -2596,8 +2662,9 @@ class V2ProvenanceTests(V2WireFixture):
                            "error": "vegadrive returned a 503"})
         self.assertEqual(reply.status, 200)
         self.assert_clean(reply.json, label="report")
-        stored = self.conn.execute(
-            "SELECT detail FROM client_link_reports ORDER BY id DESC LIMIT 1").fetchone()
+        # G3 (§3.1): the report lands in the ops file, not the ledger.
+        stored = self._ops_fetchone(
+            "SELECT detail FROM client_link_reports ORDER BY id DESC LIMIT 1")
         self.assertNotIn("vegadrive", (stored[0] or "").lower())
         evidence = self.conn.execute(
             "SELECT error FROM cat_link_evidence ORDER BY probed_at DESC LIMIT 1"
@@ -2629,42 +2696,44 @@ class V2ProvenanceTests(V2WireFixture):
         """§6 fix 2: POST /links/{id}/report {"event": "failed"} is the
         client-report path the MAX_FAIL_COUNT docstring promises — three
         "failed" reports retire a fresh cache row, while "played" never
-        strikes it."""
+        strikes it.
+
+        G3 (§3.1): the cache row and the strikes both live in the ops
+        file — bank and read there, as the route does.
+        """
         now = time.time()
-        resolved_cache.record_resolved_cache(
-            self.conn, self.public_link_id,
+        self._bank_cache(
+            self.public_link_id,
             {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
              "mime_type": "video/mp4", "service": "pixeldrain",
              "expires_in": 3600.0},
             now=now)
-        self.conn.commit()
         self.assertIsNotNone(
-            resolved_cache.lookup_cache(self.conn, self.public_link_id,
-                                        want="watch", now=now))
+            self._lookup_cache(self.public_link_id,
+                               want="watch", now=now))
         for _ in range(resolved_cache.MAX_FAIL_COUNT):
             reply = self.post(
                 f"/api/v2/links/{self.handle(self.public_link_id)}/report",
                 {"event": "failed", "ms": 900})
             self.assertEqual(reply.status, 200)
         self.assertIsNone(
-            resolved_cache.lookup_cache(self.conn, self.public_link_id,
-                                        want="watch", now=now),
+            self._lookup_cache(self.public_link_id,
+                               want="watch", now=now),
             "three client 'failed' reports must retire the row")
         # A "played" report on a fresh row strikes nothing.
-        resolved_cache.record_resolved_cache(
-            self.conn, self.page_link_id,
+        self._bank_cache(
+            self.page_link_id,
             {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
              "mime_type": "video/mp4", "service": "pixeldrain",
              "expires_in": 3600.0},
             now=now)
-        self.conn.commit()
         reply = self.post(
             f"/api/v2/links/{self.handle(self.page_link_id)}/report",
             {"event": "played", "ms": 1200})
         self.assertEqual(reply.status, 200)
-        row = self.conn.execute(
+        row = self._ops_fetchone(
             "SELECT fail_count FROM resolved_cache WHERE link_id = ?",
-            (self.page_link_id,)).fetchone()
+            (self.page_link_id,))
         self.assertEqual(row[0], 0, "a 'played' report must not strike")
 
     def test_feed_playlist_addresses_only_our_own_routes(self):
@@ -3501,10 +3570,13 @@ class V2CursorTests(V2WireFixture):
         self.assertNotIn("work_id", reply.json)
         self.assertEqual(redact.parse_token(reply.json["link_ref"], self.secret,
                                            signed_only=True), self.public_link_id)
-        row = self.conn.execute(
-            "SELECT * FROM client_link_reports ORDER BY id DESC LIMIT 1").fetchone()
+        row = self._ops_fetchone(
+            "SELECT * FROM client_link_reports ORDER BY id DESC LIMIT 1")
         self.assertEqual(dict(row)["event"], "played")
         self.assertEqual(dict(row)["work_id"], self.public_work_id)
+        # G3 (§3.1): the evidence row is a daemon spool job — drain it
+        # before asserting it landed in cat_link_evidence.
+        self._drain_spool()
         evidence = self.conn.execute(
             "SELECT ok FROM cat_link_evidence ORDER BY probed_at DESC LIMIT 1"
             ).fetchone()
@@ -3512,6 +3584,7 @@ class V2CursorTests(V2WireFixture):
         failed = self.post(f"/api/v2/links/{self.handle(self.page_link_id)}/report",
                            {"event": "failed", "error": "embed gave a 403"})
         self.assertEqual(failed.status, 200)
+        self._drain_spool()
         evidence = self.conn.execute(
             "SELECT ok, error FROM cat_link_evidence ORDER BY probed_at DESC LIMIT 1"
             ).fetchone()
@@ -3533,6 +3606,9 @@ class V2CursorTests(V2WireFixture):
         # The row is keyed by the episode the client addressed — §S2 stores a
         # learned start position against (work_key, season, episode) and nothing
         # else, so a free-text chapter never decides which row moves.
+        # G3 (§3.1): the offset is a daemon spool job — drain the spool
+        # before asserting it reached cat_offsets.
+        self._drain_spool()
         addressed = self.conn.execute(
             "SELECT e.number AS episode_number, s.number AS season_number"
             " FROM cat_episodes e"
@@ -3627,6 +3703,9 @@ class V2LiveFillTests(V2WireFixture):
         self.assert_clean(reply.json, label="enrich")
         self.assertNotIn("posts_updated", reply.json)
         self.assertNotIn("post_id", set(deep_keys(reply.json)))
+        # G3 (§3.1): the fill persists through a daemon spool job —
+        # drain it before asserting the posts row.
+        self._drain_spool()
         row = self.conn.execute(
             "SELECT imdb_rating FROM posts WHERE id = ?", (empty,)).fetchone()
         self.assertEqual(row[0], "7.4")
@@ -3637,6 +3716,8 @@ class V2LiveFillTests(V2WireFixture):
             reply = self.post("/api/v2/enrich", {"post_id": empty})
         self.assertEqual(reply.status, 200)
         self.assertEqual(reply.json["status"], "filled")
+        # G3 (§3.1): the fill persists through a daemon spool job.
+        self._drain_spool()
         row = self.conn.execute(
             "SELECT imdb_rating FROM posts WHERE id = ?", (empty,)).fetchone()
         self.assertEqual(row[0], "7.4")

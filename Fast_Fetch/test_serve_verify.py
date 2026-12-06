@@ -33,6 +33,7 @@ import catalog_v2        # noqa: E402
 import fast_fetch        # noqa: E402
 import link_health       # noqa: E402
 import link_sweep        # noqa: E402
+import ops_db            # noqa: E402
 import panel_feed        # noqa: E402
 import redact            # noqa: E402
 import resolved_cache    # noqa: E402
@@ -1034,12 +1035,13 @@ class OptionGroupsVerifyTests(unittest.TestCase):
         self.assertEqual([t["band"] for t in groups[0]["tiers"]], ["720p"])
 
     def test_host_priority_orders_the_winner(self):
-        conn = sqlite3.connect(str(self.db_path))
-        serve_verify.seed_host_ranking(conn, [
-            {"host": "weak.example", "probes": 10, "successes": 0},
-            {"host": "good.example", "probes": 10, "successes": 10},
-        ], now=NOW)
-        conn.close()
+        # G3: host_health lives in the ops file — seed the ranking
+        # there, not in the ledger.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            serve_verify.seed_host_ranking(ops, [
+                {"host": "weak.example", "probes": 10, "successes": 0},
+                {"host": "good.example", "probes": 10, "successes": 10},
+            ], now=NOW)
         hosts = {"weak-link": "weak.example", "good-link": "good.example"}
 
         def verifier(link, conn):
@@ -1337,7 +1339,18 @@ class WarmAllBandsTests(unittest.TestCase):
 
 class PlayVerifiedTests(unittest.TestCase):
     def setUp(self):
-        self.conn = _mem_conn()
+        # G3: the cache lives in the ops file, and
+        # _release_has_verified_candidate reads it via
+        # ops_read(ledger_conn=conn) — so this fixture is file-backed
+        # (an in-memory ledger would resolve the ops file to the
+        # config-derived path) and banks through ops_write, the same
+        # file the walk reads. The ledger holds cat_links +
+        # download_sources only.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "play.db"
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.row_factory = sqlite3.Row
         self.addCleanup(self.conn.close)
         self.conn.execute(
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY, release_id INT,"
@@ -1346,7 +1359,6 @@ class PlayVerifiedTests(unittest.TestCase):
         self.conn.execute(
             "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
             " last_failed_at REAL, failure_resolver_v INTEGER)")
-        resolved_cache._ensure_schema(self.conn)
         for release_id, ledger_id in ((1, 11), (2, 22)):
             self.conn.execute(
                 "INSERT INTO cat_links (id, release_id, kind, playability,"
@@ -1359,24 +1371,24 @@ class PlayVerifiedTests(unittest.TestCase):
                 " failure_resolver_v) VALUES (?, NULL, NULL)", (ledger_id,))
         self.conn.commit()
 
+    def _bank(self, link_id, resolved_at):
+        # Bank into the OPS file (where the verified-candidate walk
+        # reads), passing the ledger conn for the size guard.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, link_id, {"url": "https://h.example/f.mp4",
+                               "resolved_at": resolved_at},
+                ledger_conn=self.conn)
+
     def test_verified_candidate_needs_a_fresh_banked_resolution(self):
         self.assertFalse(api_v2._release_has_verified_candidate(self.conn, 1))
-        resolved_cache.record_resolved_cache(
-            self.conn, 11, {"url": "https://h.example/f.mp4",
-                            "resolved_at": time.time()})
-        self.conn.commit()
+        self._bank(11, time.time())
         self.assertTrue(api_v2._release_has_verified_candidate(self.conn, 1))
-        resolved_cache.record_resolved_cache(
-            self.conn, 11, {"url": "https://h.example/f.mp4",
-                            "resolved_at": time.time() - 3600})
-        self.conn.commit()
+        self._bank(11, time.time() - 3600)
         self.assertFalse(api_v2._release_has_verified_candidate(self.conn, 1))
 
     def test_play_prefers_the_verified_print(self):
-        resolved_cache.record_resolved_cache(
-            self.conn, 22, {"url": "https://h.example/f.mp4",
-                            "resolved_at": time.time()})
-        self.conn.commit()
+        self._bank(22, time.time())
         bundles = {1: {"ok": True, "playable": True, "release_id": 1,
                        "quality_score": 90},
                    2: {"ok": True, "playable": True, "release_id": 2,
@@ -1639,7 +1651,8 @@ class FailOpenServeTests(unittest.TestCase):
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self.addCleanup(self.conn.close)
-        resolved_cache._ensure_schema(self.conn)
+        # G3: the cache table lives in the ops file (ensured by the
+        # ops_write in `_seed`); the ledger holds download_sources only.
         self.conn.execute(
             "CREATE TABLE download_sources (id INTEGER PRIMARY KEY,"
             " is_temporary INTEGER, last_failed_at REAL,"
@@ -1650,22 +1663,26 @@ class FailOpenServeTests(unittest.TestCase):
 
     def _seed(self, link_id, *, resolved_at, reverify_after,
               is_temporary=False, category="B"):
+        # G3: the catalog half (download_sources) stays in the ledger;
+        # the cache row lives in the ops file beside it.
         self.conn.execute(
             "INSERT INTO download_sources (id, is_temporary) VALUES (?, ?)",
             (link_id, 1 if is_temporary else 0))
-        self.conn.execute(
-            "INSERT INTO resolved_cache (link_id, url, category, kind,"
-            " mime_type, file_size_bytes, resolved_at, expires_at,"
-            " reverify_after, is_resumable, http_status, source)"
-            " VALUES (?, 'https://cdn.example/f.mp4', ?, 'file',"
-            " 'video/mp4', 1000, ?, NULL, ?, 1, 200, 'jit')",
-            (link_id, category, resolved_at, reverify_after))
         self.conn.commit()
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            ops.execute(
+                "INSERT INTO resolved_cache (link_id, url, category, kind,"
+                " mime_type, file_size_bytes, resolved_at, expires_at,"
+                " reverify_after, is_resumable, http_status, source)"
+                " VALUES (?, 'https://cdn.example/f.mp4', ?, 'file',"
+                " 'video/mp4', 1000, ?, NULL, ?, 1, 200, 'jit')",
+                (link_id, category, resolved_at, reverify_after))
 
     def _row(self, link_id):
-        return self.conn.execute(
-            "SELECT resolved_at, reverify_after FROM resolved_cache"
-            " WHERE link_id = ?", (link_id,)).fetchone()
+        with ops_db.ops_read(ledger_path=self.db_path) as ops:
+            return ops.execute(
+                "SELECT resolved_at, reverify_after FROM resolved_cache"
+                " WHERE link_id = ?", (link_id,)).fetchone()
 
     def _prober(self, **fields):
         calls = []

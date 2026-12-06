@@ -18,6 +18,7 @@ Fast_Fetch/fast_fetch.db-wal
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 
 # Generated catalog dumps. `fast_fetch.py export` and `export-html` write full
 # ledger rows — site names, hoster names, resource ids, final URLs — which is our

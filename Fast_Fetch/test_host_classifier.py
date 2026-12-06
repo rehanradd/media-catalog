@@ -983,19 +983,24 @@ class TestViewerShapeGate(unittest.TestCase):
         import tempfile
         import threading
 
+        import ops_db
+
         tmp_fd, tmp_path = tempfile.mkstemp(suffix=".db")
         os.close(tmp_fd)
         self.addCleanup(os.unlink, tmp_path)
+        ops_path = str(ops_db.ops_path(tmp_path))
+        self.addCleanup(lambda: os.path.exists(ops_path)
+                        and os.unlink(ops_path))
         db = sqlite3.connect(tmp_path)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, is_18_plus INTEGER DEFAULT 0)")
         db.execute("CREATE TABLE releases (id INTEGER PRIMARY KEY, post_id INTEGER)")
         db.execute("CREATE TABLE download_sources (id INTEGER PRIMARY KEY, release_id INTEGER)")
-        _rc.init_resolved_cache(db)
         for lid in (11, 12, 13, 14, 15, 16):
             db.execute("INSERT INTO posts (id, is_18_plus) VALUES (?, 0)", (lid,))
             db.execute("INSERT INTO releases (id, post_id) VALUES (?, ?)", (lid, lid))
             db.execute("INSERT INTO download_sources (id, release_id) VALUES (?, ?)", (lid, lid))
+        db.commit()
         future = time.time() + 86400
         poison = (
             (11, self.VIEWER, "file"),            # drive /view as 'file' A
@@ -1005,21 +1010,24 @@ class TestViewerShapeGate(unittest.TestCase):
             (15, "https://cdn.example.invalid/manifest.m3u8", "playlist"),  # legit playlist row
             (16, self.VIEWER, "file"),            # banked viewer URL, for the fault drill
         )
-        for lid, url, kind in poison:
-            db.execute("INSERT INTO resolved_cache (link_id, url, category, kind,"
-                       " resolved_at, reverify_after) VALUES (?,?,'A',?,?,?)",
-                       (lid, url, kind, time.time(), future))
-        db.commit()
+        # G3: the banked rows live in the ops file, not the ledger.
+        with ops_db.ops_write(ledger_path=tmp_path) as ops:
+            _rc.init_resolved_cache(ops)
+            for lid, url, kind in poison:
+                ops.execute("INSERT INTO resolved_cache (link_id, url, category, kind,"
+                            " resolved_at, reverify_after) VALUES (?,?,'A',?,?,?)",
+                            (lid, url, kind, time.time(), future))
         # Sibling non-emptiness assertion (FLEET_NOTICE_vacuous_loops): the
         # bank fixture is the collection every claim below loops its requests
         # over; emptied, the refusals would pass on absent rows. Pinned by
         # literal count AND by the DB itself.
         self.assertEqual(len(poison), 6)
-        self.assertEqual(
-            db.execute("SELECT count(*) FROM resolved_cache").fetchone()[0], 6)
-        self.assertEqual(
-            db.execute("SELECT count(*) FROM resolved_cache "
-                       "WHERE kind='file'").fetchone()[0], 5)
+        with ops_db.ops_read(ledger_path=tmp_path) as ops:
+            self.assertEqual(
+                ops.execute("SELECT count(*) FROM resolved_cache").fetchone()[0], 6)
+            self.assertEqual(
+                ops.execute("SELECT count(*) FROM resolved_cache "
+                            "WHERE kind='file'").fetchone()[0], 5)
 
         saved_db, saved_secret = _viewer.DB_PATH, _viewer._SIGNING_SECRET
         _viewer.DB_PATH = tmp_path
@@ -1190,9 +1198,16 @@ class TestViewerShapeGate(unittest.TestCase):
         # every request, plus accounts_api.state_db's schema check once per
         # process (its _SCHEMA_READY global), so the analytics count is 1
         # when a previous request already warmed it, 2 on a cold process.
-        # The branch's shortener tail it counted opens nothing here:
-        # shortening runs only for `?via=web` since the 2026-11-06 owner
-        # decision. The route does NOT call _ensure_schema on this path,
+        # G3 (2026-12-06): the cache lookup's get_db is now a read-only
+        # URI connect (counted as the catalog path after URI
+        # normalisation, below), and the hit path opens 3 more on the
+        # ops file beside the catalog — the ops read for the lookup
+        # (which costs its own existence probe, `ops_db._has_resolved_cache`,
+        # plus the read itself), and one short ops write for the
+        # fill-hit counter. The branch's
+        # shortener tail it counted opens nothing here: shortening runs
+        # only for `?via=web` since the 2026-11-06 owner decision. The
+        # route does NOT call _ensure_schema on this path,
         # signing_secret() is process-cached, and the limiter is in-memory.
         #
         # The counter wraps the stdlib sqlite3.connect attribute itself, so
@@ -1204,23 +1219,31 @@ class TestViewerShapeGate(unittest.TestCase):
         import tempfile
         import threading
 
+        import ops_db
+
         tmp_fd, tmp_path = tempfile.mkstemp(suffix=".db")
         os.close(tmp_fd)
         self.addCleanup(os.unlink, tmp_path)
+        ops_path = str(ops_db.ops_path(tmp_path))
+        self.addCleanup(lambda: os.path.exists(ops_path)
+                        and os.unlink(ops_path))
         db = sqlite3.connect(tmp_path)
         db.execute("CREATE TABLE posts (id INTEGER PRIMARY KEY, is_18_plus INTEGER DEFAULT 0)")
         db.execute("CREATE TABLE releases (id INTEGER PRIMARY KEY, post_id INTEGER)")
         db.execute("CREATE TABLE download_sources (id INTEGER PRIMARY KEY, release_id INTEGER)")
-        _rc.init_resolved_cache(db)
         db.execute("INSERT INTO posts (id, is_18_plus) VALUES (21, 0)")
         db.execute("INSERT INTO releases (id, post_id) VALUES (21, 21)")
         db.execute("INSERT INTO download_sources (id, release_id) VALUES (21, 21)")
-        # The warm-hit row: a genuine direct file inside its horizon.
-        db.execute("INSERT INTO resolved_cache (link_id, url, category, kind,"
-                   " resolved_at, reverify_after) VALUES (?,?,'A','file',?,?)",
-                   (21, self.PIXELDRAIN_REAL, time.time(), time.time() + 86400))
         db.commit()
-        db.close()   # fixture setup done — no setup connect may sit in the count
+        db.close()
+        # G3: the warm-hit row lives in the ops file, not the ledger.
+        with ops_db.ops_write(ledger_path=tmp_path) as ops:
+            _rc.init_resolved_cache(ops)
+            # The warm-hit row: a genuine direct file inside its horizon.
+            ops.execute("INSERT INTO resolved_cache (link_id, url, category, kind,"
+                        " resolved_at, reverify_after) VALUES (?,?,'A','file',?,?)",
+                        (21, self.PIXELDRAIN_REAL, time.time(), time.time() + 86400))
+        # fixture setup done — no setup connect may sit in the count
 
         saved_db, saved_secret = _viewer.DB_PATH, _viewer._SIGNING_SECRET
         saved_log = _viewer.DashboardHandler.log_message
@@ -1252,7 +1275,13 @@ class TestViewerShapeGate(unittest.TestCase):
         real_connect = sqlite3.connect
 
         def counting_connect(*a, **k):
-            connects.append(str(a[0] if a else k.get("database", "")))
+            # G3: get_db / ops_read connect by read-only URI
+            # (``file:<path>?mode=ro``) — normalise to the plain path so
+            # the pin counts files, not connect spellings.
+            target = str(a[0] if a else k.get("database", ""))
+            if target.startswith("file:"):
+                target = target[5:].split("?", 1)[0]
+            connects.append(target)
             return real_connect(*a, **k)
 
         sqlite3.connect = counting_connect
@@ -1270,28 +1299,38 @@ class TestViewerShapeGate(unittest.TestCase):
         self.assertEqual(resp.status, 302,
                          f"the pinned path must be a warm cache hit, not a "
                          f"fallthrough (got {resp.status}: {body[:120]!r})")
-        # The catalog side is pinned exactly; the analytics side is pinned
-        # as a 1–2 range (state_db's once-per-process schema check), and
-        # nothing may connect anywhere else. Changing any of these numbers
-        # requires updating HITPATH_CONNECTIONS.md WITH the code change.
+        # The catalog side is pinned exactly; the ops side is pinned
+        # exactly (the lookup read plus its existence probe, and one
+        # short write for the fill-hit counter); the analytics side is
+        # pinned as a 1–2 range (state_db's once-per-process schema
+        # check), and nothing may connect anywhere else. Changing any
+        # of these numbers requires updating HITPATH_CONNECTIONS.md
+        # WITH the code change.
         import accounts
         user_state = str(accounts.default_db_path())
         catalog = [p for p in connects if p == tmp_path]
+        ops = [p for p in connects if p == ops_path]
         analytics = [p for p in connects if p == user_state]
         self.assertEqual(
             len(catalog), 3,
             "a cache-hit /api/v1/download request opened "
             f"{len(catalog)} catalog connections (pinned 3: adult gate, "
-            "quality gate, cache lookup — see HITPATH_CONNECTIONS.md)")
+            "quality gate, cache lookup \u2014 see HITPATH_CONNECTIONS.md)")
+        self.assertEqual(
+            len(ops), 3,
+            "a cache-hit /api/v1/download request opened "
+            f"{len(ops)} ops connections (pinned 3: the lookup's "
+            "existence probe + the lookup read, and the ops write for "
+            "the fill-hit counter)")
         self.assertIn(
             len(analytics), (1, 2),
-            "the playback-analytics tail must open 1–2 user-state "
-            f"connections (record_event every request + state_db's "
+            "the playback-analytics tail must open 1\u20132 user-state "
+            "connections (record_event every request + state_db's "
             f"once-per-process schema check), got {len(analytics)}")
         self.assertEqual(
-            len(connects), len(catalog) + len(analytics),
-            "every counted connect must target the fixture DB or the "
-            f"user-state DB, got {connects}")
+            len(connects), len(catalog) + len(ops) + len(analytics),
+            "every counted connect must target the fixture DB, the ops "
+            f"DB or the user-state DB, got {connects}")
 
     def test_kind_gate_expectations(self):
         # THE HANDOFF ASSERTIONS (resolved_cache._derive_kind + fragment

@@ -41,6 +41,7 @@ os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fast_fetch  # noqa: E402
+import ops_db  # noqa: E402
 import prefetch_worker  # noqa: E402
 import resolved_cache  # noqa: E402
 import tiers  # noqa: E402
@@ -88,6 +89,33 @@ def _make_conn() -> sqlite3.Connection:
     conn.executescript(_SCHEMA)
     resolved_cache.init_resolved_cache(conn)
     return conn
+
+
+def _ledger_file(tmp) -> Path:
+    """A file-backed ledger with NO resolved_cache table (plan §3.1):
+    the worker must never create one there — cache state lives in the
+    ops file beside it (`<tmp>/radd_ops.db`)."""
+    path = Path(tmp) / "ledger.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(_SCHEMA)
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _ops_count(ledger_path) -> int:
+    """Rows in the ops file's resolved_cache for a ledger path."""
+    with ops_db.ops_read(ledger_path=str(ledger_path)) as ops_conn:
+        return ops_conn.execute(
+            "SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
+
+
+def _ops_row(ledger_path, link_id):
+    """One ops-file cache row for a link id, or None."""
+    with ops_db.ops_read(ledger_path=str(ledger_path)) as ops_conn:
+        return ops_conn.execute(
+            "SELECT link_id, url, source FROM resolved_cache"
+            " WHERE link_id = ?", (link_id,)).fetchone()
 
 
 def _add_public_post(conn, post_id=1, release_id=10, source_id=100):
@@ -166,13 +194,21 @@ def _fake_resolve_factory(calls):
 
 
 class TestSweepWarmsCache(unittest.TestCase):
-    def _run(self, conn, calls, **over):
+    def _run(self, tmp, calls, **over):
+        """Run one sweep against the file ledger in `tmp`.
+
+        The ledger is file-backed (a mode=ro open cannot read an
+        in-memory DB) and RADD_DB_PATH points the worker at it, so the
+        ops file lands beside it in the same temp dir — no shared
+        state between tests, no writes to the repo's own DB path.
+        """
         kwargs = dict(limit=1, min_fresh=3600.0, load_ceiling=4.0,
                       fail_backoff=900.0, dry_run=False, verbose=False,
                       max_wait_seconds=300.0, _failure_backoff={})
         kwargs.update(over)
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
+        ledger = Path(tmp) / "ledger.db"
+        with mock.patch.dict(os.environ,
+                             {"RADD_DB_PATH": str(ledger)}), \
              mock.patch.object(fast_fetch, "resolve_live_source",
                                side_effect=_fake_resolve_factory(calls)), \
              mock.patch.object(prefetch_worker, "current_load",
@@ -182,63 +218,68 @@ class TestSweepWarmsCache(unittest.TestCase):
     def test_sweep_warms_then_skips_warm_rows(self):
         """The proof gap A7 needs: a sweep banks a pool row, a second sweep
         serves it and does not re-resolve."""
-        conn = _make_conn()
-        _add_public_post(conn)
-        calls: list = []
-        stats = self._run(conn, calls)
-        self.assertEqual(stats["posts"], 1)
-        self.assertEqual(stats["tier1"], 1)
-        self.assertEqual(stats["resolved"], 1)
-        self.assertEqual(stats["failed"], 0)
-        self.assertEqual(calls, [(100, True, True)],
-                         "the worker must resolve under the honest v2 contract "
-                         "— and, as a background worker, it opts into the "
-                         "filemoon PoW mint (API-06), so a press never solves")
-        row = conn.execute(
-            "SELECT link_id, url, source FROM resolved_cache WHERE link_id = 100"
-        ).fetchone()
-        self.assertIsNotNone(row, "the sweep must bank a cache row")
-        self.assertEqual(row["source"], "pool")
-        self.assertTrue(row["url"].endswith("/TEST100"))
-        self.assertIsNotNone(resolved_cache.lookup_cache(conn, 100),
-                             "a banked row must serve immediately")
-        stats2 = self._run(conn, calls)
-        self.assertEqual(stats2["warm"], 1, "the second sweep must skip the warm row")
-        self.assertEqual(stats2["resolved"], 0)
-        self.assertEqual(len(calls), 1, "a warm row must not be re-resolved")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
+            calls: list = []
+            stats = self._run(tmp, calls)
+            self.assertEqual(stats["posts"], 1)
+            self.assertEqual(stats["tier1"], 1)
+            self.assertEqual(stats["resolved"], 1)
+            self.assertEqual(stats["failed"], 0)
+            self.assertEqual(calls, [(100, True, True)],
+                             "the worker must resolve under the honest v2 contract "
+                             "— and, as a background worker, it opts into the "
+                             "filemoon PoW mint (API-06), so a press never solves")
+            row = _ops_row(ledger, 100)
+            self.assertIsNotNone(row, "the sweep must bank a cache row")
+            self.assertEqual(row["source"], "pool")
+            self.assertTrue(row["url"].endswith("/TEST100"))
+            with ops_db.ops_read(ledger_path=str(ledger)) as ops_conn:
+                self.assertIsNotNone(
+                    resolved_cache.lookup_cache(ops_conn, 100),
+                    "a banked row must serve immediately")
+            stats2 = self._run(tmp, calls)
+            self.assertEqual(stats2["warm"], 1, "the second sweep must skip the warm row")
+            self.assertEqual(stats2["resolved"], 0)
+            self.assertEqual(len(calls), 1, "a warm row must not be re-resolved")
 
     def test_failed_resolve_banks_nothing_and_backs_off(self):
         """A v2 refusal is not cacheable, and the in-process backoff holds
         the link for the rest of the sweep cycle."""
-        conn = _make_conn()
-        _add_public_post(conn)
-        calls: list = []
-        backoff: dict[int, float] = {}
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
-             mock.patch.object(fast_fetch, "resolve_live_source",
-                               side_effect=lambda sid, v2=True, background=False, allow_pow_solve=False: (
-                                   calls.append((sid, v2)),
-                                   {"success": False, "code": "no_playable_source",
-                                    "reason": "re_resolve_failed"})[1]), \
-             mock.patch.object(prefetch_worker, "current_load",
-                               return_value=0.1):
-            stats = prefetch_worker.prefetch_once(
-                limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=300.0,
-                _failure_backoff=backoff)
-            self.assertEqual(stats["failed"], 1)
-            self.assertEqual(stats["resolved"], 1)
-            n = conn.execute(
-                "SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
-            self.assertEqual(n, 0, "a failed resolve must bank nothing")
-            stats2 = prefetch_worker.prefetch_once(
-                limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=300.0,
-                _failure_backoff=backoff)
-            self.assertEqual(stats2["resolved"], 0,
-                             "the backoff must hold the failed link")
-            self.assertEqual(len(calls), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
+            calls: list = []
+            backoff: dict[int, float] = {}
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=lambda sid, v2=True, background=False, allow_pow_solve=False: (
+                                       calls.append((sid, v2)),
+                                       {"success": False, "code": "no_playable_source",
+                                        "reason": "re_resolve_failed"})[1]), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1):
+                stats = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=300.0,
+                    _failure_backoff=backoff)
+                self.assertEqual(stats["failed"], 1)
+                self.assertEqual(stats["resolved"], 1)
+                self.assertEqual(_ops_count(ledger), 0,
+                                 "a failed resolve must bank nothing")
+                stats2 = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=300.0,
+                    _failure_backoff=backoff)
+                self.assertEqual(stats2["resolved"], 0,
+                                 "the backoff must hold the failed link")
+                self.assertEqual(len(calls), 1)
 
     def test_refused_bank_counts_as_failed_row(self):
         """Branch 2 (self-healing): a resolve that banks nothing because
@@ -246,54 +287,59 @@ class TestSweepWarmsCache(unittest.TestCase):
         as no_playable_source — so the backoff holds the link instead
         of retrying it hot. The named regression is the v2.0.0
         incident: HTML saved as .mkv and reported success."""
-        conn = _make_conn()
-        _add_public_post(conn)
-        calls: list = []
-        backoff: dict[int, float] = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
+            calls: list = []
+            backoff: dict[int, float] = {}
 
-        def _html_resolve(sid, v2=True, background=False,
-                          allow_pow_solve=False):
-            calls.append((sid, v2))
-            return {"success": True, "id": sid,
-                    "url": "https://media.example.test/file.mkv",
-                    "service": "pixeldrain", "is_temporary": False,
-                    "is_resumable": True, "mime_type": "video/mp4",
-                    "file_size_bytes": 2_000_000_000}
+            def _html_resolve(sid, v2=True, background=False,
+                              allow_pow_solve=False):
+                calls.append((sid, v2))
+                return {"success": True, "id": sid,
+                        "url": "https://media.example.test/file.mkv",
+                        "service": "pixeldrain", "is_temporary": False,
+                        "is_resumable": True, "mime_type": "video/mp4",
+                        "file_size_bytes": 2_000_000_000}
 
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
-             mock.patch.object(fast_fetch, "resolve_live_source",
-                               side_effect=_html_resolve), \
-             mock.patch.object(prefetch_worker, "current_load",
-                               return_value=0.1), \
-             mock.patch.object(resolved_cache, "_media_probe",
-                               return_value=(False, None)):
-            stats = prefetch_worker.prefetch_once(
-                limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=300.0,
-                _failure_backoff=backoff)
-            self.assertEqual(stats["failed"], 1)
-            self.assertEqual(stats["resolved"], 1)
-            n = conn.execute(
-                "SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
-            self.assertEqual(n, 0, "a refused bank must write no row")
-            stats2 = prefetch_worker.prefetch_once(
-                limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=300.0,
-                _failure_backoff=backoff)
-            self.assertEqual(stats2["resolved"], 0,
-                             "the backoff must hold the failed link")
-            self.assertEqual(len(calls), 1)
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_html_resolve), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1), \
+                 mock.patch.object(resolved_cache, "_media_probe",
+                                   return_value=(False, None)):
+                stats = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=300.0,
+                    _failure_backoff=backoff)
+                self.assertEqual(stats["failed"], 1)
+                self.assertEqual(stats["resolved"], 1)
+                self.assertEqual(_ops_count(ledger), 0,
+                                 "a refused bank must write no row")
+                stats2 = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=300.0,
+                    _failure_backoff=backoff)
+                self.assertEqual(stats2["resolved"], 0,
+                                 "the backoff must hold the failed link")
+                self.assertEqual(len(calls), 1)
 
     def test_post_with_no_playable_link_is_skipped(self):
-        conn = _make_conn()
-        conn.execute("INSERT INTO posts VALUES (4, 'No Links', 'No Links', 0, 'no-links')")
-        conn.commit()
-        calls: list = []
-        stats = self._run(conn, calls)
-        self.assertEqual(stats["posts"], 1)
-        self.assertEqual(stats["skipped_no_link"], 1)
-        self.assertEqual(calls, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.execute("INSERT INTO posts VALUES (4, 'No Links', 'No Links', 0, 'no-links')")
+            conn.commit()
+            conn.close()
+            calls: list = []
+            stats = self._run(tmp, calls)
+            self.assertEqual(stats["posts"], 1)
+            self.assertEqual(stats["skipped_no_link"], 1)
+            self.assertEqual(calls, [])
 
 
 def _add_post(conn, post_id, title="Film"):
@@ -382,14 +428,15 @@ class TestFillLinks(unittest.TestCase):
 
 
 class TestFillSweep(unittest.TestCase):
-    def _run(self, conn, calls, **over):
+    def _run(self, tmp, calls, **over):
         kwargs = dict(limit=10, min_fresh=3600.0, load_ceiling=4.0,
                       fail_backoff=900.0, dry_run=False, verbose=False,
                       max_wait_seconds=300.0, _failure_backoff={},
                       mode="fill", pins=())
         kwargs.update(over)
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
+        ledger = Path(tmp) / "ledger.db"
+        with mock.patch.dict(os.environ,
+                             {"RADD_DB_PATH": str(ledger)}), \
              mock.patch.object(fast_fetch, "resolve_live_source",
                                side_effect=_fake_resolve_factory(calls)), \
              mock.patch.object(prefetch_worker, "current_load",
@@ -398,54 +445,66 @@ class TestFillSweep(unittest.TestCase):
 
     def test_pins_go_first(self):
         """Pins resolve in pin order, not priority order."""
-        conn = _make_conn()
-        _add_post(conn, 1, "Low")
-        _add_release(conn, 1, 10, 100, "1080p")
-        _add_post(conn, 2, "High")
-        _add_release(conn, 2, 20, 200, "1080p")
-        _add_release(conn, 2, 21, 201, "1080p")
-        calls: list = []
-        stats = self._run(conn, calls, pins=(1, 2), limit=2)
-        self.assertEqual(stats["pins"], 2)
-        self.assertEqual([c[0] for c in calls], [100, 200])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_post(conn, 1, "Low")
+            _add_release(conn, 1, 10, 100, "1080p")
+            _add_post(conn, 2, "High")
+            _add_release(conn, 2, 20, 200, "1080p")
+            _add_release(conn, 2, 21, 201, "1080p")
+            conn.close()
+            calls: list = []
+            stats = self._run(tmp, calls, pins=(1, 2), limit=2)
+            self.assertEqual(stats["pins"], 2)
+            self.assertEqual([c[0] for c in calls], [100, 200])
 
     def test_flagged_pin_is_dropped(self):
         """A pin is an operator's wish, never a bypass of the adult law."""
-        conn = _make_conn()
-        _add_public_post(conn)
-        _add_flagged_post(conn)
-        calls: list = []
-        stats = self._run(conn, calls, pins=(2, 1), limit=2)
-        self.assertEqual(stats["pins"], 1)
-        self.assertEqual([c[0] for c in calls], [100])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            _add_flagged_post(conn)
+            conn.close()
+            calls: list = []
+            stats = self._run(tmp, calls, pins=(2, 1), limit=2)
+            self.assertEqual(stats["pins"], 1)
+            self.assertEqual([c[0] for c in calls], [100])
 
     def test_hubcloud_family_resolves_last(self):
         """A hubcloud-family link resolves last even when its title has the
         higher priority — its FSL/FSLv2 clock must start as late as
         possible."""
-        conn = _make_conn()
-        _add_post(conn, 1, "Hub")
-        _add_release(conn, 1, 10, 100, "1080p", service="hubcloud",
-                     source_url="https://hubcloud.example/file/1")
-        _add_release(conn, 1, 11, 101, "1080p", service="hubcloud",
-                     source_url="https://hubcloud.example/file/2")
-        _add_post(conn, 2, "Pixel")
-        _add_release(conn, 2, 20, 200, "1080p")
-        calls: list = []
-        self._run(conn, calls, limit=2)
-        self.assertEqual([c[0] for c in calls], [200, 100])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_post(conn, 1, "Hub")
+            _add_release(conn, 1, 10, 100, "1080p", service="hubcloud",
+                         source_url="https://hubcloud.example/file/1")
+            _add_release(conn, 1, 11, 101, "1080p", service="hubcloud",
+                         source_url="https://hubcloud.example/file/2")
+            _add_post(conn, 2, "Pixel")
+            _add_release(conn, 2, 20, 200, "1080p")
+            conn.close()
+            calls: list = []
+            self._run(tmp, calls, limit=2)
+            self.assertEqual([c[0] for c in calls], [200, 100])
 
     def test_fill_warmup_cap_bounds_links(self):
         """The cap slices links, start rung first: a cap of 1 keeps the
         480p link and drops the auto rung."""
-        conn = _make_conn()
-        _add_post(conn, 1, "Multi")
-        _add_release(conn, 1, 10, 100, "480p")
-        _add_release(conn, 1, 11, 101, "1080p")
-        calls: list = []
-        stats = self._run(conn, calls, limit=1, warmup_count=1)
-        self.assertEqual(stats["links"], 1)
-        self.assertEqual([c[0] for c in calls], [100])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_post(conn, 1, "Multi")
+            _add_release(conn, 1, 10, 100, "480p")
+            _add_release(conn, 1, 11, 101, "1080p")
+            conn.close()
+            calls: list = []
+            stats = self._run(tmp, calls, limit=1, warmup_count=1)
+            self.assertEqual(stats["links"], 1)
+            self.assertEqual([c[0] for c in calls], [100])
 
 
 class TestParsePins(unittest.TestCase):
@@ -490,10 +549,12 @@ class TestPrefetchLock(unittest.TestCase):
     def test_guarded_sweep_yields_when_locked(self):
         """A held family lock yields the run without resolving anything;
         once free, the same guarded call runs the sweep."""
-        conn = _make_conn()
-        _add_public_post(conn)
         calls: list = []
         with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
             lock = str(Path(tmp) / "prefetch.lock")
             held = prefetch_worker._try_flock(lock)
             self.assertIsNotNone(held)
@@ -502,7 +563,7 @@ class TestPrefetchLock(unittest.TestCase):
                 autocrawl_lock_path=str(Path(tmp) / "nope.lock"),
                 max_autocrawl_wait_seconds=300.0, min_fresh=3600.0,
                 load_ceiling=4.0, fail_backoff=900.0, verbose=False,
-                max_wait_seconds=0.05)
+                max_wait_seconds=0.05, db=str(ledger))
             try:
                 with mock.patch.object(fast_fetch, "resolve_live_source",
                                        side_effect=_fake_resolve_factory(calls)):
@@ -513,9 +574,7 @@ class TestPrefetchLock(unittest.TestCase):
                 self.assertEqual(calls, [])
             finally:
                 held.close()
-            with mock.patch.object(fast_fetch, "get_db",
-                                   side_effect=lambda: _yield_conn(conn)), \
-                 mock.patch.object(fast_fetch, "resolve_live_source",
+            with mock.patch.object(fast_fetch, "resolve_live_source",
                                    side_effect=_fake_resolve_factory(calls)), \
                  mock.patch.object(prefetch_worker, "current_load",
                                    return_value=0.1):
@@ -537,18 +596,24 @@ class TestAdultExclusion(unittest.TestCase):
         _add_twin_post(conn)
         self.assertEqual(prefetch_worker.select_priority_posts(conn, 10), [])
         calls: list = []
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
-             mock.patch.object(fast_fetch, "resolve_live_source",
-                               side_effect=_fake_resolve_factory(calls)), \
-             mock.patch.object(prefetch_worker, "current_load",
-                               return_value=0.1):
-            stats = prefetch_worker.prefetch_once(
-                limit=10, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=300.0,
-                _failure_backoff={})
-        self.assertEqual(stats["posts"], 0)
-        self.assertEqual(calls, [], "no adult link may ever be resolved")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            lconn = sqlite3.connect(ledger)
+            _add_flagged_post(lconn)
+            _add_twin_post(lconn)
+            lconn.close()
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_fake_resolve_factory(calls)), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1):
+                stats = prefetch_worker.prefetch_once(
+                    limit=10, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=300.0,
+                    _failure_backoff={})
+            self.assertEqual(stats["posts"], 0)
+            self.assertEqual(calls, [], "no adult link may ever be resolved")
 
 
 class TestLoadGate(unittest.TestCase):
@@ -588,25 +653,27 @@ class TestLoadGate(unittest.TestCase):
     def test_sweep_yields_on_busy_box(self):
         """The sweep-level consequence: gated=1, nothing resolved, nothing
         banked, and the next timer firing retries."""
-        conn = _make_conn()
-        _add_public_post(conn)
-        calls: list = []
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(conn)), \
-             mock.patch.object(fast_fetch, "resolve_live_source",
-                               side_effect=_fake_resolve_factory(calls)), \
-             mock.patch.object(prefetch_worker, "current_load",
-                               return_value=9.0), \
-             mock.patch.object(prefetch_worker, "LOAD_POLL_SECONDS", 0.01):
-            stats = prefetch_worker.prefetch_once(
-                limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
-                dry_run=False, verbose=False, max_wait_seconds=0.05,
-                _failure_backoff={})
-        self.assertEqual(stats["gated"], 1)
-        self.assertEqual(stats["resolved"], 0)
-        self.assertEqual(calls, [])
-        n = conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
-        self.assertEqual(n, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
+            calls: list = []
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_fake_resolve_factory(calls)), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=9.0), \
+                 mock.patch.object(prefetch_worker, "LOAD_POLL_SECONDS", 0.01):
+                stats = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0, fail_backoff=900.0,
+                    dry_run=False, verbose=False, max_wait_seconds=0.05,
+                    _failure_backoff={})
+            self.assertEqual(stats["gated"], 1)
+            self.assertEqual(stats["resolved"], 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(_ops_count(ledger), 0)
 
 
 class TestRunModeUnits(unittest.TestCase):
@@ -693,9 +760,14 @@ class TestCliDryRun(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("would resolve source #100", proc.stdout)
             conn = sqlite3.connect(db)
-            n = conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
+            has_cache = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'resolved_cache'").fetchone()
             conn.close()
-            self.assertEqual(n, 0, "a dry run must bank nothing")
+            self.assertIsNone(has_cache,
+                              "a dry run must not write the ledger")
+            self.assertEqual(_ops_count(db), 0,
+                             "a dry run must bank nothing")
 
     def test_fill_dry_run_plans_both_rungs(self):
         """--fill --dry-run plans the start rung AND the auto rung, banks
@@ -718,9 +790,14 @@ class TestCliDryRun(unittest.TestCase):
             self.assertIn("would resolve source #500", proc.stdout)
             self.assertIn("would resolve source #501", proc.stdout)
             conn = sqlite3.connect(db)
-            n = conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
+            has_cache = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'resolved_cache'").fetchone()
             conn.close()
-            self.assertEqual(n, 0, "a dry run must bank nothing")
+            self.assertIsNone(has_cache,
+                              "a dry run must not write the ledger")
+            self.assertEqual(_ops_count(db), 0,
+                             "a dry run must bank nothing")
 
     def test_topup_dry_run_covers_top_100(self):
         """--topup --dry-run plans the top 100 titles (FILL_TOPUP_LIMIT),
@@ -744,9 +821,103 @@ class TestCliDryRun(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("selected 100 priority titles", proc.stdout)
             conn = sqlite3.connect(db)
-            n = conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0]
+            has_cache = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'resolved_cache'").fetchone()
             conn.close()
-            self.assertEqual(n, 0, "a dry run must bank nothing")
+            self.assertIsNone(has_cache,
+                              "a dry run must not write the ledger")
+            self.assertEqual(_ops_count(db), 0,
+                             "a dry run must bank nothing")
+
+
+class TestOpsRetarget(unittest.TestCase):
+    """Plan §3.1: the cache lives in the ops file, never the ledger."""
+
+    def test_first_run_creates_ops_file_and_leaves_ledger_alone(self):
+        """A ledger that never had resolved_cache + no ops file: the
+        sweep still runs, banks into the ops file, and the ledger gains
+        no cache table — a lookup on a missing table is a miss, not an
+        exception."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            _add_public_post(conn)
+            conn.close()
+            self.assertFalse((Path(tmp) / "radd_ops.db").exists())
+            calls: list = []
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_fake_resolve_factory(calls)), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1):
+                stats = prefetch_worker.prefetch_once(
+                    limit=1, min_fresh=3600.0, load_ceiling=4.0,
+                    fail_backoff=900.0, dry_run=False, verbose=False,
+                    max_wait_seconds=300.0, _failure_backoff={})
+            self.assertEqual(stats["resolved"], 1)
+            self.assertTrue((Path(tmp) / "radd_ops.db").is_file(),
+                            "the first run creates the ops file")
+            self.assertEqual(_ops_count(ledger), 1)
+            conn = sqlite3.connect(ledger)
+            try:
+                self.assertFalse(
+                    prefetch_worker._ledger_has_table(conn, "resolved_cache"),
+                    "banking must not create the cache table on the ledger")
+                self.assertTrue(
+                    prefetch_worker._ledger_has_table(conn, "posts"))
+            finally:
+                conn.close()
+
+    def test_resolved_cache_conn_read_misses_and_write_banks(self):
+        """_resolved_cache_conn: write=False answers lookups without the
+        flock (a miss on a fresh ops file); write=True banks one row
+        under it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.execute(
+                "INSERT INTO posts VALUES (1, 'Film', 'Film', 0, 'film-1')")
+            conn.commit()
+            with prefetch_worker._resolved_cache_conn(conn) as ops_conn:
+                self.assertIsNone(
+                    resolved_cache.lookup_cache(ops_conn, 100))
+            with prefetch_worker._resolved_cache_conn(
+                    conn, write=True) as ops_conn:
+                stored = resolved_cache.record_resolved_cache(
+                    ops_conn, 100,
+                    {"url": "https://pixeldrain.com/api/file/TEST100",
+                     "service": "pixeldrain", "is_temporary": False,
+                     "is_resumable": True, "mime_type": "video/mp4",
+                     "file_size_bytes": 2_000_000_000},
+                    source="pool", ledger_conn=conn)
+                self.assertIsNotNone(stored)
+            conn.close()
+            self.assertEqual(_ops_count(ledger), 1)
+            self.assertIsNotNone(_ops_row(ledger, 100))
+
+    def test_demand_pins_read_ops_and_exclude_flagged(self):
+        """Demand aggregates in the ops file, the adult exclusion reads
+        the ledger: a hot flagged work and its hot unflagged twin are
+        both dropped, the hot public work survives."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_public_post(conn, post_id=1)
+            _add_flagged_post(conn, post_id=2)
+            _add_twin_post(conn, post_id=3)
+            conn.commit()
+            with ops_db.ops_write(ledger_path=str(ledger)) as ops_conn:
+                for work_id in (1, 2, 3):
+                    for _ in range(resolved_cache.DEMAND_MIN_PRESSES):
+                        resolved_cache.note_cold_press(
+                            ops_conn, work_id=work_id, band="1080p")
+            with ops_db.ops_read(ledger_path=str(ledger)) as ops_conn:
+                self.assertEqual(
+                    prefetch_worker._demand_pin_ids(ops_conn, conn), (1,))
+            conn.close()
 
 
 if __name__ == "__main__":

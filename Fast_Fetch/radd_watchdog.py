@@ -13,10 +13,29 @@ everything else as a structured alert file for the 15-min loop to surface.
 Safety rules (non-negotiable, see the design spec §5):
   * Never deletes data. No DELETE statement exists in this file.
   * Never restarts the API service or the panel. A down service escalates.
-  * Never writes to the live DB except through the gated merge path (phase 2
-    only, behind the phase2-enabled flag + two recorded supervised merges),
-    and the projection re-run (flag-gated). Every other write goes to the
-    watchdog's own state dir.
+  * Never opens the live DB for writing, and never launches a writer
+    process (G3.1: one ops writer — the scheduler daemon is the single
+    writer of the ledger). When a check finds work only the daemon can
+    do, the watchdog submits a spool job instead: a stale projection
+    requests a ``project`` job (P1, flag-gated by
+    disable-auto-projection); unmerged staging behind a stale catalog
+    requests a ``merge`` job (P0, behind the phase2-enabled flag and
+    disable-auto-merge). The old in-process merge/projection paths are
+    gone — MERGE_SCRIPT no longer exists.
+  * Watchdog state (check history, flap counts, autofix caps, gap
+    trends, merge requests) lives in the ops DB ``watchdog_state``
+    table via :mod:`ops_db`, never in the ledger and never in a new
+    sidecar file. ``state.json`` under STATE_DIR is a legacy read-only
+    fallback (read once, migrated to ops, never written again).
+    The alert surface (``alerts/`` + ``alerts.log``) and the operator
+    kill-switch flags (``flags/``) stay as files under STATE_DIR —
+    that is what the 15-min loop reads.
+  * The daemon heartbeat (``<spool>/heartbeat.json``, written every
+    60 s) is checked every tier (G1, gate G3.1): older than 5 minutes
+    — or missing — alerts P0.
+  * Backup prep (D1) still copies the ledger to a fresh gate-backup
+    file, but only from a read-only source connection; it never opens
+    the ledger for writing.
   * Heavy jobs only 02:00-05:00 PKT, load-gated (1-min load < 2.0,
     MemAvailable > 1500 MB), never overlapping a prefetch sweep, a link
     sweep, or a backup copy.
@@ -26,8 +45,9 @@ Safety rules (non-negotiable, see the design spec §5):
   * API timings are taken from the VM only (API_BASE defaults to
     http://127.0.0.1:8080). Sample size 1 for every probe of unknown cost.
 
-Stdlib only. No repo imports. Reads config from the environment so the same
-file works in staging and on the live box.
+Stdlib only, plus the G3 foundation siblings ``ops_db`` and
+``radd_scheduler`` (same directory, stdlib-only). Reads config from the
+environment so the same file works in staging and on the live box.
 """
 
 import argparse
@@ -43,6 +63,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# Sibling-import pattern (same as radd_scheduler.py): the module's own
+# directory first, then the G3 foundation siblings.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import ops_db
+import radd_scheduler
+
 # ---------------------------------------------------------------- config
 
 DB_PATH = os.environ.get(
@@ -56,8 +83,6 @@ PANEL_URL = os.environ.get("RADD_PANEL_URL", "https://raddstream.duckdns.org/adm
 STATE_DIR = Path(os.environ.get("RADD_WATCHDOG_DIR", "/home/ubuntu/radd-watchdog"))
 STAGING_DIR = Path(os.environ.get(
     "RADD_STAGING_DIR", "/home/ubuntu/radd-stream-data"))  # [verify at install]
-MERGE_SCRIPT = os.environ.get(
-    "RADD_MERGE_SCRIPT", "/opt/radd-stream/Fast_Fetch/merge_fleet.py")  # [verify]
 # Gate backups live in the data dir (gate-backup-*.db); /home/ubuntu only
 # holds a few older ones. D1 must glob where the freshest backup lands.
 BACKUP_DIR = Path("/home/ubuntu/radd-stream-data")
@@ -67,6 +92,11 @@ DISK_MIN_FREE_GB = 15.0  # > 1.5x the ~9.8 GB DB
 TIMER_FIX_CAP_PER_DAY = 2
 MERGE_STALE_HOURS = 48
 PROJECTION_STALE_HOURS = 24
+# Gate G3.1: the daemon heartbeat is stale past this (single source of
+# truth lives in radd_scheduler).
+HEARTBEAT_STALE_S = radd_scheduler.HEARTBEAT_STALE_S
+# The ops watchdog_state row holding the whole state dict (JSON).
+OPS_STATE_KEY = "state"
 
 # Timers the watchdog is allowed to re-enable. Never radd-stream.service,
 # never anything panel-related.
@@ -234,21 +264,74 @@ def safe_scalar(conn, sql, params=()):
 # ---------------------------------------------------------------- state / alerts
 
 def state_path():
+    """Legacy state file. Read-only fallback — see load_state(). New
+    state is never written here; it lives in the ops DB."""
     return STATE_DIR / "state.json"
 
 
-def load_state():
+def _load_state_from_ops():
+    """The persisted state dict from the ops ``watchdog_state`` table,
+    or None when absent / unreadable / not a dict."""
     try:
-        return json.loads(state_path().read_text())
+        with ops_db.ops_read(ledger_path=DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT value FROM watchdog_state WHERE key = ?",
+                (OPS_STATE_KEY,)).fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    try:
+        state = json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _save_state_to_ops(state):
+    """Persist state to the ops ``watchdog_state`` table (one short txn
+    under the ops flock; ~one row, well under the 50–100 row budget)."""
+    with ops_db.ops_write(ledger_path=DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO watchdog_state (key, value, updated_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+            "value = excluded.value, updated_at = excluded.updated_at",
+            (OPS_STATE_KEY, json.dumps(state, sort_keys=True),
+             now_epoch()))
+
+
+def load_state():
+    """Watchdog state: the ops ``watchdog_state`` table first; the legacy
+    ``state.json`` under STATE_DIR only as a one-time migration read
+    (its content is then saved to ops, best-effort, and never written
+    back to the file)."""
+    state = _load_state_from_ops()
+    if state is not None:
+        return state
+    try:
+        legacy = json.loads(state_path().read_text())
     except (OSError, ValueError):
         return {"checks": {}, "autofix": {}, "merges": []}
+    if isinstance(legacy, dict):
+        try:
+            _save_state_to_ops(legacy)
+        except Exception as exc:  # migration is best-effort, never fatal
+            log_line("state migration to ops failed: %r" % (exc,))
+        return legacy
+    return {"checks": {}, "autofix": {}, "merges": []}
 
 
 def save_state(state):
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = state_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True))
-    tmp.replace(state_path())
+    """Write state to the ops DB — never to state.json, never to the ledger.
+
+    An ops failure is logged, never fatal: the run's alerts already went
+    out; only the flap-guard / trend memory is lost for this run.
+    """
+    try:
+        _save_state_to_ops(state)
+    except Exception as exc:
+        log_line("state save to ops FAILED: %r (state kept in memory only)"
+                 % (exc,))
 
 
 def flag(name):
@@ -358,6 +441,42 @@ def check_service():
         pid = pids.split()[0]
         return OK, "nohup serve, PID %s (unit %s)" % (pid, out or "inactive"),
     return CRIT, "service not active: %s %s" % (out, err)
+
+
+def heartbeat_path():
+    """Daemon heartbeat file: <spool>/heartbeat.json (env override is for
+    tests). Resolved at call time so env / test overrides are honoured."""
+    override = os.environ.get("RADD_HEARTBEAT_PATH")
+    if override:
+        return Path(override)
+    return ops_db.default_spool_dir(DB_PATH) / "heartbeat.json"
+
+
+def check_daemon_heartbeat():
+    """G1 (gate G3.1): the scheduler daemon's heartbeat must be < 5 min old.
+
+    The daemon writes <spool>/heartbeat.json every 60 s; a heartbeat
+    older than 300 s — or missing, or unreadable, or without a
+    timestamp — means the single writer is down or stalled, and the
+    watchdog alerts P0. Read-only; the watchdog never touches the
+    daemon's file.
+    """
+    path = heartbeat_path()
+    try:
+        payload = json.loads(path.read_text())
+    except FileNotFoundError:
+        return CRIT, ("daemon heartbeat MISSING (%s): scheduler daemon "
+                      "not running" % path)
+    except (OSError, ValueError) as exc:
+        return CRIT, "daemon heartbeat unreadable (%s): %s" % (path, exc)
+    ts = payload.get("timestamp") if isinstance(payload, dict) else None
+    if not isinstance(ts, (int, float)):
+        return CRIT, "daemon heartbeat has no timestamp (%s)" % path
+    age = now_epoch() - float(ts)
+    if age > HEARTBEAT_STALE_S:
+        return CRIT, ("daemon heartbeat %.0fs old (> %ds): scheduler "
+                      "daemon stalled" % (age, HEARTBEAT_STALE_S))
+    return OK, "daemon heartbeat %.0fs old" % age
 
 
 def check_posts_endpoint():
@@ -537,8 +656,17 @@ def check_link_state_recency(conn):
 
 
 def check_host_health(conn):
-    """B10: host_health freshness."""
-    newest = safe_scalar(conn, "SELECT MAX(measured_at) FROM host_health")
+    """B10: host_health freshness.
+
+    G3 (§3.1): `host_health` lives in the ops file now — read it
+    through an ops connection derived from this ledger connection.
+    """
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            newest = safe_scalar(
+                ops_conn, "SELECT MAX(measured_at) FROM host_health")
+    except Exception:  # noqa: BLE001 — an unreadable ops file is UNKNOWN
+        return UNKNOWN, "host_health unreadable"
     ts = parse_ts(newest)
     if ts is None:
         return UNKNOWN, "host_health unreadable"
@@ -551,11 +679,21 @@ def check_host_health(conn):
 
 
 def check_resolved_cache(conn):
-    """B11: live banked rows."""
-    live = safe_scalar(
-        conn, "SELECT COUNT(*) FROM resolved_cache WHERE reverify_after > ?",
-        (now_epoch(),))
-    total = safe_scalar(conn, "SELECT COUNT(*) FROM resolved_cache")
+    """B11: live banked rows.
+
+    G3 (§3.1): `resolved_cache` lives in the ops file now — read it
+    through an ops connection derived from this ledger connection.
+    """
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            live = safe_scalar(
+                ops_conn,
+                "SELECT COUNT(*) FROM resolved_cache WHERE reverify_after > ?",
+                (now_epoch(),))
+            total = safe_scalar(
+                ops_conn, "SELECT COUNT(*) FROM resolved_cache")
+    except Exception:  # noqa: BLE001 — an unreadable ops file is UNKNOWN
+        return UNKNOWN, "resolved_cache unreadable"
     if live is None or total is None:
         return UNKNOWN, "resolved_cache unreadable"
     if live == 0:
@@ -563,26 +701,37 @@ def check_resolved_cache(conn):
     return OK, "%d live / %d total banked rows" % (live, total)
 
 
-def check_staged_backlog(conn):
-    """C7: staging DBs newer than the newest catalog post = unmerged work."""
+def list_pending_staging(conn):
+    """(pending, error): staging DBs newer than the newest catalog post.
+
+    pending is a sorted filename list; error is None on success, else
+    the UNKNOWN reason check_staged_backlog reports. Shared by the C7
+    check and the merge-request follow-up so both see the same set.
+    """
     newest = safe_scalar(conn, "SELECT MAX(created_at) FROM posts")
     newest_ts = parse_ts(newest)
     if newest_ts is None:
-        return UNKNOWN, "cannot read newest post"
+        return None, "cannot read newest post"
     # Only *_staging.db files are staging work. The live catalog,
     # user_state.db and the per-site importer DBs share this directory and
     # are always newer than the newest post — flagging them was a false
     # positive in the 2026-11-17 dry-run (it flagged the live catalog
     # itself, user_state.db and a 56-byte junk file).
-    pending = []
     try:
-        for p in STAGING_DIR.glob("*_staging.db"):
-            if p.stat().st_mtime > newest_ts:
-                pending.append(p.name)
+        pending = sorted(p.name for p in STAGING_DIR.glob("*_staging.db")
+                         if p.stat().st_mtime > newest_ts)
     except OSError:
-        return UNKNOWN, "staging dir unreadable"
+        return None, "staging dir unreadable"
+    return pending, None
+
+
+def check_staged_backlog(conn):
+    """C7: staging DBs newer than the newest catalog post = unmerged work."""
+    pending, error = list_pending_staging(conn)
+    if pending is None:
+        return UNKNOWN, error
     if pending:
-        return WARN, "unmerged staging DBs: %s" % ", ".join(sorted(pending))
+        return WARN, "unmerged staging DBs: %s" % ", ".join(pending)
     return OK, "no staging DB newer than the newest post"
 
 
@@ -729,11 +878,77 @@ def ensure_fresh_backup(state, dry_run):
     return OK, "fresh verified backup: %s" % dest.name
 
 
+# ---------------------------------------------------------------- spool requests
+# G3.1: the watchdog NEVER launches a writer process and NEVER opens the
+# ledger for writing. When a check finds work only the daemon can do (a
+# stale projection, unmerged staging), it submits a spool job and the
+# daemon — the single writer — does it. Dedupe is the daemon's: a
+# resubmitted (job_type, target_id) coalesces with the pending job, so a
+# still-stale check does not flood the spool.
+
+def submit_spool_job(job_type, target_id, dry_run, payload=None):
+    """Submit one daemon job. Returns (note, execution_id_or_None).
+
+    Never raises: a full spool or a submit error is a note the caller
+    reports, not a crash — the underlying check already alerted.
+    """
+    if dry_run:
+        return ("dry-run: would submit %s job for %s" % (job_type, target_id),
+                None)
+    try:
+        spool_dir = ops_db.default_spool_dir(DB_PATH)
+        execution_id = radd_scheduler.submit_job(
+            spool_dir, job_type, target_id, payload=payload)
+    except radd_scheduler.SpoolFull as exc:
+        return ("spool full, %s job NOT submitted: %s" % (job_type, exc),
+                None)
+    except Exception as exc:  # noqa: BLE001 — report, never crash the run
+        return ("spool submit FAILED for %s job: %r" % (job_type, exc), None)
+    return ("submitted %s job %s" % (job_type, execution_id), execution_id)
+
+
+def request_projection(dry_run):
+    """B12 follow-up: ask the daemon to re-run the projection (P1).
+
+    Flag-gated by disable-all / disable-auto-projection. The old design
+    re-ran the projection in-process; the watchdog no longer does that.
+    """
+    if flag("disable-all") or flag("disable-auto-projection"):
+        return "projection request skipped (kill-switch flag set)"
+    note, _ = submit_spool_job("project", "catalog", dry_run)
+    return note
+
+
+def request_merge(state, dry_run, pending_staging):
+    """C6+C7 follow-up: ask the daemon to merge the pending staging (P0).
+
+    Gated exactly as the old phase-2 path was: the phase2-enabled flag
+    must be present and disable-auto-merge must be absent. Returns None
+    when the request is not made (flags), else the submission note. One
+    fleet job — the daemon skips sites whose staging fingerprint is
+    unchanged. A submitted job is recorded in state["merges"].
+    """
+    if flag("disable-all") or flag("disable-auto-merge"):
+        return None
+    if not flag("phase2-enabled"):
+        return None
+    note, execution_id = submit_spool_job(
+        "merge", "fleet", dry_run,
+        payload={"staging": sorted(pending_staging)})
+    if execution_id is not None:
+        state.setdefault("merges", []).append({
+            "ts": now_iso(), "job_type": "merge", "target_id": "fleet",
+            "execution_id": execution_id,
+            "staging": sorted(pending_staging)})
+    return note
+
+
 # ---------------------------------------------------------------- tiers
 
 # (check_id, severity, tier, function, alert_expected)
 LIGHT = [
     ("A1", "P0", "light", lambda s, d: check_service()),
+    ("G1", "P0", "light", lambda s, d: check_daemon_heartbeat()),
     ("A2", "P0", "light", lambda s, d: check_posts_endpoint()),
     ("A3", "P0", "light", lambda s, d: check_search_love()),
     ("A17", "P0", "light", lambda s, d: check_journal_errors()),
@@ -798,6 +1013,7 @@ def run_tier(tier, state, dry_run):
         results[cid] = {"status": status, "value": value, "severity": sev}
 
     # DB-light checks that need a connection (cheap, indexed).
+    merge_stale = False
     for cid, sev, fn in [
             ("C6", "P0", lambda c: check_merge_freshness(c)),
             ("B12", "P1", lambda c: check_projection_bridge(c))]:
@@ -806,6 +1022,13 @@ def run_tier(tier, state, dry_run):
         except Exception as exc:
             status, value = UNKNOWN, "check raised %r" % (exc,)
         results[cid] = {"status": status, "value": value, "severity": sev}
+        if cid == "C6" and status == CRIT:
+            merge_stale = True
+        if cid == "B12" and status in (WARN, CRIT):
+            # Stale/missing projection: request a re-projection from the
+            # daemon (P1 spool job) instead of re-running it here. The
+            # note rides the alert payload as auto_fix, like timer fixes.
+            results[cid]["auto_fix"] = request_projection(dry_run)
 
     if tier in ("medium", "heavy"):
         for cid, sev, fn in [
@@ -892,6 +1115,18 @@ def run_tier(tier, state, dry_run):
                 results["C8"] = {"status": UNKNOWN,
                                  "value": "check raised %r" % (exc,),
                                  "severity": "P2"}
+    if tier in ("medium", "heavy") and merge_stale:
+        # C6 CRIT (newest post > 48h) AND staging work actually pending:
+        # request a merge from the daemon (P0 spool job). request_merge
+        # returns None when the phase-2 gating flags the request off.
+        pending, _err = list_pending_staging(db())
+        if pending:
+            note = request_merge(state, dry_run, pending)
+            if note is not None:
+                ok = note.startswith("submitted") or note.startswith("dry-run")
+                results["M1"] = {
+                    "status": OK if ok else WARN,
+                    "value": "merge request: %s" % note, "severity": "P2"}
     if conn is not None:
         conn.close()
     return results

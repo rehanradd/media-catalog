@@ -206,6 +206,18 @@ CREATE TABLE IF NOT EXISTS cat_works (
     work_type TEXT NOT NULL DEFAULT 'unknown',
     is_animated INTEGER NOT NULL DEFAULT 0,
     is_18_plus INTEGER NOT NULL DEFAULT 0,
+    -- G3 (2026-12-06): precomputed safety columns (plan §3.1, G1.1 final
+    -- design). The API's safety recheck reads these two columns only — never
+    -- a request-time ledger scan. `has_flagged_source` is the G1.1 denylist
+    -- derivation, precomputed at projection time: 1 when the work has any
+    -- flagged folded post or any post from an adult-only-domain host (see
+    -- `_has_flagged_source`). `safety_change_id` is a per-work change
+    -- counter: +1 only when the computed safety state differs from the
+    -- stored one, so a recheck can tell "nothing changed" from one integer.
+    -- `classification_state` is deliberately NOT here: that backfill is
+    -- Phase 1 §1.5, not this build.
+    has_flagged_source INTEGER NOT NULL DEFAULT 0,
+    safety_change_id INTEGER NOT NULL DEFAULT 0,
     synopsis TEXT,
     genres TEXT,
     languages TEXT,
@@ -794,6 +806,29 @@ def _migrate_projection_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE cat_works ADD COLUMN director TEXT")
     if _has_table(conn, "cat_works") and "cast_names" not in _columns(conn, "cat_works"):
         conn.execute("ALTER TABLE cat_works ADD COLUMN cast_names TEXT")
+    # G3 (2026-12-06): the precomputed safety columns (plan §3.1). Same
+    # guarded ALTER pattern as director / cast_names — a no-op when the
+    # column already exists, so re-running the migration is safe.
+    if _has_table(conn, "cat_works") and "has_flagged_source" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN has_flagged_source"
+                     " INTEGER NOT NULL DEFAULT 0")
+    if _has_table(conn, "cat_works") and "safety_change_id" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN safety_change_id"
+                     " INTEGER NOT NULL DEFAULT 0")
+    # The API safety recheck's covering index: a point lookup by work id that
+    # answers (is_18_plus, has_flagged_source, safety_change_id) from the
+    # index alone, without touching the wide work row. It lives HERE, not in
+    # DDL: DDL runs before these ALTERs, so on a database built before the
+    # columns existed the CREATE INDEX would fail on a missing column — the
+    # same reason `idx_cat_links_ledger` lives in `_migrate_link_state`.
+    # Fresh databases reach this line with the columns already in the CREATE
+    # TABLE, so they get the index too.
+    if (_has_table(conn, "cat_works")
+            and {"is_18_plus", "has_flagged_source", "safety_change_id"}
+            <= _columns(conn, "cat_works")):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cat_works_safety"
+                     " ON cat_works(id, is_18_plus, has_flagged_source,"
+                     " safety_change_id)")
 
 
 # ── Version groups (§16.2) ───────────────────────────────────────────────────
@@ -1257,6 +1292,88 @@ def _guard_shared_posters(works: dict[str, _WorkAccumulator]) -> dict:
     return {"blocked": len(blocked), "reattached": reattached, "cleared": cleared}
 
 
+def _has_flagged_source(posts) -> int:
+    """1 when any post folded into the work is a flagged source (G3, §3.1).
+
+    Reuses exactly the two legs the G1.1 `adult_denylist` derivation and the
+    merge adult fold already use — no new flagging rule is invented here:
+
+    * the denylist EXISTS leg (`adult_denylist.EXPOSED_WORKS_SQL`): a folded
+      post with `is_18_plus = 1`. The merge fold
+      (`merge_catalogs.reconcile_adult_on_merge`, via
+      `fast_fetch.corroborated_adult_exposures`) is what stamps that flag on
+      a twin row, so a post flagged by the fold counts here exactly as a
+      post flagged at ingest does;
+    * the adult-only-domain leg (`fast_fetch.site_implies_adult`, i.e.
+      `ADULT_SOURCE_SITES` = xprimehub / missav / javmost — hosts whose whole
+      catalog is adult): a post from one of those hosts. The save choke point
+      (`fast_fetch.save_scraped_data` → `is_adult_title(..., source_site=...)`)
+      stamps `is_18_plus = 1` on those rows already, so this leg is a
+      backstop for rows that reached the ledger by another path. The
+      `domains_config.adult_only` / `domain_registry.is_adult_only`
+      construct is Phase 2 (§2.1) and does not exist yet — the G1.1
+      denylist doc says the same — so there is nothing else to consult.
+
+    The import is local on purpose: `catalog_v2` stays import-light (the
+    existing `import release_descriptor` inside `project()` does the same),
+    and `fast_fetch` never imports `catalog_v2`, so there is no cycle.
+    """
+    from fast_fetch import site_implies_adult
+
+    for post in posts:
+        if int(_post_column(post, "is_18_plus", default=0) or 0):
+            return 1
+        if site_implies_adult(_post_column(post, "source_site", default="")):
+            return 1
+    return 0
+
+
+def _prior_safety(conn: sqlite3.Connection) -> dict:
+    """Stored (has_flagged_source, safety_change_id, is_18_plus) per work_key.
+
+    Read BEFORE `_reset` wipes `cat_works`, so a full-rebuild re-projection
+    can keep a work's `safety_change_id` when its safety state is unchanged
+    instead of minting a fresh one. Empty when the table (or the columns)
+    does not exist yet — a first-ever projection. `reset=False` reads the
+    same snapshot: the table is not wiped there, so the values are live.
+    """
+    if not _has_table(conn, "cat_works"):
+        return {}
+    cols = _columns(conn, "cat_works")
+    if not {"has_flagged_source", "safety_change_id", "is_18_plus"} <= cols:
+        return {}
+    return {
+        str(row[0]): (int(row[1] or 0), int(row[2] or 0), int(row[3] or 0))
+        for row in conn.execute(
+            "SELECT work_key, has_flagged_source, safety_change_id, is_18_plus"
+            " FROM cat_works")
+    }
+
+
+def _safety_change_id(prior: tuple | None, *, is_18_plus: int,
+                      has_flagged_source: int) -> int:
+    """The `safety_change_id` to store for one work.
+
+    The safety state is the pair (`is_18_plus`, `has_flagged_source`) — the
+    two inputs of the public-visibility verdict the API recheck reads, so
+    any change to either must invalidate a cached verdict. A newly
+    projected work starts at 1. An unchanged state keeps its stored id; a
+    changed state bumps it by exactly 1. `prior` is None for a work the
+    previous projection never held. A stored id of 0 means "never
+    evaluated" — the ALTER DEFAULT a migration stamps on pre-existing rows
+    — so the first projection that evaluates such a work stamps 1 whether
+    or not the state differs from the (unevaluated) stored row.
+    """
+    if prior is None:
+        return 1
+    prior_flagged, prior_id, prior_adult = prior
+    if prior_id == 0:
+        return 1
+    if prior_flagged == has_flagged_source and prior_adult == is_18_plus:
+        return prior_id
+    return prior_id + 1
+
+
 def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = True,
              verbose: bool = True) -> dict:
     """Rebuild the canonical catalog from the ingest ledger in `conn`.
@@ -1271,6 +1388,11 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
     # A rebuild re-allocates every cat_* id; snapshot the stable keys first so the
     # churn can be recorded in cat_id_map afterwards (§3 id stability).
     before = _stable_id_lists(conn) if reset else None
+    # G3: snapshot the stored safety state before `_reset` wipes `cat_works`,
+    # so a rebuild keeps a work's `safety_change_id` when its safety state is
+    # unchanged (see `_prior_safety`). Read in both modes: `reset=False`
+    # keeps the table, so the snapshot is the live state there.
+    prior_safety = _prior_safety(conn)
     catalog_rev = _bump_rev(conn, "catalog_rev")
     if reset:
         _reset(conn)
@@ -1323,6 +1445,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
 
     work_ids: dict[str, int] = {}
     adult_keys: set[str] = set()
+    flagged_keys: set[str] = set()
     for key, acc in works.items():
         head = acc.posts[0]
         title = _post_column(head, "clean_title", default="") or _post_column(head, "title", "Unknown")
@@ -1359,6 +1482,18 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         adult = any(int(_post_column(p, "is_18_plus", default=0) or 0) for p in acc.posts)
         if adult:
             adult_keys.add(key)
+        # G3: the precomputed safety fact for this work — the G1.1 denylist
+        # derivation, evaluated over the same folded posts `adult` reads.
+        # `has_flagged_source` can exceed `is_18_plus`: a post from an
+        # adult-only-domain host flags here even when its stored post flag
+        # is 0 — the denylist's exposed works are exactly that shape, and
+        # the API recheck must see them without joining the ledger.
+        flagged = _has_flagged_source(acc.posts)
+        if flagged:
+            flagged_keys.add(key)
+        safety_id = _safety_change_id(
+            prior_safety.get(key), is_18_plus=1 if adult else 0,
+            has_flagged_source=flagged)
         # A4-F6: the work rating is the store guard, not a bare float() —
         # a percent or vote count filed on a post (``"100"`` on Kesariya@100,
         # ``25`` on Dupahiya) used to mint a fake ★ 10.0 / ★ 2.5 work
@@ -1376,19 +1511,21 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         # conflict — a re-projection that recomputes a field as NULL (its
         # donor post lost the value, or left the work) must not wipe the
         # stored value. Identity/rollup columns (title, work_type,
-        # is_18_plus, site_count, ...) stay unconditional: they are
-        # recomputed from the full current ledger and are never "missing"
-        # in a way that loses data. Trade-off, stated plainly: a work
+        # is_18_plus, has_flagged_source, safety_change_id, site_count, ...)
+        # stay unconditional: they are recomputed from the full current
+        # ledger and are never "missing" in a way that loses data.
+        # Trade-off, stated plainly: a work
         # keeps its first-ever metadata value and never upgrades it; a
         # "best donor wins" upgrade is a separate, later enhancement.
         cur = conn.execute(
             """
             INSERT INTO cat_works (work_key, title, original_title, year, work_type,
-                is_animated, is_18_plus, synopsis, genres, languages, country, industry,
+                is_animated, is_18_plus, has_flagged_source, safety_change_id,
+                synopsis, genres, languages, country, industry,
                 imdb_rating, imdb_id, tmdb_id, poster_url, backdrop_urls,
                 runtime_minutes, director, cast_names, site_count,
                 entitlement_model, first_seen_at, updated_at, source_rev)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', ?, ?, ?)
             ON CONFLICT(work_key) DO UPDATE SET
                 title = excluded.title,
                 original_title = excluded.original_title,
@@ -1396,6 +1533,8 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                 work_type = excluded.work_type,
                 is_animated = excluded.is_animated,
                 is_18_plus = excluded.is_18_plus,
+                has_flagged_source = excluded.has_flagged_source,
+                safety_change_id = excluded.safety_change_id,
                 synopsis = COALESCE(NULLIF(cat_works.synopsis, ''), excluded.synopsis),
                 genres = COALESCE(NULLIF(cat_works.genres, ''), excluded.genres),
                 languages = COALESCE(NULLIF(cat_works.languages, ''), excluded.languages),
@@ -1420,6 +1559,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                 key, title, _post_column(head, "title", default=title), year, wtype,
                 is_animated,
                 1 if adult else 0,
+                flagged, safety_id,
                 acc.best.get("synopsis"), acc.best.get("genres"),
                 _post_column(head, "language", default=""),
                 # Dev-cleanup (2026-11-18): no "Unknown" defaults — the
@@ -1476,6 +1616,11 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         # link it has never knocked on live.
         "works_safe": len(work_ids) - len(adult_keys),
         "adult_works": len(adult_keys),
+        # G3: works carrying a flagged source (the precomputed column's
+        # population, so ops can see the denylist-derivation size without
+        # re-deriving it). `>= adult_works`: the site leg can flag a work
+        # whose posts are all unflagged.
+        "flagged_source_works": len(flagged_keys),
         "releases_safe": counters["releases_safe"],
         "links_safe": safe.get("links_safe", 0),
         "links_active_safe": safe.get("links_active_safe", 0),

@@ -1,0 +1,42 @@
+[Unit]
+Description=Radd Stream single-writer scheduler daemon (plan §3.1, gate G3.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/radd-stream
+ExecStart=/usr/bin/python3 -S /opt/radd-stream/Fast_Fetch/radd_scheduler.py
+Environment=RADD_DB_PATH=/home/ubuntu/radd-stream-data/merged_catalog_20261025.db
+Environment=RADD_ADMIN_V2_DB=/home/ubuntu/radd-stream-data/admin_v2.db
+# Playback-priority contract (plan §3.1): the daemon is background work —
+# lower scheduling weight than the API (CPUWeight 100) and a modest nice.
+Nice=10
+CPUWeight=25
+# OS fence (gate G3.2): files the daemon creates must be owner + group
+# only — the ledger's -shm/-wal and the ops file are shared with the
+# API role through group raddread, never world-readable. SQLite creates
+# its files mode 0644 & ~umask, so 007 lands them 0640 (group read,
+# enough for WAL readers) while the daemon's own files (heartbeat,
+# daemon.lock, spool entries) land 0660. Deployment lands with the
+# gate: a dedicated daemon user (User=radd-sched, Group=raddread),
+# ledger file 0640 owned by that user, ops file in a SEPARATE group-
+# writable dir (RADD_OPS_DB — it cannot live in the ledger dir, whose
+# 2750 mode would block the rollback-journal files both users create),
+# daemon started before any API process.
+UMask=0007
+# Supervision (gate G3.1): restart on failure with a 5 s delay; the
+# daemon doubles that delay itself (restart_state.json) to a 5-min cap,
+# and a 6th restart in an hour latches (the watchdog alerts on the
+# stale heartbeat — see radd_watchdog.py).
+Restart=on-failure
+RestartSec=5
+StartLimitBurst=5
+StartLimitIntervalSec=3600
+TimeoutStopSec=30
+# The daemon finishes the current batch on SIGTERM, then exits cleanly.
+
+[Install]
+WantedBy=multi-user.target

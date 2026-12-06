@@ -44,16 +44,19 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fast_fetch  # noqa: E402
+import ops_db  # noqa: E402
 import prefetch_worker  # noqa: E402
 import resolved_cache  # noqa: E402
 import viewer  # noqa: E402
@@ -475,16 +478,41 @@ class TestStartSiblingWarm(unittest.TestCase):
 
 class TestDemandPins(unittest.TestCase):
     def setUp(self):
-        self.conn = _make_conn()
+        # File-backed ledger (the worker opens it mode=ro) with NO
+        # resolved_cache table; demand lives in the ops file beside it
+        # (plan §3.1), seeded through ops_write.
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ledger = Path(self._tmp.name) / "ledger.db"
+        conn = sqlite3.connect(self.ledger)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(_SCHEMA)
         # Post 1 is the priority pick (two releases); post 3 is the hot
         # one (one release, three cold presses).
-        _add_post(self.conn, 1, "Big Film",
+        _add_post(conn, 1, "Big Film",
                   releases=((10, "1080p"), (11, "480p")))
-        _add_post(self.conn, 2, "Small Film", releases=((20, "1080p"),))
-        _add_post(self.conn, 3, "Hot Film", releases=((30, "1080p"),))
+        _add_post(conn, 2, "Small Film", releases=((20, "1080p"),))
+        _add_post(conn, 3, "Hot Film", releases=((30, "1080p"),))
+        conn.commit()
+        conn.close()
         # Presses use real now: the pool reads a rolling 6 h window from
         # the clock, so a fixed-epoch press would fall outside it.
-        _press(self.conn, 3, "1080p", count=3, now=time.time())
+        self._press_ops(3, "1080p", count=3, now=time.time())
+
+    def _press_ops(self, work_id, band, count=1, now=None):
+        with ops_db.ops_write(ledger_path=str(self.ledger)) as ops_conn:
+            for _ in range(count):
+                resolved_cache.note_cold_press(
+                    ops_conn, work_id=work_id, band=band, now=now)
+
+    def _pin_ids(self, **kw):
+        with ops_db.ops_read(ledger_path=str(self.ledger)) as ops_conn:
+            conn = sqlite3.connect(self.ledger)
+            conn.row_factory = sqlite3.Row
+            try:
+                return prefetch_worker._demand_pin_ids(ops_conn, conn, **kw)
+            finally:
+                conn.close()
 
     def _run(self, **over):
         calls = []
@@ -492,8 +520,8 @@ class TestDemandPins(unittest.TestCase):
                       fail_backoff=900.0, dry_run=False, verbose=False,
                       max_wait_seconds=300.0, _failure_backoff={})
         kwargs.update(over)
-        with mock.patch.object(fast_fetch, "get_db",
-                               side_effect=lambda: _yield_conn(self.conn)), \
+        with mock.patch.dict(os.environ,
+                             {"RADD_DB_PATH": str(self.ledger)}), \
              mock.patch.object(fast_fetch, "resolve_live_source",
                                side_effect=_fake_resolve_factory(calls)), \
              mock.patch.object(prefetch_worker, "current_load",
@@ -501,14 +529,12 @@ class TestDemandPins(unittest.TestCase):
             return prefetch_worker.prefetch_once(**kwargs), calls
 
     def test_demand_pin_ids_hottest_first(self):
-        _press(self.conn, 1, "1080p", count=2, now=time.time())
-        self.assertEqual(prefetch_worker._demand_pin_ids(self.conn),
-                         (3, 1))
+        self._press_ops(1, "1080p", count=2, now=time.time())
+        self.assertEqual(self._pin_ids(), (3, 1))
 
     def test_demand_pin_ids_capped(self):
-        _press(self.conn, 1, "1080p", count=2, now=time.time())
-        self.assertEqual(prefetch_worker._demand_pin_ids(self.conn, limit=1),
-                         (3,))
+        self._press_ops(1, "1080p", count=2, now=time.time())
+        self.assertEqual(self._pin_ids(limit=1), (3,))
 
     def test_demand_promotes_hot_work_over_priority_pick(self):
         stats, calls = self._run(mode="fill", demand=True)
@@ -540,10 +566,12 @@ class TestDemandPins(unittest.TestCase):
         self.assertEqual({c[0] for c in calls}, {100})
 
     def test_flagged_hot_work_is_never_promoted(self):
-        _add_post(self.conn, 4, "Flagged Film", flagged=True,
+        conn = sqlite3.connect(self.ledger)
+        _add_post(conn, 4, "Flagged Film", flagged=True,
                   canonical_key="flagged-film",
                   releases=((40, "1080p"),))
-        _press(self.conn, 4, "1080p", count=9, now=time.time())
+        conn.close()
+        self._press_ops(4, "1080p", count=9, now=time.time())
         stats, calls = self._run(mode="fill", demand=True)
         self.assertEqual(stats["demand"], 1)
         self.assertEqual({c[0] for c in calls}, {300})

@@ -521,7 +521,8 @@ def _host_of(url) -> str:
 
 
 def clear_host_negative_cache(conn: sqlite3.Connection,
-                              old_host: str) -> dict:
+                              old_host: str, *,
+                              ledger_conn: sqlite3.Connection | None = None) -> dict:
     """Clear the failure circuits for one moved host (Branch 5, §3 row 5).
 
     When a host move is applied, the new domain deserves a fresh verdict:
@@ -538,6 +539,11 @@ def clear_host_negative_cache(conn: sqlite3.Connection,
     scan stays small. Returns {"ledger": n, "cache": m}. Never raises
     and does NOT commit — the caller's transaction owns that, matching
     ``record_resolved_cache`` / ``note_failure``.
+
+    G3: ``conn`` is the ops connection (the cache half); ``ledger_conn``
+    is the ledger connection for the ledger half. When ``ledger_conn``
+    is None the ledger half runs on ``conn`` itself — the pre-G3 shape,
+    where one connection held both tables.
     """
     host = (old_host or "").lower().strip()
     cleared = {"ledger": 0, "cache": 0}
@@ -555,13 +561,14 @@ def clear_host_negative_cache(conn: sqlite3.Connection,
                 cleared["cache"] += 1
     except Exception:
         pass
+    ledger = ledger_conn if ledger_conn is not None else conn
     try:
-        rows = conn.execute(
+        rows = ledger.execute(
             "SELECT id, url, final_url FROM download_sources "
             "WHERE last_failed_at IS NOT NULL").fetchall()
         for row_id, url, final_url in rows:
             if _host_of(final_url) == host or _host_of(url) == host:
-                conn.execute(
+                ledger.execute(
                     "UPDATE download_sources SET last_failed_at = NULL, "
                     "failure_class = NULL, failure_resolver_v = NULL "
                     "WHERE id = ?", (row_id,))
@@ -629,7 +636,9 @@ def _measured_size_exceeds_label(conn: sqlite3.Connection, link_id: int,
 
 def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
                           data: dict, *, source: str = "jit",
-                          now: float | None = None) -> dict | bool | None:
+                          now: float | None = None,
+                          ledger_conn: sqlite3.Connection | None = None
+                          ) -> dict | bool | None:
     """Upsert the cache row for ``link_id`` from a successful resolve answer.
 
     ``data`` is the dict ``resolve_live_source`` returns (``url`` required;
@@ -642,6 +651,12 @@ def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
     check and was refused (Branch 2: the row is not banked and nothing is
     written). Does NOT commit — the caller's transaction owns
     that, matching ``fast_fetch.get_db`` and ``viewer.get_db`` semantics.
+
+    G3: ``conn`` is the ops connection (the cache lives in the ops file);
+    ``ledger_conn`` is the ledger connection, used only by the 4-31
+    banked-size guard (it reads ``download_sources``/``releases``).
+    When ``ledger_conn`` is None the guard is skipped (fail-open, bank
+    as before) — the pre-G3 callers pass one connection for both.
     """
     url = data.get("url")
     if not url:
@@ -695,8 +710,8 @@ def record_resolved_cache(conn: sqlite3.Connection, link_id: int,
     # (link 5001383, a 13 GB x264 file under a 1.72 GB HEVC release).
     # Refusing only skips the cache — the press still serves from the
     # resolve answer — exactly like the non-media refusal above.
-    if _measured_size_exceeds_label(conn, int(link_id),
-                                    data.get("file_size_bytes")):
+    if ledger_conn is not None and _measured_size_exceeds_label(
+            ledger_conn, int(link_id), data.get("file_size_bytes")):
         _log_bank_event("cache-refusal", url, source=source, old=url,
                         new="",
                         reason="measured size exceeds release label by >5x",
@@ -1233,7 +1248,8 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
                  allow_ip_bound: bool = False,
                  client_ip=None,
                  now: float | None = None,
-                 diagnosis=None) -> dict | None:
+                 diagnosis=None,
+                 ledger_conn: sqlite3.Connection | None = None) -> dict | None:
     """Return a servable cache row for ``link_id``, or None (miss).
 
     ``want`` mirrors the stage-2 gate: ``"download"`` accepts a single file
@@ -1259,6 +1275,12 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
     ``no_row`` / ``expired`` / ``fail_count`` / ``kind`` / ``ip_bound`` /
     ``recently_failed`` / ``viewer_shape`` / ``lookup_error`` — or
     ``hit`` when a row is returned. Passing nothing changes nothing.
+
+    G3: ``conn`` is the ops connection (the cache lives in the ops file);
+    ``ledger_conn`` is the ledger connection, used only by the H4 R7
+    recently-failed guard (it reads ``download_sources``). When
+    ``ledger_conn`` is None the guard reads ``conn`` itself — the pre-G3
+    shape, where one connection held both tables.
     """
     if want not in ("watch", "download", "either"):
         want = "either"
@@ -1294,7 +1316,9 @@ def lookup_cache(conn: sqlite3.Connection, link_id: int, want: str = "watch", *,
         if diagnosis is not None:
             diagnosis["lookup"] = "ip_bound"
         return None
-    if _ledger_recently_failed(conn, int(link_id), now=now):
+    if _ledger_recently_failed(
+            ledger_conn if ledger_conn is not None else conn,
+            int(link_id), now=now):
         # H4 R7: the banked row is fresh and its circuit is closed, but the
         # ledger just proved this link dead (a probe failure, or one dead-handle
         # client report) — serving it would hand the next press the same dead

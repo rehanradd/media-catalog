@@ -52,6 +52,7 @@ os.environ.setdefault("RADD_SKIP_LIVE_ENRICH", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fast_fetch  # noqa: E402
+import ops_db  # noqa: E402
 import resolved_cache  # noqa: E402
 import serve_verify  # noqa: E402
 import viewer  # noqa: E402
@@ -145,7 +146,11 @@ class ResolverProbesFixture(unittest.TestCase):
         fast_fetch.init_db(self.db_path)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
-        resolved_cache.init_resolved_cache(self.conn)
+        # G3: the resolved cache lives in the ops file, not the ledger —
+        # create it there (the ledger connection stays the catalog half
+        # only: download_sources for the lookup guard / refresh reads).
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.init_resolved_cache(ops)
         self.conn.execute(
             "INSERT INTO download_sources (id, release_id, service,"
             " source_url, final_url, playback_type, status, is_temporary)"
@@ -161,23 +166,39 @@ class ResolverProbesFixture(unittest.TestCase):
     def bank(self, *, url=FILE_URL, mime="video/mp4", age=0,
              expires_in=86400.0, is_temporary=0):
         resolved_at = NOW - age
-        resolved_cache.record_resolved_cache(
-            self.conn, LEDGER_ID,
-            {"url": url, "mime_type": mime, "service": "pixeldrain",
-             "expires_in": expires_in, "is_temporary": is_temporary},
-            now=resolved_at)
-        self.conn.commit()
+        # G3: the bank lands in the ops file; the ledger connection is
+        # the size guard's `ledger_conn`.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, LEDGER_ID,
+                {"url": url, "mime_type": mime, "service": "pixeldrain",
+                 "expires_in": expires_in, "is_temporary": is_temporary},
+                now=resolved_at, ledger_conn=self.conn)
         return resolved_at
 
     def lookup(self, *, want="watch"):
-        return resolved_cache.lookup_cache(self.conn, LEDGER_ID, want=want,
-                                           now=NOW)
+        with ops_db.ops_read(ledger_path=self.db_path) as ops:
+            return resolved_cache.lookup_cache(ops, LEDGER_ID, want=want,
+                                               now=NOW,
+                                               ledger_conn=self.conn)
 
     def row(self):
-        return self.conn.execute(
-            "SELECT resolved_at, reverify_after, fail_count"
-            " FROM resolved_cache WHERE link_id = ?",
-            (LEDGER_ID,)).fetchone()
+        with ops_db.ops_read(ledger_path=self.db_path) as ops:
+            ops.row_factory = sqlite3.Row
+            return ops.execute(
+                "SELECT resolved_at, reverify_after, fail_count"
+                " FROM resolved_cache WHERE link_id = ?",
+                (LEDGER_ID,)).fetchone()
+
+    def recheck(self, hit, **kwargs):
+        """``serve_verify.recheck_banked`` with a writable ops connection.
+
+        G3: the recheck's refresh lands in the ops file, so the call
+        takes a short ops write (committed on exit) instead of the
+        ledger connection the pre-G3 fixture passed.
+        """
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            return serve_verify.recheck_banked(hit, conn=ops, **kwargs)
 
     def _blocking_prober(self, verdict, entered, released):
         """A prober that blocks until `released` is set, then answers.
@@ -216,7 +237,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         prober = CountingProber(ok_file)
         hit = self.lookup()
         self.assertIsNotNone(hit)
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=prober)
         self.assertTrue(check["serve"])
         self.assertEqual(check["reason"], "fresh")
@@ -229,14 +250,14 @@ class RecheckBankedTests(ResolverProbesFixture):
         self.bank(age=600)
         prober = CountingProber(ok_file)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=prober)
         self.assertTrue(check["serve"])
         self.assertEqual(prober.calls, [])
         self.bank(age=601)
         prober = CountingProber(ok_file)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=prober)
         self.assertTrue(check["serve"])
         self.assertEqual(len(prober.calls), 1)
@@ -247,7 +268,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         old_resolved_at = self.bank(age=3600)
         old_reverify = self.row()["reverify_after"]
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=ok_file)
         self.assertTrue(check["serve"])
         self.assertEqual(check["reason"], "reprobed")
@@ -267,7 +288,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         is untouched — the caller falls through to the live resolver."""
         old_resolved_at = self.bank(age=3600)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=dead_404)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "http_404")
@@ -280,7 +301,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         move, so the next press re-probes."""
         old_resolved_at = self.bank(age=3600)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=no_answer)
         self.assertTrue(check["serve"])
         self.assertEqual(check["reason"], "transport")
@@ -291,7 +312,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         """A 200 that is a bridge/soft-404 page is not media: refused."""
         self.bank(age=3600)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=webview_page)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "webview")
@@ -300,7 +321,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         """Content-Length 0 on a video URL is dead without reading a body."""
         self.bank(age=3600)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=empty_file)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "empty_file")
@@ -313,13 +334,13 @@ class RecheckBankedTests(ResolverProbesFixture):
                   mime="application/vnd.apple.mpegurl", age=3600)
         hit = self.lookup()
         self.assertEqual(hit["kind"], "playlist")
-        check = serve_verify.recheck_banked(hit, want="download",
-                                            conn=self.conn, now=NOW,
+        check = self.recheck(hit, want="download",
+                                            now=NOW,
                                             prober=ok_playlist)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "playlist_for_download")
-        check = serve_verify.recheck_banked(hit, want="watch",
-                                            conn=self.conn, now=NOW,
+        check = self.recheck(hit, want="watch",
+                                            now=NOW,
                                             prober=ok_playlist)
         self.assertTrue(check["serve"])
 
@@ -329,7 +350,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         self.bank(url=EXPIRED_URL, age=3600)
         prober = CountingProber(ok_file)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=prober)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "expired_url")
@@ -339,7 +360,7 @@ class RecheckBankedTests(ResolverProbesFixture):
         """A prober that raises is 'no answer': serve, do not refresh."""
         old_resolved_at = self.bank(age=3600)
         hit = self.lookup()
-        check = serve_verify.recheck_banked(hit, conn=self.conn, now=NOW,
+        check = self.recheck(hit, now=NOW,
                                             prober=raising_prober)
         self.assertTrue(check["serve"])
         self.assertEqual(check["reason"], "transport")
@@ -348,10 +369,10 @@ class RecheckBankedTests(ResolverProbesFixture):
 
     def test_row_without_a_url_is_refused(self):
         """A hit with no URL cannot be served at all."""
-        check = serve_verify.recheck_banked(
+        check = self.recheck(
             {"link_id": LEDGER_ID, "url": "", "resolved_at": NOW - 3600,
              "expires_at": None, "category": "B", "kind": "file"},
-            conn=self.conn, now=NOW, prober=ok_file)
+            now=NOW, prober=ok_file)
         self.assertFalse(check["serve"])
         self.assertEqual(check["reason"], "no_url")
 

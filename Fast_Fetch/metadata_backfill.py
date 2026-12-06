@@ -2941,7 +2941,7 @@ def _fill_result(status: str) -> dict:
 
 def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
              sources, datasets=None, budget=None, cache=None,
-             deadline: float | None = None) -> dict:
+             deadline: float | None = None, apply: bool = True) -> dict:
     """Fill the missing metadata of ONE work (or one keyless post), live.
 
     The detail-open path: the same four passes as run(), at group scope —
@@ -2968,7 +2968,18 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
     value the posts already hold. The caller merges blanks-only, so
     values it already shows are harmless. Statuses: filled (the attempt
     wrote new values) | already_complete (nothing to write) | no_match |
-    ambiguous | not_found | skipped_adult."""
+    ambiguous | not_found | skipped_adult.
+
+    G3 (§3.1): ``apply=False`` computes the plan WITHOUT writing it —
+    the passes only read the ledger (plus upstream sources), so the
+    function is safe on a read-only connection. The computed plan rides
+    the result as ``"plan"`` (``{post_id: {field: [value, source]}}``,
+    JSON-safe) for the caller to persist through the scheduler daemon
+    (``apply_metadata_fill`` job, which runs ``_apply_plan`` under the
+    daemon's ledger write). ``posts_updated`` is [] when the plan was
+    not applied. Default True: the batch and every existing caller keep
+    the old behaviour.
+    """
     given = [x for x in (post_id, work_key, post_ids) if x is not None]
     if len(given) != 1:
         raise ValueError(
@@ -3050,7 +3061,13 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
         for field, (value, source) in donors.items():
             if _field_missing(row, field, plan):
                 plan.add(row["id"], field, value, source)
-    updated = _apply_plan(conn, plan)
+    # G3 (§3.1): apply=False computes the plan without writing it — the
+    # caller persists it through the daemon. `posts_updated` stays []
+    # and the plan rides the result (JSON-safe) for the spool job.
+    if apply:
+        updated = _apply_plan(conn, plan)
+    else:
+        updated = []
     # Work-level values after the attempt, for every fillable field that
     # has one: the first non-empty value across the rows (id order), stored
     # or newly planned. filled_post names the post each value was read
@@ -3093,7 +3110,7 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
         status = "ambiguous"
     else:
         status = "no_match"
-    return {
+    result = {
         "status": status,
         "filled": filled,
         "sources": filled_sources,
@@ -3106,6 +3123,13 @@ def fill_one(conn, *, post_id=None, work_key=None, post_ids=None, wanted=None,
                          "exhausted": source.exhausted}
                   for name, source in sources.items()},
     }
+    if not apply:
+        # G3: the un-applied plan, JSON-safe, for the daemon job.
+        result["plan"] = {
+            str(post_id): {field: [value, source]
+                           for field, (value, source) in fields.items()}
+            for post_id, fields in plan.updates.items()}
+    return result
 
 
 def build_report(db_path: Path, plan: Plan, stats: dict,

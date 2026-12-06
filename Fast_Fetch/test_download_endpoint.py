@@ -29,6 +29,7 @@ import admin_panel     # noqa: E402
 import engagement      # noqa: E402
 import fast_fetch      # noqa: E402
 import host_resolvers  # noqa: E402
+import ops_db          # noqa: E402
 import redact          # noqa: E402
 import viewer          # noqa: E402
 
@@ -294,13 +295,16 @@ class DownloadEndpointTests(unittest.TestCase):
         # A shortened target is a landing page, not the file.
         self.assertNotIn("Content-Disposition", headers)
         call.assert_called_once_with("shrinkme", "shrinkme-token", DIRECT_URL)
-        columns = [row[1] for row in self.conn.execute(
-            "PRAGMA table_info(cat_shortened_links)")]
+        # G3: shortened links are ops state — the row lives in the ops
+        # file beside the catalog, not in the ledger.
+        with ops_db.ops_read(ledger_path=self.db_path) as ops:
+            columns = [row[1] for row in ops.execute(
+                "PRAGMA table_info(cat_shortened_links)")]
+            row = ops.execute(
+                "SELECT shortener_name, shortened_url FROM cat_shortened_links"
+                " WHERE original_url = ?", (DIRECT_URL,)).fetchone()
         self.assertEqual(columns, ["original_url", "shortener_name",
                                    "shortened_url", "created_at"])
-        row = self.conn.execute(
-            "SELECT shortener_name, shortened_url FROM cat_shortened_links"
-            " WHERE original_url = ?", (DIRECT_URL,)).fetchone()
         self.assertEqual(tuple(row), ("shrinkme", "https://short.test/once"))
 
         # Cache first: the second request must not spend another API call.
@@ -514,10 +518,13 @@ class DownloadEndpointTests(unittest.TestCase):
         self.assertEqual(headers["Location"], DIRECT_URL)
 
         expired = redact.mint_vip_pass(time.time() - 1, viewer.signing_secret())
-        viewer.ensure_shortened_links(self.conn)
+        # G3: shortened links are ops state — ensure the ops table and
+        # clear it between forged passes there, not in the ledger.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            viewer.ensure_shortened_links(ops)
         for forged in ("1", "true", expired, "not-a-pass"):
-            self.conn.execute("DELETE FROM cat_shortened_links")
-            self.conn.commit()
+            with ops_db.ops_write(ledger_path=self.db_path) as ops:
+                ops.execute("DELETE FROM cat_shortened_links")
             with mock.patch.object(viewer, "call_shortener",
                                    return_value="https://short.test/free") as call:
                 status, headers, _body = self.fetch(

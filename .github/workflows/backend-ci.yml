@@ -1499,6 +1499,20 @@ jobs:
       # Offline — fake resolvers/probers, temp SQLite files.
       - name: 🧪 test_serve_verify.py
         run: python3 -S Fast_Fetch/test_serve_verify.py
+
+      # G3 scheduler daemon (plan §3.1, gates G3.1–G3.7): spool depth
+      # 1,000 + P0 reserve 100, dedupe/coalescing, atomic
+      # write-then-rename, P0-first/FIFO ordering, dead-letter after
+      # 3 failures, restart persistence, abandoned-job recovery,
+      # duplicate execution IDs, the never-nested lock-order guard,
+      # heartbeat staleness, the unit-level negative fence,
+      # daemon-down playback and the playback-waiting flag, plus the
+      # ops_db busy_timeout policy. Offline — temp-dir fixtures, no
+      # network, no live DB. Slow locally (~2 min: the two fill tests
+      # are O(n²) dedupe scans); fast on the hosted runner.
+      - name: 🧪 test_radd_scheduler.py
+        run: python3 -S Fast_Fetch/test_radd_scheduler.py
+
       - name: 🧪 test_work_ref.py
         run: python3 -S Fast_Fetch/test_work_ref.py
 
