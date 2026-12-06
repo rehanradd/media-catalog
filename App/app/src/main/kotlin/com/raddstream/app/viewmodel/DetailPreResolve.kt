@@ -164,19 +164,6 @@ internal fun stepDownPrint(
 }
 
 /**
- * Verified-only downloads (Dec 2026) — the print POST
- * /api/v2/download/prepare verifies: the print the Download button would
- * save. A movie's is the same print Play pre-resolves (best playable,
- * VIP-aware); a series' is the next episode's own best keepable print, so
- * the verdict covers the episode the button saves — falling back to the
- * whole-work best print when the next episode has no print of its own
- * (a season-pack print, which the episode ladder never carries). The
- * fallback never names another episode's print: a verdict for E1 must
- * not gate E2's button. Null when nothing can be verified: the button
- * falls back to its legacy rules instead of preparing a print the viewer
- * cannot save.
- */
-/**
  * The print resolution a band string names, or null for Auto / unknown.
  * Bands are the raw resolutions the ladder carries (`2160p`, `1080p`,
  * `720p`, `480p`); the `4k`/`uhd` shorthand the switch may carry maps to
@@ -217,6 +204,21 @@ internal fun bestPrintOfBand(
         ?: allowed.maxByOrNull { it.rankKey }
 }
 
+/**
+ * Verified-only downloads (Dec 2026) — the print POST
+ * /api/v2/download/prepare verifies: the print the Download button would
+ * save. A movie's is the same print Play pre-resolves (best playable,
+ * VIP-aware); a series' is the next episode's own best keepable print, so
+ * the verdict covers the episode the button saves — falling back to the
+ * whole-work best print when the next episode has no print of its own
+ * (a season-pack print, which the episode ladder never carries). The
+ * fallback never names another episode's print: a verdict for E1 must
+ * not gate E2's button. Null when nothing can be verified: the button
+ * falls back to its legacy rules instead of preparing a print the viewer
+ * cannot save. [band] is the viewer's picked band (6 Dec 2026): a pick
+ * verifies that band's print instead of the top print; Auto / null keeps
+ * the best print.
+ */
 internal fun downloadPreparePrint(
     layout: ReleaseLayout?,
     nextEpisode: Pair<Int, Int>?,
