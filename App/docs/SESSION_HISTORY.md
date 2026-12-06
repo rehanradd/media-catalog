@@ -4636,3 +4636,9 @@ Branch `fix/detail-season` from main `9fa38fe1`. Every issue was re-proven from 
 **Goldens:** the resolving-button text, the utility row, the Seasons header and the quality-sheet note all change pixels in Paparazzi goldens (`detailMovieHeroActionsResolving`, `detailMovie`, `detailSeries`, `detailLargeFont`, quality-selector shots) — expect the Android CI Paparazzi verify step to fail on those until the record workflow re-records them on this branch and the PNGs are committed.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).
+
+## Paparazzi goldens refreshed for the Detail + Season lane (7 Dec 2026, ~03:45 PKT)
+
+Android run 47709086624 failed only at the Paparazzi verify step: 10 Detail goldens mismatched, all from the intended DT-2/DT-5/DT-6 changes. Record run 47710579505 (workflow 418582550) on tip 35e46d38 succeeded. Before committing, the artifact was diffed against the worktree: exactly the 10 failing goldens changed and no other PNG. The new renders were spot-checked visually — utility row is Save · Share · More with visible labels, the Seasons header shows "See all", the resolving button reads "Finding the best copy…" — all intended, no accidental regression. Commit d5c88e07 refreshes those 10 PNGs only.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).
