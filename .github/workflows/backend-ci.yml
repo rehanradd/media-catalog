@@ -429,6 +429,9 @@ jobs:
       - name: 🧪 test_catalog_v2.py
         run: python3 -S Fast_Fetch/test_catalog_v2.py
 
+      - name: 🧪 test_orphan_sweep.py
+        run: python3 -S Fast_Fetch/test_orphan_sweep.py
+
       - name: 🧪 test_release_descriptor.py
         run: python3 -S Fast_Fetch/test_release_descriptor.py
 
