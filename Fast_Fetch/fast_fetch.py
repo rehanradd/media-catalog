@@ -11057,13 +11057,28 @@ def _record_sibling_cache(link_id: int, cand: dict):
     bank-time media probe, which refuses a non-media sibling URL (the
     unwrapper Range-probes candidates only until the first win, so a
     non-winner sibling may never have been probed). A refused bank
-    writes no cache row, exactly as for a direct resolve; the ledger
-    bank above is untouched (its contract is pinned by
-    ``test_press_bank_busy``). Best-effort and never raising: a cache
+    writes no cache row, exactly as for a direct resolve; the spooled
+    ledger job (``bank_final_url``) is untouched (its contract is pinned
+    by ``test_press_bank_busy``). Best-effort and never raising: a cache
     write must not fail the press that already resolved. Returns the
     stored row summary, False on a refused bank, or None when the cache
     is unavailable.
+
+    G3 (plan §3.1): the cache lives in the ops file, not the ledger.
+    The cache conn comes from ``ops_db.ops_write`` under the ops flock
+    (tap-time budget: 250 ms — a skipped bank never fails the press);
+    the ledger conn is passed through for the 4-31 banked-size guard
+    only, which reads ``download_sources``/``releases`` — no ledger
+    write transaction is ever opened inside the ops flock, per the
+    never-nested invariant.
     """
+    try:
+        import ops_db
+    except Exception:  # noqa: BLE001 — package-style import fallback
+        try:
+            from Fast_Fetch import ops_db
+        except Exception:  # noqa: BLE001 — no ops module: skip silently
+            return None
     try:
         import resolved_cache
     except Exception:  # noqa: BLE001 — package-style import fallback
@@ -11082,10 +11097,79 @@ def _record_sibling_cache(link_id: int, cand: dict):
 
     def _do_record():
         with get_db() as conn:
-            return resolved_cache.record_resolved_cache(
-                conn, int(link_id), data, source="jit")
+            with ops_db.ops_write(
+                    conn,
+                    timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops:
+                return resolved_cache.record_resolved_cache(
+                    ops, int(link_id), data, source="jit", ledger_conn=conn)
 
-    return _bank_with_locked_retry(_do_record)
+    try:
+        return _bank_with_locked_retry(_do_record)
+    except ops_db.OpsLockBusy:
+        # Best-effort: the ops flock could not be had inside the
+        # tap-time budget — skip the bank, never fail the press. (A
+        # sqlite lock-exhaustion still raises, as before — the caller
+        # guards it.)
+        return None
+
+
+def _spool_dir_for_conn(conn):
+    """The daemon spool dir for a ledger connection.
+
+    Derived from the connection's own file (``PRAGMA database_list``),
+    so a press against any ledger — live or a scratch test DB — spools
+    beside that ledger, never beside the config default. Falls back to
+    the config-derived spool when the connection has no file
+    (``:memory:``) or the ops module is unavailable (then None, and the
+    caller skips the submit).
+    """
+    try:
+        import ops_db
+    except Exception:  # noqa: BLE001 — package-style import fallback
+        try:
+            from Fast_Fetch import ops_db
+        except Exception:  # noqa: BLE001 — no ops module: skip silently
+            return None
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main" and row[2]:
+                return ops_db.default_spool_dir(row[2])
+    except sqlite3.Error:
+        pass
+    return ops_db.default_spool_dir()
+
+
+def _submit_bank_final_url(spool_dir, link_id, cand):
+    """Queue the ledger half of one sibling bank for the daemon.
+
+    G3 (plan §3.1): the daemon is the only ledger writer, so the press
+    never runs the ``UPDATE download_sources SET final_url ...`` inline
+    any more — it submits a ``bank_final_url`` job (P1) and the daemon
+    applies it. Payload is exactly ``{link_id, final_url}``: the rest
+    of the old UPDATE is constants (``status='active'``, timestamps,
+    cleared failure fields) and ``is_temporary`` needs no payload —
+    ingest already wrote the per-service constant (``fsl_r2`` 1,
+    ``pixeldrain`` 0) onto the row, and the candidate re-asserts that
+    same value. Returns the execution id, or None when the spool dir
+    is unknown, the URL is missing, or the scheduler module is
+    unavailable. Raises ``SpoolFull`` / ``UnknownJobType`` to the
+    caller — the caller guards the submit (best-effort).
+    """
+    if spool_dir is None:
+        return None
+    if not cand.get("final_url"):
+        return None
+    try:
+        import radd_scheduler
+    except Exception:  # noqa: BLE001 — package-style import fallback
+        try:
+            from Fast_Fetch import radd_scheduler
+        except Exception:  # noqa: BLE001 — no scheduler: skip silently
+            return None
+    return radd_scheduler.submit_job(
+        spool_dir, "bank_final_url", str(int(link_id)),
+        payload={"link_id": int(link_id),
+                 "final_url": cand["final_url"]})
 
 
 def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
@@ -11099,7 +11183,17 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
     recorded in ``resolved_cache`` via :func:`_record_sibling_cache`,
     exactly like a direct resolve (item 13) — the ledger bank alone
     left siblings cache-less, so their next press cold-resolved.
-    Returns how many rows were updated. Never raises: a sibling write must not fail the press
+
+    G3 (plan §3.1): the two halves split. The CACHE half
+    (``resolved_cache``) goes to the ops file synchronously via
+    :func:`_record_sibling_cache`, so the sibling's next press still
+    serves warm. The LEDGER half (``UPDATE download_sources SET
+    final_url ...``) is a ``bank_final_url`` spool job for the daemon
+    — this press never takes the ledger write lock at all, which is
+    what the old ``_bank_with_locked_retry`` wrapper was papering
+    over. Returns how many siblings were banked (jobs submitted; the
+    ledger rows themselves update when the daemon drains the spool).
+    Never raises: a sibling write must not fail the press
     that already resolved. Only UPDATEs rows the ingest created; a
     service with no row is skipped, never inserted.
     """
@@ -11108,13 +11202,12 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
     by_service = {c["service"]: c for c in candidates}
     banked = []
 
-    def _do_bank():
-        # One attempt = one fresh connection: a press write arriving
-        # while the sweep holds BEGIN IMMEDIATE waits out the 30 s busy
-        # timeout and fails without a retry, unlike the sweep writer
-        # (5 retries) and init_db (3 attempts). The UPDATE is a pure
-        # SET to the same values, so re-running it after a partial
-        # commit is idempotent.
+    def _do_select():
+        # Read-only: which sibling rows exist for this release. A read
+        # under WAL never blocks on the sweep writer; the retry wrapper
+        # stays for the rollback-journal case (a mid-commit EXCLUSIVE
+        # lock can still fail a read). The UPDATE itself is no longer
+        # here — it is a daemon job (``bank_final_url``).
         placeholders = ",".join("?" for _ in _HUBCLOUD_SIBLING_SERVICES)
         with get_db() as conn:
             rows = conn.execute(
@@ -11123,24 +11216,24 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
                 + placeholders + ")",
                 (release_id, pressed_id,
                  *_HUBCLOUD_SIBLING_SERVICES)).fetchall()
-            for row in rows:
-                cand = by_service.get(row["service"])
-                if cand is None:
-                    continue
-                conn.execute(
-                    "UPDATE download_sources "
-                    "SET final_url = ?, is_temporary = ?, status = 'active', "
-                    "last_checked_at = CURRENT_TIMESTAMP, "
-                    "updated_at = CURRENT_TIMESTAMP, "
-                    "last_failed_at = NULL, failure_class = NULL "
-                    "WHERE id = ?",
-                    (cand["final_url"], cand["is_temporary"], row["id"]))
-                banked.append((row["id"], cand))
+            spool_dir = _spool_dir_for_conn(conn)
+            return ([(row["id"], by_service[row["service"]])
+                     for row in rows
+                     if row["service"] in by_service], spool_dir)
 
     try:
-        _bank_with_locked_retry(_do_bank)
+        matched, spool_dir = _bank_with_locked_retry(_do_select)
     except Exception:
         return 0
+    for sid, cand in matched:
+        # Ledger half: queue the UPDATE for the daemon. Best-effort —
+        # a full spool must not fail the press; the cache + expiry
+        # halves below still run for the sibling.
+        try:
+            _submit_bank_final_url(spool_dir, sid, cand)
+        except Exception:
+            pass
+        banked.append((sid, cand))
     for sid, cand in banked:
         try:
             if cand["expires_at"] is not None:

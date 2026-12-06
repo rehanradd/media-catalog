@@ -23,6 +23,13 @@ each batch holds the lock for less time. That side is pinned by
 ``test_scale_pragmas.py`` (pragma values) and the call site is pinned
 below by source check.
 
+G3 (plan §3.1) retargets the sibling-bank half: ``_bank_hubcloud_siblings``
+no longer UPDATEs the ledger inline at all — the press submits a
+``bank_final_url`` spool job per sibling (cache half still banks
+synchronously into the ops file via ``_record_sibling_cache``) and the
+daemon applies the UPDATE. ``SiblingBankTests`` pins that split
+contract; the retry helper still guards the read.
+
 Run from the repo root (the gate) or from Fast_Fetch/:
     python3 -S Fast_Fetch/test_press_bank_busy.py
 Stdlib only, temp-file SQLite only, no network, no live DB.
@@ -194,6 +201,16 @@ class SiblingBankTests(unittest.TestCase):
         # untouched — even though the first two attempts hit the sweep
         # writer's lock. Fails on the old code: attempt 1 raises and
         # the function returns 0 with nothing banked.
+        #
+        # G3 (plan §3.1): the ledger half is no longer a synchronous
+        # UPDATE — the press submits a ``bank_final_url`` job per
+        # sibling and the daemon applies it. So this test now asserts
+        # the split contract: the press banks 2 jobs under contention,
+        # the ledger rows are NOT yet updated when it returns, and the
+        # daemon drain lands the exact values (pressed + non-sibling
+        # rows untouched).
+        import radd_scheduler
+
         locked = threading.Event()
         released = threading.Event()
 
@@ -219,6 +236,7 @@ class SiblingBankTests(unittest.TestCase):
              "final_url": "https://example.invalid/pixel",
              "is_temporary": 0, "expires_at": 1234567890},
         ]
+        spool_dir = Path(self.tmp.name) / "spool"
         try:
             with mock.patch.object(fast_fetch, "get_db",
                                    self._scratch_get_db), \
@@ -230,6 +248,31 @@ class SiblingBankTests(unittest.TestCase):
                             "holder thread never released the lock")
             holder.join(timeout=10)
         self.assertEqual(banked, 2, "both sibling rows must be banked")
+        # The press must NOT have written the ledger itself: the
+        # final_url values travel via the spool, not a tap-time UPDATE.
+        conn = sqlite3.connect(self.db)
+        try:
+            rows = {r[0]: (r[1], r[2]) for r in conn.execute(
+                "SELECT id, final_url, status FROM download_sources")}
+        finally:
+            conn.close()
+        self.assertIsNone(rows[2][0],
+                          "press must not UPDATE the ledger synchronously")
+        self.assertIsNone(rows[3][0],
+                          "press must not UPDATE the ledger synchronously")
+        jobs = radd_scheduler.list_pending(spool_dir)
+        self.assertEqual(len(jobs), 2, "two bank_final_url jobs spooled")
+        self.assertEqual(
+            {(j["job_type"], j["target_id"],
+              j["payload"]["final_url"]) for j in jobs},
+            {("bank_final_url", "2", "https://example.invalid/fsl"),
+             ("bank_final_url", "3", "https://example.invalid/pixel")})
+        # The daemon drain applies the spooled UPDATEs.
+        daemon = radd_scheduler.Daemon(ledger_path=self.db,
+                                       spool_dir=spool_dir)
+        drained = daemon.run_once()
+        self.assertEqual(drained["jobs_completed"], 2,
+                         "daemon must apply both spooled jobs")
         conn = sqlite3.connect(self.db)
         try:
             rows = {r[0]: (r[1], r[2]) for r in conn.execute(

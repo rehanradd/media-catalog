@@ -127,6 +127,7 @@ JOB_TYPES = {
     "adult_correction": "P0",   # adult classification correction (immediate)
     "project": "P1",            # incremental projection (bounded batches)
     "record_offset": "P1",      # learned pack offset / chapter report
+    "bank_final_url": "P1",     # sibling-bank ledger UPDATE (press path)
     "set_entitlement": "P1",    # paid/free offer for a work
     "apply_verdicts": "P2",     # sweep verdicts (batched, bounded drain)
     "fleet_audit": "P3",        # fleet-run audit rows (idle periods)
@@ -643,6 +644,40 @@ class Daemon:
                     season_number=int(payload.get("season_number", 0)),
                     release_label=payload.get("release_label", ""),
                     chapter_title=payload.get("chapter_title"))
+
+    def _handle_bank_final_url(self, job: dict) -> dict:
+        """One sibling-bank ledger UPDATE (P1, press path).
+
+        The single UPDATE the press used to run inline: set the
+        sibling's fresh ``final_url`` and re-assert the banked state
+        (``status='active'``, timestamps, cleared failure fields).
+        Idempotent — a re-run sets the same values — and a no-op when
+        the row is gone (``updated`` 0). Payload is exactly
+        ``{link_id, final_url}``; ``is_temporary`` is not carried
+        because ingest already wrote the per-service constant onto the
+        row. A job with no usable payload is skipped, never a
+        dead-letter: a missing URL is a caller bug, not a retryable
+        failure.
+        """
+        payload = job.get("payload", {})
+        try:
+            link_id = int(payload["link_id"])
+        except (KeyError, TypeError, ValueError):
+            return {"skipped": "no link_id", "updated": 0}
+        final_url = payload.get("final_url")
+        if not isinstance(final_url, str) or not final_url:
+            return {"skipped": "no final_url", "updated": 0}
+        with self._ledger_connect() as conn:
+            with ops_db.ledger_write_scope("bank_final_url"):
+                cur = conn.execute(
+                    "UPDATE download_sources "
+                    "SET final_url = ?, status = 'active', "
+                    "last_checked_at = CURRENT_TIMESTAMP, "
+                    "updated_at = CURRENT_TIMESTAMP, "
+                    "last_failed_at = NULL, failure_class = NULL "
+                    "WHERE id = ?",
+                    (final_url, link_id))
+                return {"updated": cur.rowcount, "link_id": link_id}
 
     def _handle_set_entitlement(self, job: dict) -> dict:
         """One paid/free offer for a work (P1)."""

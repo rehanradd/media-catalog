@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(HERE, "importers"))
 import current_hosts  # noqa: E402
 import fast_fetch  # noqa: E402
 import host_resolvers as hr  # noqa: E402
+import ops_db  # noqa: E402
 import resolved_cache  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -347,6 +348,9 @@ class HubcloudOneroundTests(unittest.TestCase):
         gx_calls = [c for c in fetch.calls if "gamerxyt.com" in c[0]]
         self.assertEqual(len(gx_calls), 1, fetch.calls)
         self.assertEqual(len(fetch.calls), 3, fetch.calls)  # drive + gx + probe
+        # G3: the sibling ledger bank is a daemon job — drain the spool
+        # before asserting the ledger rows carry the fresh URLs.
+        self._drain_spool()
         # Pressed row: fresh R2 URL + true expiry banked.
         pressed = self._row("fsl_r2")
         self.assertEqual(pressed["final_url"], FSLV2_URL)
@@ -374,14 +378,27 @@ class HubcloudOneroundTests(unittest.TestCase):
         self.assertEqual(ttl_calls, [])
 
     def _cache_rows(self):
-        """resolved_cache rows (empty when the table was never created)."""
-        with fast_fetch.get_db() as conn:
-            tables = {r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if "resolved_cache" not in tables:
-                return []
+        """resolved_cache rows from the OPS file (empty when the table
+        was never created).
+
+        G3: the cache lives in the ops file beside the ledger, not in
+        the ledger itself — read it through ``ops_db`` so the test
+        sees the same rows the press banked."""
+        with ops_db.ops_read(ledger_path=self.db_path) as conn:
             return [dict(r) for r in conn.execute(
                 "SELECT * FROM resolved_cache")]
+
+    def _drain_spool(self):
+        """Run the daemon over the test spool (G3: the ledger half of
+        a sibling bank is a ``bank_final_url`` daemon job, not a
+        synchronous UPDATE — the ledger rows only carry the fresh
+        URLs after this drain)."""
+        import radd_scheduler
+
+        daemon = radd_scheduler.Daemon(
+            ledger_path=self.db_path,
+            spool_dir=Path(self.temp_dir.name) / "spool")
+        return daemon.run_once()
 
     def test_sibling_bank_records_resolved_cache(self):
         """Item 13 (a): a banked sibling is recorded in resolved_cache
@@ -393,6 +410,9 @@ class HubcloudOneroundTests(unittest.TestCase):
         fetch = hubcloud_fetch()
         res, _, _ = self._resolve_with(fetch, self.rows["fsl_r2"]["id"])
         self.assertTrue(res["success"], res)
+        # G3: the sibling ledger bank is a daemon job — drain the spool
+        # so the ledger row carries the same URL the cache row has.
+        self._drain_spool()
         pixel_id = self.rows["pixeldrain"]["id"]
         rows = {r["link_id"]: r for r in self._cache_rows()}
         self.assertIn(pixel_id, rows)
@@ -410,13 +430,16 @@ class HubcloudOneroundTests(unittest.TestCase):
         bank-time media probe writes NO cache row — the next press
         cold-resolves instead of serving a possibly-HTML banked URL
         warm. The ledger bank stands (its contract is pinned by
-        test_press_bank_busy): the refusal is cache-only."""
+        test_press_bank_busy): the refusal is cache-only — the
+        ``bank_final_url`` job is still submitted and still lands on
+        the daemon drain."""
         fetch = hubcloud_fetch()
         with patch.object(resolved_cache, "_media_probe",
                           return_value=(False, None)):
             res, _, _ = self._resolve_with(
                 fetch, self.rows["fsl_r2"]["id"])
         self.assertTrue(res["success"], res)
+        self._drain_spool()
         pixel = self._row("pixeldrain")
         self.assertEqual(pixel["final_url"], PIXEL_URL)
         self.assertEqual(pixel["status"], "active")
@@ -431,6 +454,9 @@ class HubcloudOneroundTests(unittest.TestCase):
             fetch, self.rows["hubcloud_10g"]["id"])
         self.assertTrue(res["success"], res)
         self.assertEqual(res["url"], FSLV2_URL, res)
+        # G3: the sibling ledger bank is a daemon job — drain the spool
+        # before asserting the sibling rows carry the fresh URLs.
+        self._drain_spool()
         self.assertEqual(self._row("fsl_r2")["final_url"], FSLV2_URL)
         self.assertEqual(self._row("fsl_r2")["status"], "active")
         self.assertAlmostEqual(self._row("fsl_r2")["expires_at"],
