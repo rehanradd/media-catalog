@@ -169,6 +169,14 @@ class PlaybackService : MediaSessionService() {
     /** Resume target for the rendition currently being loaded (seek once READY). */
     private var pendingResumeMs: Long? = null
     private var lastKnownPositionMs: Long = 0
+    /**
+     * PL-16 (7 Dec 2026): which title [lastKnownPositionMs] belongs to
+     * (target + title, the same scope key the VM uses). A load of the
+     * same title keeps the preserved position; a new title resets it —
+     * otherwise a failover hop on a fresh title would seek to the old
+     * title's position.
+     */
+    private var lastKnownPositionTarget: String? = null
     private var titleHint: String = Brand.name
 
     /**
@@ -697,7 +705,18 @@ class PlaybackService : MediaSessionService() {
             return
         }
         pendingResumeMs = request.startOverrideMs ?: request.resumePositionMs.takeIf { it > 0 }
-        lastKnownPositionMs = pendingResumeMs ?: 0L
+        // PL-16 (7 Dec 2026): a load without a pending resume used to zero
+        // the preserved position — a quality switch mid-scene, whose
+        // failover then hopped from 0:00. Keep the previous value for the
+        // same title; a genuinely new title still resets to 0.
+        val positionTargetKey =
+            "${bundle.target.kind}:${bundle.target.id}:${bundle.target.season}:${bundle.target.episode}:${request.title}"
+        if (positionTargetKey != lastKnownPositionTarget) {
+            lastKnownPositionMs = pendingResumeMs ?: 0L
+            lastKnownPositionTarget = positionTargetKey
+        } else {
+            pendingResumeMs?.let { lastKnownPositionMs = it }
+        }
         store.setActiveIndex(start)
         armAutoQuality(bundle, start)
         // Detail-first Cast (Nov 2026): the viewer may have picked a TV on
@@ -1066,6 +1085,10 @@ class PlaybackService : MediaSessionService() {
         when (decision) {
             is FailoverDecision.RetrySame -> {
                 store.appendFailover(listOf(decision.record))
+                // PL-16: the retry keeps the preserved position, like every
+                // sibling branch — without this the same-rendition retry
+                // restarts at 0:00.
+                pendingResumeMs = preservePositionMs.takeIf { it > 0 }
                 // The failed load's timers are moot — the load already
                 // errored — and must not double-fire during the wait.
                 disarmStartWatchdog()

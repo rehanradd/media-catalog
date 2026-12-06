@@ -440,16 +440,12 @@ private fun PlayerScreenContent(
             hud = null
         }
     }
-    // Resume chip (redesign): the offer auto-resolves to Resume after 3 s —
-    // playback already waits on the answer, so a viewer who does nothing is
-    // a viewer who wants to keep watching from where they stopped.
-    // resolveResume is idempotent, so a tap and the timer cannot double-fire.
-    LaunchedEffect(state.resumeOfferMs) {
-        if (state.resumeOfferMs != null) {
-            delay(3000)
-            vm.resolveResume(true)
-        }
-    }
+    // Resume chip (redesign): PL-16 (7 Dec 2026) — the offer WAITS for
+    // the viewer. The old 3 s auto-resolve answered "Resume" for a viewer
+    // who had not decided (or was not looking), which is exactly how a
+    // quality switch's position reset turned into a restart at 0:00 the
+    // viewer never asked for. resolveResume stays idempotent, so a tap
+    // can never double-fire.
     LaunchedEffect(snackbar) {
         if (snackbar != null) {
             // An Undoable notice stays up longer — three seconds is not

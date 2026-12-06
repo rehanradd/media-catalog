@@ -134,8 +134,10 @@ internal fun GestureOverlay(
                         when (val cmd = GestureMapper.onTwoFingerTap(latestSettings)) {
                             is TapCommand.SeekWithRipple -> {
                                 twoFingerStamp[0] = System.nanoTime()
-                                vm.seekBy(cmd.deltaMs)
-                                vm.showRipple(cmd.zone, cmd.deltaMs)
+                                // PL-13: the ripple is feedback for a seek
+                                // that landed — on unseekable media the pill
+                                // must not promise a jump that never happens.
+                                if (vm.seekBy(cmd.deltaMs)) vm.showRipple(cmd.zone, cmd.deltaMs)
                             }
                             else -> Unit
                         }
@@ -158,8 +160,9 @@ internal fun GestureOverlay(
                     onDoubleTap = { offset ->
                         when (val cmd = GestureMapper.onDoubleTap(offset.x, paneSize.width.toFloat(), latestSettings)) {
                             is TapCommand.SeekWithRipple -> {
-                                vm.seekBy(cmd.deltaMs)
-                                vm.showRipple(cmd.zone, cmd.deltaMs)
+                                // PL-13: see Lane E — the ripple only shows
+                                // when the seek actually landed.
+                                if (vm.seekBy(cmd.deltaMs)) vm.showRipple(cmd.zone, cmd.deltaMs)
                             }
                             TapCommand.TogglePlayPause -> vm.togglePlayPause()
                             TapCommand.ToggleControls -> onToggleControls()

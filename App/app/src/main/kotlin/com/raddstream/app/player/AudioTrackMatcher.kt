@@ -167,6 +167,23 @@ object AudioTrackMatcher {
     }
 
     /**
+     * PL-15 (7 Dec 2026): a release-group's site tag is not a name
+     * either. Muxers stamp the track title with the site that packed
+     * the file — "MoviezGuru.vip", "FilmyZilla.win" — a single word
+     * with a dot-suffix and no spaces, which no human label looks
+     * like (real names carry spaces, or are one word with no dot).
+     * Callers fall through to the language or the numbered fallback
+     * instead of printing the tag. Conservative by design: the suffix
+     * must be 2–4 lowercase alphanumerics, so "v2.0", "Pt. 1" and
+     * "Hindi" all survive.
+     */
+    fun isSiteTagLabel(label: String?): Boolean {
+        val text = label?.trim().orEmpty()
+        if (text.isEmpty() || ' ' in text) return false
+        return SITE_TAG_LABEL.matches(text)
+    }
+
+    /**
      * The name a screen may print for one audio track: the real language
      * ("Urdu") when the track declares one, else its own label when that
      * label is a human word — never a raw track id, never a placeholder.
@@ -175,9 +192,10 @@ object AudioTrackMatcher {
      */
     fun displayAudioName(language: String?, label: String?): String? =
         displayName(language)
-            ?: label?.trim()?.takeIf { it.isNotEmpty() && !isRawTrackId(it) }
+            ?: label?.trim()?.takeIf { it.isNotEmpty() && !isRawTrackId(it) && !isSiteTagLabel(it) }
 
     private val RAW_TRACK_ID = Regex("""(?i)^(audio|sub|subtitle|track|video|a|v|s)[_-]?\d+$""")
+    private val SITE_TAG_LABEL = Regex("""^[^\s.]+\\.[a-z0-9]{2,4}$""")
 
     // ── internals ────────────────────────────────────────────────────────────────
 

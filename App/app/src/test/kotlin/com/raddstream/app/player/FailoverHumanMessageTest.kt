@@ -67,6 +67,44 @@ class FailoverHumanMessageTest {
     }
 
     @Test
+    fun `a JSON error body never reaches the screen verbatim`() {
+        // PL-17 (7 Dec 2026): the /api/v2/play 409 problem body reached
+        // the give-up card as raw JSON. The embedded human message is
+        // what the viewer sees; the braces and the code never are.
+        val body = "{\"success\": false, \"error\": \"no_playable_source\", " +
+            "\"message\": \"That copy didn't play. Try another quality.\"}"
+        assertEquals(
+            "That copy didn't play. Try another quality.",
+            humanizeErrorSummary(body),
+        )
+        assertFalse(humanizeErrorSummary(body).contains("{"))
+    }
+
+    @Test
+    fun `a JSON body without a message maps its error code`() {
+        assertEquals(
+            "That copy didn't play. Try another quality.",
+            humanizeErrorSummary("{\"success\": false, \"error\": \"no_playable_source\"}"),
+        )
+        assertEquals(
+            "The server asked us to slow down. Wait a moment, then retry.",
+            humanizeErrorSummary("{\"success\": false, \"error\": \"rate_limited\"}"),
+        )
+        // A code nobody knows still never prints the wire payload.
+        val unknown = humanizeErrorSummary("{\"success\": false, \"error\": \"something_new\"}")
+        assertEquals("Playback failed. Retry, or try another version.", unknown)
+        assertFalse(unknown.contains("{"))
+    }
+
+    @Test
+    fun `a bare error code token is translated too`() {
+        assertEquals(
+            "That copy didn't play. Try another quality.",
+            humanizeErrorSummary("no_playable_source"),
+        )
+    }
+
+    @Test
     fun `the handoff a viewer sees carries the human sentence, not the code`() {
         val machine = FailoverStateMachine(
             listOf(

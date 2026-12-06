@@ -51,11 +51,11 @@ import com.raddstream.app.viewmodel.formatTime
 /**
  * The resume offer as a centred card (Stitch popups mockup): "Resume
  * from 01:12:44?" bold, a jade-filled Resume pill, and a dark Start over
- * pill beneath. Tapping the card or Resume (or doing nothing for ~3 s)
- * resumes from where viewing stopped; "Start over" is the only way back
- * to the beginning. The 3 s auto-dismiss lives in the caller's
- * LaunchedEffect, so this is paint only. The old chip's X is gone — its
- * job (resume now) is the Resume pill.
+ * pill beneath. Tapping the card or Resume resumes from where viewing
+ * stopped; "Start over" is the only way back to the beginning. PL-16
+ * (7 Dec 2026): the offer waits for the viewer — there is no auto-dismiss
+ * and no auto-resolve; the old 3 s timer in the caller is deleted. The old
+ * chip's X is gone — its job (resume now) is the Resume pill.
  */
 @Composable
 internal fun ResumeChip(offerMs: Long, onResume: () -> Unit, onStartOver: () -> Unit) {

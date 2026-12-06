@@ -101,7 +101,8 @@ internal fun SpeedSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 SheetRow(
                     label = stringResource(R.string.player_speed_short, preset),
                     selected = state.speed == preset,
-                ) { vm.setSpeed(preset) }
+                    // PL-2: a pick closes the sheet, like Quality/More.
+                ) { vm.setSpeed(preset); vm.hideSpeedSheet() }
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -332,17 +333,18 @@ internal fun SleepSheet(state: PlayerUiState, vm: PlayerViewModel) {
             SheetRow(
                 label = stringResource(R.string.player_off_label),
                 selected = state.sleep.mode == SleepMode.OFF,
-            ) { vm.cancelSleep() }
+                // PL-2: a pick closes the sheet, like Quality/More.
+            ) { vm.cancelSleep(); vm.hideSleepSheet() }
             SleepTimerState.SHEET_PRESETS_MS.forEach { preset ->
                 SheetRow(
                     label = stringResource(R.string.player_sleep_minutes, preset / 60_000),
                     selected = preset == runningPreset,
-                ) { vm.startSleepCountdown(preset) }
+                ) { vm.startSleepCountdown(preset); vm.hideSleepSheet() }
             }
             SheetRow(
                 label = stringResource(R.string.player_sleep_at_end),
                 selected = state.sleep.mode == SleepMode.END_OF_VIDEO,
-            ) { vm.sleepAtVideoEnd() }
+            ) { vm.sleepAtVideoEnd(); vm.hideSleepSheet() }
             Text(
                 stringResource(R.string.player_sleep_note, state.sleep.fadeMs / 1000),
                 color = Color.White.copy(alpha = 0.55f),
@@ -415,11 +417,16 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 SheetSection(stringResource(R.string.player_audio_title))
                 state.audioTracks.forEach { track ->
                     SheetRow(
-                        label = AudioTrackMatcher.displayableLanguageTag(track.language)
-                            ?.let { stringResource(R.string.player_track_with_language, track.label, it) }
+                        // PL-15: one clean name — the language's real name
+                        // ("Hindi", "English"), never the muxer's site tag
+                        // ("MoviezGuru.vip · hi") — and one source for the
+                        // checkmark, so the VM intent and Media3's report
+                        // can no longer check two rows at once.
+                        label = AudioTrackMatcher.displayAudioName(track.language, track.label)
                             ?: track.label,
-                        selected = track.id == state.selectedAudioId || track.selected,
-                    ) { vm.selectAudioTrack(track) }
+                        selected = track.id == state.selectedAudioId,
+                        // PL-2: a pick closes the sheet.
+                    ) { vm.selectAudioTrack(track); vm.hideSubtitleSheet() }
                 }
                 // The preferred-audio note names the preference only when it
                 // names a real language: a stored preference of "und" or
@@ -467,12 +474,21 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
             }
             SheetSection(stringResource(R.string.player_sheet_section_tracks))
             state.subtitleTracks.forEach { track ->
-                SheetRow(label = track.label, selected = track.id == state.selectedSubtitleId) {
-                    vm.selectSubtitleTrack(track)
+                // PL-15: same clean name as the audio rows — a subtitle
+                // track stamped "MoviezGuru.vip" reads "English" when it
+                // declares one, "Subtitle N" when it declares none.
+                SheetRow(
+                    label = AudioTrackMatcher.displayAudioName(track.language, track.label)
+                        ?: track.label,
+                    selected = track.id == state.selectedSubtitleId,
+                ) {
+                    vm.selectSubtitleTrack(track); vm.hideSubtitleSheet()
                 }
             }
             if (state.selectedSubtitleId != null) {
-                SheetRow(label = stringResource(R.string.player_subtitle_turn_off)) { vm.selectSubtitleTrack(null) }
+                SheetRow(label = stringResource(R.string.player_subtitle_turn_off)) {
+                    vm.selectSubtitleTrack(null); vm.hideSubtitleSheet()
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -663,15 +679,16 @@ internal fun TracksSheet(state: PlayerUiState, vm: PlayerViewModel) {
             }
             state.audioTracks.forEach { track ->
                 SheetRow(
-                    label = track.language
-                        ?.let { stringResource(R.string.player_track_with_language, track.label, it) }
+                    // PL-15: see the Subtitles sheet — one clean name, one
+                    // checkmark source. PL-2: a pick closes the sheet.
+                    label = AudioTrackMatcher.displayAudioName(track.language, track.label)
                         ?: track.label,
-                    selected = track.id == state.selectedAudioId || track.selected,
-                ) { vm.selectAudioTrack(track) }
+                    selected = track.id == state.selectedAudioId,
+                ) { vm.selectAudioTrack(track); vm.hideTracksSheet() }
             }
             if (state.audioTracks.isNotEmpty()) {
                 SheetRow(label = stringResource(R.string.player_cycle_audio), enabled = state.canCycleAudio) {
-                    vm.cycleAudioTrack()
+                    vm.cycleAudioTrack(); vm.hideTracksSheet()
                 }
                 // The preferred-audio note names the preference only when it
                 // names a real language: a stored preference of "und" or
