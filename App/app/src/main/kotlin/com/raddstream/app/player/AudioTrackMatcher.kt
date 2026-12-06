@@ -195,7 +195,7 @@ object AudioTrackMatcher {
             ?: label?.trim()?.takeIf { it.isNotEmpty() && !isRawTrackId(it) && !isSiteTagLabel(it) }
 
     private val RAW_TRACK_ID = Regex("""(?i)^(audio|sub|subtitle|track|video|a|v|s)[_-]?\d+$""")
-    private val SITE_TAG_LABEL = Regex("""^[^\s.]+\\.[a-z0-9]{2,4}$""")
+    private val SITE_TAG_LABEL = Regex("""^[^\s.]+\.[a-z0-9]{2,4}$""")
 
     // ── internals ────────────────────────────────────────────────────────────────
 

@@ -417,14 +417,15 @@ class PlayerMockupTest {
     }
 
     @Test
-    fun `centre transport shows while playing and while paused`() {
-        // P2-3 (road to 100/100, audit B-20): the centre transport shows
-        // whenever the chrome is visible — playing as well as paused. The
-        // 16 Nov paused-only rule is reversed: while playing the button is
-        // the pause glyph ("Pause video"), while paused it is the play glyph
-        // ("Play video"). One content, driven by state: a second
-        // setContent in the same test throws (IllegalStateException), so the
-        // playing→paused flip goes through a state holder instead.
+    fun `centre transport shows only while paused`() {
+        // PL-1 (7 Dec 2026, device): the centre transport is paused-only
+        // again — while playing it renders nothing, so the picture stays
+        // clean on every mid-play chrome reveal; the bottom row is the
+        // transport while playing. The P2-3 rule (show while playing too)
+        // is reversed: while playing neither glyph exists, while paused
+        // the play glyph shows. One content, driven by state: a second
+        // setContent in the same test throws (IllegalStateException), so
+        // the playing→paused flip goes through a state holder instead.
         var playing by mutableStateOf(true)
         compose.setContent {
             RaddStreamTheme {
@@ -436,7 +437,7 @@ class PlayerMockupTest {
                 )
             }
         }
-        compose.onNodeWithContentDescription(context.getString(R.string.player_pause_centre)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.player_pause_centre)).assertDoesNotExist()
         compose.onNodeWithContentDescription(context.getString(R.string.player_play_centre)).assertDoesNotExist()
         compose.runOnIdle { playing = false }
         compose.onNodeWithContentDescription(context.getString(R.string.player_play_centre)).assertIsDisplayed()
@@ -464,12 +465,12 @@ class PlayerMockupTest {
     }
 
     @Test
-    fun `live centre shows no skip buttons`() {
-        // P2-3 (audit B-20): a live channel has no position to move, so
-        // the centre has no skips — but the centre button itself shows
-        // while playing (pause glyph) as well as while paused. The paused
-        // live centre (play button, still no skips) is pinned in
-        // PlayerReviewFixesTest.
+    fun `a playing live centre shows no centre transport at all`() {
+        // PL-1 (7 Dec 2026, device): the centre transport is paused-only,
+        // so a playing live channel shows nothing in the centre — no
+        // skips (a live channel has no position to move) and no button
+        // either. The paused live centre (play button, still no skips) is
+        // pinned in PlayerReviewFixesTest.
         compose.setContent {
             RaddStreamTheme {
                 CenterPlayPause(
@@ -484,7 +485,8 @@ class PlayerMockupTest {
             .assertDoesNotExist()
         compose.onNodeWithContentDescription(context.getString(R.string.player_forward_10))
             .assertDoesNotExist()
-        compose.onNodeWithContentDescription(context.getString(R.string.player_pause_centre)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.player_pause_centre)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.player_play_centre)).assertDoesNotExist()
     }
 
     @Test
