@@ -656,8 +656,17 @@ def check_link_state_recency(conn):
 
 
 def check_host_health(conn):
-    """B10: host_health freshness."""
-    newest = safe_scalar(conn, "SELECT MAX(measured_at) FROM host_health")
+    """B10: host_health freshness.
+
+    G3 (§3.1): `host_health` lives in the ops file now — read it
+    through an ops connection derived from this ledger connection.
+    """
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            newest = safe_scalar(
+                ops_conn, "SELECT MAX(measured_at) FROM host_health")
+    except Exception:  # noqa: BLE001 — an unreadable ops file is UNKNOWN
+        return UNKNOWN, "host_health unreadable"
     ts = parse_ts(newest)
     if ts is None:
         return UNKNOWN, "host_health unreadable"
@@ -670,11 +679,21 @@ def check_host_health(conn):
 
 
 def check_resolved_cache(conn):
-    """B11: live banked rows."""
-    live = safe_scalar(
-        conn, "SELECT COUNT(*) FROM resolved_cache WHERE reverify_after > ?",
-        (now_epoch(),))
-    total = safe_scalar(conn, "SELECT COUNT(*) FROM resolved_cache")
+    """B11: live banked rows.
+
+    G3 (§3.1): `resolved_cache` lives in the ops file now — read it
+    through an ops connection derived from this ledger connection.
+    """
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            live = safe_scalar(
+                ops_conn,
+                "SELECT COUNT(*) FROM resolved_cache WHERE reverify_after > ?",
+                (now_epoch(),))
+            total = safe_scalar(
+                ops_conn, "SELECT COUNT(*) FROM resolved_cache")
+    except Exception:  # noqa: BLE001 — an unreadable ops file is UNKNOWN
+        return UNKNOWN, "resolved_cache unreadable"
     if live is None or total is None:
         return UNKNOWN, "resolved_cache unreadable"
     if live == 0:
