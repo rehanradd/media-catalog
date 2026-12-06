@@ -148,19 +148,23 @@ class HeroCarouselTest {
         assertFalse(shouldAdvanceHero(nowMs = 20_000L, lastChangeMs = 0L, intervalMs = -1L, isScrolling = false))
     }
 
-    // Clean hero (user direction, 21:51 PKT 27 Nov 2026): the hero is
-    // artwork + a dot indicator, nothing else — no title text, no meta
-    // line, no Watch Now / My List buttons, no scrim, no pause control.
-    // A text scan in the SkeletonParityTest style pins it: the file must
-    // carry no Text() or Button() composable call at all, and the slide
-    // must still be the tap target that opens the title (the whole slide
-    // is clickable — everybody already knows tapping a poster opens it).
+    // HM-3 (sweep, 7 Dec 2026): the clean hero is gone — the 27 Nov 2026
+    // "no buttons" direction was superseded by the sweep, which found the
+    // whole-slide tap was the only affordance and a returning viewer could
+    // not resume from the hero. The hero now paints Watch Now (opens the
+    // title and starts it) and a My List toggle on the slide, plus a
+    // pause/resume control while auto-advance is on — and the slide must
+    // still be the tap target that opens the title. A text scan in the
+    // SkeletonParityTest style pins the new contract: the file must carry
+    // the action labels and the pause control, and the slide must stay
+    // clickable.
     @Test
-    fun cleanHeroPaintsArtworkAndDotsOnly() {
+    fun heroHasWatchNowAndMyListActions() {
         val source = File("src/main/kotlin/com/raddstream/app/ui/components/HeroCarousel.kt").readText()
-        assertFalse("the clean hero paints no text", Regex("""\bText\(""").containsMatchIn(source))
-        assertFalse("the clean hero paints no button", Regex("""\bButton\(""").containsMatchIn(source))
-        assertTrue("the clean hero slide must still open the title on tap", "clickable(onClick = onClick)" in source)
+        assertTrue("the hero paints a Watch Now button", "\"Watch Now\"" in source)
+        assertTrue("the hero paints a My List toggle", "\"My List\"" in source)
+        assertTrue("the hero paints a pause control for auto-advance", "Pause auto-advance" in source)
+        assertTrue("the hero slide must still open the title on tap", "clickable(onClick = onClick)" in source)
     }
 
     // Hero fix (2026-11-28): the hero used to gate its own size on a

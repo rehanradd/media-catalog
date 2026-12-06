@@ -15,15 +15,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -78,12 +86,18 @@ import kotlinx.coroutines.launch
  *    theme, drifting to a new hue as the active page changes — light spilling into the
  *    canvas around the banner, which is what gives it depth instead of a pasted-on
  *    rectangle;
- *  - the widest artwork the row carries, cropped to fill — and nothing else.
- *    The hero is CLEAN (user direction, 21:51 PKT 27 Nov 2026): no title
- *    text, no meta line, no Watch Now / My List buttons, no scrim, no
- *    pause control. The poster attracts, not text covering the screen —
- *    everybody already knows tapping a poster opens it, so the whole
- *    slide is the tap target (it opens the title's details page). The
+ *  - the widest artwork the row carries, cropped to fill;
+ *  - a bottom action row on the current slide: Watch Now (opens the title
+ *    and starts it — the 27 Nov 2026 "clean hero" direction removed it
+ *    along with the words, and the 7 Dec 2026 sweep (HM-3) put it back:
+ *    whole-slide tap was the only affordance, and a returning viewer
+ *    could not resume from the hero), a My List toggle (the same save
+ *    the Detail page offers), and — only while auto-advance is on — a
+ *    pause/resume control for the rotation. The row rides the bottom
+ *    edge over a short legibility fade; the page dots ride the top end,
+ *    so the two can never cover each other — the overlap that once ate
+ *    Watch Now taps is structural now, not a band calculation.
+ *    The title itself still never paints: the art attracts, and the
  *    title, rating, year, genres and languages survive only in the
  *    slide's spoken sentence ([heroTitle] + the a11y line), so TalkBack
  *    still names the work.
@@ -94,9 +108,8 @@ import kotlinx.coroutines.launch
  *    button's centre on a 6-dot hero — a centred tap hit a dot, which just re-selected
  *    the slide, so Watch Now looked dead while the banner tap (above the strip) worked.
  *    The top end is free art now that nothing else sits on it, so on-art dots can cover
- *    no control — the band math is gone with them. The dots are the hero's only
- *    visible chrome: a simple animated indicator (the active dot stretches
- *    into a bar), which is all the carousel needs.
+ *    no control — the band math is gone with them. The dots are no longer
+ *    the hero's only visible chrome.
  *
  * WHAT THE HERO PAINTS (App/AGENTS.md §5): `GET /api/v1/posts` projects a
  * `backdrop_urls` column alongside `poster_url` (`Fast_Fetch/viewer.py` `_art_pair()`),
@@ -125,6 +138,21 @@ fun HeroCarousel(
      *  of reach. False pauses the auto-advance; the interval is in ms. */
     autoplay: Boolean = false,
     intervalMs: Long = AUTO_ADVANCE_MS,
+    /**
+     * HM-3 (sweep, 7 Dec 2026): the slide's Watch Now — opens the title
+     * and starts it (NavGraph wires it to navigateToPost; the rail
+     * tiles' direct-play is the same call with autoplay). Null falls
+     * back to [onPostClick], so a standalone caller still gets a working
+     * button, never a dead one.
+     */
+    onWatchNowClick: ((Post) -> Unit)? = null,
+    /**
+     * HM-3: the slide's My List toggle, and the live saved state behind
+     * it. Both null together means no toggle renders — a caller that
+     * cannot say whether a title is saved must not offer to unsave it.
+     */
+    onToggleFavorite: ((Post) -> Unit)? = null,
+    isFavorite: ((Post) -> Boolean)? = null,
     /**
      * Round 6 (motion): the shared-element scopes, passed down from the
      * NavHost's SharedTransitionLayout by the infra branch. Both null by
@@ -164,6 +192,12 @@ fun HeroCarousel(
     // interval, so a viewer always gets the whole interval on the slide
     // they are looking at.
     var lastChangeMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    // HM-3 (sweep, 7 Dec 2026): the viewer's pause for auto-advance.
+    // A local state, not a ViewModel one: it is about this carousel's
+    // rotation on this visit, and it resets with the carousel. The loop
+    // below reads it per tick, so pausing takes effect at once and
+    // resuming never fires an advance the viewer just held back.
+    var autoplayPaused by remember { mutableStateOf(false) }
     // A drag that snaps back to the same page changes no page, so the
     // page effect below would not see it — the scroll flag is the record
     // that the viewer is handling the banner right now.
@@ -220,6 +254,10 @@ fun HeroCarousel(
             // had already fired. The tick is the only cost; the decision —
             // and its test — lives in [shouldAdvanceHero].
             delay(HERO_ADVANCE_TICK_MS)
+            // HM-3: the viewer's pause holds the rotation too — the loop
+            // keeps ticking so a resume takes effect at once, it just
+            // never advances while paused.
+            if (autoplayPaused) continue
             if (!shouldAdvanceHero(
                     nowMs = SystemClock.uptimeMillis(),
                     lastChangeMs = lastChangeMs,
@@ -242,10 +280,9 @@ fun HeroCarousel(
     }
 
     // P1-5 (Nov 2026): full-bleed — the dots ride ON the art, top-end in
-    // the contrast pill. The top end is free art: nothing else sits on it
-    // (the hero is clean — no title, no buttons, no pause control), so
-    // on-art dots can cover no control — the overlap that once ate Watch
-    // Now taps is structural now, not a band calculation
+    // the contrast pill. The top end is free art: the actions ride the
+    // bottom edge (HM-3), so on-art dots can cover no control — the overlap
+    // that once ate Watch Now taps is structural now, not a band calculation
     // ([heroIndicatorOverlapsActionRow] is gone with it).
     Column(modifier.fillMaxWidth()) {
     // Hero fix (2026-11-28): the AnimatedVisibility gate that used to wrap
@@ -310,11 +347,12 @@ fun HeroCarousel(
         }
 
         if (posts.size > 1) {
-            // The dots ride top-end, 48dp tall, on the art. The hero is
-            // clean (user direction, 21:51 PKT 27 Nov 2026) — the dots are
-            // its only visible chrome, and there is no pause control: a
-            // dot tap restarts the clock, so the slide just chosen is
-            // never yanked away a beat later (Samsung RTL v1.1.2, Issue 3).
+            // The dots ride top-end, 48dp tall, on the art. HM-3: they
+            // are no longer the hero's only chrome — the actions ride the
+            // bottom edge, and the pause control rides with them while
+            // auto-advance is on. A dot tap restarts the clock, so the
+            // slide just chosen is never yanked away a beat later
+            // (Samsung RTL v1.1.2, Issue 3).
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -342,6 +380,106 @@ fun HeroCarousel(
                     // by HeroIndicatorTest).
                     background = true,
                 )
+            }
+        }
+
+        // HM-3 (sweep, 7 Dec 2026): the slide's actions, bottom-start —
+        // the opposite edge from the dots, so the two can never overlap.
+        // Declared after the pager, so the row sits on top of the art in
+        // z-order and its taps land on the buttons, never on the slide
+        // behind them. The fade is only behind the buttons (a legibility
+        // strip, not a full scrim): the art above it stays clean.
+        val currentPost = posts.getOrNull(pagerState.currentPage)
+        if (currentPost != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(96.dp),
+            ) {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                        ),
+                    ),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = RaddTokens.Space.Md,
+                        end = RaddTokens.Space.Md,
+                        bottom = RaddTokens.Space.Md,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = {
+                        lastChangeMs = SystemClock.uptimeMillis()
+                        (onWatchNowClick ?: onPostClick)(currentPost)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_player_play),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp), // token-exempt: icon size, not spacing
+                    )
+                    Spacer(Modifier.width(RaddTokens.Space.Xs))
+                    Text("Watch Now", style = MaterialTheme.typography.labelLarge)
+                }
+                if (onToggleFavorite != null && isFavorite != null) {
+                    val saved = isFavorite(currentPost)
+                    FilledTonalButton(
+                        onClick = {
+                            lastChangeMs = SystemClock.uptimeMillis()
+                            onToggleFavorite(currentPost)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (saved) R.drawable.ic_action_favorite_filled
+                                else R.drawable.ic_action_favorite_border,
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp), // token-exempt: icon size, not spacing
+                        )
+                        Spacer(Modifier.width(RaddTokens.Space.Xs))
+                        Text(
+                            if (saved) "Saved" else "My List",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                if (autoplay && posts.size > 1) {
+                    IconButton(
+                        onClick = {
+                            autoplayPaused = !autoplayPaused
+                            lastChangeMs = SystemClock.uptimeMillis()
+                        },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (autoplayPaused) R.drawable.ic_player_play
+                                else R.drawable.ic_player_pause,
+                            ),
+                            contentDescription = if (autoplayPaused) {
+                                "Resume auto-advance"
+                            } else {
+                                "Pause auto-advance"
+                            },
+                            // White, not onSurface: the button rides the
+                            // black legibility fade, so a theme surface
+                            // colour would go dark-on-dark in light mode.
+                            tint = Color.White,
+                        )
+                    }
+                }
             }
         }
     }
@@ -410,9 +548,10 @@ internal suspend fun prefetchHeroArt(context: Context, posts: List<Post>) {
 /**
  * The banner's own placeholder while the first rail is still in flight. It keeps the real
  * hero's footprint ([heroHeight]) so the page does not jump when artwork lands, and the
- * shimmer + the dots stand in for the clean hero (user direction, 21:51 PKT 27 Nov
- * 2026: the hero carries no words and no buttons, so its skeleton carries no
- * bars for them).
+ * shimmer + the dots stand in for the hero. HM-3: the loaded hero carries
+ * Watch Now / My List buttons, but the skeleton carries no bars for
+ * them — there is no title to act on yet, and a button with nothing
+ * behind it would be a dead control.
  *
  * Samsung RTL (v1.1.2, Issue 3): the first load read as a blank grey box for ~10 s.
  * The skeleton was already here — but its shimmer band (0.16f) is near-invisible
@@ -437,9 +576,9 @@ fun HeroSkeleton(modifier: Modifier = Modifier) {
             ShimmerBox(Modifier.fillMaxSize(), highlightAlpha = HERO_SKELETON_SHIMMER_ALPHA)
             // H4: no mark in the skeleton — the mark's two open arcs read as
             // a loading spinner in the hero centre. Pure shimmer instead.
-            // The clean hero (user direction, 21:51 PKT 27 Nov 2026) carries
-            // no words and no buttons, so the skeleton carries no bars for
-            // them either — shimmer + the dots below are the whole stand-in.
+            // HM-3: the loaded hero carries action buttons, but the
+            // skeleton carries no bars for them — there is no title to act
+            // on yet — shimmer + the dots below are the whole stand-in.
             // P1-5: the page dots on the art, top-end — six 48dp cells, each
             // with a small painted dot centred in it, the same footprint and
             // position as the real indicator. Six dots is the hero's default

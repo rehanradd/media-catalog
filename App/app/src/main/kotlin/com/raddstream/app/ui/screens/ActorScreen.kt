@@ -18,7 +18,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -44,6 +43,8 @@ import com.raddstream.app.R
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.ui.components.CatalogImage
 import com.raddstream.app.ui.components.PosterCard
+import com.raddstream.app.ui.components.PosterRailSkeleton
+import com.raddstream.app.ui.components.ShimmerBox
 import com.raddstream.app.ui.components.channelMonogram
 import com.raddstream.app.viewmodel.ActorUiState
 import com.raddstream.app.viewmodel.ActorViewModel
@@ -131,6 +132,14 @@ internal fun ActorContent(
                     ActorPhoto(
                         name = displayName,
                         photoUrl = state.person?.photoUrl,
+                        // AC-3 (sweep, 7 Dec 2026): while the TMDb lookup
+                        // is still in flight the header paints a skeleton
+                        // circle, not the initials — the initials read as
+                        // "no photo" until the load lands, and a slow
+                        // lookup used to swap them for the photo mid-read.
+                        // The initials only ever mean "no photo" now:
+                        // NotFound / Unavailable, never Loading.
+                        loading = state.personState == PersonState.Loading,
                     )
                     Text(
                         text = displayName,
@@ -184,31 +193,13 @@ internal fun ActorContent(
                 }
             }
 
-            val knownFor = state.person?.knownFor.orEmpty()
-            if (knownFor.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Known for",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        knownFor.take(5).forEach { credit ->
-                            Text(
-                                text = if (credit.year != null) {
-                                    "${credit.title} (${credit.year})"
-                                } else {
-                                    credit.title
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-
+            // AC-1 (sweep, 7 Dec 2026): the "Known for" list is gone.
+            // It was bare non-tappable text directly above a grid of
+            // tappable posters of the same titles — a viewer tapping a
+            // "Known for" title got nothing, and the section duplicated
+            // the works grid below it (same titles, no posters, no taps).
+            // Deleting it loses nothing: the grid is the list, with
+            // posters and taps.
             item {
                 Text(
                     text = stringResource(R.string.actor_works_title),
@@ -219,7 +210,12 @@ internal fun ActorContent(
             }
 
             if (state.worksLoading && state.works.isEmpty()) {
-                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+                // AC-2 (sweep, 7 Dec 2026): the works grid loads as a
+                // skeleton, like every other catalog screen — the bare
+                // progress bar was the one loading state in the app that
+                // did not mirror the layout it was about to paint.
+                // Three cells: the grid below is three-across.
+                item { PosterRailSkeleton(cells = 3) }
             } else if (state.worksError) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -306,10 +302,19 @@ internal fun ActorContent(
  * reuse [channelMonogram]: first letters of the first two words
  * ("Shah Rukh Khan" → "SR"). The "?" branch is defensive only —
  * `parseCastNames` already drops names with no letter in them.
+ *
+ * AC-3: while [loading] is true the circle is a skeleton, not the
+ * initials — the lookup has not answered yet, so nothing about a photo
+ * is known, and the initials would claim otherwise.
  */
 @Composable
-private fun ActorPhoto(name: String, photoUrl: String?) {
-    if (photoUrl != null) {
+private fun ActorPhoto(name: String, photoUrl: String?, loading: Boolean = false) {
+    if (loading) {
+        ShimmerBox(
+            modifier = Modifier.size(120.dp).clip(CircleShape),
+            shape = CircleShape,
+        )
+    } else if (photoUrl != null) {
         CatalogImage(
             url = photoUrl,
             contentDescription = name,

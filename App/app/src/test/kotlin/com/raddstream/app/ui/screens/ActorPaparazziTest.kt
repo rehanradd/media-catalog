@@ -138,6 +138,29 @@ class ActorPaparazziTest {
     }
 
     @Test
+    fun actorPersonLoading() {
+        // AC-2 + AC-3 (sweep, 7 Dec 2026): while the TMDb lookup is in
+        // flight the header paints a skeleton circle — never the initials
+        // (they would read as "no photo") — and the works grid paints
+        // skeletons, never a bare progress bar.
+        paparazzi.snapshot {
+            themed {
+                ActorContent(
+                    state = ActorUiState(
+                        rawName = "Shah Rukh Khan",
+                        personState = PersonState.Loading,
+                        worksLoading = true,
+                    ),
+                    onBackClick = {},
+                    onPostClick = {},
+                    onOpenSearch = {},
+                    onRetryWorks = {},
+                )
+            }
+        }
+    }
+
+    @Test
     fun actorWorksLoading() {
         paparazzi.snapshot {
             themed {

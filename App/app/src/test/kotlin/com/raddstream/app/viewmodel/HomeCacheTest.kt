@@ -117,4 +117,48 @@ class HomeCacheTest {
 
         assertEquals(listOf("series"), decoded?.sections?.map { it.key })
     }
+
+    @Test
+    fun `a cached Because you watch restores hidden, never as a rail`() {
+        // Sweep (7 Dec 2026): the merge folds "Because you watch" into
+        // "For you" — a cache written before the merge must not resurrect
+        // it as a second personalised rail on a cold start.
+        val because = HomeSection(
+            key = BECAUSE_YOU_WATCH_KEY,
+            title = "Because you watch",
+            type = null,
+            relatedWorkId = 42,
+            items = listOf(post(3)),
+        )
+        val decoded = decodeHomeCache(encodeHomeCache(sections() + because, updatedAtMs = 3_000L))!!
+        val restored = restoreHomeSections(decoded)
+
+        val restoredBecause = restored.single { it.key == BECAUSE_YOU_WATCH_KEY }
+        assertTrue(restoredBecause.hidden)
+        // …and the visible gate drops it, while the rows stay in the
+        // state for the "For you" ranker's pool.
+        val state = HomeUiState(sections = restored)
+        assertTrue(state.visibleSections.none { it.key == BECAUSE_YOU_WATCH_KEY })
+        assertTrue(state.sections.single { it.key == BECAUSE_YOU_WATCH_KEY }.items.map { it.id } == listOf(3))
+    }
+
+    @Test
+    fun `a hidden section never renders but stays in state`() {
+        val state = HomeUiState(
+            sections = listOf(
+                HomeSection(key = "recent", title = "Recently added", type = null, items = listOf(post(1))),
+                HomeSection(
+                    key = BECAUSE_YOU_WATCH_KEY,
+                    title = "Because you watch",
+                    type = null,
+                    relatedWorkId = 42,
+                    items = listOf(post(2)),
+                    hidden = true,
+                ),
+            ),
+        )
+
+        assertEquals(listOf("recent"), state.visibleSections.map { it.key })
+        assertEquals(listOf(2), state.sections.single { it.hidden }.items.map { it.id })
+    }
 }
