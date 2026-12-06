@@ -3,6 +3,7 @@ package com.raddstream.app.viewmodel
 import com.raddstream.app.data.RegionChoices
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityOption
+import com.raddstream.app.network.models.Resolution
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import retrofit2.HttpException
@@ -163,6 +164,47 @@ internal fun stepDownPrint(
 }
 
 /**
+ * The print resolution a band string names, or null for Auto / unknown.
+ * Bands are the raw resolutions the ladder carries (`2160p`, `1080p`,
+ * `720p`, `480p`); the `4k`/`uhd` shorthand the switch may carry maps to
+ * 2160p. Anything else is not a band the viewer can pick.
+ */
+internal fun resolutionForBand(band: String?): Resolution? {
+    val key = band?.trim()?.lowercase().orEmpty()
+    if (key.isEmpty() || key == LadderForScope.AUTO) return null
+    if (key == "4k" || key == "uhd") return Resolution.R2160
+    return Resolution.fromWire(key).takeIf { it != Resolution.UNKNOWN }
+}
+
+/**
+ * The best print of one band — the band-scoped twin of
+ * [bestPlayablePrintOf]. VIP-aware the same way: a premium caller keeps
+ * the band's raw best; a free caller gets the band's best free print,
+ * never a locked tier. Null when the title has no print of that band
+ * (or no free one for a free caller) — the caller falls back, never
+ * strands the button.
+ */
+internal fun bestPrintOfBand(
+    layout: ReleaseLayout?,
+    wanted: Resolution,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+): RankedPrint? {
+    val all = layout?.let {
+        it.workPrints +
+            it.seasons.flatMap { season -> season.episodes.flatMap { e -> e.prints } } +
+            it.seasons.flatMap { season -> season.packedPrints }
+    }.orEmpty().filter { it.resolution == wanted }
+    if (all.isEmpty()) return null
+    if (premiumAccess) return all.maxByOrNull { it.rankKey }
+    val allowed = all.filter {
+        !VipQualityGate.isPremiumResolution(it.resolution, freeQualityCap)
+    }
+    return allowed.filter { it.playableHere }.maxByOrNull { it.rankKey }
+        ?: allowed.maxByOrNull { it.rankKey }
+}
+
+/**
  * Verified-only downloads (Dec 2026) — the print POST
  * /api/v2/download/prepare verifies: the print the Download button would
  * save. A movie's is the same print Play pre-resolves (best playable,
@@ -173,14 +215,43 @@ internal fun stepDownPrint(
  * fallback never names another episode's print: a verdict for E1 must
  * not gate E2's button. Null when nothing can be verified: the button
  * falls back to its legacy rules instead of preparing a print the viewer
- * cannot save.
+ * cannot save. [band] is the viewer's picked band (6 Dec 2026): a pick
+ * verifies that band's print instead of the top print; Auto / null keeps
+ * the best print.
  */
 internal fun downloadPreparePrint(
     layout: ReleaseLayout?,
     nextEpisode: Pair<Int, Int>?,
     premiumAccess: Boolean,
     freeQualityCap: String,
+    band: String? = null,
 ): RankedPrint? {
+    // 6 Dec 2026 (Revyl re-test + emulator run 5): the viewer picked a
+    // band in the browse sheet and Download still saved the top print —
+    // the prepare was computed once at load for the best print and never
+    // followed the selection, so a 720p pick queued the 4K copy with no
+    // picker. Verify the print the button would save AT the picked band;
+    // no print of that band (or no free one) falls back to the unbanded
+    // best print, never a stranded button.
+    resolutionForBand(band)?.let { wanted ->
+        if (layout?.isSeriesLike == true && nextEpisode != null) {
+            val episodePrints = layout.seasons
+                .firstOrNull { it.number == nextEpisode.first }
+                ?.episodes?.firstOrNull { it.numberWithinSeason == nextEpisode.second }
+                ?.prints.orEmpty()
+            bestEpisodePrintForDownload(
+                episodePrints.filter { it.resolution == wanted },
+                premiumAccess,
+                freeQualityCap,
+            )?.let { return it }
+        }
+        // Return the banded print directly — NOT via playStartPrint:
+        // its 2-arg allowsResolution hardcodes a 480p free cap, so a
+        // within-cap 720p pick (cap 720p) would step down to the 480p
+        // print. bestPrintOfBand already gated the print with the real
+        // cap, so there is nothing left to step down from.
+        bestPrintOfBand(layout, wanted, premiumAccess, freeQualityCap)?.let { return it }
+    }
     if (layout?.isSeriesLike == true && nextEpisode != null) {
         val episodePrints = layout.seasons
             .firstOrNull { it.number == nextEpisode.first }
