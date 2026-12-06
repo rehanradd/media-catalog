@@ -387,9 +387,14 @@ class TestBankRefusesSizeMismatch(unittest.TestCase):
 
     def test_5001383_shape_refused(self):
         conn = self._conn_with_release("1.72 GB")
+        # G3: the guard reads download_sources/releases from the LEDGER
+        # conn — this single-conn fixture holds both tables, so it passes
+        # itself as ledger_conn (production callers pass the ops conn as
+        # `conn` and the ledger conn as `ledger_conn`).
         stored = resolved_cache.record_resolved_cache(
             conn, 5001383,
-            file_resolve(file_size_bytes=13_255_329_093))
+            file_resolve(file_size_bytes=13_255_329_093),
+            ledger_conn=conn)
         self.assertIs(stored, False)
         self.assertEqual(
             conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0],
@@ -402,7 +407,8 @@ class TestBankRefusesSizeMismatch(unittest.TestCase):
                                        release_id=3592597)
         stored = resolved_cache.record_resolved_cache(
             conn, 7231381,
-            file_resolve(file_size_bytes=2_077_322_017))
+            file_resolve(file_size_bytes=2_077_322_017),
+            ledger_conn=conn)
         self.assertIs(stored, False)
         self.assertEqual(
             conn.execute("SELECT COUNT(*) FROM resolved_cache").fetchone()[0],
@@ -413,7 +419,8 @@ class TestBankRefusesSizeMismatch(unittest.TestCase):
         now = time.time()
         stored = resolved_cache.record_resolved_cache(
             conn, 5001383,
-            file_resolve(file_size_bytes=1_700_000_000), now=now)
+            file_resolve(file_size_bytes=1_700_000_000), now=now,
+            ledger_conn=conn)
         self.assertIsInstance(stored, dict)
         self.assertIsNotNone(
             resolved_cache.lookup_cache(conn, 5001383, now=now + 5))
@@ -423,14 +430,16 @@ class TestBankRefusesSizeMismatch(unittest.TestCase):
         conn = self._conn_with_release("1.72 GB")
         stored = resolved_cache.record_resolved_cache(
             conn, 5001383,
-            file_resolve(file_size_bytes=8_600_000_000))
+            file_resolve(file_size_bytes=8_600_000_000),
+            ledger_conn=conn)
         self.assertIsInstance(stored, dict)
 
     def test_just_over_five_x_refused(self):
         conn = self._conn_with_release("1.72 GB")
         stored = resolved_cache.record_resolved_cache(
             conn, 5001383,
-            file_resolve(file_size_bytes=10_320_000_000))
+            file_resolve(file_size_bytes=10_320_000_000),
+            ledger_conn=conn)
         self.assertIs(stored, False)
 
     def test_fail_open_no_ledger_tables(self):
