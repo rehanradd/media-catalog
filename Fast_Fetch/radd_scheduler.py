@@ -127,9 +127,11 @@ JOB_TYPES = {
     "adult_correction": "P0",   # adult classification correction (immediate)
     "project": "P1",            # incremental projection (bounded batches)
     "record_offset": "P1",      # learned pack offset / chapter report
+    "apply_metadata_fill": "P1",  # live-enrich plan (computed by the API)
     "bank_final_url": "P1",     # sibling-bank ledger UPDATE (press path)
     "set_entitlement": "P1",    # paid/free offer for a work
     "apply_verdicts": "P2",     # sweep verdicts (batched, bounded drain)
+    "record_evidence": "P2",    # one cat_link_evidence row per client report
     "fleet_audit": "P3",        # fleet-run audit rows (idle periods)
 }
 
@@ -687,6 +689,46 @@ class Daemon:
                     (final_url, link_id))
                 return {"updated": cur.rowcount, "link_id": link_id}
 
+    def _handle_apply_metadata_fill(self, job: dict) -> dict:
+        """One live-enrich plan (P1): apply it to the ledger (G3 §3.1).
+
+        The API computes the fill plan read-only in-request (the
+        response already carries the filled values) and spools the
+        persistence here, so the API never writes the ledger. Payload
+        is ``{"updates": {post_id: {field: [value, source]}}}`` — the
+        ``fill_one(apply=False)`` plan shape. ``_apply_plan`` guards
+        every column fill-only-empty, so a delayed or repeated apply
+        is safe: a value another fill landed first is never clobbered,
+        and a re-run updates nothing. A job with no usable payload is
+        skipped, never a dead-letter.
+        """
+        import metadata_backfill
+
+        payload = job.get("payload", {})
+        updates = payload.get("updates") or {}
+        if not isinstance(updates, dict) or not updates:
+            return {"skipped": "no updates", "updated": 0}
+        plan = metadata_backfill.Plan()
+        for post_id, fields in updates.items():
+            try:
+                pid = int(post_id)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(fields, dict):
+                continue
+            for field, value_source in fields.items():
+                try:
+                    value, source = value_source
+                except (TypeError, ValueError):
+                    continue
+                plan.add(pid, str(field), value, str(source), force=True)
+        if not plan.updates:
+            return {"skipped": "no usable updates", "updated": 0}
+        with self._ledger_connect() as conn:
+            with ops_db.ledger_write_scope("apply_metadata_fill"):
+                updated = metadata_backfill._apply_plan(conn, plan)
+                return {"updated": len(updated), "post_ids": updated}
+
     def _handle_set_entitlement(self, job: dict) -> dict:
         """One paid/free offer for a work (P1)."""
         import catalog_v2
@@ -742,6 +784,42 @@ class Daemon:
                        payload=dict(payload, updates=updates))
             return {"applied": applied, "continued": len(updates)}
         return {"applied": applied, "continued": 0}
+
+    def _handle_record_evidence(self, job: dict) -> dict:
+        """One client-report evidence row (P2, the measured axis).
+
+        The report route records the telemetry in the ops file and
+        spools this: ``INSERT INTO cat_link_evidence (link_id,
+        probed_at, ok, latency_ms, error)`` — the row the wire prints
+        back as ``probe_error`` and the detail ladder reads. ``ok``
+        is 1 for a source that played/resolved, 0 for one that
+        stalled/failed. Skipped when the table is absent (a ledger
+        that never projected it) and on a bad payload — never a
+        dead-letter: a lost evidence row is re-measured by the next
+        report.
+        """
+        payload = job.get("payload", {})
+        try:
+            link_id = int(payload["link_id"])
+            ok = 1 if int(payload.get("ok", 0)) else 0
+        except (KeyError, TypeError, ValueError):
+            return {"skipped": "no link_id/ok", "inserted": 0}
+        latency_ms = payload.get("latency_ms")
+        error = payload.get("error")
+        with self._ledger_connect() as conn:
+            with ops_db.ledger_write_scope("record_evidence"):
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type = 'table'").fetchall()}
+                if "cat_link_evidence" not in tables:
+                    return {"skipped": "no cat_link_evidence table",
+                            "inserted": 0}
+                cur = conn.execute(
+                    "INSERT INTO cat_link_evidence "
+                    "(link_id, probed_at, ok, latency_ms, error) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (link_id, time.time(), ok, latency_ms, error))
+                return {"inserted": cur.rowcount, "link_id": link_id}
 
     def _handle_fleet_audit(self, job: dict) -> dict:
         """One fleet-run audit row (P3, idle periods only)."""
