@@ -6,8 +6,9 @@ dedupe/coalescing, atomic write-then-rename, P0-first/FIFO ordering,
 dead-letter after 3 failures, restart persistence, abandoned-job
 recovery, duplicate execution IDs, heartbeat staleness, the
 unit-level negative fence, daemon-down playback, the playback-waiting
-flag) and ``Fast_Fetch/ops_db.py`` (the never-nested lock-order guard,
-the busy_timeout policy).
+flag, the keeper connection, the ledger-connection close) and
+``Fast_Fetch/ops_db.py`` (the never-nested lock-order guard,
+the busy_timeout policy, the shared 0660 mode of the ops file/lock).
 
 Run from the repo root (the gate) or from Fast_Fetch/:
     python3 -S Fast_Fetch/test_radd_scheduler.py
@@ -484,6 +485,123 @@ class NegativeFenceTests(SchedulerTestCase):
                 self.fail("ops_write acquired a held flock")
 
 
+class FenceFixTests(SchedulerTestCase):
+    """Fence-test findings (gate G3.2, proven on animepeak0 6 Dec).
+
+    F3: a mode=ro WAL reader cannot open the ledger when no -shm
+    exists — the daemon's keeper connection holds one open so the
+    -shm exists whenever the daemon runs. F4: ``with
+    sqlite3.connect(...) as conn`` never closes the connection (it
+    sits in a reference cycle with its cursors; only the cyclic GC
+    frees it) — the daemon leaked one ledger connection (3 fds) per
+    job. F5: SQLite creates files 0644 & ~umask, so under umask 022
+    the ops file and its flock land 0644 and the other user cannot
+    open them read-write — ops_write/_ops_flock chmod them 0660.
+    """
+
+    def _wal_ledger(self, links=3):
+        """A WAL ledger with the columns bank_final_url needs."""
+        conn = sqlite3.connect(str(self.ledger))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS download_sources ("
+                "id INTEGER PRIMARY KEY, final_url TEXT, "
+                "status TEXT NOT NULL DEFAULT 'pending', "
+                "last_checked_at TEXT, updated_at TEXT, "
+                "last_failed_at TEXT, failure_class TEXT)")
+            for i in range(1, links + 1):
+                conn.execute(
+                    "INSERT OR IGNORE INTO download_sources (id) "
+                    "VALUES (?)", (i,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _ledger_fds(self):
+        """Fds of this process pointing at the fixture ledger."""
+        if not os.path.exists("/proc/self/fd"):
+            self.skipTest("no /proc/self/fd (Linux-only fd audit)")
+        found = []
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                continue
+            if target.startswith(str(self.ledger)):
+                found.append(target)
+        return found
+
+    def test_ledger_connections_close_after_jobs(self):
+        # Real bank_final_url jobs (no stubbed dispatch): each opens
+        # a ledger connection through _ledger_connect. Before the
+        # fix the daemon held 3 fds per job after run_once returned
+        # (9 after 3 jobs); now it holds none — the keeper closes
+        # with run_once and every job connection closes on exit.
+        self._wal_ledger(links=3)
+        for i in (1, 2, 3):
+            submit_job(self.spool, "bank_final_url", str(i), payload={
+                "link_id": i,
+                "final_url": f"https://example.invalid/final{i}.mkv"})
+        daemon = self._daemon()
+        result = daemon.run_once()
+        self.assertEqual(result["ran"], 3)
+        conn = sqlite3.connect(str(self.ledger))
+        try:
+            banked = conn.execute(
+                "SELECT COUNT(*) FROM download_sources "
+                "WHERE final_url IS NOT NULL").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(banked, 3)
+        self.assertEqual(self._ledger_fds(), [])
+
+    def test_keeper_holds_shm_for_ro_readers(self):
+        # With the keeper open, a mode=ro reader works (the -shm
+        # exists); after it closes, the -shm is gone again. The
+        # keeper also blocks nothing: a second RW connection writes
+        # while it is open.
+        self._wal_ledger(links=3)
+        shm = Path(str(self.ledger) + "-shm")
+        self.assertFalse(shm.exists())
+        daemon = self._daemon()
+        daemon._open_keeper()
+        try:
+            self.assertTrue(shm.exists())
+            ro = sqlite3.connect(f"file:{self.ledger}?mode=ro", uri=True)
+            try:
+                n = ro.execute(
+                    "SELECT COUNT(*) FROM download_sources").fetchone()[0]
+            finally:
+                ro.close()
+            self.assertEqual(n, 3)
+            writer = sqlite3.connect(str(self.ledger))
+            try:
+                writer.execute(
+                    "UPDATE download_sources SET status = 'active' "
+                    "WHERE id = 1")
+                writer.commit()
+            finally:
+                writer.close()
+        finally:
+            daemon._close_keeper()
+        self.assertFalse(shm.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes only")
+    def test_ops_file_and_lock_land_group_writable(self):
+        # Pin the precondition the fix exists for: umask 022 would
+        # otherwise land both files 0644 (SQLite's 0644 base).
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        with ops_db.ops_write(ledger_path=self.ledger):
+            pass
+        ops_file = ops_db.ops_path(self.ledger)
+        import stat
+        self.assertEqual(stat.S_IMODE(os.stat(ops_file).st_mode), 0o660)
+        lock_file = ops_db.ops_lock_path(ops_file)
+        self.assertEqual(stat.S_IMODE(os.stat(lock_file).st_mode), 0o660)
+
+
 class DaemonDownPlaybackTests(SchedulerTestCase):
     """Playback does not need the daemon (gate G3.7)."""
 
@@ -608,13 +726,13 @@ class BusyTimeoutTests(SchedulerTestCase):
                          ops_db.BACKGROUND_BUSY_TIMEOUT_MS)
         self.assertEqual(write_timeout, 5000)
         # The daemon's ledger connection uses the same background value.
+        # _ledger_connect is a context manager (it closes on exit —
+        # a bare connect() leaks: the connection sits in a reference
+        # cycle with its cursors and only gc.collect() frees it).
         daemon = self._daemon()
-        conn = daemon._ledger_connect()
-        try:
+        with daemon._ledger_connect() as conn:
             self.assertEqual(
                 conn.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-        finally:
-            conn.close()
 
 
 class ConstantsTests(SchedulerTestCase):

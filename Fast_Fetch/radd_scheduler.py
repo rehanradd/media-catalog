@@ -75,6 +75,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import logging
@@ -325,24 +326,93 @@ class Daemon:
         self.playback_paused = False
         self._lock_handle = None
         self._last_heartbeat = 0.0
+        self._keeper_conn: sqlite3.Connection | None = None
         ops_db.enable_lock_order_checking(True)
 
     # -- paths ----------------------------------------------------------
 
-    def _ledger_connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _ledger_connect(self):
         """The daemon's RW ledger connection (background busy_timeout).
 
         The daemon is the only writer, so this is the only RW ledger
         connection in the system. Callers wrap ledger transactions in
         ``ops_db.ledger_write_scope`` so the never-nested guard can
         prove no ops flock is acquired inside them.
+
+        A context manager, not a plain connection: ``with
+        sqlite3.connect(...) as conn`` does NOT close the connection
+        (it only commits/rolls back), and the connection object sits
+        in a reference cycle with its cursors, so CPython's refcount
+        never frees it — only a cyclic ``gc.collect()`` does. A
+        mostly-idle daemon therefore leaked one ledger connection
+        (3 fds: db + wal + shm) per job (fence test, 6 Dec: 1 job
+        left 3 fds open, 4 jobs left 9). This manager commits on
+        success, rolls back on error, and always closes.
         """
         conn = sqlite3.connect(
             self.ledger_path, timeout=ops_db.BACKGROUND_BUSY_TIMEOUT_MS / 1000.0)
         conn.row_factory = sqlite3.Row
         conn.execute(
             f"PRAGMA busy_timeout = {ops_db.BACKGROUND_BUSY_TIMEOUT_MS}")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def _open_keeper(self) -> None:
+        """Hold one idle RW ledger connection for the daemon's life.
+
+        Fence (G3.2): a mode=ro WAL reader CANNOT open the ledger
+        when no ``-shm`` exists — SQLite must create/recover the
+        wal-index, which is a write (fence test, 6 Dec: ro SELECT as
+        the API role failed ``attempt to write a readonly database``
+        with no ``-shm`` present, passed once the daemon had opened
+        the ledger). The ``-shm``/``-wal`` vanish when the LAST
+        connection closes, so an idle daemon with no open connection
+        would break every API read until its next job. The keeper
+        keeps one connection open so the files exist whenever the
+        daemon runs. It holds no transaction: the probe SELECT is
+        committed at once, so it pins no WAL snapshot and blocks no
+        checkpoint. Re-opened at every daemon start (a ledger
+        restore/replace invalidates it — the recovery state machine
+        restarts the daemon, so the keeper is re-established).
+        Best-effort: if it cannot open (ledger absent), the daemon
+        still runs — jobs open their own connections.
+        """
+        if self._keeper_conn is not None:
+            return
+        try:
+            conn = sqlite3.connect(
+                self.ledger_path,
+                timeout=ops_db.BACKGROUND_BUSY_TIMEOUT_MS / 1000.0,
+                isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute(
+                f"PRAGMA busy_timeout = {ops_db.BACKGROUND_BUSY_TIMEOUT_MS}")
+            conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master").fetchone()
+            self._keeper_conn = conn
+            LOG.info("keeper ledger connection open (%s)", self.ledger_path)
+        except Exception as exc:  # noqa: BLE001 — keeper is best-effort
+            LOG.warning("keeper ledger connection unavailable: %s", exc)
+            self._keeper_conn = None
+
+    def _close_keeper(self) -> None:
+        """Close the keeper connection (daemon shutdown)."""
+        conn, self._keeper_conn = self._keeper_conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     # -- single instance ------------------------------------------------
 
@@ -842,6 +912,13 @@ class Daemon:
 
     def run_once(self, max_jobs: int | None = None) -> dict:
         """Drain the pending spool once (``--once`` / tests)."""
+        self._open_keeper()
+        try:
+            return self._run_once_inner(max_jobs=max_jobs)
+        finally:
+            self._close_keeper()
+
+    def _run_once_inner(self, max_jobs: int | None = None) -> dict:
         self.recover_abandoned()
         done = 0
         while not self.stop_requested:
@@ -858,18 +935,22 @@ class Daemon:
 
     def serve_forever(self) -> int:
         """Poll the spool until a stop is requested."""
-        self.recover_abandoned()
-        self.write_heartbeat()
-        while not self.stop_requested:
-            if time.time() - self._last_heartbeat >= HEARTBEAT_INTERVAL_S:
-                self.write_heartbeat()
-            pending = list_pending(self.spool_dir)
-            if not pending:
-                time.sleep(1.0)
-                continue
-            self.run_job(pending[0])
-        self.write_heartbeat()
-        return 0
+        self._open_keeper()
+        try:
+            self.recover_abandoned()
+            self.write_heartbeat()
+            while not self.stop_requested:
+                if time.time() - self._last_heartbeat >= HEARTBEAT_INTERVAL_S:
+                    self.write_heartbeat()
+                pending = list_pending(self.spool_dir)
+                if not pending:
+                    time.sleep(1.0)
+                    continue
+                self.run_job(pending[0])
+            self.write_heartbeat()
+            return 0
+        finally:
+            self._close_keeper()
 
 
 # ── restart backoff + supervision ───────────────────────────────────────────
