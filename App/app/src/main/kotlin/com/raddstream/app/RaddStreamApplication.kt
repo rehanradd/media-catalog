@@ -232,7 +232,14 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
         // The operator's switches are process state, not a screen's private fetch: this is the
         // only reader of `/remote-config` that runs before any UI, and it is what makes
         // maintenance mode cover the whole app instead of only a screen someone opened.
-        remoteConfigWatcher.start()
+        // Skipped in a unit-test JVM: most test classes use this real Application,
+        // and the watcher would then poll the LIVE server and fetch the REAL
+        // gateway in the test process — its deadman switch persists the
+        // published primary into the same DataStore the watcher-discovery
+        // fixtures assert on, so a foreign-server test reads ccwu.cc instead
+        // of its saved address (a race: green on two identical-code tips,
+        // red on the third). Robolectric is test-only, never in an APK.
+        if (!isUnitTest()) remoteConfigWatcher.start()
         // Feel-instant S7: the download resume moved with the rest of the
         // deferred half — see `startDeferredComponents`. It used to run here,
         // reading the download ledger from disk on the calling thread.
@@ -294,5 +301,15 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
          * race, short enough for a service-only process to come up promptly.
          */
         private const val DEFERRED_STARTUP_FALLBACK_DELAY_MILLIS = 5_000L
+
+        /**
+         * True when this process is a Robolectric unit test. The runner's
+         * classes are test-only — never in an APK — so their presence is a
+         * reliable signal with zero production impact. Pinned by
+         * RaddStreamApplicationTest.
+         */
+        internal fun isUnitTest(): Boolean =
+            runCatching { Class.forName("org.robolectric.RobolectricTestRunner"); true }
+                .getOrDefault(false)
     }
 }
