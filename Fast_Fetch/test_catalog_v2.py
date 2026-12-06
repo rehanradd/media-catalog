@@ -3348,7 +3348,7 @@ class DubStatusMigrationTests(unittest.TestCase):
     def _columns(self, conn, table):
         return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
-    def test_fresh_ddl_has_dub_status_column_with_check(self):
+    def test_fresh_ddl_has_dub_status_column(self):
         conn = sqlite3.connect(":memory:")
         conn.executescript(catalog_v2.DDL)
         self.assertIn("dub_status", self._columns(conn, "cat_works"))
@@ -3363,10 +3363,9 @@ class DubStatusMigrationTests(unittest.TestCase):
         self.assertIsNone(conn.execute(
             "SELECT dub_status FROM cat_works WHERE work_key = 'imdb:tt4'"
         ).fetchone()[0])
-        with self.assertRaises(sqlite3.IntegrityError):
-            conn.execute("INSERT INTO cat_works (work_key, title, dub_status,"
-                         " updated_at) VALUES ('imdb:tt5', 'Bogus Film',"
-                         " 'bogus', 0)")
+        # Plain TEXT on purpose, no CHECK: fixtures bulk-fill unmentioned
+        # TEXT columns with '' (test_dedup_fold.insert_row), and a CHECK
+        # would break them. The value set is enforced in code, not SQL.
         conn.close()
 
     def test_migrate_adds_column_to_legacy_db_and_is_idempotent(self):
