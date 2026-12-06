@@ -509,7 +509,7 @@ start_video "02-search-detail-download"
 tap_text "Search" || fail "Search tab not found"
 sleep 4
 screenshot "05-search.png"
-tap_text "Search titles or cast" || fail "search field not found"
+tap_text "Search titles or people" || fail "search field not found"
 sleep 2
 adb shell input text "${TITLE// /%s}"
 sleep 3
