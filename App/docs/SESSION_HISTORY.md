@@ -4539,3 +4539,13 @@ BR-1 (P1): `browseTitleFor` returns "Most available" for the trending untyped li
 Tests: new `SearchLocalResolveTest` (exact match, case, year tiebreak, near-miss → null), `BrowseTitleTest` (`browseTitleFor`/`effectiveBrowseSort`), `SearchCountAndKpopTest` (count line, capped total, no count before the first page, 48dp fuzzy action, K-pop See-all hidden, movie See-all kept), `BrowseSortRowTest` (all four chips, tap reports the sort). `SearchAuditFixesTest`'s fuzzy-link comment updated for the TextButton; `SearchPagingTest.noCountLineAndNoPerGroupSubtitle` renamed to `noOldCountFormatAndNoPerGroupSubtitle` (SR-3 restores the count in the new form; its fixture reports no first-page total, so no line renders there). No `.sp` literals; font sizes are typography roles only.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report).
+
+## Update — Paparazzi goldens refreshed for the SR-2 banner button (7 Dec 2026, ~03:35 PKT)
+
+Android run 47709032229 on tip `dbfdca89` failed on exactly two Paparazzi goldens (`PaparazziPreviewTest > searchResults`, 2.19% diff; `SearchLargeFontPaparazziTest > searchResultsLargeFont`, 2.86% diff). Root cause: the SR-2 change — the fuzzy banner's "search exact?" went from a bare clickable Text to a 48dp TextButton — so the banner renders taller and the rows below shift. No other golden moved.
+
+Verification before recording (per the coordinator's instruction): the record run's artifact was diffed file-by-file against the committed goldens — only those two PNGs differ — and both were eyeballed old-vs-new. The only visible change in each is the banner: the action now sits on its own line inside a taller banner; tabs, chips, Movies/Series rows, posters and ratings are pixel-identical, and no count line appears (the golden state reports no first-page total). No accidental regression, so the goldens were recorded, not the UI reverted.
+
+Record run 47710320090 (Paparazzi workflow 418582550, dispatched on this branch) completed success; its two refreshed PNGs are committed here. Backend CI already passed on this SHA (47707260465), so this is Android-only.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM). Verification is the new Android CI run on the new tip (run ID in the parent report).
