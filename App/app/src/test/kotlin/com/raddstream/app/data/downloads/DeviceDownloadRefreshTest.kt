@@ -222,16 +222,18 @@ class DeviceDownloadRefreshTest {
     @Test
     fun `enqueue refuses a file that cannot fit, in plain words`() = runBlocking {
         // Shrink the registered free space below the 1 GB fake file + floor.
+        // 100 MiB registered; formatBytes is decimal, so the message reads
+        // 105 MB — the number the viewer actually sees.
         val externalDir = app.getExternalFilesDir(null)!!
         val bs = ShadowStatFs.BLOCK_SIZE
-        val blocks = (100L * 1024 * 1024 / bs).toInt() // 100 MB free
+        val blocks = (100L * 1024 * 1024 / bs).toInt() // 100 MiB free
         ShadowStatFs.registerStats(externalDir.absolutePath, blocks, blocks, blocks)
 
         val result = repo.enqueue("handle-1", "Echoes of Silence", "1080p")
 
         assertTrue(result is DeviceDownloadResult.Refused)
         assertEquals(
-            "Not enough space. This needs 1.0 GB, you have 100 MB free.",
+            "Not enough space. This needs 1.0 GB, you have 105 MB free.",
             (result as DeviceDownloadResult.Refused).message,
         )
         // Nothing was ever enqueued — no row, no service start.

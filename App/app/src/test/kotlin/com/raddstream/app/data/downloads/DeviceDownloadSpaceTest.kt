@@ -57,6 +57,8 @@ class DeviceDownloadSpaceTest {
 
     @Test
     fun theFloorIsFiveHundredMegabytes() {
-        assertEquals(500_000_000L, floor)
+        // 500 MiB — the same value Detail's DOWNLOAD_SPACE_FLOOR_BYTES
+        // uses (TwoButtonDetail.kt); one rule, two doors.
+        assertEquals(500L * 1024L * 1024L, floor)
     }
 }
