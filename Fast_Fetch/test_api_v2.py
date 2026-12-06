@@ -2033,6 +2033,44 @@ class V2DownloadPrepareTests(V2WireFixture):
         self.assertEqual(reply.json["qualities"], [])
         self.assertLess(elapsed, 4.0, "the deadline did not bound the call")
 
+    def test_slow_first_slot_does_not_starve_later_slots(self):
+        # Live 2026-12-06 (release 329620): the 2160p winner is an
+        # uploadever page with no unwrapper, so its resolve burns the
+        # whole 9 s in the sibling failover ladder, and the 1080p/720p
+        # fastdl slots never got a turn — the release answered [] although
+        # two qualities resolve fine. The slots resolve concurrently
+        # now, so a slow first slot must not hide a fast second one:
+        # with a 1 s budget and a 2 s failing unwrap on the 1080p copy,
+        # the 720p copy (which answers at once) still lists.
+        slow = self._ledger_id("GT-CDN")
+        fast = self._ledger_id("GT-SIBLING")
+
+        def _mixed(source_id, **kwargs):
+            if int(source_id) == int(slow):
+                time.sleep(2)
+                return {"success": False, "code": "no_playable_source",
+                        "reason": "re_resolve_failed"}
+            self.assertEqual(int(source_id), int(fast))
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "GT-SIBLING/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 800000000}
+
+        started = time.monotonic()
+        with unittest.mock.patch.object(
+                api_v2, "_PREPARE_TIMEOUT_SECONDS", 1.0), \
+                unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                           side_effect=_mixed):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": self.gated_work_id})
+        elapsed = time.monotonic() - started
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"]) for q in reply.json["qualities"]],
+            [("720p", "Gated Twins 720p.mp4")])
+        self.assertLess(elapsed, 4.0, "the deadline did not bound the call")
+
     def test_filename_is_clean_and_sanitized(self):
         cases = [
             ("Daredevil: Born Again", "720p", "video/x-matroska", None,

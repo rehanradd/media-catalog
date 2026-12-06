@@ -3460,6 +3460,17 @@ _PREPARE_TIMEOUT_SECONDS = 9.0
 #: budget on retries either.
 _PREPARE_MAX_LIVE_RESOLVES = 6
 
+#: Live resolves verified at once, so one slow slot cannot starve the
+#: others of the shared 9 s budget. Live 2026-12-06 (release 329620):
+#: the 2160p winner is an uploadever page with no unwrapper, so its
+#: resolve burns the whole budget in the sibling failover ladder, and
+#: the 1080p/720p fastdl slots — whose stored Google tokens are
+#: expired and need a ~2 s re-unwrap each — never got a turn, so the
+#: release answered [] although two qualities resolve fine. Three
+#: workers match the usual band count and bound the per-call resolver
+#: concurrency; the deadline still bounds the whole call.
+_PREPARE_MAX_PARALLEL_RESOLVES = 3
+
 #: Backups tried per quality after the tier winner, before giving up on
 #: the band.
 _PREPARE_MAX_BACKUPS_PER_QUALITY = 2
@@ -3572,31 +3583,15 @@ def _prepare_cache_hit(conn, ledger_id):
     return hit
 
 
-def _prepare_live_verify(ledger_id, *, deadline, executor):
-    """One live resolve, bounded by the call's deadline.
+def _prepare_accept_live_result(result):
+    """A live resolve dict is a proven file, else None.
 
-    The resolve runs on the executor's single worker so a slow unwrap
-    cannot eat the route's budget: `future.result` waits only for the
-    time left, and a timeout abandons the worker (it finishes on its
-    own thread and banks whatever it proved — a late bank is still a
-    true one). `deadline` is also passed through so the resolver's own
-    failover ladder stops starting new work at the same bound.
-    Returns the resolve dict on a proven file, else None. Never raises.
+    The shared verdict for a resolve answer: it must claim success,
+    name a URL, name a file mime (never a page), and — when it names
+    a kind at all — name 'file'. A playlist offered to a download
+    caller is refused here, exactly as the cache and the resolver
+    already refuse it.
     """
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    try:
-        import fast_fetch
-        future = executor.submit(
-            fast_fetch.resolve_live_source, int(ledger_id),
-            v2=True, want="download", deadline=deadline)
-    except Exception:  # noqa: BLE001 — a dead pool is "unknown"
-        return None
-    try:
-        result = future.result(timeout=remaining)
-    except Exception:  # noqa: BLE001 — timeout, cancellation, resolve fault
-        return None
     if not isinstance(result, dict) or not result.get("success"):
         return None
     if not result.get("url"):
@@ -3606,6 +3601,29 @@ def _prepare_live_verify(ledger_id, *, deadline, executor):
     if result.get("kind") is not None and result.get("kind") != "file":
         return None
     return result
+
+
+def _prepare_live_resolve_job(ledger_id, *, deadline):
+    """One live resolve, run on a pool worker.
+
+    Calls the resolver directly (no nested submit: this already runs
+    on the pool, so submitting again would deadlock it) with the same
+    contract the old single-worker verify used — v2, want download,
+    the call's deadline, so the resolver's own failover ladder stops
+    starting new work at the same bound — and validates the answer
+    the same way. A resolve still running at the deadline is
+    abandoned by the caller, never awaited (it finishes on its own
+    thread and banks whatever it proved — a late bank is still a
+    true one). Returns the resolve dict on a proven file, else None.
+    Never raises.
+    """
+    try:
+        import fast_fetch
+        result = fast_fetch.resolve_live_source(
+            int(ledger_id), v2=True, want="download", deadline=deadline)
+    except Exception:  # noqa: BLE001 — a dead resolver is "unknown"
+        return None
+    return _prepare_accept_live_result(result)
 
 
 def _prepare_ledger_for_link(conn, link):
@@ -3845,30 +3863,56 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 verified[quality] = (ledger_id, hit.get("file_size_bytes"),
                                      hit.get("mime_type"), hit.get("url"))
                 break
-    # Phase 2 — live resolves, best-first, inside the deadline. One
-    # worker, one resolve at a time; the budget is shared, and the
-    # walk stops the moment it is gone.
+    # Phase 2 — live resolves, best-first, inside the deadline. All
+    # unverified slots resolve CONCURRENTLY, in rounds: round r tries
+    # the r-th candidate of every still-unverified slot at once, so a
+    # slow slot cannot starve the others of the shared budget. The
+    # deadline still bounds the whole call, and the live-resolve cap
+    # still bounds the work; a resolve still running at the deadline
+    # is abandoned, never awaited.
     live_resolves = 0
     executor = None
     try:
-        for quality, _band, candidates in slots:
-            if quality in verified:
-                continue
-            for ledger_id, kind in candidates:
+        max_rounds = max((len(c) for _q, _b, c in slots), default=0)
+        for round_i in range(max_rounds):
+            if time.monotonic() >= deadline:
+                break
+            jobs = []
+            for quality, _band, candidates in slots:
                 if quality in verified:
-                    break
+                    continue
+                if round_i >= len(candidates):
+                    continue
+                ledger_id, kind = candidates[round_i]
                 if str(kind or "").lower() in _PREPARE_PAGE_KINDS:
                     continue
                 if live_resolves >= _PREPARE_MAX_LIVE_RESOLVES:
                     break
-                if time.monotonic() >= deadline:
-                    break
-                if executor is None:
-                    executor = concurrent.futures.ThreadPoolExecutor(
-                        max_workers=1)
+                jobs.append((quality, int(ledger_id)))
                 live_resolves += 1
-                result = _prepare_live_verify(ledger_id, deadline=deadline,
-                                              executor=executor)
+            if not jobs:
+                continue
+            if executor is None:
+                executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=_PREPARE_MAX_PARALLEL_RESOLVES)
+            futures = {}
+            for quality, ledger_id in jobs:
+                futures[executor.submit(
+                    _prepare_live_resolve_job, ledger_id,
+                    deadline=deadline)] = (quality, ledger_id)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, _not_done = concurrent.futures.wait(
+                futures, timeout=remaining)
+            for fut in done:
+                quality, ledger_id = futures[fut]
+                if quality in verified:
+                    continue
+                try:
+                    result = fut.result()
+                except Exception:  # noqa: BLE001 — a dead job is "unknown"
+                    continue
                 if result is None:
                     continue
                 # A failover winner is a DIFFERENT row than the pressed
@@ -3883,8 +3927,6 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 verified[quality] = (serving, result.get("file_size_bytes"),
                                      result.get("mime_type"),
                                      result.get("url"))
-            if time.monotonic() >= deadline:
-                break
     finally:
         if executor is not None:
             # Never awaited: a worker still unwrapping at the deadline
