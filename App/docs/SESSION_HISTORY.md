@@ -4479,3 +4479,11 @@ Root cause (verified from code, not guessed): `RaddStreamApplication.onCreate` s
 Fix (production code, 1 file): `RaddStreamApplication.onCreate` now skips `remoteConfigWatcher.start()` when `isUnitTest()` is true — a companion function that checks for `org.robolectric.RobolectricTestRunner` via `Class.forName`. Robolectric is test-only, never in an APK, so the signal has zero production impact. The watcher itself is untouched (fixtures call `watcher.start()` directly on their own instances). New `RaddStreamApplicationTest` pins `isUnitTest()` true under the unit-test runner. The discovery test's header comment is corrected to record the Application gate as the real fix (the plain-Application claim was wrong). No `.sp` literals, no workflow files, no behaviour change on a real device.
 
 **Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Android CI on the new tip (run ID in the parent report); Backend CI does not re-run on an App-only push (path filter).
+
+## Prepare timeout 9 s → 15 s (6 Dec 2026, ~22:15 PKT)
+
+Emulator run 10 failed the same way as run 9: "Final Destination" (2000) detail loaded, but Download said "No download available" for 720p. Root cause (proven live by the parent): the 720p print (release 619440) has exactly one streamable link, and a cold/expired one needs a 7–8 s live re-unwrap against the backend's 9 s prepare deadline — under sweep load it tipped over and prepare answered []. The app sends the correct call; its 12 s timeout was not the cause.
+
+Fix (this branch, `fix/prepare-timeout-15s`): `DOWNLOAD_PREPARE_TIMEOUT_MS` 12_000 → 20_000 in `DetailPreResolve.kt`, with the doc comment in `DetailViewModel.kt` updated (20 s client ceiling, backend guarantees 15 s). No UI text changed, no `.sp` literals. The backend half (`_PREPARE_TIMEOUT_SECONDS` 9.0 → 15.0 in `api_v2.py`) and the new `test_ten_second_resolve_still_verifies_within_shipped_deadline` are in the same branch; backend local run is test_api_v2.py 154/154 OK.
+
+**Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report). Branch + CI only — no merge, no live changes; the fix gates after the orphan APPLY gate.

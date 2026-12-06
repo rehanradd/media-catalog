@@ -2010,8 +2010,8 @@ class V2DownloadPrepareTests(V2WireFixture):
         # The deadline is the contract: with a 1 s budget and a 5 s
         # unwrap, the route answers in ~1 s with the (empty) verified
         # set instead of waiting out the resolver.
-        self.assertEqual(api_v2._PREPARE_TIMEOUT_SECONDS, 9.0,
-                         "the shipped deadline leaves 1 s of the 10 s budget")
+        self.assertEqual(api_v2._PREPARE_TIMEOUT_SECONDS, 15.0,
+                         "the shipped deadline leaves 5 s of the 20 s budget")
 
         def _slow(source_id, **kwargs):
             time.sleep(5)
@@ -2070,6 +2070,38 @@ class V2DownloadPrepareTests(V2WireFixture):
             [(q["quality"], q["filename"]) for q in reply.json["qualities"]],
             [("720p", "Gated Twins 720p.mp4")])
         self.assertLess(elapsed, 4.0, "the deadline did not bound the call")
+
+    def test_ten_second_resolve_still_verifies_within_shipped_deadline(self):
+        # Live 2026-12-06 (emulator run 10, release 619440): the 720p
+        # print has exactly one streamable link, and a cold/expired one
+        # needs a live re-unwrap of 7-8 s ([stream-slow] resolve_ms
+        # 7399-8317) — under sweep load that tipped over the old 9 s
+        # deadline, so the release answered [] although the link is
+        # fine. The shipped deadline is 15 s now, so a 10 s resolve —
+        # the measured latency plus load overhead — must still verify:
+        # this test FAILS on the old 9 s deadline (the resolve is
+        # abandoned at 9 s) and PASSES on 15 s.
+        self.assertEqual(api_v2._PREPARE_TIMEOUT_SECONDS, 15.0,
+                         "the shipped deadline must cover a 10 s resolve")
+
+        def _slow(source_id, **kwargs):
+            time.sleep(10)
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "DUNE-CDN/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 1}
+
+        started = time.monotonic()
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_slow):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        elapsed = time.monotonic() - started
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(len(reply.json["qualities"]), 1)
+        self.assertLess(elapsed, 14.0,
+                        "the call did not return promptly after the resolve")
 
     def test_filename_is_clean_and_sanitized(self):
         cases = [

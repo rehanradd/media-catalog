@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 323 session files (320 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 324 session files (321 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-06 — rotated out:** the oldest session entry (Prepare [] on press-verified works) — verbatim in `checkpoints/20261206-continuity-rotation-prepare-empty-qualities.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Phase 0 gates G1.2-G1.4) — verbatim in `checkpoints/20261206-continuity-rotation-adult-g12-g14.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
 - **2026-12-05 — rotated out:** the oldest session entries (Vidout test isolation + Projection carry-over fix) — verbatim in `checkpoints/20261205-continuity-rotation-download-verified-links.md`.
@@ -81,8 +82,8 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
 
-## 2026-12-06 - Prepare [] on press-verified works (fix/prepare-empty-qualities)
-- Root cause (proven live, release 329620): NOT the negative cache (last_failed_at NULL everywhere) — the route verified slots SEQUENTIALLY on one worker inside a shared 9 s deadline, so one slow slot starved the rest. The 2160p winner is an uploadever page with no unwrapper whose TLS verify fails from the VM (Let's Encrypt YE1 chain), so its resolve burns the budget; the 1080p/720p fastdl slots (stored Google tokens expired, HTTP 400) need a ~2 s re-unwrap each. Prepare answered [] 1 in 5 live tries (flaky).
-- Fix: Phase 2 now resolves all unverified slots CONCURRENTLY in rounds (round r tries the r-th candidate of every still-unverified slot at once), max 3 workers, same 9 s deadline and 6-resolve cap. `_prepare_live_verify` replaced by `_prepare_live_resolve_job` (no nested submit) + `_prepare_accept_live_result`. Same seam: `resolve_live_source(v2=True, want="download", deadline=...)`.
-- New test `test_slow_first_slot_does_not_starve_later_slots` (Gated Twins, 1 s deadline, 1080p stub sleeps 2 s then fails, 720p answers at once): FAILS on old code, PASSES with the fix. Local: test_api_v2.py 153/153 OK.
-- Follow-ups (not this lane): uploadever has no unwrapper (host-crack lane, or a CA-bundle update for YE1).
+## 2026-12-06 - Prepare timeout 9 s → 15 s (fix/prepare-timeout-15s)
+- Root cause (proven live, emulator run 10): release 619440's 720p print has exactly one streamable link (cdn_direct → expiring Google usercontent URL); a cold link needs a 7–8 s live re-unwrap that tipped over the 9 s deadline under sweep load → prepare [] and "No download available". The concurrent-slots fix parallelises ACROSS slots, not within one slow print.
+- Fix: `_PREPARE_TIMEOUT_SECONDS` 9.0 → 15.0 (api_v2.py) and `DOWNLOAD_PREPARE_TIMEOUT_MS` 12_000 → 20_000 (DetailPreResolve.kt + DetailViewModel.kt comment). Branch + both CIs only — NO merge, NO live changes (gates after the orphan APPLY gate).
+- New test `test_ten_second_resolve_still_verifies_within_shipped_deadline` (10 s stub, shipped 15 s deadline): FAILS on old 9 s, PASSES on 15 s. The 9.0 pin updated to 15.0. Local: test_api_v2.py 154/154 OK.
+- Follow-up (NOT this lane, data bug): work 9298 (Final Destination Bloodlines) serves a MISFILED "Revelations" file (release 352490).

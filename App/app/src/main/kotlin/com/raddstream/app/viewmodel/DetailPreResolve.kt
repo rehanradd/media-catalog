@@ -567,8 +567,8 @@ internal const val PLAY_V2_TIMEOUT_MS: Long = 6_000L
 
 /**
  * Verified-only downloads (Dec 2026): the client safety ceiling on the
- * prepare call. The backend guarantees an answer within 10 s; at 12 s the
+ * prepare call. The backend guarantees an answer within 15 s; at 20 s the
  * call is abandoned and treated as zero qualities — a disabled "No
  * download available", never a button that waits forever.
  */
-internal const val DOWNLOAD_PREPARE_TIMEOUT_MS: Long = 12_000L
+internal const val DOWNLOAD_PREPARE_TIMEOUT_MS: Long = 20_000L
