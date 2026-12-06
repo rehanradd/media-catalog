@@ -482,5 +482,205 @@ class SafetyTests(SweepFixture):
         self.assertEqual(self.snapshot(w2["id"]), snap_w2)
 
 
+class LinkCollisionTests(SweepFixture):
+    """The 2026-12-06 apply failure: a link re-point collides on
+    UNIQUE(cat_links.release_id, url) when the survivor's print already
+    holds a link with the same URL under a different ledger_link_id.
+    The plan only compared ledger_link_ids, so the dry-run could not see it
+    and the apply died mid-transaction (0 merges applied, rolled back).
+    """
+
+    def _collision_fixture(self):
+        # Fold shape (same as FoldTests): the orphan's 1080p print is a
+        # duplicate of the survivor's, so its links re-point to the
+        # survivor's print. Then point the orphan link at a DIFFERENT raw
+        # source row (the 720p one) while keeping its URL — the exact
+        # production condition: same file URL, different ledger_link_id.
+        self.add_post("site-a", "https://a.example/coll", clean_title="Collide Film", year=2021,
+                      releases=[{"release_title": "Collide Film 1080p",
+                                 "sources": [self._source("https://cdn.example/c1080.mkv")]},
+                                {"release_title": "Collide Film 720p Unique",
+                                 "origin_url": "https://a.example/coll/720p",
+                                 "sources": [self._source("https://cdn.example/c720.mkv")]}])
+        self.add_post("site-b", "https://b.example/coll", clean_title="Collide Film", year=2020,
+                      releases=[{"release_title": "Collide Film 1080p",
+                                 "sources": [self._source("https://cdn.example/c1080.mkv")]}])
+        self.project()
+        mis = self.work_by_key("movie:collide film:2021")
+        surv = self.work_by_key("movie:collide film:2020")
+        self.assertIsNotNone(mis)
+        self.assertIsNotNone(surv)
+        # The raw row for the orphan's unique 720p print is gone before
+        # the re-projection, so the survivor never builds it: that print is
+        # genuine content (re-pointed), while the 1080p print is a
+        # duplicate — so one apply exercises both a re-point and a dedupe.
+        self.conn.execute("DELETE FROM releases WHERE release_title = ?",
+                          ("Collide Film 720p Unique",))
+        self.conn.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        self.conn.execute(
+            "INSERT INTO dedup_fold_journal (survivor_id, merged_id, survivor_work_key,"
+            " merged_work_key, title, year, rule, folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (surv["id"], mis["id"], surv["work_key"], mis["work_key"],
+             "Collide Film", 2020, "year-misfile", time.time()))
+        self.conn.commit()
+        self.project(reset=False)
+        surv_link = _row(self.conn,
+                         "SELECT cl.* FROM cat_links cl JOIN cat_releases cr"
+                         " ON cr.id = cl.release_id WHERE cr.work_id = ? AND cr.label = ?",
+                         surv["id"], "Collide Film 1080p")
+        mis_link = _row(self.conn,
+                        "SELECT cl.* FROM cat_links cl JOIN cat_releases cr"
+                        " ON cr.id = cl.release_id WHERE cr.work_id = ? AND cr.label = ?",
+                        mis["id"], "Collide Film 1080p")
+        self.assertIsNotNone(surv_link)
+        self.assertIsNotNone(mis_link)
+        self.assertEqual(mis_link["url"], surv_link["url"])
+        other_ledger = _row(self.conn,
+                            "SELECT cl.ledger_link_id FROM cat_links cl"
+                            " JOIN cat_releases cr ON cr.id = cl.release_id"
+                            " WHERE cr.work_id = ? AND cr.label = ?",
+                            mis["id"], "Collide Film 720p Unique")
+        self.assertIsNotNone(other_ledger)
+        self.assertNotEqual(other_ledger["ledger_link_id"], mis_link["ledger_link_id"])
+        self.conn.execute("UPDATE cat_links SET ledger_link_id = ? WHERE id = ?",
+                          (other_ledger["ledger_link_id"], mis_link["id"]))
+        # An evidence row on the colliding link, so the dedupe path must
+        # archive and restore it too — not just the link row.
+        self.conn.execute(
+            "INSERT INTO cat_link_evidence (link_id, probed_at, ok, http_status)"
+            " VALUES (?, ?, ?, ?)", (mis_link["id"], time.time(), 1, 200))
+        self.conn.commit()
+        return mis, surv, mis_link, surv_link
+
+    def _un_dedupe(self, planned, link_id):
+        """Rewrite a plan the way the pre-fix planner built it: the
+        colliding link is a plain re-point (and counted as one), so the
+        apply-time handling — not the planner — has to save it."""
+        act = planned["actions"][0]
+        link = next(l for l in act["links"] if l["id"] == link_id)
+        link["disposition"] = "repoint"
+        planned["totals"]["links_deduped"] = planned["totals"].get("links_deduped", 0) - 1
+        planned["totals"]["links_repoint"] += 1
+        return planned
+
+    def test_plan_dedupes_colliding_link_in_advance(self):
+        mis, surv, mis_link, surv_link = self._collision_fixture()
+        planned = orphan_sweep.plan(self.conn, orphan_sweep.classify(self.conn, [mis["id"]]))
+        self.assertEqual(len(planned["actions"]), 1)
+        link = next(l for l in planned["actions"][0]["links"] if l["id"] == mis_link["id"])
+        self.assertEqual(link["disposition"], "delete")
+        self.assertEqual(planned["totals"].get("links_deduped", 0), 1)
+        # Only the genuine 720p link re-points; the survivor does not gain
+        # a second copy of a URL it already holds.
+        self.assertEqual(planned["totals"]["links_repoint"], 1)
+
+    def test_apply_dedupes_colliding_link_instead_of_failing(self):
+        mis, surv, mis_link, surv_link = self._collision_fixture()
+        planned = orphan_sweep.plan(self.conn, orphan_sweep.classify(self.conn, [mis["id"]]))
+        self._un_dedupe(planned, mis_link["id"])
+        bak = self.backup_copy()
+        arch = Path(self.tmp.name) / "rollback.jsonl"
+        report = orphan_sweep.apply_plan(self.conn, planned, backup_path=bak, rollback_path=arch)
+        self.assertIsNone(self.work_by_key("movie:collide film:2021"))
+        # The survivor kept exactly its own link (no duplicate row).
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM cat_links WHERE release_id = ?",
+                              (surv_link["release_id"],)).fetchone()[0], 1)
+        self.assertIsNone(_row(self.conn, "SELECT * FROM cat_links WHERE id = ?", mis_link["id"]))
+        # Its evidence went with it.
+        self.assertIsNone(_row(self.conn, "SELECT * FROM cat_link_evidence WHERE link_id = ?",
+                               mis_link["id"]))
+        self.assertEqual(report["totals"]["links_deduped"], 1)
+        self.assertEqual(report["totals"]["links_repoint"], 1)
+        j = _row(self.conn, "SELECT * FROM orphan_sweep_journal WHERE merged_work_id = ?",
+                 mis["id"])
+        self.assertIsNotNone(j)
+        self.assertEqual(j["survivor_work_id"], surv["id"])
+
+    def test_rollback_restores_deduped_link(self):
+        mis, surv, mis_link, surv_link = self._collision_fixture()
+        snap_mis = self.snapshot(mis["id"])
+        snap_surv = self.snapshot(surv["id"])
+        planned = orphan_sweep.plan(self.conn, orphan_sweep.classify(self.conn, [mis["id"]]))
+        self._un_dedupe(planned, mis_link["id"])
+        bak = self.backup_copy()
+        arch = Path(self.tmp.name) / "rollback.jsonl"
+        orphan_sweep.apply_plan(self.conn, planned, backup_path=bak, rollback_path=arch)
+        self.assertIsNone(self.work_by_key("movie:collide film:2021"))
+        out = orphan_sweep.rollback(self.conn, arch)
+        self.assertGreater(out["restored"]["delete"], 0)
+        self.assertEqual(self.snapshot(mis["id"]), snap_mis)
+        self.assertEqual(self.snapshot(surv["id"]), snap_surv)
+        ev = _row(self.conn, "SELECT * FROM cat_link_evidence WHERE link_id = ?", mis_link["id"])
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["http_status"], 200)
+
+    def test_two_orphans_same_url_to_one_survivor(self):
+        # The accumulation case: two orphans merge into one survivor, both
+        # with a link to the SAME file URL under the survivor's print, and
+        # the survivor does not hold that URL yet. The first link re-points
+        # (adding the pair to the planned set); the second must dedupe
+        # against it — without the set, the second re-point collides at
+        # apply time even though the dry-run saw nothing in the live DB.
+        def insert_work(key, title, year):
+            cur = self.conn.execute(
+                "INSERT INTO cat_works (work_key, title, year, work_type, is_18_plus,"
+                " imdb_id, tmdb_id, updated_at) VALUES (?, ?, ?, 'movie', 0, NULL, NULL, ?)",
+                (key, title, year, time.time()))
+            return cur.lastrowid
+
+        def insert_print(work_id):
+            cur = self.conn.execute(
+                "INSERT INTO cat_releases (work_id, label, source_site, origin_url,"
+                " coverage_type, resolution, source_tag, codec, size_bytes, created_at)"
+                " VALUES (?, 'X Film 1080p', '', '', 'whole_work', '1080p', '', 'x264',"
+                " 1500000000, ?)", (work_id, time.time()))
+            return cur.lastrowid
+
+        surv = insert_work("movie:x film:2020", "X Film", 2020)
+        orph_a = insert_work("movie:x film:2021", "X Film", 2021)
+        orph_b = insert_work("movie:x film:2022", "X Film", 2022)
+        p_surv = insert_print(surv)
+        p_a = insert_print(orph_a)
+        p_b = insert_print(orph_b)
+        self.conn.execute(
+            "INSERT INTO cat_links (release_id, work_id, ledger_link_id, url)"
+            " VALUES (?, ?, ?, ?)", (p_surv, surv, 100, "https://cdn.example/surv.mkv"))
+        self.conn.execute(
+            "INSERT INTO cat_links (release_id, work_id, ledger_link_id, url)"
+            " VALUES (?, ?, ?, ?)", (p_a, orph_a, 101, "https://cdn.example/shared.mkv"))
+        self.conn.execute(
+            "INSERT INTO cat_links (release_id, work_id, ledger_link_id, url)"
+            " VALUES (?, ?, ?, ?)", (p_b, orph_b, 102, "https://cdn.example/shared.mkv"))
+        self.conn.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        for orph, key in ((orph_a, "movie:x film:2021"), (orph_b, "movie:x film:2022")):
+            self.conn.execute(
+                "INSERT INTO dedup_fold_journal (survivor_id, merged_id, survivor_work_key,"
+                " merged_work_key, title, year, rule, folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (surv, orph, "movie:x film:2020", key, "X Film", 2020, "year-misfile",
+                 time.time()))
+        self.conn.commit()
+        # The fixture DB is in WAL mode and this test writes only a few
+        # rows, so nothing auto-checkpoints: force the WAL into the main
+        # file before the backup_copy() (a raw copyfile, which cannot see
+        # the -wal) or the backup would lack the cat_* tables.
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        recs = orphan_sweep.classify(self.conn, [orph_a, orph_b])
+        self.assertEqual([r["class"] for r in recs], ["fold", "fold"])
+        planned = orphan_sweep.plan(self.conn, recs)
+        self.assertEqual(planned["totals"]["links_repoint"], 1)
+        self.assertEqual(planned["totals"].get("links_deduped", 0), 1)
+        report, arch = self.apply([orph_a, orph_b])
+        self.assertEqual(report["totals"]["links_repoint"], 1)
+        self.assertEqual(report["totals"]["links_deduped"], 1)
+        # The survivor kept its own link and gained exactly one copy of
+        # the shared URL (from the first orphan); the second is gone.
+        urls = [r[0] for r in self.conn.execute(
+            "SELECT url FROM cat_links WHERE work_id = ? ORDER BY id", (surv,))]
+        self.assertEqual(urls, ["https://cdn.example/surv.mkv", "https://cdn.example/shared.mkv"])
+        self.assertIsNone(self.work_by_key("movie:x film:2021"))
+        self.assertIsNone(self.work_by_key("movie:x film:2022"))
+
+
 if __name__ == "__main__":
     unittest.main()
