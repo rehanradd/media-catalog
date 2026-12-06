@@ -542,9 +542,20 @@ downloaded_bytes() {
 # Crash lines for our package in the streamed logcat since the given
 # marker line number. The recorder (filesDir/crashes/) is the first
 # thing to read if the app ever crashes again — pulled separately.
+# A crash is ONLY: a FATAL EXCEPTION whose Process line names our package,
+# or an ActivityManager "has died" / "Force finishing" line naming it.
+# (The old bare 'AndroidRuntime' match fired on UiAutomator helper starts —
+# uid 2000, "Calling main entry com.android.commands.uiautomator.Launcher" —
+# a normal harness process, not an app crash. That false positive failed
+# run 11, whose logcat holds zero FATAL EXCEPTIONs.)
 crash_lines_since() {
   local from="${1:-1}"
-  tail -n +"$from" "$OUT/logcat.txt" 2>/dev/null | grep -i -E 'AndroidRuntime|FATAL.*raddstream|FATAL.*com\.raddstream' | head -20
+  tail -n +"$from" "$OUT/logcat.txt" 2>/dev/null | awk -v pkg="com.raddstream.app.debug" '
+    /FATAL EXCEPTION/ { buf=$0; n=3; next }
+    n > 0 { buf=buf "\n" $0; n--; if ($0 ~ pkg) { print buf; extra=1; n=0 } next }
+    extra == 1 { print; extra=0; next }
+    $0 ~ "Process " pkg ".*has died" || $0 ~ "Force finishing activity " pkg { print }
+  ' | head -20
 }
 
 # --- Install (same proven sequence as emu-check-drive.sh) ---
