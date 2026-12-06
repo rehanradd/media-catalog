@@ -3486,8 +3486,8 @@ class DetailViewModel @Inject constructor(
      * Verified-only downloads (Dec 2026): pre-verify this title's download
      * link in the background, as soon as the detail loads. The print is the
      * one the Download button would save ([downloadPreparePrint]); the call
-     * is bounded by [DOWNLOAD_PREPARE_TIMEOUT_MS] (12 s — the backend
-     * guarantees 10 s), and ANY failure — error, timeout, empty answer —
+     * is bounded by [DOWNLOAD_PREPARE_TIMEOUT_MS] (20 s — the backend
+     * guarantees 15 s), and ANY failure — error, timeout, empty answer —
      * lands as [DownloadPrepareState.None]: a calm disabled "No download
      * available", never a toast, a popup, or a post-tap error. A reload or
      * a new title cancels the in-flight call; Kids Mode never fires one

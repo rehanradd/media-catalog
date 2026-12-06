@@ -3445,15 +3445,15 @@ def _negative_cached_tried(bundle) -> list:
 # link resolves to a real file right now, best-first, one entry per
 # quality, each with the opaque `stream_id` the app already downloads
 # from and the backend-computed filename. A quality whose best link is
-# a page, is dead, or cannot be proven inside the 10 s budget is simply
+# a page, is dead, or cannot be proven inside the 15 s budget is simply
 # absent — never an error, never a press that fails.
 
 #: The whole prepare call — cache reads, live resolves, response — must
-#: answer inside the 10 s the app waits for its Download button
-#: ("Preparing download..." → enabled). The route's own deadline is 9 s,
-#: leaving 1 s for the JSON write; a live resolve still running at the
+#: answer inside the 20 s the app waits for its Download button
+#: ("Preparing download..." → enabled). The route's own deadline is 15 s,
+#: leaving 5 s for the JSON write; a live resolve still running at the
 #: deadline is abandoned, never awaited.
-_PREPARE_TIMEOUT_SECONDS = 9.0
+_PREPARE_TIMEOUT_SECONDS = 15.0
 
 #: Bound on live resolves per call: the deadline is what stops the walk,
 #: but a fast-failing ladder of cold copies must not burn the whole
@@ -3461,7 +3461,7 @@ _PREPARE_TIMEOUT_SECONDS = 9.0
 _PREPARE_MAX_LIVE_RESOLVES = 6
 
 #: Live resolves verified at once, so one slow slot cannot starve the
-#: others of the shared 9 s budget. Live 2026-12-06 (release 329620):
+#: others of the shared 15 s budget. Live 2026-12-06 (release 329620):
 #: the 2160p winner is an uploadever page with no unwrapper, so its
 #: resolve burns the whole budget in the sibling failover ladder, and
 #: the 1080p/720p fastdl slots — whose stored Google tokens are
