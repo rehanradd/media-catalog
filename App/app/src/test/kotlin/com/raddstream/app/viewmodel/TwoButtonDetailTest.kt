@@ -114,16 +114,41 @@ class TwoButtonDetailTest {
     }
 
     @Test
-    fun playSheetShowsDataPerHourAndCopiesAsSafetyNet() {
+    fun playSheetShowsDataPerHourAndVersionsAsSafetyNet() {
         val rows = sheetRowsFor(ladder(), QualitySheetMode.PLAY, premiumAccess = false, freeQualityCap = "720p")
         assertEquals("≈ 3 GB/hour", rows.first { it.band == "1080p" }.dataPerHour)
         assertEquals("≈ 1.5 GB/hour", rows.first { it.band == "720p" }.dataPerHour)
         assertEquals("≈ 700 MB/hour", rows.first { it.band == "480p" }.dataPerHour)
-        assertEquals("· 2 more copies if this one fails", rows.first { it.band == "1080p" }.copiesNote)
+        // DT-3 (Dec 2026): the safety-net note speaks the page's own
+        // "versions" language, never the backend word "copies".
+        assertEquals("· 2 more versions if this one fails", rows.first { it.band == "1080p" }.copiesNote)
         assertNull(rows.first { it.band == "720p" }.copiesNote)
         // PLAY never shows a size: the size is what a download costs,
         // not what an hour of watching costs.
         assertTrue(rows.all { it.sizeLine == null })
+    }
+
+    @Test
+    fun safetyNetNoteUsesSingularVersionForOneExtra() {
+        val twoCopy = LadderForScope(
+            options = listOf(option("720p", "720p HD", copies = 2)),
+            autoBand = "720p",
+            downloadOnlyBands = emptyList(),
+        )
+        val rows = sheetRowsFor(twoCopy, QualitySheetMode.PLAY, premiumAccess = false, freeQualityCap = "720p")
+        assertEquals("· 1 more version if this one fails", rows.first { it.band == "720p" }.copiesNote)
+    }
+
+    @Test
+    fun seasonPlayLabelNamesTheEpisodeItWillPlay() {
+        // SN-2 (Dec 2026): the button says WHICH episode it plays,
+        // in the detail page's "S1:E3" shape, plus the quality when
+        // one is named — never the bare "Play Season" while a next
+        // episode is known.
+        assertEquals("Play S1:E3 · 1080p", seasonPlayLabelFor(1 to 3, "1080p"))
+        assertEquals("Play S2:E1", seasonPlayLabelFor(2 to 1, null))
+        assertEquals("Play Season", seasonPlayLabelFor(null, "1080p"))
+        assertEquals("Play Season", seasonPlayLabelFor(null, null))
     }
 
     @Test

@@ -137,7 +137,7 @@ data class QualitySheetRow(
     /** PLAY only: the app's own guide cost per hour, or null when the table has none. */
     val dataPerHour: String?,
     val bestFor: String?,
-    /** "· 2 more copies if this one fails" — the safety net, never a count to pick from. */
+    /** "· 2 more versions if this one fails" — the safety net, never a count to pick from. */
     val copiesNote: String?,
     val isAuto: Boolean,
     val isRecommended: Boolean,
@@ -217,7 +217,7 @@ fun sheetRowsFor(
             bestFor = bestForLine(option.band),
             copiesNote = if (option.copies > 1) {
                 val extra = option.copies - 1
-                "· $extra more ${if (extra == 1) "copy" else "copies"} if this one fails"
+                "· $extra more ${if (extra == 1) "version" else "versions"} if this one fails"
             } else {
                 null
             },
@@ -577,6 +577,20 @@ fun nextUnwatchedEpisode(
         }
     }
     return firstPlayable
+}
+
+/**
+ * SN-2 (Dec 2026): the season screen's Play Season label — it names
+ * the episode the tap will play, in the detail page's own "S1:E3"
+ * shape, plus the quality when one is named. "Play S1:E3 · 1080p",
+ * "Play S1:E3" with no band, plain "Play Season" when nothing in
+ * the season can play (no next episode to name). Pure, so a test
+ * pins the wording without constructing the ViewModel.
+ */
+internal fun seasonPlayLabelFor(next: Pair<Int, Int>?, band: String?): String {
+    if (next == null) return "Play Season"
+    val episode = "S${next.first}:E${next.second}"
+    return if (band != null) "Play $episode · $band" else "Play $episode"
 }
 
 /**

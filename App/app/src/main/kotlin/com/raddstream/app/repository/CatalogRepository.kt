@@ -298,8 +298,22 @@ class CatalogRepository @Inject constructor(
     }
 
     /**
-     * GET /api/v1/posts/{id} — one title's detail. Null on ANY failure.
-     *
+     * GET /api/v1/posts/{id} — one title's detail. Null when the call
+     * could not be asked (provider not ready, a checked non-IO throw)
+     * or the server answered with no detail (`success` false / no
+     * data). An HTTP refusal (404/429/503) THROWS HttpException
+     * instead of collapsing to null — DT-8 (Dec 2026): the old
+     * collapse made a rate-limited or 503'd detail read as "This
+     * title is not available on the connected server", a lie about
+     * a title that is on the server (Swapped (2026), Revyl
+     * ebaf8a8d — the title was present; the load was refused under
+     * sweep load). The caller that can tell the difference is
+     * DetailViewModel's fetchDetailWithRetry: it retries a 429/5xx
+     * through isTransientDetailError and fails a 404 fast into
+     * friendlyNetworkError's plain words. Every other caller
+     * already treats a throw as a null (runCatching / try-catch),
+     * so a refusal still answers null there — only Detail learns
+     * what the refusal was.
      * `warm` asks the server to pre-resolve the auto tier's link while the
      * viewer is still on the detail screen (audit #1: the Play press then
      * answers from the resolved cache instead of paying a 5–11 s live
@@ -341,6 +355,13 @@ class CatalogRepository @Inject constructor(
             // IllegalStateException too, so without this line a cancelled
             // load would answer null and retry instead of aborting
             // (Session 156 parent fixup).
+            throw ex
+        } catch (ex: HttpException) {
+            // DT-8 (Dec 2026): a refusal the server actually issued
+            // (404/429/503) is not a missing title — rethrow it so the
+            // caller can tell a refusal from a failure to ask. The
+            // Detail load retries a 429/5xx and fails a 404 fast into
+            // plain words; every other caller treats a throw as null.
             throw ex
         } catch (_: IllegalStateException) {
             // Session 155 (S2): the provider throwing "Connect to a catalog
@@ -909,9 +930,11 @@ class CatalogRepository @Inject constructor(
      * "served" and "I could not ask".
      *
      * That third case is the reason this exists as its own call instead of reusing
-     * [getPostDetail]: that one collapses a 404 and a dead socket into the same `null`, which is
-     * correct for a screen and fatal for a compliance ledger — an outage that wrote refusals would
-     * empty My List on a plane flight.
+     * [getPostDetail]: that one throws an HTTP refusal and rethrows a dead
+     * socket (DT-8, Dec 2026), which is correct for a screen and fatal for
+     * a compliance ledger — an outage that wrote refusals would empty My
+     * List on a plane flight. This method reports the answer as
+     * primitives and lets AdultPolicy make the verdict.
      */
     suspend fun probePost(postId: Int): DetailProbe = try {
         val response = apiProvider.current().getPostDetail(postId)

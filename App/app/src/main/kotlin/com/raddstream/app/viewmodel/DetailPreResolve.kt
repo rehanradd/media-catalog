@@ -486,9 +486,13 @@ internal fun siblingBackupHandles(
  *    second — short enough to feel instant, long enough for the server's
  *    per-minute bucket to breathe.
  *  - A null detail retries once ([DETAIL_LOAD_NULL_RETRIES]): the v2 path
- *    swallows HTTP/IO failures into null inside the repository, so a null
- *    is the only shape a 429/503 takes there. A title that genuinely is
- *    not on the server answers null twice and stays "not available".
+ *    swallows HTTP/IO failures into null inside the repository, and the
+ *    v1 path answers null when the server sends no detail
+ *    (`success` false) or the call could not be asked at all — so a
+ *    null is the only shape those failures take there. A title that
+ *    genuinely is not on the server answers null twice and stays
+ *    "not available". A 429/503 on the v1 path throws instead (DT-8,
+ *    Dec 2026) and retries through [isTransientDetailError].
  */
 // Session 156 (2026-11-13): four attempts, not three — the Sauce Labs S3
 // re-test showed a first tap dying with no request reaching the server and
@@ -502,9 +506,12 @@ internal const val DETAIL_LOAD_MAX_ATTEMPTS: Int = 4
  * not one — the first tap on a cold connection can die before any byte
  * leaves the device, and a single retry is not enough to cover a cold
  * pool plus a slow first call. The v2 path swallows HTTP/IO failures into
- * null inside the repository, so a null is the only shape a 429/503 takes
- * there. A title that genuinely is not on the server answers null three
- * times and stays "not available".
+ * null inside the repository, and the v1 path answers null when the server
+ * sends no detail or the call could not be asked — so a null is the only
+ * shape those failures take there. A title that genuinely is not on the
+ * server answers null three times and stays "not available". A 429/503 on
+ * the v1 path throws instead (DT-8, Dec 2026) and retries through
+ * isTransientDetailError, not through this null budget.
  */
 internal const val DETAIL_LOAD_NULL_RETRIES: Int = 2
 

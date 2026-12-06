@@ -147,6 +147,7 @@ import com.raddstream.app.ui.components.PosterCard
 import com.raddstream.app.ui.components.UserWords
 import com.raddstream.app.ui.components.RatingBadge
 import com.raddstream.app.ui.components.SectionHeader
+import com.raddstream.app.ui.components.SeeAllButton
 import com.raddstream.app.ui.components.prefetchPosterArt
 import com.raddstream.app.ui.components.rememberReduceMotion
 import com.raddstream.app.ui.layout.CardGeometry
@@ -155,11 +156,9 @@ import com.raddstream.app.player.QualityOption
 import com.raddstream.app.ui.navigation.DeepLinks
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
-import com.raddstream.app.ui.theme.brandSp
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 import com.raddstream.app.ui.components.isWhiteLogoArt
-import com.raddstream.app.viewmodel.DOWNLOAD_NONE_LABEL
 import com.raddstream.app.viewmodel.DOWNLOAD_PREPARING_LABEL
 import com.raddstream.app.viewmodel.DetailNavigationEvent
 import com.raddstream.app.viewmodel.DetailViewModel
@@ -193,11 +192,12 @@ fun DetailScreen(
     /** 2-button detail (Nov 2026): play a file already on this device ("✓ Downloaded"). */
     onPlayLocal: (uri: String, title: String) -> Unit = { _, _ -> },
     /**
-     * P1-8 (Nov 2026): retired — the season sub-page is no longer
-     * linked from this screen; seasons open inline (dropdown +
-     * episode list) in [DetailContent]. Retained for API
-     * compatibility (tests + previews pass it); the sub-page itself
-     * ([SeasonScreen]) stays in the app.
+     * DT-2 (Dec 2026): the season sub-page's entry point, restored —
+     * the Detail season header's "See all" opens [SeasonScreen] for
+     * the selected season (the tile grid + batch episode download).
+     * The inline dropdown + episode list stay the page's own way to
+     * browse episodes; the sub-page is the compact way through a
+     * 100+ episode season.
      */
     onOpenSeason: (Int) -> Unit = {},
     /** An actor in the cast row: open that actor's page. */
@@ -633,17 +633,11 @@ fun DetailScreen(
                 playHint = state.playHint,
                 downloadHint = state.downloadHint,
                 onTryAgain = viewModel::tryAgainPlay,
-                // P0-9 (Nov 2026): the "Show all versions" hook — the
-                // tap re-fetches the title. Full pagination is owed
-                // behind this hook: getPostDetail takes no offset, so
-                // no next page exists to load until the backend ships
-                // a paged detail endpoint and the ViewModel a load-more.
-                onShowAllVersions = { viewModel.loadDetail() },
                 videoQualityText = state.videoQualityText,
-                // P1-8 (Nov 2026): retired — seasons open inline now
-                // (dropdown + episode list); the sub-page is no longer
-                // linked from this page. Still forwarded: tests and
-                // previews pass it, and the parameter stays.
+                // DT-2 (Dec 2026): restored — the season header's
+                // "See all" opens the sub-page for the selected
+                // season; the inline list stays the page's own way
+                // to browse episodes.
                 onOpenSeason = onOpenSeason,
                 // P1-8 (Nov 2026): the season the dropdown shows — the
                 // ViewModel publishes the next unwatched season first,
@@ -677,16 +671,6 @@ fun DetailScreen(
                 onRetryReload = viewModel::loadDetail,
                 isFavorite = state.isFavorite,
                 onToggleFavorite = viewModel::toggleFavorite,
-                // E2 slice 2: the bell asks for the notification permission
-                // first (the one the download service already declares —
-                // no new permission), then toggles the follow. A denial
-                // still follows: the row is kept, only the announcement is
-                // silent until the viewer grants it in Settings.
-                isFollowed = state.isFollowed,
-                onToggleFollow = { requestNotificationsThen { viewModel.toggleFollow() } },
-                // REA #2: the thumbs and the Match % for this title.
-                thumb = state.titleThumb,
-                onThumb = viewModel::setTitleThumb,
                 matchPercent = state.matchPercent,
                 onShare = {
                     shareTitle(context, post)
@@ -1027,18 +1011,17 @@ internal fun DetailContent(
     playEnabled: Boolean = false,
     playStarting: Boolean = false,
     /**
-     * DT-1, retired by P0-8 (Nov 2026): the determinate resolve progress
+     * DT-1 (Dec 2026): the determinate resolve progress
      * (0.20/0.55/0.85) — the Play button no longer renders a determinate
      * arc, it morphs into an indeterminate spinner reading "Finding the
-     * best stream…". Retained for API compatibility (the ViewModel still
+     * best copy…". Retained for API compatibility (the ViewModel still
      * publishes it, tests + previews still pass it); the UI ignores it.
      */
     playProgress: Float? = null,
     /**
      * DT-1, retired by P0-8: the resolve stage's plain-words label
-     * ("Finding the best copy…") — retired with the arc, for the same
-     * reason ("copy" is aggregator vocabulary; the button now says
-     * "Finding the best stream…"). Retained, ignored, same as above.
+     * ("Finding the best copy…") — retired with the arc. Retained,
+     * ignored, same as above.
      */
     playStage: String? = null,
     onPlayPrimary: () -> Unit = {},
@@ -1056,13 +1039,6 @@ internal fun DetailContent(
     downloadHint: String? = null,
     onTryAgain: () -> Unit = {},
     /**
-     * P0-9 (Nov 2026): the truncated list's way forward — "Show all
-     * versions (1,000+)". The hook for the pagination follow-up (see
-     * the DetailScreen call site); the viewer taps it, the title
-     * re-fetches. Null-op by default in tests and previews.
-     */
-    onShowAllVersions: () -> Unit = {},
-    /**
      * Audit Detail #1 (Nov 2026): the Video row's value — the picked
      * band, or what Auto reaches. Null when this title has no playable
      * qualities to choose from, so the row hides. [onOpenQualitySheet]
@@ -1070,10 +1046,10 @@ internal fun DetailContent(
      */
     videoQualityText: String? = null,
     /**
-     * P1-8 (Nov 2026): retired — seasons open inline now (one
-     * dropdown + an episode list on this page), so nothing here
-     * opens the season sub-page any more. Retained for API
-     * compatibility (tests + previews pass it).
+     * DT-2 (Dec 2026): the season sub-page's entry point — the season
+     * header's "See all" opens [SeasonScreen] for the selected
+     * season. The inline dropdown + episode list stay the page's
+     * own way to browse episodes.
      */
     onOpenSeason: (Int) -> Unit,
     /**
@@ -1123,7 +1099,9 @@ internal fun DetailContent(
      * Diagnostics overhaul (2026-11-29): why the similar rail finished
      * empty — the short human cause from the failed /api/v1/related
      * call, or null when the rail loaded (titles or genuinely none).
-     * A failed rail shows its reason and a retry below; a genuinely
+     * DT-4 (Dec 2026): the cause is kept for diagnostics only and is
+     * never rendered — it can carry a raw timing or HTTP code. A
+     * failed rail shows plain words and a retry below; a genuinely
      * empty rail still shows nothing at all.
      */
     similarLoadCause: String? = null,
@@ -1140,12 +1118,6 @@ internal fun DetailContent(
     onRetryReload: () -> Unit,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
-    /** E2 slice 2: the "Notify me" bell — series only, handle required (see below). */
-    isFollowed: Boolean = false,
-    onToggleFollow: () -> Unit = {},
-    /** REA #2: this title's thumbs vote (1 / -1 / 0) and its tap target. */
-    thumb: Int = 0,
-    onThumb: (Int) -> Unit = {},
     /** REA #2: the "97% Match" for this title, or null when no row scored it. */
     matchPercent: Int? = null,
     onShare: () -> Unit,
@@ -1352,42 +1324,31 @@ internal fun DetailContent(
             item { Box(pageSides) { ExpandableSynopsis(text = synopsis) } }
         }
 
-        // P1-7 (Nov 2026): four visible actions, rest in overflow —
-        // Save · Rate · Share · Download, then More [Follow, Report,
-        // Similar]. Report never sits at icon parity with Save, and
-        // Similar is navigation to the "More Like This" rail below, not
-        // a utility. The Similar action keeps the scroll-to-rail
-        // behaviour the dead end's standalone link used to carry; that
-        // link is gone. Download mirrors the primary Download above —
-        // same tap, same enabled state, same spoken name — so the row
-        // and the button can never disagree about this title.
+        // DT-5 + removals (Dec 2026): two visible actions with
+        // captions, rest in overflow — Save · Share, then More
+        // [Report, Similar]. Report never sits at icon parity with
+        // Save, and Similar is navigation to the "More Like This"
+        // rail below, not a utility. The Similar action keeps the
+        // scroll-to-rail behaviour the dead end's standalone link
+        // used to carry; that link is gone. The utility Download is
+        // gone — it mirrored the primary Download pill directly
+        // above it, same tap, same enabled state. The Rate thumbs
+        // are gone — votes fed an on-device ranker invisible to the
+        // viewer, no count shown. The "Notify me" bell is gone —
+        // its value depended on a daily check the viewer never
+        // sees. Two actions + More cannot drop out of the row at
+        // 1.3x font scale the way the old four-to-five did.
         item {
             DetailUtilityRow(
                 modifier = pageSides,
                 isFavorite = isFavorite,
                 onToggleFavorite = onToggleFavorite,
-                // E2 slice 2: the bell lives in the overflow now, and
-                // only on a series the catalog named with a handle — a
-                // film has no next episode, and a handle-less title has
-                // nothing the daily check could ask the catalog about.
-                showFollow = isSeries && !post.workRef.isNullOrBlank(),
-                isFollowed = isFollowed,
-                onToggleFollow = onToggleFollow,
-                // REA #2: the thumbs show only on a title the catalog
-                // named with a handle — a vote with nothing to name the
-                // work by could never feed the ranker.
-                showThumbs = !post.workRef.isNullOrBlank(),
-                thumb = thumb,
-                onThumb = onThumb,
                 onShare = onShare,
                 hasSimilar = similarTitles.isNotEmpty(),
                 onBrowseSimilar = {
                     contentScope.launch { similarBringIntoView.bringIntoView() }
                 },
                 onReport = onReport,
-                downloadLabel = downloadLabel,
-                downloadEnabled = downloadEnabled,
-                onDownloadPrimary = onDownloadPrimary,
             )
         }
 
@@ -1397,52 +1358,60 @@ internal fun DetailContent(
         // Details block now (after Cast), as a "Languages" row that
         // opens the same screen; the genres ride with it.
 
-        // P0-9 (Nov 2026): the server caps the detail at 1,000
-        // releases — but the cap is the app's problem, not the
-        // viewer's, so the engineer-facing note ("Showing the first
-        // X of Y releases") is gone. Progressive disclosure instead:
-        // one affordance that loads the next page of versions. The
-        // per-season episode counts ARE corrected (B2): the v2
-        // `episode_guide` carries the true total per season, and the
-        // season rows read it — but the episodes behind those rows are
-        // still only the capped releases, so the affordance stays as
-        // the way forward for the list itself.
-        if (post.isTruncated) {
-            item(contentType = "show-all-versions") {
-                TextButton(
-                    onClick = onShowAllVersions,
-                    modifier = pageSides.heightIn(min = 48.dp),
-                ) {
-                    Text("Show all versions (1,000+)")
-                }
-            }
-        }
-
+        // DT-1 (Dec 2026): the server caps the detail at 1,000
+        // releases, and the "Show all versions (1,000+)" button that
+        // used to sit here only re-fetched the same capped list —
+        // getPostDetail takes no offset, so no next page exists to
+        // load, and wiring one needs a new paged detail contract on
+        // the server, not a client tap. The button is gone rather
+        // than kept as a false promise. The cap stays the app's
+        // problem, not the viewer's: the per-season episode counts
+        // ARE corrected (B2) — the v2 `episode_guide` carries the
+        // true total per season, and the season rows read it — and
+        // the quality ladder already collapses every capped release
+        // into one row per band, so no version the viewer can pick
+        // is hidden behind the cap.
         // P1-8 (Nov 2026): one path to the episodes, Netflix shape — a
         // season dropdown + an inline episode list on this page. The
-        // swipeable episode row AND the season rows that opened a
-        // sub-page were two paths to the same content; both are gone.
+        // swipeable episode row is gone. The season sub-page is the
+        // second path again (DT-2): the header below carries a
+        // "See all" into it, for a 100+ episode season's tile grid
+        // and batch download.
         // The per-season counts ARE corrected (B2): the v2
         // `episode_guide` carries the true total per season, and the
         // dropdown reads it — but the episodes behind it are still
-        // only the capped releases, so the "Show all versions"
-        // affordance above stays as the way forward for the list
-        // itself. A season whose episodes live only in a pack shows
-        // its pack row instead of a list; a mixed season shows both.
-        // The episode rows are LazyColumn items (not a nested list),
-        // so a 100+ episode season still recycles.
+        // only the capped releases. A season whose episodes live only
+        // in a pack shows its pack row instead of a list; a mixed
+        // season shows both. The episode rows are LazyColumn items
+        // (not a nested list), so a 100+ episode season still recycles.
         if (isSeries) {
-            item(contentType = "seasons-header") {
-                Box(pageSides) {
-                    SectionHeader(title = "Seasons", modifier = Modifier.padding(horizontal = 0.dp))
-                }
-            }
             // The ViewModel publishes the next unwatched season first,
             // then the resume season, then Season 1; until it does, the
             // first season stands in — a series never shows an empty
-            // Seasons section waiting for a selection.
+            // Seasons section waiting for a selection. Computed before
+            // the header so its "See all" opens this season's sub-page.
             val selectedSeason =
                 seasons.firstOrNull { it.number == episodeRowSeason } ?: seasons.firstOrNull()
+            item(contentType = "seasons-header") {
+                Box(pageSides) {
+                    SectionHeader(
+                        title = "Seasons",
+                        modifier = Modifier.padding(horizontal = 0.dp),
+                        action = {
+                            // DT-2: the season sub-page's entry point —
+                            // the tile grid + batch episode download for
+                            // the season on screen. Hidden when no season
+                            // exists to open.
+                            if (selectedSeason != null) {
+                                SeeAllButton(
+                                    onClick = { onOpenSeason(selectedSeason.number) },
+                                    contentDescription = "See all Season ${selectedSeason.number} episodes",
+                                )
+                            }
+                        },
+                    )
+                }
+            }
             if (selectedSeason != null) {
                 item(contentType = "season-dropdown") {
                     DetailEntrance(
@@ -1601,10 +1570,16 @@ internal fun DetailContent(
         }
 
         // Diagnostics overhaul (2026-11-29): a finished rail load that
-        // failed says why instead of silently showing no rail — the
+        // failed says so instead of silently showing no rail — the
         // /api/v1/related failure the retest caught (no response in
         // 8579ms) used to vanish here. A genuinely empty page still
         // shows nothing: only a failure gets the line and the retry.
+        // DT-4 (Dec 2026): the line is plain words only — the cause
+        // stays in state for diagnostics, never on screen: apiFailureCause
+        // can carry a raw timing ("slow — took 8579ms"), an HTTP code
+        // ("(HTTP 404)") or an exception class name, and none of those
+        // is anything the viewer can act on. The retry below is the
+        // action; the sentence is the news.
         if (!similarLoading && similarTitles.isEmpty() && similarLoadCause != null) {
             item(contentType = "similar-failed") {
                 Column(
@@ -1613,7 +1588,7 @@ internal fun DetailContent(
                 ) {
                     SectionHeader(title = "More Like This")
                     Text(
-                        text = "Similar titles couldn't load — $similarLoadCause.",
+                        text = "Similar titles couldn't load.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2159,17 +2134,13 @@ private fun DetailCastButton() {
 }
 
 /**
- * P2 (Nov 2026): the page carries TWO Download actions that share the
- * visible verb ("Download") and the spoken name (the full cost label,
- * "Download · 720p · 1.3 GB") — the hero pill above and the utility
- * row's mirror below, the same tap by design. A bare text or spoken-name
- * query is ambiguous once both compose, so tests scope to one action
- * by tag instead of by what it says.
+ * P2 (Nov 2026): the hero Download pill's spoken name is the full cost
+ * label ("Download · 720p · 1.3 GB") while its visible verb is the short
+ * "Download" — so tests scope to it by tag instead of by what it says.
+ * The utility row's Download mirror is gone (Dec 2026): one Download
+ * action on the page, the pill.
  */
 internal const val PrimaryDownloadPillTag = "primary-download-pill"
-
-/** Test tag for the utility row's Download mirror (see [PrimaryDownloadPillTag]). */
-internal const val UtilityDownloadTag = "utility-download"
 
 /**
  * Test tag for [DetailContent]'s LazyColumn. P1-8 resume (Nov 2026):
@@ -2346,7 +2317,7 @@ private fun PrimaryActions(
             ) {
                 // P0-8: while a Play tap resolves, the button IS the
                 // progress surface — an indeterminate spinner beside
-                // "Finding the best stream…", never a bare "Starting…"
+                // "Finding the best copy…", never a bare "Starting…"
                 // swap and never a full-screen spinner. The determinate
                 // arc is gone: its fractions were stages, not progress.
                 if (playStarting) {
@@ -2357,7 +2328,7 @@ private fun PrimaryActions(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Finding the best stream…",
+                        text = "Finding the best copy…",
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -2396,11 +2367,14 @@ private fun PrimaryActions(
             ) {
                 // Verified-only downloads (Dec 2026): the pill spells the
                 // prepare state out — a spinner + "Preparing…" while the
-                // verdict is in flight, the full "No download available"
-                // on two lines when nothing verified — instead of a bare
-                // greyed "Download" that says nothing. The exact label
-                // stays the button's spoken name (the semantics above),
-                // so TalkBack hears the full sentence either way.
+                // verdict is in flight. When nothing verified, the pill
+                // reads "Download" at the normal button size, disabled:
+                // the 12sp two-line "No download available" was the
+                // smallest text on the page, and the reason line under
+                // the pill ("No verified copy to save right now.")
+                // already says it better. The exact label stays the
+                // button's spoken name (the semantics above), so
+                // TalkBack hears the full sentence either way.
                 if (downloadLabel == DOWNLOAD_PREPARING_LABEL) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
@@ -2413,16 +2387,6 @@ private fun PrimaryActions(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                } else if (downloadLabel == DOWNLOAD_NONE_LABEL) {
-                    Text(
-                        text = DOWNLOAD_NONE_LABEL,
-                        maxLines = 2,
-                        softWrap = true,
-                        overflow = TextOverflow.Ellipsis,
-                        fontSize = brandSp(12),
-                        textAlign = TextAlign.Center,
-                        lineHeight = brandSp(14),
                     )
                 } else {
                     Icon(painterResource(R.drawable.ic_action_download_filled), contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2939,45 +2903,31 @@ private fun DetailQualityBatchRow(
 }
 
 /**
- * P1-7 (Nov 2026): the compact borderless utility row, directly under
- * the synopsis — four visible icon-only actions, rest in overflow:
- * Save · Rate (thumbs) · Share · Download + More [Follow, Report,
- * Similar]. P2-iconfirst (Nov 2026): the visible labels are gone — they
- * shrank to an 8sp floor to fit and were the tiniest text in the app;
- * every action keeps its full spoken name for TalkBack. The old row
- * carried six or seven peer actions at icon parity; at 1.3x font scale
- * "Similar" silently dropped out of it (detailLargeFont golden, round 6)
- * — a clip, not a fit. Report is trust & safety, never a peer of Save;
- * Similar is navigation to the "More Like This" rail below, not a
- * utility; Follow is series-critical but shares Save's mental model, so
- * it lives in the menu as a labelled row, not as a sixth identical icon.
- * Every visible target is 48dp. Download mirrors the primary Download
- * above — the same tap, same enabled state, same spoken name — so the
- * row and the button can never disagree about this title.
+ * DT-5 + removals (Dec 2026): the compact borderless utility row,
+ * directly under the synopsis — two visible actions with captions,
+ * rest in overflow: Save · Share + More [Report, Similar]. The
+ * captions are visible (Audit Q6, Dec 2026, put them back — the
+ * P2-iconfirst label-less design left a sighted user unable to tell
+ * the icons apart); every action keeps its full spoken name for
+ * TalkBack. The old row carried four visible actions and "Similar"
+ * silently dropped out of it at 1.3x font scale (detailLargeFont
+ * golden, round 6) — a clip, not a fit; two actions + More cannot
+ * drop out. Report is trust & safety, never a peer of Save; Similar
+ * is navigation to the "More Like This" rail below, not a utility.
+ * Every visible target is 48dp. The utility Download is gone — it
+ * mirrored the primary Download pill directly above it. The Rate
+ * thumbs are gone — votes fed an on-device ranker invisible to the
+ * viewer. The "Notify me" bell is gone — its value depended on a
+ * daily check the viewer never sees.
  */
 @Composable
 private fun DetailUtilityRow(
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
-    showFollow: Boolean = false,
-    isFollowed: Boolean = false,
-    onToggleFollow: () -> Unit = {},
-    /** REA #2: the thumbs show only when the title has a handle to vote on. */
-    showThumbs: Boolean = false,
-    /** REA #2: this title's vote — 1 liked, -1 disliked, 0 no opinion. */
-    thumb: Int = 0,
-    /** REA #2: tap a thumb to vote; tap the same one again to clear it. */
-    onThumb: (Int) -> Unit = {},
     onShare: () -> Unit,
     hasSimilar: Boolean,
     onBrowseSimilar: () -> Unit,
     onReport: () -> Unit,
-    /** The primary Download's spoken name ("Download · 720p · 1.3 GB") — the utility action's too. */
-    downloadLabel: String = "Download",
-    /** The primary Download's enabled state — the utility action's too. */
-    downloadEnabled: Boolean = true,
-    /** The primary Download's tap — the utility action's too. */
-    onDownloadPrimary: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showOverflow by remember { mutableStateOf(false) }
@@ -2992,18 +2942,6 @@ private fun DetailUtilityRow(
             onClick = onToggleFavorite,
             modifier = Modifier.weight(1f),
         )
-        // REA #2 (Netflix, Nov 2026): the thumbs — the input behind the
-        // Match %. One "Rate" group, two 48dp targets: the pair is one
-        // of the four visible actions, not two. A selected thumb reads
-        // in the secondary tint, like the saved heart; tapping it again
-        // clears the vote.
-        if (showThumbs) {
-            UtilityRateAction(
-                thumb = thumb,
-                onThumb = onThumb,
-                modifier = Modifier.weight(2f),
-            )
-        }
         UtilityAction(
             icon = painterResource(R.drawable.ic_action_share),
             label = "Share",
@@ -3011,15 +2949,7 @@ private fun DetailUtilityRow(
             onClick = onShare,
             modifier = Modifier.weight(1f),
         )
-        UtilityAction(
-            icon = painterResource(R.drawable.ic_action_download),
-            label = "Download",
-            contentDescription = downloadLabel,
-            onClick = onDownloadPrimary,
-            enabled = downloadEnabled,
-            modifier = Modifier.weight(1f).testTag(UtilityDownloadTag),
-        )
-        // The overflow: everything that is not one of the four. The Box
+        // The overflow: everything that is not one of the two. The Box
         // anchors the menu; the action itself is a fixed 48dp target,
         // never a squeezed weight.
         Box(
@@ -3036,27 +2966,6 @@ private fun DetailUtilityRow(
                 expanded = showOverflow,
                 onDismissRequest = { showOverflow = false },
             ) {
-                if (showFollow) {
-                    // S8: one bell glyph for both states — the follow
-                    // state reads in the tint (secondary when
-                    // following), not in a second glyph, so the menu
-                    // carries one icon per meaning.
-                    DropdownMenuItem(
-                        text = { Text(if (isFollowed) "Following" else "Notify me") },
-                        leadingIcon = {
-                            Icon(
-                                painterResource(R.drawable.ic_action_notifications),
-                                contentDescription = null,
-                                tint = if (isFollowed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = {
-                            showOverflow = false
-                            onToggleFollow()
-                        },
-                        modifier = Modifier.semantics { contentDescription = followActionLabel(isFollowed) },
-                    )
-                }
                 DropdownMenuItem(
                     text = { Text("Report") },
                     leadingIcon = {
@@ -3097,77 +3006,13 @@ private fun DetailUtilityRow(
     }
 }
 
-/**
- * P1-7: the "Rate" group — the thumbs are one of the four visible
- * actions, so the pair shares one slot (no label — P2-iconfirst, the
- * row is icon-only). Each thumb is still its own 48dp target; the slot
- * is twice a normal weight so the pair fits without squeezing the other
- * actions.
- */
-@Composable
-private fun UtilityRateAction(
-    thumb: Int,
-    onThumb: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier.heightIn(min = 48.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(onClick = { onThumb(1) }, role = Role.Button)
-                    .semantics { contentDescription = thumbActionLabel(thumb, 1) },
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_action_thumb_up),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = if (thumb == 1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(onClick = { onThumb(-1) }, role = Role.Button)
-                    .semantics { contentDescription = thumbActionLabel(thumb, -1) },
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_action_thumb_down),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = if (thumb == -1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        // Audit Q6 (Dec 2026): the pair is one "Rate" group, so the
-        // caption sits under both thumbs — the short verb, like the
-        // other actions; the thumbs' spoken names stay the full phrase.
-        Text(
-            text = "Rate",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-}
-
 /** One borderless action in the utility row: an icon with a small caption
  * under it. Audit Q6 (Dec 2026) put the captions back — the P2-iconfirst
  * label-less design left a sighted user unable to tell the icons apart,
  * so the short verb is visible now. The caption is the short verb (Save /
- * Rate / Share / Download / More); the spoken name stays the full phrase:
- * every call site passes the full contentDescription ("Save to My List",
- * "Download · 720p · 1.3 GB"), so TalkBack hears exactly what the tap does. */
+ * Share / More); the spoken name stays the full phrase: every call site
+ * passes the full contentDescription ("Save to My List"), so TalkBack
+ * hears exactly what the tap does. */
 @Composable
 private fun UtilityAction(
     icon: Painter,
@@ -3203,7 +3048,7 @@ private fun UtilityAction(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             // The caption rides the action's tint — muted by default, the
-            // accent colour when the action is selected (Saved, Liked).
+            // accent colour when the action is selected (Saved).
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -3215,19 +3060,6 @@ private fun UtilityAction(
 /** Action label for the My List toggle button under Play. */
 internal fun favoriteActionLabel(isFavorite: Boolean): String =
     if (isFavorite) "Saved in My List" else "Save to My List"
-
-/** Action label for the "Notify me" bell (E2 slice 2). */
-internal fun followActionLabel(isFollowed: Boolean): String =
-    if (isFollowed) "Following this series — tap to stop notifications" else "Notify me about new episodes"
-
-/** REA #2: the spoken name of a thumb action — the current vote decides whether the tap votes or clears. */
-internal fun thumbActionLabel(thumb: Int, which: Int): String =
-    when {
-        thumb == which && which == 1 -> "Liked — tap to clear your like"
-        thumb == which && which == -1 -> "Disliked — tap to clear your dislike"
-        which == 1 -> "Like this title"
-        else -> "Dislike this title"
-    }
 
 @Composable
 private fun ExpandableSynopsis(text: String) {
