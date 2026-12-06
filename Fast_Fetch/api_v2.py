@@ -2345,6 +2345,7 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
             # lose the client's acknowledgement, and the next report
             # re-measures.
             try:
+                import fast_fetch
                 import radd_scheduler
 
                 radd_scheduler.submit_job(
@@ -2355,7 +2356,19 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
                              "latency_ms": (max(0, latency)
                                             if latency is not None else None),
                              "error": redact.scrub_text(
-                                 str(body.get("error") or ""))[:200] or None})
+                                 str(body.get("error") or ""))[:200] or None,
+                             # G3: the daemon also owns the ledger
+                             # negative-cache record for a dead_handle
+                             # report (see _handle_record_evidence) —
+                             # the ledger id is the handle's id, not the
+                             # projected row's, and the version is the
+                             # resolver's, so the walk's TTL/version rule
+                             # reads the same values the old inline
+                             # strike wrote.
+                             "ledger_link_id": int(link_id),
+                             "dead_handle": 1 if failure_class == "dead_handle" else 0,
+                             "failure_resolver_v": int(
+                                 fast_fetch.RESOLVER_VERSION)})
             except Exception:  # noqa: BLE001 — evidence is best-effort
                 pass
             if event == "failed":
@@ -2949,11 +2962,26 @@ def _print_host_ranks(conn, release_ids):
             continue
         if host:
             hosts.setdefault(host, serve_verify.HOST_UNMEASURED_RANK)
-    for host in hosts:
-        try:
-            hosts[host] = serve_verify.host_rank_score(conn, host)
-        except Exception:      # noqa: BLE001 — fail-open: unmeasured
-            hosts[host] = serve_verify.HOST_UNMEASURED_RANK
+    # G3 (§3.1): host_health lives in the ops file — one read-only ops
+    # connection for the whole rank read, opened once (same shape as
+    # _release_has_verified_candidate). A ledger read would always
+    # miss: the sweep/verifier write host_health to the ops file, so
+    # the band order's host rank silently stopped working the moment
+    # the table moved. Fail-open: an unreadable ops file leaves every
+    # host unmeasured (0.5), never an exception — the walk must never
+    # fail for want of a ranking.
+    try:
+        import ops_db
+        ops_ctx = ops_db.ops_read(ledger_conn=conn)
+    except Exception:      # noqa: BLE001 — an unreadable ops file means "unknown"
+        ops_ctx = None
+    if ops_ctx is not None:
+        with ops_ctx as ops_conn:
+            for host in hosts:
+                try:
+                    hosts[host] = serve_verify.host_rank_score(ops_conn, host)
+                except Exception:      # noqa: BLE001 — fail-open: unmeasured
+                    hosts[host] = serve_verify.HOST_UNMEASURED_RANK
     for row in rows:
         if not _playable(row):
             continue

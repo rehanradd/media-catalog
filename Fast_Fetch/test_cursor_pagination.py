@@ -31,6 +31,7 @@ import api_v2
 import catalog_api
 import catalog_v2
 import fast_fetch
+import ops_db
 import resolved_cache
 import viewer
 from viewer import InvalidPostsCursor
@@ -448,12 +449,16 @@ class CursorPaginationFixture(unittest.TestCase):
             "SELECT id FROM download_sources WHERE resource_id = ?",
             ("twins-720p",)).fetchone()
         self.assertIsNotNone(link)
-        resolved_cache.record_resolved_cache(
-            self.conn, int(link["id"]),
-            {"url": "https://video-downloads.googleusercontent.com/twins-720p",
-             "resolved_at": time.time(),
-             "expires_in": 3600, "http_status": 200})
-        self.conn.commit()
+        # G3: the cache lives in the ops file — bank there, where the
+        # verified-candidate walk reads (a ledger-side bank is
+        # invisible to it).
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, int(link["id"]),
+                {"url": "https://video-downloads.googleusercontent.com/twins-720p",
+                 "resolved_at": time.time(),
+                 "expires_in": 3600, "http_status": 200},
+                ledger_conn=self.conn)
         bundle = api_v2._play_first_playable(
             self.conn, [low["id"], high["id"]], episode_id=None,
             include_adult=False)

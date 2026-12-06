@@ -13563,8 +13563,22 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                             _host = serve_verify._host_of(
                                 _url_by_id.get(_sid) or "")
                             if _host and _host not in _host_info:
-                                _host_info[_host] = serve_verify.host_rank_info(
-                                    _conn, _host)
+                                _host_info[_host] = (
+                                    0, serve_verify.HOST_UNMEASURED_RANK)
+                        # G3 (§3.1): host_health lives in the ops file —
+                        # the sweep/verifier write it there, so the
+                        # ladder reads it there too. A ledger read would
+                        # always miss and the persistent-streak demotion /
+                        # suppression would never fire. One short ops read
+                        # for all siblings; an unreadable ops file leaves
+                        # every host unmeasured (the outer except keeps
+                        # the SQL order, exactly as before).
+                        import ops_db
+                        with ops_db.ops_read(ledger_conn=_conn) as _ops_conn:
+                            for _host in list(_host_info):
+                                _host_info[_host] = (
+                                    serve_verify.host_rank_info(
+                                        _ops_conn, _host))
                     _tier_by_id = {}
                     for _sid in _live_siblings:
                         _host = serve_verify._host_of(

@@ -863,10 +863,14 @@ class Daemon:
         probed_at, ok, latency_ms, error)`` — the row the wire prints
         back as ``probe_error`` and the detail ladder reads. ``ok``
         is 1 for a source that played/resolved, 0 for one that
-        stalled/failed. Skipped when the table is absent (a ledger
-        that never projected it) and on a bad payload — never a
-        dead-letter: a lost evidence row is re-measured by the next
-        report.
+        stalled/failed. A ``dead_handle`` payload also writes the
+        ledger negative-cache record for the handle's ledger id
+        (last_failed_at now, failure_class 'probe_failed',
+        failure_resolver_v from the payload) in the same transaction,
+        so the /play walk skips the dead winner on the next press.
+        Skipped when the table is absent (a ledger that never
+        projected it) and on a bad payload — never a dead-letter: a
+        lost evidence row is re-measured by the next report.
         """
         payload = job.get("payload", {})
         try:
@@ -889,7 +893,35 @@ class Daemon:
                     "(link_id, probed_at, ok, latency_ms, error) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (link_id, time.time(), ok, latency_ms, error))
-                return {"inserted": cur.rowcount, "link_id": link_id}
+                inserted = cur.rowcount
+                # G3: a dead_handle report also writes the ledger
+                # negative-cache record — the half of the old inline
+                # strike the report route can no longer buy (the API
+                # writes no ledger rows). Same transaction as the
+                # evidence row, same values the old
+                # fast_fetch._record_resolve_failure_on wrote, so the
+                # /play walk's _release_has_unfailed_candidate skips
+                # this winner on the next press instead of live-
+                # resolving onto it again. Other failure classes never
+                # touch the negative cache. A payload without the
+                # dead_handle fields (older jobs) writes evidence only.
+                neg = 0
+                if payload.get("dead_handle"):
+                    try:
+                        ledger_link_id = int(payload["ledger_link_id"])
+                        failure_v = int(payload["failure_resolver_v"])
+                    except (KeyError, TypeError, ValueError):
+                        ledger_link_id = None
+                        failure_v = None
+                    if ledger_link_id is not None and failure_v is not None:
+                        neg = conn.execute(
+                            "UPDATE download_sources SET last_failed_at = ?,"
+                            " failure_class = 'probe_failed',"
+                            " failure_resolver_v = ? WHERE id = ?",
+                            (time.time(), failure_v,
+                             ledger_link_id)).rowcount
+                return {"inserted": inserted, "link_id": link_id,
+                        "negative_cache": neg}
 
     def _handle_fleet_audit(self, job: dict) -> dict:
         """One fleet-run audit row (P3, idle periods only)."""

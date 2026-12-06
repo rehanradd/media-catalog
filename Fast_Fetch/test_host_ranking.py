@@ -49,6 +49,7 @@ import api_v2            # noqa: E402
 import catalog_api       # noqa: E402
 import catalog_v2        # noqa: E402
 import fast_fetch        # noqa: E402
+import ops_db            # noqa: E402
 import resolved_cache    # noqa: E402
 import serve_verify      # noqa: E402
 import viewer            # noqa: E402
@@ -309,16 +310,22 @@ class HostRankingFixture(unittest.TestCase):
                          [620, 400, 300])
         return [int(r["id"]) for r in releases]
 
+    def _seed_ops(self, ranking, *, now=None):
+        """Seed host_health in the OPS file, where the ladder and the
+        band walk read it (G3 §3.1) — a ledger-side seed is invisible
+        to both."""
+        now = time.time() if now is None else now
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            serve_verify.seed_host_ranking(ops, ranking, now=now)
+        return now
+
     def _seed_hosts(self, good=19, good_probes=20, bad=6, bad_probes=63):
-        now = time.time()
-        serve_verify.seed_host_ranking(self.conn, [
+        return self._seed_ops([
             {"host": "good.example", "probes": good_probes,
              "successes": good},
             {"host": "dead.example", "probes": bad_probes,
              "successes": bad},
-        ], now=now)
-        self.conn.commit()
-        return now
+        ])
 
 
 # ── R1: the band walk ────────────────────────────────────────────────────
@@ -351,12 +358,15 @@ class BandOrderHostRankTests(HostRankingFixture):
             "SELECT id FROM download_sources WHERE resource_id = ?",
             ("rank-c",)).fetchone()
         self.assertIsNotNone(link)
-        resolved_cache.record_resolved_cache(
-            self.conn, int(link["id"]),
-            {"url": "https://video-downloads.googleusercontent.com/rank-c",
-             "resolved_at": time.time(),
-             "expires_in": 3600, "http_status": 200})
-        self.conn.commit()
+        # G3: the cache lives in the ops file — bank there, where the
+        # verified-candidate walk reads.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, int(link["id"]),
+                {"url": "https://video-downloads.googleusercontent.com/rank-c",
+                 "resolved_at": time.time(),
+                 "expires_in": 3600, "http_status": 200},
+                ledger_conn=self.conn)
         bundle = api_v2._play_first_playable(
             self.conn, [r1, r3], episode_id=None, include_adult=False)
         self.assertEqual(bundle["release_id"], r3)
@@ -398,11 +408,10 @@ class DetailLadderHostRankTests(HostRankingFixture):
                          ["good.example", "dead.example"])
         # Seeded against id order: the dead host measures good, the good
         # host measures bad — the ladder follows the measurement.
-        serve_verify.seed_host_ranking(self.conn, [
+        self._seed_ops([
             {"host": "good.example", "probes": 63, "successes": 6},
             {"host": "dead.example", "probes": 20, "successes": 19},
-        ], now=time.time())
-        self.conn.commit()
+        ])
         sources = self._ladder_sources(r3)
         self.assertEqual(self._source_hosts(sources),
                          ["dead.example", "good.example"])
@@ -440,12 +449,15 @@ class VerificationAnnotationTests(HostRankingFixture):
             "SELECT id FROM download_sources WHERE resource_id = ?",
             (resource_id,)).fetchone()
         self.assertIsNotNone(link)
-        resolved_cache.record_resolved_cache(
-            self.conn, int(link["id"]),
-            {"url": "https://video-downloads.googleusercontent.com/" + resource_id,
-             "resolved_at": time.time(),
-             "expires_in": 3600, "http_status": 200})
-        self.conn.commit()
+        # G3: the cache lives in the ops file — bank there, where the
+        # annotation and the verified-candidate walk read.
+        with ops_db.ops_write(ledger_path=self.db_path) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, int(link["id"]),
+                {"url": "https://video-downloads.googleusercontent.com/" + resource_id,
+                 "resolved_at": time.time(),
+                 "expires_in": 3600, "http_status": 200},
+                ledger_conn=self.conn)
         return int(link["id"])
 
     def _detail(self):
@@ -555,15 +567,21 @@ class FailoverSliceTests(HostRankingFixture):
     def test_ladder_orders_siblings_by_persistent_host_health(self):
         ids = self._ingest_ladder_work()
         # Streaks, not names: 5 (healthy), 15 (demoted), 60 (suppressed).
+        # Seeded REVERSED against id order — h0 suppressed, h2 healthy —
+        # so the asserted call order proves the ladder read the
+        # persistent streaks: with streaks in id order the order would
+        # coincide with id order and the test would pass even if the
+        # ladder ignored them. The seed goes to the OPS file (G3 §3.1),
+        # where the ladder reads host_health.
         now = time.time()
-        for index, streak in enumerate((5, 15, 60)):
-            serve_verify.seed_host_ranking(self.conn, [
-                {"host": f"h{index}.example", "probes": 20, "successes": 19},
-            ], now=now)
-            self.conn.execute(
-                "UPDATE host_health SET consecutive_failures = ?"
-                " WHERE host = ?", (streak, f"h{index}.example"))
-        self.conn.commit()
+        for index, streak in enumerate((60, 15, 5)):
+            with ops_db.ops_write(ledger_path=self.db_path) as ops:
+                serve_verify.seed_host_ranking(ops, [
+                    {"host": f"h{index}.example", "probes": 20, "successes": 19},
+                ], now=now)
+                ops.execute(
+                    "UPDATE host_health SET consecutive_failures = ?"
+                    " WHERE host = ?", (streak, f"h{index}.example"))
         calls = []
 
         def _recorder(source_id, *, v2=False, want="either",
@@ -581,8 +599,8 @@ class FailoverSliceTests(HostRankingFixture):
                                   side_effect=_recorder):
             real(ids["ladder-primary"])
         self.assertEqual([sid for sid, _d, _p in calls],
-                         [ids["ladder-sib-0"], ids["ladder-sib-1"],
-                          ids["ladder-sib-2"]])
+                         [ids["ladder-sib-2"], ids["ladder-sib-1"],
+                          ids["ladder-sib-0"]])
         # Every sibling got a deadline, inside the default first slice.
         for _sid, deadline, _pow in calls:
             self.assertIsNotNone(deadline)

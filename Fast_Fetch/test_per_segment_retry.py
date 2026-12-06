@@ -36,6 +36,8 @@ from pathlib import Path
 import api_v2
 import catalog_v2
 import fast_fetch
+import ops_db
+import radd_scheduler
 import redact
 import resolved_cache
 
@@ -209,25 +211,49 @@ class PerSegmentRetryFixture(unittest.TestCase):
         return Reply(handler, path)
 
     def bank(self, ledger_id, *, now=None):
+        # G3: the cache lives in the ops file — bank there, where the
+        # report route's strikes and the lookup read it. The ledger
+        # conn rides along for the size guard.
         now = time.time() if now is None else now
-        resolved_cache.record_resolved_cache(
-            self.conn, int(ledger_id),
-            {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
-             "mime_type": "video/mp4", "service": "pixeldrain",
-             "expires_in": 3600.0},
-            now=now)
-        self.conn.commit()
+        with ops_db.ops_write(ledger_conn=self.conn) as ops:
+            resolved_cache.record_resolved_cache(
+                ops, int(ledger_id),
+                {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
+                 "mime_type": "video/mp4", "service": "pixeldrain",
+                 "expires_in": 3600.0},
+                now=now, ledger_conn=self.conn)
         return now
 
     def lookup(self, ledger_id, *, now=None):
-        return resolved_cache.lookup_cache(
-            self.conn, int(ledger_id), want="watch",
-            now=time.time() if now is None else now)
+        # G3: lookup reads the ops file; the negative-cache guard
+        # reads the LEDGER (ledger_conn), exactly as the /play walk does.
+        with ops_db.ops_read(ledger_conn=self.conn) as ops:
+            return resolved_cache.lookup_cache(
+                ops, int(ledger_id), want="watch",
+                now=time.time() if now is None else now,
+                ledger_conn=self.conn)
+
+    def _ops_fetchone(self, sql, params=()):
+        """One row from the ops file (None when the table is absent)."""
+        try:
+            with ops_db.ops_read(ledger_conn=self.conn) as ops:
+                return ops.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return None
+
+    def _drain_spool(self):
+        """Run the daemon over this fixture's spool (G3: the evidence
+        row and the dead_handle ledger negative-cache record are daemon
+        spool jobs — they land only after this)."""
+        daemon = radd_scheduler.Daemon(
+            ledger_path=self.db_path,
+            spool_dir=ops_db.default_spool_dir(self.db_path))
+        return daemon.run_once()
 
     def fail_count(self, ledger_id):
-        row = self.conn.execute(
+        row = self._ops_fetchone(
             "SELECT fail_count FROM resolved_cache WHERE link_id = ?",
-            (int(ledger_id),)).fetchone()
+            (int(ledger_id),))
         return int(row[0]) if row is not None else 0
 
     def negative_record(self, ledger_id):
@@ -241,7 +267,8 @@ class PerSegmentRetryFixture(unittest.TestCase):
         if link_id is not None:
             sql += " WHERE link_id = ?"
             params.append(int(link_id))
-        return int(self.conn.execute(sql, params).fetchone()[0])
+        row = self._ops_fetchone(sql, params)
+        return int(row[0]) if row is not None else 0
 
     def evidence_rows(self, *, link_id=None, ok=None):
         sql = "SELECT COUNT(*) FROM cat_link_evidence"
@@ -273,9 +300,17 @@ class DeadHandleReportTests(PerSegmentRetryFixture):
         # Attribution lands on the PROJECTED row (cat id), not the ledger id.
         self.assertEqual(self.report_rows(link_id=CAT_ID), 1)
         self.assertEqual(self.report_rows(link_id=LEDGER_ID), 0)
+        # G3: the evidence row and the ledger negative-cache record
+        # are daemon spool jobs — drain before asserting them.
+        self._drain_spool()
         self.assertEqual(self.evidence_rows(link_id=CAT_ID, ok=0), 1)
-        # Both failure ledgers struck.
-        self.assertEqual(self.fail_count(LEDGER_ID), 1)
+        # Both failure ledgers struck. G3: the ops circuit is struck
+        # to its MAX_FAIL_COUNT budget at once by _retire_cache_row —
+        # that is what buys the immediate refusal now that the API
+        # writes no ledger row — so the count is the retirement
+        # budget, not 1.
+        self.assertEqual(self.fail_count(LEDGER_ID),
+                         resolved_cache.MAX_FAIL_COUNT)
         failed_at, failure_class, failure_v = self.negative_record(LEDGER_ID)
         self.assertIsNotNone(failed_at, "dead_handle must write last_failed_at")
         self.assertEqual(failure_class, "probe_failed")
@@ -292,7 +327,11 @@ class DeadHandleReportTests(PerSegmentRetryFixture):
         moves and the banked row keeps serving."""
         for failure_class in ("network", "decode", "gate", "rate_limited"):
             with self.subTest(failure_class=failure_class):
-                self.conn.execute("DELETE FROM resolved_cache")
+                # G3: the banked row lives in the ops file now — clear
+                # it there (the ledger DELETE below would be a no-op),
+                # and clear the ledger negative record as before.
+                with ops_db.ops_write(ledger_conn=self.conn) as ops:
+                    ops.execute("DELETE FROM resolved_cache")
                 self.conn.execute(
                     "UPDATE download_sources SET last_failed_at = NULL,"
                     " failure_class = NULL, failure_resolver_v = NULL"
@@ -305,6 +344,9 @@ class DeadHandleReportTests(PerSegmentRetryFixture):
                     {"event": "failed", "failure_class": failure_class,
                      "ms": 900})
                 self.assertEqual(reply.status, 200)
+                # G3: the evidence row is a daemon spool job — drain
+                # before asserting it.
+                self._drain_spool()
                 self.assertEqual(self.evidence_rows(link_id=CAT_ID, ok=0),
                                  evidence_before + 1)
                 # The §6 fix 2 circuit still strikes once (today's contract for
