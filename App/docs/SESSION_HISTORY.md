@@ -4487,3 +4487,11 @@ Emulator run 10 failed the same way as run 9: "Final Destination" (2000) detail 
 Fix (this branch, `fix/prepare-timeout-15s`): `DOWNLOAD_PREPARE_TIMEOUT_MS` 12_000 → 20_000 in `DetailPreResolve.kt`, with the doc comment in `DetailViewModel.kt` updated (20 s client ceiling, backend guarantees 15 s). No UI text changed, no `.sp` literals. The backend half (`_PREPARE_TIMEOUT_SECONDS` 9.0 → 15.0 in `api_v2.py`) and the new `test_ten_second_resolve_still_verifies_within_shipped_deadline` are in the same branch; backend local run is test_api_v2.py 154/154 OK.
 
 **Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Backend + Android CI on the new tip (run IDs in the parent report). Branch + CI only — no merge, no live changes; the fix gates after the orphan APPLY gate.
+
+## Emulator crash-test false positive: UiAutomator lines matched as app crashes (7 Dec 2026, ~01:55 PKT)
+
+Emulator run 11 failed with "logcat shows crash lines for com.raddstream.app.debug since the relaunch" although the app never crashed: the download completed (605,518,431 bytes), force-stop worked, and the app reached Home after relaunch. The matched lines were the harness's own UiAutomator helper processes (uid 2000, "Calling main entry com.android.commands.uiautomator.Launcher") starting and shutting down normally — and the whole run-11 logcat holds zero FATAL EXCEPTIONs. The real-device Revyl session on the same build passed all three checks, so the two legs agreed the app is fine; the script was wrong.
+
+Fix (this branch, `.github/scripts/emu-crash-test.sh`, `crash_lines_since()` only): a crash is now only a FATAL EXCEPTION whose Process line names our package (plus the exception line), or an ActivityManager "has died" / "Force finishing" line naming it. The old bare 'AndroidRuntime' match is gone. Verified locally, not on CI: the fixed function returns empty on the run-11 logcat and matches a synthetic real crash while excluding UiAutomator noise and another app's crash.
+
+**Local runs:** none — the owner order stands that CI is the gate (no local Gradle on this VM). Verification is Android CI on the new tip plus emulator run 12 after the merge.
