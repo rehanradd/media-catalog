@@ -789,7 +789,7 @@ internal fun SeasonPackRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = "One file — plays the whole season",
+            text = "This season is offered as one file — playing it starts the whole season.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -219,9 +219,13 @@ class DetailRedesignTest {
         )
         // The dropdown sits below the fold in the test window, so like
         // the similar rail it may not even be composed yet — swipe until
-        // it appears, then bring it fully into view.
+        // it appears, then bring it fully into view. The loop waits for
+        // the EPISODE row's sub-line, not the dropdown label: the
+        // dropdown composes first (it sits above the list), and breaking
+        // on it leaves the episode rows uncomposed, so the sub-line
+        // lookup below finds nothing (spacious pass, Dec 2026).
         for (i in 0 until 5) {
-            if (compose.onAllNodesWithText("Season 1 · 1 episode").fetchSemanticsNodes().isNotEmpty()) break
+            if (compose.onAllNodesWithText("720p · Hindi audio · English subtitles").fetchSemanticsNodes().isNotEmpty()) break
             compose.onRoot().performTouchInput { swipeUp() }
         }
         // The first season's episode is listed inline, under the dropdown.
@@ -315,14 +319,16 @@ class DetailRedesignTest {
         // Scroll by index instead — the repo's own deterministic
         // pattern (PickThreeVisitTest: "performScrollToIndex is
         // deterministic"). This fixture's page is hero(0), actions(1),
-        // quality selector(2, empty), synopsis(3), utility(4),
-        // cast(5), details(6).
+        // quality selector(2, empty), synopsis(3), cast(4), details(5) —
+        // the utility row the map used to list at (4) is gone (spacious
+        // pass, Dec 2026: Save/Share moved to the top-bar corner), so
+        // every item below it shifted up one.
         // P1-8 resume: scroll the LIST, not the root — onRoot() is a
         // 320×470 wrapper with 1 child, not the LazyColumn, so the
         // index scroll could never find the item (Android 45810913696,
         // 45814176899, 45822497145: "Failed to scroll to index 6, the
         // node is missing"). The tag is DetailContentListTag.
-        compose.onNodeWithTag(DetailContentListTag).performScrollToIndex(6)
+        compose.onNodeWithTag(DetailContentListTag).performScrollToIndex(5)
         // The rows still ride DetailEntrance (index 7) — settle it
         // before asserting the chips; the header sits outside the
         // entrance since fixup 3, so it is placed as soon as the item

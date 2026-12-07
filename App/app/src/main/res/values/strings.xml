@@ -147,13 +147,9 @@
     <string name="dead_link_title">This title isn’t available</string>
     <string name="dead_link_body">No working sources right now. Try a similar title instead.</string>
     <string name="dead_link_go_home">Go to Home</string>
-    <!-- Detail review (Nov 2026): the two contradictory hero/quality lines,
-         moved out of hardcoded literals so the words are the same everywhere. -->
     <!-- Dev-cleanup (Nov 2026): a print the server only offers for download
          says so in words, under its own buttons — "copy" is the word the app
          already uses for one version of a title, "print" is catalog jargon. -->
-    <string name="detail_quality_auto_plays">Auto plays the best picture your plan can hold.</string>
-    <string name="detail_quality_select_download">Select download quality</string>
     <!-- 2-button detail (Nov 2026): the two buttons and the Quality Sheet
          read from here, so the words are the same everywhere — the dead
          end's retry, the press-in-flight guard, the sheet titles, and the
