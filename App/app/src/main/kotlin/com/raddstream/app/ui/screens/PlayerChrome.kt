@@ -112,12 +112,15 @@ import kotlin.math.roundToInt
 
 /**
  * Review fix (16 Nov): one shared left/right rail for the whole chrome — top
- * bar, live mark, control row, scrubber and time rows all sit on it. 48dp,
+ * bar, live mark, control row, scrubber and time rows all sit on it. 16dp,
  * or the display cutout + 16dp when the cutout is wider. The old chrome used
  * three different rails (4dp / 4dp / 12dp), so the edges never lined up.
+ * Spacious pass: the 48dp floor is gone — 48dp rails crowded the title and
+ * the seven-control row on a narrow phone for no reason; the cutout rule
+ * above still protects notched frames.
  */
 internal fun playerSafeRailDp(cutoutLeft: Dp, cutoutRight: Dp): Dp =
-    maxOf(48.dp, cutoutLeft + 16.dp, cutoutRight + 16.dp)
+    maxOf(16.dp, cutoutLeft + 16.dp, cutoutRight + 16.dp)
 
 /**
  * Video-audit #20 (27 Nov 2026): the bottom control row is seven fixed
@@ -152,7 +155,7 @@ private fun playerChromeRail(): Dp {
 }
 
 @Composable
-internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit) {
+internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit, onShowSleepSheet: () -> Unit = {}) {
     val print = state.activeRendition
     val rail = playerChromeRail()
     // P2-6 (road to 100/100, audit B-24): a standard gradient scrim — the
@@ -250,16 +253,14 @@ internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit
                 )
             }
             if (print != null) {
-                val autoTag = if (state.autoQualityBand != null) stringResource(R.string.player_tag_auto_plain) else null
-                // P4 (player fixes): the subtitle is year · Auto — quality
-                // moves OUT of it. Quality is owned by the persistent HUD +
-                // the More sheet's Quality row (single-owner rule), so the
-                // subtitle never repeats it. Round 2: the old tag said
-                // "Auto: 1080p" — the rung in a third place, after the HUD
-                // and the row. The bare "Auto" is the Auto indicator; the
-                // rung is the HUD's and the More row's alone. A quality
-                // that moves on its own is still never mistaken for a
-                // hand-picked one: Auto says so.
+                // Spacious pass: the subtitle is the year, on one line —
+                // nothing else. The "Auto" tag is gone: the rung already
+                // owns it in the HUD and in the More sheet's Quality row,
+                // so the bar never repeats it. Quality is owned by the
+                // persistent HUD + the More sheet's Quality row
+                // (single-owner rule). A quality that moves on its own is
+                // still never mistaken for a hand-picked one: the HUD and
+                // the row say Auto.
                 // Review fix (16 Nov): a live channel has no subtitle at all — the
                 // single live mark rides the bottom row, and a live picture has
                 // no year or rung to print. The title centres vertically on its own.
@@ -268,13 +269,7 @@ internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit
                 val subtitle = if (state.isLive) {
                     ""
                 } else {
-                    buildString {
-                        state.titleYear?.let { append(it.toString()) }
-                        autoTag?.let {
-                            if (isNotEmpty()) append(" · ")
-                            append(it)
-                        }
-                    }
+                    state.titleYear?.toString() ?: ""
                 }
                 if (subtitle.isNotBlank()) {
                     Text(
@@ -294,20 +289,22 @@ internal fun TopBar(state: PlayerUiState, onBack: () -> Unit, onLock: () -> Unit
         // remaining time) or END_OF_VIDEO (sleep at the end of this video,
         // which is a running timer too and previously showed nothing).
         // OFF shows no icon: an inactive feature is never advertised.
+        // Spacious pass: the icon is a full 48dp tap target (the 16dp
+        // glyph is display-only no longer) that opens the Sleep sheet.
         if (state.sleep.mode != SleepMode.OFF) {
             val sleepDescription = if (state.sleep.mode == SleepMode.COUNTDOWN) {
                 stringResource(R.string.player_sleep_remaining, state.sleep.remainingMs.formatTime())
             } else {
                 stringResource(R.string.player_sleep_timer)
             }
-            Icon(
-                painter = painterResource(R.drawable.ic_player_bedtime),
-                contentDescription = sleepDescription,
-                tint = RaddCurrent500,
-                modifier = Modifier
-                    .size(16.dp)
-                    .padding(end = 6.dp),
-            )
+            IconButton(onClick = onShowSleepSheet, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_player_bedtime),
+                    contentDescription = sleepDescription,
+                    tint = RaddCurrent500,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         // P1 (player fixes): the speed pill is GONE from this bar — the
         // More sheet's Speed row is the single owner and the single control
@@ -439,7 +436,7 @@ internal fun CenterPlayPause(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!state.isLive) {
                 CentreSkipButton(
@@ -453,9 +450,9 @@ internal fun CenterPlayPause(
                 shape = CircleShape,
                 modifier = Modifier
                     // Cinema (Nov 2026): 88 → 72dp — the frosted circle is an
-                    // affordance, not a poster; the 72dp press target still
-                    // clears the 48dp floor.
-                    .size(72.dp)
+                    // affordance, not a poster. Spacious pass: 72 → 64dp —
+                    // the 64dp press target still clears the 48dp floor.
+                    .size(64.dp)
                     .pressScale(playSource)
                     .clickable(
                         onClick = {
@@ -861,10 +858,19 @@ internal fun BottomControls(
                         ?.firstOrNull { it.selected }
                         ?.let { AudioTrackMatcher.displayAudioName(it.language, it.label) }
                         ?.let { stringResource(R.string.player_audio_label, it) },
-                    subtitle = stringResource(
-                        R.string.player_subtitles_label,
-                        subtitleStatusLabel(state, stringResource(R.string.player_off_label)),
-                    ),
+                    // Spacious pass: the "Subtitles: Off" segment is
+                    // dropped when no track is active — the line names a
+                    // subtitle only when one is on. The "Off" word still
+                    // exists for the More sheet's Subtitles row, which
+                    // names the state of its own control.
+                    subtitle = if (subtitleActive(state)) {
+                        stringResource(
+                            R.string.player_subtitles_label,
+                            subtitleStatusLabel(state, stringResource(R.string.player_off_label)),
+                        )
+                    } else {
+                        null
+                    },
                 )
                 if (xrayLine.isNotBlank()) {
                     val hasCast = state.castNames.isNotEmpty()
@@ -874,7 +880,7 @@ internal fun BottomControls(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = rail, end = rail, top = 8.dp)
+                            .padding(start = rail, end = rail, top = 4.dp)
                             .then(
                                 if (hasCast) {
                                     Modifier
@@ -988,13 +994,13 @@ internal fun BottomControls(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = brandSp(12)),
                     )
                     if (statusWord != null) {
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(statusWord, color = PlayerOnVideo.mutedText, style = MaterialTheme.typography.labelSmall.copy(fontSize = brandSp(12)))
                     }
                     Scrubber(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 4.dp),
                         chrome = chrome,
                         positionMs = state.positionMs,
                         bufferedMs = state.bufferedMs,
@@ -1197,7 +1203,8 @@ internal fun BottomControls(
         // stays 160dp wide (requiredWidth, so the 48dp card never squeezes
         // it), the draw turns it vertical with max at the top, and the
         // graphics-layer rotation maps a vertical drag onto the slider's
-        // own axis. The card is a fixed 56×256dp, anchored on the volume
+        // own axis. The card is a fixed 64×272dp — widened from 56dp so
+        // the mute row below is a full 48dp target — anchored on the volume
         // button's window position; a tap outside (or back) dismisses it.
         if (showVolumeSlider) {
             // PL-19: the 2.5 s auto-dismiss — keyed on the level too, so a
@@ -1209,8 +1216,8 @@ internal fun BottomControls(
             val anchor = volumeAnchor
             if (anchor != null) {
                 val density = LocalDensity.current
-                val popupWidthPx = with(density) { 56.dp.roundToPx() }
-                val popupHeightPx = with(density) { 256.dp.roundToPx() }
+                val popupWidthPx = with(density) { 64.dp.roundToPx() }
+                val popupHeightPx = with(density) { 272.dp.roundToPx() }
                 val popupLeft = (anchor.center.x - popupWidthPx / 2f)
                     .roundToInt().coerceAtLeast(0)
                 val popupTop = (anchor.top - popupHeightPx - with(density) { 8.dp.roundToPx() })
@@ -1223,7 +1230,7 @@ internal fun BottomControls(
                     Surface(
                         color = Color.Black.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.size(width = 56.dp, height = 256.dp),
+                        modifier = Modifier.size(width = 64.dp, height = 272.dp),
                     ) {
                         Column(
                             Modifier.padding(vertical = 12.dp),
@@ -1268,9 +1275,11 @@ internal fun BottomControls(
                             // bottom of the slider it used to hide. Muting
                             // keeps the restore point (see setUserVolume),
                             // so unmuting returns to the level it had.
+                            // Spacious pass: the mute row is a full 48dp
+                            // target now, not 32dp.
                             TextButton(
                                 onClick = { onToggleMute() },
-                                modifier = Modifier.heightIn(min = 32.dp),
+                                modifier = Modifier.heightIn(min = MinControlTarget),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             ) {
                                 Text(
@@ -1358,6 +1367,10 @@ internal fun ZoomResetChip(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .semantics { contentDescription = resetDescription }
+            // Spacious pass: the chip is a full 48dp target now — the old
+            // ~28dp chip (12/6dp padding on 12sp text) was the second
+            // sub-48dp target this pass fixes. The corner seat is unchanged.
+            .heightIn(min = MinControlTarget)
             .pressScale(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
@@ -1371,7 +1384,7 @@ internal fun ZoomResetChip(
             text = AspectMode.FIT.label,
             color = Color.White,
             fontSize = brandSp(12),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 }

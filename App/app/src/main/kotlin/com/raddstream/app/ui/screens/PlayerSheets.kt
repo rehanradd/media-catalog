@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -94,15 +93,21 @@ internal fun SpeedSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 20.dp),
+                .padding(bottom = 12.dp),
         ) {
             SheetTitle(stringResource(R.string.player_speed_title), onDismiss = { vm.hideSpeedSheet() })
-            GestureMapper.SHEET_PRESETS.forEach { preset ->
-                SheetRow(
-                    label = stringResource(R.string.player_speed_short, preset),
-                    selected = state.speed == preset,
-                    // PL-2: a pick closes the sheet, like Quality/More.
-                ) { vm.setSpeed(preset); vm.hideSpeedSheet() }
+            // Spacious pass: the six speeds as a 3×2 grid of 48dp cells —
+            // the same jade-fill + check language as QualityRow — instead
+            // of six stacked 56dp rows. A pick still closes the sheet.
+            GestureMapper.SHEET_PRESETS.chunked(3).forEach { row ->
+                SheetSegmentedRow(
+                    cells = row.map { preset ->
+                        SheetSegmentedCell(
+                            label = stringResource(R.string.player_speed_short, preset),
+                            selected = state.speed == preset,
+                        ) { vm.setSpeed(preset); vm.hideSpeedSheet() }
+                    },
+                )
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -122,9 +127,9 @@ internal fun QualitySheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 20.dp),
+                .padding(bottom = 12.dp),
         ) {
-            SheetTitle(stringResource(R.string.player_quality_title))
+            SheetTitle(stringResource(R.string.player_quality_title), onDismiss = { vm.hideQualitySheet() })
             QualityRow(
                 title = stringResource(R.string.player_quality_auto),
                 detail = if (state.qualityAuto) stringResource(R.string.player_quality_auto_detail) else null,
@@ -221,21 +226,35 @@ private fun QualityRow(title: String, detail: String?, selected: Boolean, onClic
                 if (selected) RaddCurrent500.copy(alpha = 0.15f) else Color.Transparent,
                 MaterialTheme.shapes.small,
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            color = if (selected) RaddCurrent500 else Color.White,
-            fontSize = brandSp(14),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
-        if (detail != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(detail, color = Color.White.copy(alpha = 0.5f), fontSize = brandSp(12))
+        // Spacious pass: the detail (cost · size · format · Playing) moves
+        // to its own 11sp second line under the title, so the row never
+        // wraps — 48dp with a title alone, ~51dp with the detail line.
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (selected) RaddCurrent500 else Color.White,
+                fontSize = brandSp(14),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = Color.White.copy(alpha = 0.5f),
+                    fontSize = brandSp(11),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Spacer(Modifier.weight(1f))
-        if (selected) Icon(painter = painterResource(R.drawable.ic_action_check), contentDescription = null, tint = RaddCurrent500, modifier = Modifier.size(18.dp))
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(painter = painterResource(R.drawable.ic_action_check), contentDescription = null, tint = RaddCurrent500, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
@@ -311,7 +330,7 @@ internal fun SleepSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 20.dp),
+                .padding(bottom = 12.dp),
         ) {
             SheetTitle(stringResource(R.string.player_sleep_timer), onDismiss = { vm.hideSleepSheet() })
             if (state.sleep.mode == SleepMode.COUNTDOWN) {
@@ -335,12 +354,17 @@ internal fun SleepSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 selected = state.sleep.mode == SleepMode.OFF,
                 // PL-2: a pick closes the sheet, like Quality/More.
             ) { vm.cancelSleep(); vm.hideSleepSheet() }
-            SleepTimerState.SHEET_PRESETS_MS.forEach { preset ->
-                SheetRow(
-                    label = stringResource(R.string.player_sleep_minutes, preset / 60_000),
-                    selected = preset == runningPreset,
-                ) { vm.startSleepCountdown(preset); vm.hideSleepSheet() }
-            }
+            // Spacious pass: the four presets as ONE 48dp segmented row
+            // (15/30/45/60) instead of four stacked rows — the check
+            // follows the running countdown, as before.
+            SheetSegmentedRow(
+                cells = SleepTimerState.SHEET_PRESETS_MS.map { preset ->
+                    SheetSegmentedCell(
+                        label = "${preset / 60_000}",
+                        selected = preset == runningPreset,
+                    ) { vm.startSleepCountdown(preset); vm.hideSleepSheet() }
+                },
+            )
             SheetRow(
                 label = stringResource(R.string.player_sleep_at_end),
                 selected = state.sleep.mode == SleepMode.END_OF_VIDEO,
@@ -356,13 +380,16 @@ internal fun SleepSheet(state: PlayerUiState, vm: PlayerViewModel) {
 }
 
 /**
- * P10 (round 2) — the button equivalent of a slider: a − button, the
- * current value, a + button. A tap moves exactly one step, for the
- * viewer who cannot or will not drag. The value label is the caller's —
- * the same string the slider above it prints, so the two never disagree.
+ * Spacious pass — the button equivalent of a slider, merged with its
+ * label into ONE 48dp row: the label left, the value centre, a − button
+ * and a + button (48dp each) right. The slider sits directly below with
+ * no gap, so label + stepper + slider read as one control. A tap moves
+ * exactly one step, for the viewer who cannot or will not drag. The
+ * value label is the slider's own label, so the two never disagree.
  */
 @Composable
-private fun StepperRow(
+private fun StepperHeaderRow(
+    label: String,
     valueLabel: String,
     onDown: () -> Unit,
     onUp: () -> Unit,
@@ -370,20 +397,31 @@ private fun StepperRow(
     upDescription: String,
 ) {
     Row(
-        Modifier.padding(horizontal = 16.dp),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinControlTarget)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onDown) {
-            Icon(painter = painterResource(R.drawable.ic_action_remove), contentDescription = downDescription, tint = Color.White)
-        }
+        Text(
+            label,
+            color = Color.White,
+            fontSize = brandSp(14),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Text(
             valueLabel,
             color = Color.White,
             fontSize = brandSp(14),
             textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onUp) {
+        Spacer(Modifier.width(8.dp))
+        IconButton(onClick = onDown, modifier = Modifier.size(MinControlTarget)) {
+            Icon(painter = painterResource(R.drawable.ic_action_remove), contentDescription = downDescription, tint = Color.White)
+        }
+        IconButton(onClick = onUp, modifier = Modifier.size(MinControlTarget)) {
             Icon(painter = painterResource(R.drawable.ic_action_add), contentDescription = upDescription, tint = Color.White)
         }
     }
@@ -405,9 +443,9 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 12.dp),
         ) {
-            SheetTitle(stringResource(R.string.player_audio_subtitles_title))
+            SheetTitle(stringResource(R.string.player_audio_subtitles_title), onDismiss = { vm.hideSubtitleSheet() })
             // Hate-audit H25: the audio-language switch lives here now, one
             // tap from the Subtitles primary — the Plex pattern was audio
             // buried two taps deep in More. The full audio controls (stereo,
@@ -430,24 +468,9 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                         // and closes the sheet.
                     ) { vm.selectAudioTrack(track, announce = true); vm.hideSubtitleSheet() }
                 }
-                // The preferred-audio note names the preference only when it
-                // names a real language: a stored preference of "und" or
-                // "Unknown" is a missing value, not a language, so the line
-                // is hidden instead of reading "Preferred audio: und".
-                val preferredAudioName = state.preferredAudioLanguage?.let {
-                    AudioTrackPolicy.nameFor(it) ?: AudioTrackMatcher.displayableLanguageTag(it)
-                }
-                if (preferredAudioName != null) {
-                    Text(
-                        stringResource(
-                            R.string.player_preferred_audio,
-                            preferredAudioName,
-                        ),
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = brandSp(11),
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
+                // Spacious pass: the "Preferred audio" note lives in the
+                // Tracks sheet only — it was duplicated here, one line
+                // under the same rows.
                 Spacer(Modifier.height(8.dp))
             }
             // App-design audit #6: a subtitle sheet with no tracks is one
@@ -497,11 +520,15 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
 
             Spacer(Modifier.height(8.dp))
             SheetSection(stringResource(R.string.player_sheet_section_appearance))
-            Text(
-                stringResource(R.string.player_subtitle_size, state.subtitle.sizePercent),
-                color = Color.White,
-                fontSize = brandSp(14),
-                modifier = Modifier.padding(horizontal = 16.dp),
+            // Spacious pass: label + stepper in one 48dp row, slider
+            // directly below with no gap — one control, not three.
+            StepperHeaderRow(
+                label = stringResource(R.string.player_subtitle_size_label),
+                valueLabel = stringResource(R.string.player_subtitle_percent_value, state.subtitle.sizePercent),
+                onDown = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent - 10).coerceIn(50, 200))) },
+                onUp = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent + 10).coerceIn(50, 200))) },
+                downDescription = stringResource(R.string.player_subtitle_size_down),
+                upDescription = stringResource(R.string.player_subtitle_size_up),
             )
             Slider(
                 value = state.subtitle.sizePercent.toFloat(),
@@ -509,36 +536,20 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 valueRange = 50f..200f,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            // P10 (round 2): the steppers are the button equivalents of
-            // the sliders — a tap moves one step (10% size, 5% height),
-            // and the value shown is the slider's own label, so the two
-            // can never disagree.
-            StepperRow(
-                valueLabel = stringResource(R.string.player_subtitle_size, state.subtitle.sizePercent),
-                onDown = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent - 10).coerceIn(50, 200))) },
-                onUp = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent + 10).coerceIn(50, 200))) },
-                downDescription = stringResource(R.string.player_subtitle_size_down),
-                upDescription = stringResource(R.string.player_subtitle_size_up),
-            )
 
-            Text(
-                stringResource(R.string.player_subtitle_position, (state.subtitle.bottomFraction * 100).toInt()),
-                color = Color.White,
-                fontSize = brandSp(14),
-                modifier = Modifier.padding(horizontal = 16.dp),
+            StepperHeaderRow(
+                label = stringResource(R.string.player_subtitle_position_label),
+                valueLabel = stringResource(R.string.player_subtitle_percent_value, (state.subtitle.bottomFraction * 100).toInt()),
+                onDown = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction - 0.05f).coerceIn(0f, 0.3f))) },
+                onUp = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction + 0.05f).coerceIn(0f, 0.3f))) },
+                downDescription = stringResource(R.string.player_subtitle_position_down),
+                upDescription = stringResource(R.string.player_subtitle_position_up),
             )
             Slider(
                 value = state.subtitle.bottomFraction,
                 onValueChange = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = it)) },
                 valueRange = 0f..0.3f,
                 modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            StepperRow(
-                valueLabel = stringResource(R.string.player_subtitle_position, (state.subtitle.bottomFraction * 100).toInt()),
-                onDown = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction - 0.05f).coerceIn(0f, 0.3f))) },
-                onUp = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction + 0.05f).coerceIn(0f, 0.3f))) },
-                downDescription = stringResource(R.string.player_subtitle_position_down),
-                upDescription = stringResource(R.string.player_subtitle_position_up),
             )
 
             // One control owns the offset: this row hands over to the sheet with the live
@@ -583,7 +594,7 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
             )
             Row(
                 Modifier.padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SubtitleColor.entries.forEach { colour ->
                     SubtitleColourSwatch(
@@ -600,12 +611,15 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 fontSize = brandSp(14),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            SubtitleFont.entries.forEach { font ->
-                SheetRow(
-                    label = font.label,
-                    selected = font == state.subtitle.font,
-                ) { vm.setSubtitleSettings(state.subtitle.copy(font = font)) }
-            }
+            // Spacious pass: the three fonts as ONE 48dp segmented row.
+            SheetSegmentedRow(
+                cells = SubtitleFont.entries.map { font ->
+                    SheetSegmentedCell(
+                        label = font.label,
+                        selected = font == state.subtitle.font,
+                    ) { vm.setSubtitleSettings(state.subtitle.copy(font = font)) }
+                },
+            )
 
             Text(
                 stringResource(R.string.player_subtitle_edge),
@@ -613,12 +627,15 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 fontSize = brandSp(14),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            SubtitleEdge.entries.forEach { edge ->
-                SheetRow(
-                    label = edge.label,
-                    selected = edge == state.subtitle.edge,
-                ) { vm.setSubtitleSettings(state.subtitle.copy(edge = edge)) }
-            }
+            // Spacious pass: the three edges as ONE 48dp segmented row.
+            SheetSegmentedRow(
+                cells = SubtitleEdge.entries.map { edge ->
+                    SheetSegmentedCell(
+                        label = edge.label,
+                        selected = edge == state.subtitle.edge,
+                    ) { vm.setSubtitleSettings(state.subtitle.copy(edge = edge)) }
+                },
+            )
 
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.player_subtitle_embedded_styles), color = Color.White, fontSize = brandSp(14), modifier = Modifier.weight(1f))
@@ -670,9 +687,9 @@ internal fun TracksSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 12.dp),
         ) {
-            SheetTitle(stringResource(R.string.player_audio_tracks))
+            SheetTitle(stringResource(R.string.player_audio_tracks), onDismiss = { vm.hideTracksSheet() })
             if (state.audioTracks.isEmpty()) {
                 Text(
                     stringResource(R.string.player_track_none),
@@ -714,18 +731,23 @@ internal fun TracksSheet(state: PlayerUiState, vm: PlayerViewModel) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            SheetRow(
-                label = if (state.stereoOnly) stringResource(R.string.player_stereo_on) else stringResource(R.string.player_stereo_off),
-            ) { vm.toggleStereoOnly() }
+            // Spacious pass: Stereo + Audio-only as ONE 48dp row with two
+            // toggle cells (label + Switch each) instead of two stacked
+            // rows — both stay one tap away, side by side.
+            SheetTogglePair(
+                leftLabel = stringResource(R.string.player_stereo_only_toggle),
+                leftChecked = state.stereoOnly,
+                onLeftChange = { vm.toggleStereoOnly() },
+                rightLabel = stringResource(R.string.player_audio_only_toggle),
+                rightChecked = state.audioOnly,
+                onRightChange = { vm.toggleAudioOnly() },
+            )
             Text(
                 stringResource(R.string.player_stereo_note),
                 color = Color.White.copy(alpha = 0.55f),
                 fontSize = brandSp(11),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            SheetRow(
-                label = if (state.audioOnly) stringResource(R.string.player_audio_only_on) else stringResource(R.string.player_audio_only_off),
-            ) { vm.toggleAudioOnly() }
         }
     }
 }
@@ -759,8 +781,9 @@ internal fun MoreSheet(state: PlayerUiState, vm: PlayerViewModel, onEnterPip: ()
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 12.dp),
         ) {
+            SheetTitle(stringResource(R.string.player_more), onDismiss = { vm.hideMoreSheet() })
             SheetSection(stringResource(R.string.player_more_playback))
             SheetRow(label = stringResource(R.string.player_speed_label, state.speed)) {
                 vm.hideMoreSheet()
@@ -780,44 +803,73 @@ internal fun MoreSheet(state: PlayerUiState, vm: PlayerViewModel, onEnterPip: ()
                 vm.hideMoreSheet()
                 vm.showSleepSheet()
             }
-            SheetRow(label = stringResource(R.string.player_frame_back)) {
-                vm.hideMoreSheet()
-                vm.stepFrame(-1)
-            }
-            SheetRow(label = stringResource(R.string.player_frame_forward)) {
-                vm.hideMoreSheet()
-                vm.stepFrame(1)
-            }
+            // Spacious pass: frame-step back/forward as ONE 48dp row —
+            // two half-width cells — instead of two stacked rows.
+            SheetTwoCells(
+                leftLabel = stringResource(R.string.player_frame_back),
+                onLeft = {
+                    vm.hideMoreSheet()
+                    vm.stepFrame(-1)
+                },
+                rightLabel = stringResource(R.string.player_frame_forward),
+                onRight = {
+                    vm.hideMoreSheet()
+                    vm.stepFrame(1)
+                },
+            )
             // A-B repeat (§5 P14): set the two points of the loop. The sheet stays
             // open for both taps — setting A then B is one visit, not two — and the
             // row labels show the points once they are set, so the segment is visible.
-            SheetRow(
-                label = state.abRepeat.aMs?.let {
-                    stringResource(R.string.player_ab_point, "A", it.formatTime())
-                } ?: stringResource(R.string.player_ab_set_a),
+            // Spacious pass: Set A / Set B / Clear as ONE 48dp row — A-time
+            // and B-time as half-width cells, Clear as an icon-only X.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .heightIn(min = MinControlTarget),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                vm.setAbPointA()
-            }
-            SheetRow(
-                label = state.abRepeat.bMs?.let {
-                    stringResource(R.string.player_ab_point, "B", it.formatTime())
-                } ?: stringResource(R.string.player_ab_set_b),
-            ) {
-                vm.setAbPointB()
-            }
-            if (state.abRepeat.hasA || state.abRepeat.hasB) {
-                SheetRow(label = stringResource(R.string.player_ab_clear)) {
-                    vm.clearAbRepeat()
+                SheetCell(
+                    label = state.abRepeat.aMs?.let {
+                        stringResource(R.string.player_ab_point, "A", it.formatTime())
+                    } ?: stringResource(R.string.player_ab_set_a),
+                    onClick = { vm.setAbPointA() },
+                    modifier = Modifier.weight(1f),
+                )
+                SheetCell(
+                    label = state.abRepeat.bMs?.let {
+                        stringResource(R.string.player_ab_point, "B", it.formatTime())
+                    } ?: stringResource(R.string.player_ab_set_b),
+                    onClick = { vm.setAbPointB() },
+                    modifier = Modifier.weight(1f),
+                )
+                val abClearEnabled = state.abRepeat.hasA || state.abRepeat.hasB
+                IconButton(
+                    onClick = { vm.clearAbRepeat() },
+                    enabled = abClearEnabled,
+                    modifier = Modifier.size(MinControlTarget),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_action_close),
+                        contentDescription = stringResource(R.string.player_ab_clear),
+                        tint = Color.White.copy(alpha = if (abClearEnabled) 0.7f else 0.35f),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
-            SheetRow(label = stringResource(R.string.player_rewind_10)) {
-                vm.hideMoreSheet()
-                vm.seekBy(-10_000)
-            }
-            SheetRow(label = stringResource(R.string.player_forward_10)) {
-                vm.hideMoreSheet()
-                vm.seekBy(10_000)
-            }
+            // Spacious pass: ±10s as ONE 48dp row — two half-width cells.
+            SheetTwoCells(
+                leftLabel = stringResource(R.string.player_rewind_10),
+                onLeft = {
+                    vm.hideMoreSheet()
+                    vm.seekBy(-10_000)
+                },
+                rightLabel = stringResource(R.string.player_forward_10),
+                onRight = {
+                    vm.hideMoreSheet()
+                    vm.seekBy(10_000)
+                },
+            )
             SheetRow(label = stringResource(R.string.player_aspect_label, state.aspect.label)) {
                 vm.hideMoreSheet()
                 vm.cycleAspect()
@@ -972,7 +1024,7 @@ internal fun PrintLogSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 12.dp),
         ) {
             SheetTitle(
                 stringResource(R.string.player_prints_title),
@@ -1107,17 +1159,15 @@ private fun SheetTitle(text: String, modifier: Modifier = Modifier, onDismiss: (
             modifier = Modifier.weight(1f).then(modifier),
         )
         if (onDismiss != null) {
-            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(MinControlTarget)) {
                 Icon(
                     painterResource(R.drawable.ic_action_close),
                     stringResource(R.string.player_close),
                     tint = Color.White.copy(alpha = 0.7f),
-                    // P8 (player fixes): the dismiss visual grows slightly
-                    // (24dp → 28dp glyph). The 48dp touch target is already
-                    // enforced by the IconButton itself, so this is a visual
-                    // change only — the 32dp visual was never filed as a
-                    // violation, and it still is not one.
-                    modifier = Modifier.size(28.dp),
+                    // Spacious pass: the dismiss is a full 48dp target
+                    // with a 24dp glyph — the old 32dp button was the
+                    // sub-48dp target this pass fixes.
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
@@ -1142,9 +1192,9 @@ internal fun EqSheet(state: PlayerUiState, vm: PlayerViewModel) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 12.dp),
         ) {
-            SheetTitle(stringResource(R.string.player_equalizer))
+            SheetTitle(stringResource(R.string.player_equalizer), onDismiss = { vm.hideEqSheet() })
             val switchHaptics = LocalHapticFeedback.current
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1242,35 +1292,205 @@ private fun SheetSection(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * Spacious pass — the one sheet row, unified on the [QualityRow] pattern:
+ * heightIn(min = 48dp) with 12dp vertical padding, so every row across
+ * More / Speed / Sleep / Tracks is 48dp instead of the ListItem's 56dp.
+ * A selected row is filled, not just green text; a disabled row stays
+ * visible and simply does not consume the press.
+ */
 @Composable
 private fun SheetRow(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = {
-            Text(
-                label,
-                color = when {
-                    selected -> RaddCurrent500
-                    !enabled -> Color.White.copy(alpha = 0.4f)
-                    else -> Color.White
-                },
-                fontSize = brandSp(14),
-            )
-        },
-        leadingContent = if (selected) {
-            { Icon(painter = painterResource(R.drawable.ic_action_check), contentDescription = null, tint = RaddCurrent500) }
-        } else {
-            null
-        },
-        // A disabled row stays visible and simply does not consume the press: hiding the
-        // affordance would leave the viewer hunting for a button that has nothing to do.
-        // D-43: a selected row is filled, not just green text — the state is visible
-        // at a glance, not only when the viewer reads the check mark.
-        modifier = Modifier
+    Row(
+        Modifier
+            .fillMaxWidth()
             .padding(horizontal = 4.dp)
             .background(
                 if (selected) RaddCurrent500.copy(alpha = 0.15f) else Color.Transparent,
                 MaterialTheme.shapes.small,
             )
-            .then(if (enabled) Modifier.clickableNoRipple(onClick) else Modifier),
-    )
+            .then(if (enabled) Modifier.clickableNoRipple(onClick) else Modifier)
+            .heightIn(min = MinControlTarget)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(
+                painter = painterResource(R.drawable.ic_action_check),
+                contentDescription = null,
+                tint = RaddCurrent500,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            label,
+            color = when {
+                selected -> RaddCurrent500
+                !enabled -> Color.White.copy(alpha = 0.4f)
+                else -> Color.White
+            },
+            fontSize = brandSp(14),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** One cell of a [SheetSegmentedRow]: label, selected state, tap. */
+private data class SheetSegmentedCell(
+    val label: String,
+    val selected: Boolean,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Spacious pass — one 48dp segmented row: N equal cells, each a 48dp tap
+ * target, the selected one jade-filled with a check (the QualityRow
+ * language). The Speed grid (3×2), the Sleep presets (4 across) and the
+ * Font/Edge pickers (3 across) all ride it.
+ */
+@Composable
+private fun SheetSegmentedRow(cells: List<SheetSegmentedCell>) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .heightIn(min = MinControlTarget),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        cells.forEach { cell ->
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = MinControlTarget)
+                    .background(
+                        if (cell.selected) RaddCurrent500.copy(alpha = 0.15f) else Color.Transparent,
+                        MaterialTheme.shapes.small,
+                    )
+                    .clickableNoRipple(cell.onClick)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (cell.selected) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_action_check),
+                        contentDescription = null,
+                        tint = RaddCurrent500,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    cell.label,
+                    color = if (cell.selected) RaddCurrent500 else Color.White,
+                    fontSize = brandSp(14),
+                    fontWeight = if (cell.selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** One half-width 48dp cell of a grouped row (frame-step, ±10s). */
+@Composable
+private fun SheetCell(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .clickableNoRipple(onClick)
+            .heightIn(min = MinControlTarget)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = brandSp(14),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Spacious pass — two half-width 48dp cells in ONE row, so a scattered
+ * pair (frame-step back/forward, ±10s) takes one row instead of two.
+ * Every cell keeps its own action; nothing moves deeper.
+ */
+@Composable
+private fun SheetTwoCells(
+    leftLabel: String,
+    onLeft: () -> Unit,
+    rightLabel: String,
+    onRight: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .heightIn(min = MinControlTarget),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SheetCell(label = leftLabel, onClick = onLeft, modifier = Modifier.weight(1f))
+        SheetCell(label = rightLabel, onClick = onRight, modifier = Modifier.weight(1f))
+    }
+}
+
+/**
+ * Spacious pass — two toggle cells in ONE 48dp row (label + Switch each),
+ * for the Tracks sheet's Stereo + Audio-only pair. Labels may wrap to
+ * two 12sp lines and still fit the 48dp row.
+ */
+@Composable
+private fun SheetTogglePair(
+    leftLabel: String,
+    leftChecked: Boolean,
+    onLeftChange: (Boolean) -> Unit,
+    rightLabel: String,
+    rightChecked: Boolean,
+    onRightChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinControlTarget)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            leftLabel,
+            color = Color.White,
+            fontSize = brandSp(12),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = leftChecked,
+            onCheckedChange = onLeftChange,
+            thumbContent = if (leftChecked) {
+                { Icon(painter = painterResource(R.drawable.ic_action_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+            } else null,
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            rightLabel,
+            color = Color.White,
+            fontSize = brandSp(12),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = rightChecked,
+            onCheckedChange = onRightChange,
+            thumbContent = if (rightChecked) {
+                { Icon(painter = painterResource(R.drawable.ic_action_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+            } else null,
+        )
+    }
 }

@@ -31,11 +31,6 @@
     <string name="player_time_of">%1$s / %2$s</string>
     <string name="player_boost_badge">Boosting speed</string>
     <string name="player_back">Back</string>
-    <!-- Round 2 (P4 single-owner): the subtitle's Auto tag names the mode
-         only — the rung lives in the More sheet's Quality row + HUD, so "Auto: 1080p"
-         (the old player_tag_auto) printed quality in three places. The
-         bare "Auto" is the Auto indicator; the rung is never repeated. -->
-    <string name="player_tag_auto_plain">Auto</string>
     <!-- Round 2 (P9): the X-Ray episode label — the format lives here, not
          in code: PlayerChromeCopyTest forbids user-visible words in
          source, and the "S1 E2" shape is the up-next card's. -->
@@ -232,7 +227,6 @@
     <string name="player_plays_in_any_app">plays in any app</string>
     <string name="player_quality_note">Auto follows your connection.</string>
     <string name="player_sleep_fading">Fading out — %1$s left</string>
-    <string name="player_sleep_minutes">%1$d minutes</string>
     <string name="player_sleep_at_end">At end of this video</string>
     <string name="player_off_label">Off</string>
     <string name="player_sleep_note">Volume fades down over the last %1$ds, then playback pauses.</string>
@@ -248,6 +242,15 @@
     <string name="player_subtitle_turn_off">Turn subtitles off</string>
     <string name="player_subtitle_size">Size %1$d%%</string>
     <string name="player_subtitle_position">Bottom position %1$d%%</string>
+    <!-- Spacious pass: the merged label + stepper row names the control
+         on the left and prints the value in the centre, so the plain
+         label lives apart from the formatted value above. -->
+    <string name="player_subtitle_size_label">Size</string>
+    <string name="player_subtitle_position_label">Bottom position</string>
+    <!-- Spacious pass: the merged stepper row prints the bare value in
+         the centre ("100%", "30%") — the formatted strings above already
+         carry the label, so they would repeat it. -->
+    <string name="player_subtitle_percent_value">%1$d%%</string>
     <!-- Round 2 (P10): the subtitle-sheet steppers — the button equivalents
          of the size/position sliders, a tap moves one step. -->
     <string name="player_subtitle_size_down">Decrease subtitle size</string>
@@ -270,11 +273,7 @@
     <string name="player_track_none">No track info for this version yet.</string>
     <string name="player_cycle_audio">Cycle audio track</string>
     <string name="player_preferred_audio">Preferring %1$s — set on the Settings screen.</string>
-    <string name="player_stereo_on">Stereo-only selection: ON</string>
-    <string name="player_stereo_off">Stereo-only selection: off</string>
     <string name="player_stereo_note">Stereo only — some tracks won\'t play in 5.1.</string>
-    <string name="player_audio_only_on">Audio-only mode: ON (screen decoder off)</string>
-    <string name="player_audio_only_off">Audio-only mode: off</string>
     <!-- MX idea #8 — equalizer (More sheet → EQ sheet). Every value is
          unique among player_* strings and every one is used; the band
          labels are resources, not literals, so the screen holds no prose. -->

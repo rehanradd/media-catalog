@@ -1,7 +1,9 @@
 package com.raddstream.app.ui.screens
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,7 +72,7 @@ internal fun ResumeChip(offerMs: Long, onResume: () -> Unit, onStartOver: () -> 
                 .clickableNoRipple(onResume),
         ) {
             Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+                Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -81,31 +83,40 @@ internal fun ResumeChip(offerMs: Long, onResume: () -> Unit, onStartOver: () -> 
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = onResume,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RaddCurrent500,
-                        contentColor = Color.Black,
-                    ),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = MinControlTarget),
+                // Spacious pass: the two actions share ONE 48dp row —
+                // Resume jade-filled left, Start over dark right — instead
+                // of two stacked full-width buttons. The whole-card tap
+                // still resumes, as before.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        stringResource(R.string.player_resume),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = onStartOver,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RaddHudPillIdle,
-                        contentColor = Color.White,
-                    ),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = MinControlTarget),
-                ) {
-                    Text(stringResource(R.string.player_start_over))
+                    Button(
+                        onClick = onResume,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RaddCurrent500,
+                            contentColor = Color.Black,
+                        ),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = MinControlTarget),
+                    ) {
+                        Text(
+                            stringResource(R.string.player_resume),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Button(
+                        onClick = onStartOver,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RaddHudPillIdle,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = MinControlTarget),
+                    ) {
+                        Text(stringResource(R.string.player_start_over), maxLines = 1)
+                    }
                 }
             }
         }

@@ -102,8 +102,8 @@ class PlayerControlSemanticsTest {
      * The Stitch popups restyle, pinned so a later pass cannot silently
      * undo it: the up-next card is a bottom card with a ring, the resume
      * prompt is a centred card, the finding card is jade with a bold
-     * headline, the speed and sleep sheets are vertical rows in the
-     * mockup's order, and the switch-source sheet rows carry the size
+     * headline, the speed sheet is a 3×2 grid and the sleep presets are
+     * one segmented row, and the switch-source sheet rows carry the size
      * and the Playing pill. The sheets are private and take the
      * ViewModel, so this is a source test — the one row that can be
      * composed (SwitchSourceRow) is pinned in PlayerMockupTest instead.
@@ -142,18 +142,20 @@ class PlayerControlSemanticsTest {
         val spinner = functionBody("fun PlayerLoadingIndicator(")
         assertTrue("the spinner ring must be jade", spinner.contains("RaddCurrent500"))
         assertFalse("the spinner is grey again", spinner.contains("onSurfaceVariant"))
-        // Speed: vertical rows over the mockup's six speeds, with the
-        // boost note kept; the horizontal chip strip is gone.
+        // Speed: a 3×2 grid of 48dp cells over the mockup's six speeds,
+        // with the boost note kept; the horizontal chip strip is gone,
+        // and so are the six stacked rows.
         val speed = functionBody("fun SpeedSheet(")
         assertTrue("the speed sheet must read its six rows", speed.contains("GestureMapper.SHEET_PRESETS"))
-        assertTrue("the speed rows must be vertical", speed.contains("SheetRow("))
+        assertTrue("the speed cells must be a 3x2 grid", speed.contains("chunked(3)"))
+        assertTrue("the speed cells must be segmented cells", speed.contains("SheetSegmentedRow("))
         assertFalse("the horizontal chip strip is back", speed.contains("horizontalScroll"))
         assertTrue("the boost note must stay", speed.contains("player_boost_note"))
-        // Sleep: Off first, then the four presets, then End of episode;
-        // the fading line and the fade note stay.
+        // Sleep: Off first, then the four presets as one segmented row,
+        // then End of episode; the fading line and the fade note stay.
         val sleep = functionBody("fun SleepSheet(")
         val offAt = sleep.indexOf("player_off_label")
-        val presetsAt = sleep.indexOf("SHEET_PRESETS_MS.forEach")
+        val presetsAt = sleep.indexOf("SHEET_PRESETS_MS.map")
         val endAt = sleep.indexOf("player_sleep_at_end")
         assertTrue("the sleep sheet must put Off first", offAt >= 0 && offAt < presetsAt && presetsAt < endAt)
         assertTrue("the sleep sheet must read its four presets", sleep.contains("SHEET_PRESETS_MS"))
