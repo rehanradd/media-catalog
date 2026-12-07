@@ -1,5 +1,7 @@
 package com.raddstream.app.viewmodel
 
+import com.raddstream.app.data.downloads.DeviceDownload
+import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.network.models.OptionGroup
 import com.raddstream.app.network.models.VerifiedDownloadQuality
 import com.raddstream.app.player.LadderForScope
@@ -732,4 +734,214 @@ fun defaultEpisodeRowSeason(
     val resumed = resume?.season?.takeIf { it in numbers }
     if (resumed != null) return resumed
     return numbers.first()
+}
+
+// ── Inline download progress (Dec 2026, spacious progress lane) ──
+
+/**
+ * Spacious progress lane (7 Dec 2026): the active download for one
+ * title, as the Detail screen paints it — the same ledger row the
+ * Downloads screen reads, projected down to what the page needs:
+ * the rung's label, the real bytes / percent / state, the viewer
+ * failure reason, and whether it stalled. Nothing here is invented:
+ * every field comes straight off a [DeviceDownload], so the button
+ * morph, the inline row and the sheet rung can never disagree with
+ * the Downloads row about the same download.
+ */
+data class DetailDownloadProgress(
+    val id: String,
+    val handle: String,
+    val label: String,
+    val state: DeviceDownloadState,
+    /** Null while the total is unknown — the bar reads indeterminate, never a guessed share. */
+    val progress: Float?,
+    val percent: Int?,
+    val bytesDownloaded: Long,
+    val bytesTotal: Long,
+    /** The viewer-mapped failure reason — null unless the row failed or stalled short. */
+    val failureReason: String?,
+    val stalled: Boolean,
+)
+
+/** The ledger row as the Detail page paints it. */
+fun detailDownloadProgressFor(row: DeviceDownload): DetailDownloadProgress =
+    DetailDownloadProgress(
+        id = row.id,
+        handle = row.handle,
+        label = row.printLabel.ifBlank { row.title },
+        state = row.state,
+        progress = row.progress.takeIf { row.bytesTotal > 0 },
+        percent = row.percent,
+        bytesDownloaded = row.bytesDownloaded,
+        bytesTotal = row.bytesTotal,
+        failureReason = row.failureReason,
+        stalled = row.stalled,
+    )
+
+/**
+ * The one download the Detail page tracks for this title: the
+ * highest-priority live row among this title's handles — a moving
+ * download first, then a queued one, then a paused one, then a
+ * partial or failed one. A tie inside one tier takes the ledger's
+ * own order (newest first). A READY row never answers: a landed file
+ * is the Download button's own "✓ Downloaded" state, not a progress
+ * row — so this returns null when the title's only row already
+ * landed, and the button plays it. Null when no handle matches at
+ * all, so a title with no download shows no progress UI whatsoever.
+ */
+fun activeDownloadForTitle(
+    rows: List<DeviceDownload>,
+    handles: Set<String>,
+): DetailDownloadProgress? {
+    if (handles.isEmpty()) return null
+    val rank = mapOf(
+        DeviceDownloadState.DOWNLOADING to 0,
+        DeviceDownloadState.QUEUED to 1,
+        DeviceDownloadState.PAUSED to 2,
+        DeviceDownloadState.PARTIAL to 3,
+        DeviceDownloadState.FAILED to 4,
+    )
+    return rows
+        .filter { it.handle.isNotBlank() && it.handle in handles }
+        .minByOrNull { rank[it.state] ?: Int.MAX_VALUE }
+        ?.takeIf { it.state in rank }
+        ?.let { detailDownloadProgressFor(it) }
+}
+
+/**
+ * The same ledger rows keyed by handle, for the quality sheet's
+ * per-rung rows — one entry per handle this title owns. Unlike
+ * [activeDownloadForTitle] a READY row rides along here: a rung
+ * already on the device shows its check in the sheet.
+ */
+fun downloadProgressByHandleFor(
+    rows: List<DeviceDownload>,
+    handles: Set<String>,
+): Map<String, DetailDownloadProgress> {
+    if (handles.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, DetailDownloadProgress>()
+    for (row in rows) {
+        if (row.handle.isBlank() || row.handle !in handles) continue
+        out.putIfAbsent(row.handle, detailDownloadProgressFor(row))
+    }
+    return out
+}
+
+/** What one tap on the active download does. */
+enum class DetailDownloadAction {
+    /** A moving download — the tap pauses it. */
+    PAUSE,
+    /** A paused download — the tap resumes it. */
+    RESUME,
+    /** A failed or partial download — the tap retries it. */
+    RETRY,
+    /** A landed file with a local URI — the tap plays it. */
+    PLAY_LOCAL,
+    /** Nothing to do — the tap falls through to the sheet. */
+    NONE,
+}
+
+/**
+ * The Download button's tap, once a download exists for this title —
+ * the same decision the inline row's action button reads, so the two
+ * can never disagree. A QUEUED row pauses like a moving one (the
+ * repository accepts a pause on QUEUED); a READY row plays only when
+ * a local URI exists to play, otherwise the tap falls through to the
+ * sheet like any no-download tap.
+ */
+fun detailDownloadActionFor(
+    progress: DetailDownloadProgress?,
+    hasLocalUri: Boolean,
+): DetailDownloadAction {
+    if (progress == null) return DetailDownloadAction.NONE
+    return when (progress.state) {
+        DeviceDownloadState.DOWNLOADING,
+        DeviceDownloadState.QUEUED -> DetailDownloadAction.PAUSE
+        DeviceDownloadState.PAUSED -> DetailDownloadAction.RESUME
+        DeviceDownloadState.FAILED,
+        DeviceDownloadState.PARTIAL -> DetailDownloadAction.RETRY
+        DeviceDownloadState.READY ->
+            if (hasLocalUri) DetailDownloadAction.PLAY_LOCAL else DetailDownloadAction.NONE
+    }
+}
+
+/** The state word the inline row and the sheet rung paint. */
+fun detailDownloadStateLabel(progress: DetailDownloadProgress): String = when (progress.state) {
+    DeviceDownloadState.DOWNLOADING -> "Downloading"
+    DeviceDownloadState.QUEUED -> "Queued"
+    DeviceDownloadState.PAUSED -> "Paused"
+    DeviceDownloadState.FAILED -> "Download failed"
+    DeviceDownloadState.PARTIAL -> "Partially saved"
+    DeviceDownloadState.READY -> "Downloaded"
+}
+
+/**
+ * The morphing Download button's short text for one progress state —
+ * the percent while it moves (or "Downloading" while the total is
+ * still unknown), "Queued" / "Paused" while it waits, "Retry" for a
+ * stopped one, "Downloaded" once it lands. Never a label for a state
+ * the row cannot be in.
+ */
+fun downloadMorphTextFor(progress: DetailDownloadProgress): String = when (progress.state) {
+    DeviceDownloadState.DOWNLOADING -> progress.percent?.let { "$it%" } ?: "Downloading"
+    DeviceDownloadState.QUEUED -> "Queued"
+    DeviceDownloadState.PAUSED -> "Paused"
+    DeviceDownloadState.FAILED,
+    DeviceDownloadState.PARTIAL -> "Retry"
+    DeviceDownloadState.READY -> "Downloaded"
+}
+
+/**
+ * The morphing Download button's spoken name — the rung, the real
+ * percent and what the tap does, so TalkBack hears the state the
+ * sighted button shows. The idle button keeps its own label; this
+ * only ever describes a morph state.
+ */
+fun downloadMorphDescriptionFor(progress: DetailDownloadProgress): String {
+    val percent = progress.percent?.let { ", $it percent" }.orEmpty()
+    return when (detailDownloadActionFor(progress, hasLocalUri = true)) {
+        DetailDownloadAction.PAUSE -> "Downloading ${progress.label}$percent. Tap to pause."
+        DetailDownloadAction.RESUME -> "Paused ${progress.label}$percent. Tap to resume."
+        DetailDownloadAction.RETRY -> "Download of ${progress.label} stopped$percent. Tap to retry."
+        DetailDownloadAction.PLAY_LOCAL -> "Downloaded ${progress.label}. Tap to play."
+        DetailDownloadAction.NONE -> "Download ${progress.label}."
+    }
+}
+
+/**
+ * The minimum gap between published progress updates — the streaming
+ * UX standard (~0.1 s) so the UI never thrashes on chunk ticks. The
+ * ledger itself ticks about every 250 ms, so this is a guard against
+ * faster bursts, not the usual pace: a percent that changes inside
+ * the gap waits for the next tick instead of forcing a frame.
+ */
+const val DOWNLOAD_PROGRESS_THROTTLE_MS: Long = 100L
+
+/**
+ * Whether a fresh per-title progress candidate should reach the UI.
+ * Presence changes, row changes and state changes always publish —
+ * a download starting, stopping or landing must never wait out a
+ * throttle. A percent-only change publishes only once the throttle
+ * gap has passed since the last publish; anything else (bytes moving
+ * inside one percent, a repeated tick) stays quiet until the next
+ * candidate that does qualify. Pure, so the throttle pins in tests.
+ */
+fun shouldPublishDownloadProgress(
+    last: DetailDownloadProgress?,
+    candidate: DetailDownloadProgress?,
+    lastPublishMs: Long,
+    nowMs: Long,
+): Boolean {
+    if (last == null && candidate == null) return false
+    if ((last == null) != (candidate == null)) return true
+    val prev = last!!
+    val next = candidate!!
+    if (prev.id != next.id) return true
+    if (prev.state != next.state) return true
+    if (prev.stalled != next.stalled) return true
+    if (prev.failureReason != next.failureReason) return true
+    if (prev.percent != next.percent) {
+        return nowMs - lastPublishMs >= DOWNLOAD_PROGRESS_THROTTLE_MS
+    }
+    return false
 }

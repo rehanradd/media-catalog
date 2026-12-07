@@ -16,6 +16,7 @@ import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadResult
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
+import com.raddstream.app.data.downloads.DeviceResumeOutcome
 import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.WatchHistoryDao
@@ -167,6 +168,27 @@ data class DetailUiState(
      * covering list rows.
      */
     val downloadBanner: DownloadBannerState? = null,
+    /**
+     * Spacious progress lane (7 Dec 2026): the active download for
+     * THIS title, from the same ledger the Downloads screen reads —
+     * bytes, percent, state (downloading / queued / paused / failed /
+     * partial), never a fake animation. Null when nothing for this
+     * title is moving: a landed file is the button's own "✓
+     * Downloaded" state, not a progress row, and a title with no
+     * download shows no progress UI at all. Published by
+     * [DetailViewModel.publishDownloadProgress] from the ledger
+     * collector, throttled to ~100 ms between percent updates so the
+     * UI never thrashes on chunk ticks.
+     */
+    val downloadProgress: DetailDownloadProgress? = null,
+    /**
+     * Spacious progress lane: the same ledger rows keyed by handle, so
+     * the quality sheet's per-rung rows can show their own rung's
+     * progress from the same source. A READY row rides along here (a
+     * rung already on the device shows its check); [downloadProgress]
+     * never carries one.
+     */
+    val downloadProgressByHandle: Map<String, DetailDownloadProgress> = emptyMap(),
     /** One row per quality band, as the server collapsed them. Empty until it has any. */
     val ladder: LadderForScope = LadderForScope.EMPTY,
     /**
@@ -878,6 +900,15 @@ class DetailViewModel @Inject constructor(
     private val bannerHandles = mutableSetOf<String>()
     private var bannerClearJob: Job? = null
 
+    // Spacious progress lane (7 Dec 2026): the ledger rows the
+    // collector last saw, and the last published per-title progress
+    // with its publish time — the ~100 ms throttle's memory. Above
+    // init like bannerHandles (2026-11-28 NPE): the collector's first
+    // emit runs publishDownloadProgress, which reads these.
+    private var latestDownloadRows: List<DeviceDownload> = emptyList()
+    private var lastDownloadProgress: DetailDownloadProgress? = null
+    private var lastDownloadProgressPublishMs: Long = 0L
+
     init {
         // B5: opening any title is the first browse — the first-run Pick 3
         // card waits for it, so a viewer who came from Search or Similar
@@ -904,6 +935,9 @@ class DetailViewModel @Inject constructor(
     private fun observeDownloads() {
         viewModelScope.launch {
             deviceDownloads.downloads.collect { rows ->
+                // Spacious progress lane: the ledger snapshot the
+                // per-title progress publishes from.
+                latestDownloadRows = rows
                 _uiState.update {
                     it.copy(
                         downloadedHandles = rows
@@ -936,6 +970,10 @@ class DetailViewModel @Inject constructor(
                 // collector — real bytes / percent / ETA while the
                 // download moves, "Downloaded ✓" when it lands.
                 updateDownloadBanner(rows)
+                // Spacious progress lane: the inline progress row and
+                // the sheet rungs ride the same collector, from the
+                // same rows — one ledger, three paintings of it.
+                publishDownloadProgress()
             }
         }
     }
@@ -1050,6 +1088,63 @@ class DetailViewModel @Inject constructor(
                 "Download failed — resume from Downloads",
                 progress, isComplete = false, handle = row.handle,
             )
+        }
+    }
+
+    /**
+     * Spacious progress lane (7 Dec 2026): every handle that can name
+     * a download of THIS title — every print's stream id across the
+     * whole work (all seasons and episodes, not only the next one: a
+     * season batch downloads episodes beyond the next) plus the
+     * prepare answer's own stream ids. The same handle shape
+     * [DeviceDownload.handle] carries, so the ledger match is exact —
+     * never a title guess, never another title's row.
+     */
+    private fun titleDownloadHandles(): Set<String> {
+        val state = _uiState.value
+        val handles = mutableSetOf<String>()
+        state.layout?.let { layout ->
+            val prints = layout.workPrints +
+                layout.seasons.flatMap { season ->
+                    season.episodes.flatMap { episode -> episode.prints } + season.packedPrints
+                }
+            handles += prints.flatMap { it.links }.map { it.streamId }
+        }
+        (state.downloadPrepare as? DownloadPrepareState.Ready)?.qualities
+            ?.mapNotNull { it.streamId }
+            ?.let { handles += it }
+        return handles.filter { it.isNotBlank() }.toSet()
+    }
+
+    /**
+     * Spacious progress lane: publish this title's active download
+     * (and the per-handle map for the sheet rungs) from the latest
+     * ledger rows. The throttle lives in
+     * [shouldPublishDownloadProgress]: presence, row and state changes
+     * publish at once, a percent-only change waits out the ~100 ms
+     * gap. Called from the ledger collector and from
+     * [publishPrimaryActions] — the handles change when the layout
+     * lands, and a download that already existed must appear then,
+     * not only on the next ledger tick.
+     */
+    private fun publishDownloadProgress() {
+        val handles = titleDownloadHandles()
+        val candidate = activeDownloadForTitle(latestDownloadRows, handles)
+        val nowMs = System.currentTimeMillis()
+        if (!shouldPublishDownloadProgress(
+                lastDownloadProgress,
+                candidate,
+                lastDownloadProgressPublishMs,
+                nowMs,
+            )
+        ) {
+            return
+        }
+        lastDownloadProgress = candidate
+        lastDownloadProgressPublishMs = nowMs
+        val byHandle = downloadProgressByHandleFor(latestDownloadRows, handles)
+        _uiState.update {
+            it.copy(downloadProgress = candidate, downloadProgressByHandle = byHandle)
         }
     }
 
@@ -1517,6 +1612,10 @@ class DetailViewModel @Inject constructor(
                 selectedBand = resolvedBand,
             )
         }
+        // Spacious progress lane: the handles change when the layout
+        // lands — a download that already existed must appear then,
+        // not only on the next ledger tick.
+        publishDownloadProgress()
     }
 
     /** True when one episode has a copy this viewer may keep. */
@@ -1853,8 +1952,14 @@ class DetailViewModel @Inject constructor(
 
     /**
      * The Download button's one entry point. A title already on this
-     * device plays its saved file, never a new download. Otherwise the
-     * Download sheet decides (§6.3).
+     * device plays its saved file, never a new download. An active
+     * download for this title owns the tap instead — pause a moving
+     * one, resume or retry a stopped one — so the morphing button is
+     * the control, not a second sheet. Otherwise the Download sheet
+     * decides (§6.3), with the 2829 guard intact: a failed load
+     * retries, a missing verdict re-fires the prepare, a no-copy
+     * verdict says so — none of those paths ever shows a progress
+     * state, because there is no download to show.
      */
     fun onDownloadPrimary() {
         val state = _uiState.value
@@ -1874,7 +1979,63 @@ class DetailViewModel @Inject constructor(
             }
             return
         }
+        // Spacious progress lane: the active download owns the tap.
+        // PLAY_LOCAL cannot happen here (a landed file with a URI
+        // returned above); NONE falls through to the sheet.
+        when (detailDownloadActionFor(state.downloadProgress, hasLocalUri = false)) {
+            DetailDownloadAction.PAUSE -> {
+                pauseActiveDownload()
+                return
+            }
+            DetailDownloadAction.RESUME, DetailDownloadAction.RETRY -> {
+                resumeActiveDownload()
+                return
+            }
+            DetailDownloadAction.PLAY_LOCAL, DetailDownloadAction.NONE -> Unit
+        }
         openDownloadSheet()
+    }
+
+    /**
+     * Spacious progress lane: pause the active download for this
+     * title, in place. Observe-only: the repository and the service
+     * own the pause, this only asks for it — the ledger's next emit
+     * paints the paused state.
+     */
+    fun pauseActiveDownload() {
+        val progress = _uiState.value.downloadProgress ?: return
+        deviceDownloads.requestPause(progress.id)
+    }
+
+    /**
+     * Spacious progress lane: resume (or retry) the stopped download
+     * for this title. The outcome answers mirror the Downloads
+     * screen's (DL-7): a tap that starts nothing must say why — an
+     * exhausted row and a failed re-resolve both get a plain-words
+     * message instead of a row sitting unchanged. Offline is answered
+     * before the call, by the probe.
+     */
+    fun resumeActiveDownload() {
+        val progress = _uiState.value.downloadProgress ?: return
+        viewModelScope.launch {
+            if (connectivityProbe.current() == NetworkClass.NONE) {
+                _uiState.update {
+                    it.copy(actionMessage = "No connection — check Wi-Fi/mobile data and retry.")
+                }
+                return@launch
+            }
+            when (deviceDownloads.requestResume(progress.id)) {
+                DeviceResumeOutcome.Exhausted ->
+                    _uiState.update {
+                        it.copy(actionMessage = "No tries left — remove this download and try again.")
+                    }
+                DeviceResumeOutcome.ResolveFailed ->
+                    _uiState.update {
+                        it.copy(actionMessage = "Couldn't reach the server just now — try again.")
+                    }
+                DeviceResumeOutcome.Started, DeviceResumeOutcome.NotResumable -> Unit
+            }
+        }
     }
 
     /**
