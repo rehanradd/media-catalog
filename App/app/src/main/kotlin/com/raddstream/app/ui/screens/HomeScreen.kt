@@ -807,7 +807,7 @@ internal fun HomeContent(
                                 onRemove = { onRemoveFromContinueWatching(tile) },
                             )
                         }
-                        Spacer(Modifier.height(RaddTokens.Space.Sm))
+                        Spacer(Modifier.height(RaddTokens.Space.Xs))
                     }
                 }
             } else if (anyVisible && state.hasWatchHistory) {
@@ -1457,7 +1457,7 @@ internal fun LiveTvRail(
                 onFavoriteClick = { onToggleFavorite(channel.id) },
             )
         }
-        Spacer(Modifier.height(RaddTokens.Space.Sm))
+        Spacer(Modifier.height(RaddTokens.Space.Xs))
     }
 }
 
@@ -1619,7 +1619,7 @@ internal fun MyListStrip(
                     progressLabel = match?.resumeLabel,
                 )
             }
-            Spacer(Modifier.height(RaddTokens.Space.Sm))
+            Spacer(Modifier.height(RaddTokens.Space.Xs))
         }
     }
 }
@@ -2110,33 +2110,27 @@ internal fun browseFacetChips(facets: FacetsResponse?): List<FacetChip> {
 
 /**
  * REA #4 (Netflix, Nov 2026): the "Play Something" shuffle on the "For
- * you" header — one tap, one title, no decision tax. Same shape as the
- * [SeeAllButton] beside it (text button, primary, 48dp floor) so the
- * header reads as one row of actions, not a button and an afterthought.
+ * you" header — one tap, one title, no decision tax.
+ *
+ * Spacious pass (Dec 2026): icon-only now — a 48dp icon button in jade,
+ * directly left of "See all" in the header's action corner. The painted
+ * label is gone so the header reads as one row of actions; the tap, the
+ * pool it draws from, and the spoken name ("Play Something") are unchanged.
  * The shuffle glyph is the house stroke icon (ic_action_shuffle, Feather
- * style) — the old text-only form predated it; material-icons-extended,
- * which this module does not depend on, was the reason it had no icon.
+ * style) — there is no filled shuffle drawable; it reads filled by its
+ * jade tint, the same primary the text form used.
  */
 @Composable
 private fun PlaySomethingButton(onClick: () -> Unit) {
-    Button(
-        shape = RaddTokens.Shape.Pill,
+    IconButton(
         onClick = onClick,
-        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-        contentPadding = PaddingValues(horizontal = RaddTokens.Space.Md, vertical = RaddTokens.Space.Xs),
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.size(48.dp),
     ) {
-        // P2-elementhunt: the leading shuffle icon — M3 Expressive buttons
-        // carry a leading icon for scannability.
         Icon(
             painter = painterResource(R.drawable.ic_action_shuffle),
-            contentDescription = null,
-            modifier = Modifier.size(18.dp), // token-exempt: icon size, not spacing
-        )
-        Spacer(Modifier.width(RaddTokens.Space.Sm))
-        Text(
-            stringResource(R.string.player_play_something),
-            style = MaterialTheme.typography.labelLarge,
+            contentDescription = stringResource(R.string.player_play_something),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp), // token-exempt: icon size, not spacing
         )
     }
 }
@@ -2352,7 +2346,7 @@ private fun HomeRailSection(
                 section.refreshFailure?.let { reason ->
                     InlineLoadFailure(message = reason, onRetry = onRetry)
                 }
-                Spacer(Modifier.height(RaddTokens.Space.Sm))
+                Spacer(Modifier.height(RaddTokens.Space.Xs))
             }
         }
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -653,7 +654,8 @@ internal fun SettingsContent(
                     .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 34.dp)
                     .onGloballyPositioned { columnTopInWindow = it.boundsInWindow().top }
                     .alpha(if (state.loadError != null) 0.38f else 1f),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                // Spacious pass (Dec 2026): 16 → 12dp between groups.
+                verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Md),
             ) {
             // ST5: the search field — a pill with a search icon and a clear
             // button. It filters the ~15 cards below by title + keywords;
@@ -939,7 +941,7 @@ internal fun SettingsContent(
                                 // Offered only to a device that holds a key: the route writes onto the account the
                                 // bearer names, so with no credential there is nothing to link and the honest thing
                                 // is to hide the form rather than let it fail.
-                                Spacer(Modifier.height(12.dp))
+                                Spacer(Modifier.height(RaddTokens.Space.Sm))
                                 Text(
                                     AccountCardCopy.LINK_TITLE,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -1099,7 +1101,7 @@ internal fun SettingsContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         OutlinedButton(
                             onClick = onOpenLanguages,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -1120,7 +1122,7 @@ internal fun SettingsContent(
                 }
                 if (showPlaybackDisplay) {
                     SettingsCard(title = "Playback & display") {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         PreferenceRowTitle("Image quality")
                         ChipRow(ImageQuality.entries.toList().map { it.label }, ImageQuality.entries.indexOf(state.prefs.imageQuality)) { idx ->
                             actions.onSetImageQuality(ImageQuality.entries.toList()[idx])
@@ -1134,7 +1136,7 @@ internal fun SettingsContent(
                             style = settingsHelperStyle(),
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         // Review fix: the title above this toggle repeated its own
                         // label ("Poster loading on mobile data" over "Load poster
                         // images over mobile data") — the toggle stands alone now,
@@ -1151,7 +1153,7 @@ internal fun SettingsContent(
                             style = settingsHelperStyle(),
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         // Review fix: same shape as the poster toggle — the "Data
                         // saver" title repeated the switch label, and the helper
                         // exposed server jargon ("the server is asked for its
@@ -1166,7 +1168,7 @@ internal fun SettingsContent(
                             style = settingsHelperStyle(),
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         // Frame-audit O2 (29 Nov 2026): the old title
                         // read as if every download self-deletes in hours.
                         // The TTL only ever ages auto-fetched previews — a
@@ -1197,7 +1199,7 @@ internal fun SettingsContent(
                     // writes it. Past 100% the gain is software boost, so the
                     // warning shows only while the level is above 100%.
                     SettingsCard(title = "Audio") {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         // Mockup: the title and its percent share one row, the slider
                         // runs full-width below them. The percent stays neutral (M8):
                         // a readout is not a primary action, so it does not take jade.
@@ -1306,7 +1308,7 @@ internal fun SettingsContent(
                             style = settingsHelperStyle(),
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         PreferenceRowTitle("Default quality")
                         val qualityBands = listOf("auto", "480p", "720p", "1080p", "2160p")
                         val qualityLabels = listOf("Auto", "480p", "720p", "1080p", "4K")
@@ -1324,7 +1326,7 @@ internal fun SettingsContent(
                             style = settingsHelperStyle(),
                         )
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(RaddTokens.Space.Sm))
                         PreferenceRowTitle("Subtitle size")
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1418,7 +1420,7 @@ internal fun SettingsContent(
                                 "Manage downloaded titles, view storage use and expiry.",
                                 style = settingsHelperStyle(),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                             SwitchRow(
                                 checked = state.prefs.wifiOnlyDownloads,
                                 onCheckedChange = actions.onSetWifiOnlyDownloads,
@@ -1428,7 +1430,7 @@ internal fun SettingsContent(
                                 "Downloads happen only when this phone is on Wi-Fi. Turn it off to download on mobile data too.",
                                 style = settingsHelperStyle(),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                             SwitchRow(
                                 checked = state.prefs.autoDeleteWatched,
                                 onCheckedChange = actions.onSetAutoDeleteWatched,
@@ -1438,7 +1440,7 @@ internal fun SettingsContent(
                                 "A finished download deletes itself to free space. A finished series episode deletes its own download too — only the episode you just watched, never the rest of the season.",
                                 style = settingsHelperStyle(),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                             SwitchRow(
                                 checked = state.prefs.smartDownloadsEnabled,
                                 onCheckedChange = actions.onSetSmartDownloadsEnabled,
@@ -1448,7 +1450,7 @@ internal fun SettingsContent(
                                 "When on, the next episode of a series you're watching downloads itself on Wi-Fi, so it's ready offline. Only one episode per series at a time, and only while this phone has free space.",
                                 style = settingsHelperStyle(),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                             // REA #5 (Netflix, Nov 2026): the Downloads For You
                             // budget — how much space the automatic downloads may
                             // use. The runner counts only episodes still on the
@@ -1471,7 +1473,7 @@ internal fun SettingsContent(
                                 "When the budget is full, the next episode waits — delete a downloaded episode or raise the limit.",
                                 style = settingsHelperStyle(),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                             OutlinedButton(onClick = onOpenDownloads, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 Text("Open Downloads")
@@ -1733,7 +1735,7 @@ internal fun SettingsContent(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
-                                            Spacer(Modifier.height(12.dp))
+                                            Spacer(Modifier.height(RaddTokens.Space.Sm))
                                             OutlinedButton(onClick = actions.onRevealServerField, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                             ) {
                                                 Text("Change")
@@ -2060,7 +2062,8 @@ private fun SettingsGroup(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(RaddTokens.Radius.Card))
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(16.dp),
+                // Spacious pass (Dec 2026): group surface padding 16 → 12dp.
+                .padding(RaddTokens.Space.Md),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             content()
@@ -2107,8 +2110,13 @@ private fun SettingsCard(
             thickness = 1.dp,
         )
         Column(
-            modifier = Modifier.padding(top = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Spacious pass (Dec 2026): card inner padding 12 → 8dp
+            // top/bottom, and the inter-item gap 12 → 4dp — so a helper
+            // text sits 4dp under its row instead of 12dp after a gap,
+            // while the explicit 8dp spacers between groups still read
+            // as a break (4 + 8 = 12dp between groups).
+            modifier = Modifier.padding(top = RaddTokens.Space.Sm, bottom = RaddTokens.Space.Sm),
+            verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, style = settingsRowTitleStyle, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
@@ -2163,7 +2171,7 @@ private fun KidsLockCard(viewModel: KidsLockViewModel) {
             "If you forget your PIN, the only reset is clearing the app's data — write it down.",
             style = settingsHelperStyle(),
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(RaddTokens.Space.Sm))
         if (!pinSet) {
             OutlinedButton(
                 onClick = { step = KidsLockStep.SETUP_FIRST; error = null },
@@ -2172,23 +2180,38 @@ private fun KidsLockCard(viewModel: KidsLockViewModel) {
                 Text("Set up Kids Lock")
             }
         } else if (!modeActive) {
-            OutlinedButton(
-                onClick = { step = KidsLockStep.ENTER; error = null },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            // Spacious pass (Dec 2026): the three stacked full-width
+            // buttons become ONE horizontal row of three compact outlined
+            // buttons — Enter / Change PIN / Remove — equal weight, each
+            // still min 48dp tall and one tap away. Nothing deleted.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
             ) {
-                Text("Enter Kids Mode")
-            }
-            OutlinedButton(
-                onClick = { step = KidsLockStep.CHANGE_CURRENT; error = null },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Text("Change PIN")
-            }
-            OutlinedButton(
-                onClick = { step = KidsLockStep.REMOVE; error = null },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Text("Remove Kids Lock")
+                OutlinedButton(
+                    onClick = { step = KidsLockStep.ENTER; error = null },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    // Compact row: 8dp side padding, so "Change PIN" fits
+                    // its third of the row instead of clipping on the
+                    // button's default 24dp padding.
+                    contentPadding = PaddingValues(horizontal = RaddTokens.Space.Sm),
+                ) {
+                    Text("Enter", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { step = KidsLockStep.CHANGE_CURRENT; error = null },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = RaddTokens.Space.Sm),
+                ) {
+                    Text("Change PIN", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { step = KidsLockStep.REMOVE; error = null },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = RaddTokens.Space.Sm),
+                ) {
+                    Text("Remove", style = MaterialTheme.typography.labelMedium)
+                }
             }
         } else {
             OutlinedButton(
