@@ -3475,6 +3475,14 @@ _PREPARE_MAX_PARALLEL_RESOLVES = 3
 #: the band.
 _PREPARE_MAX_BACKUPS_PER_QUALITY = 2
 
+#: Seconds to sit out before a second-chance resolve of a candidate the
+#: upstream host just rate-limited (PL-14, 2026-12-07). A 429 inside the
+#: 15 s deadline is retried once, after this backoff, instead of leaving
+#: the quality unverified for the user to re-press: the device session
+#: showed the Retry succeeding ~10-15 s after the refusal, so the
+#: limiter clears inside the budget. Patched to 0 in tests.
+_PREPARE_RATE_LIMIT_RETRY_DELAY_SECONDS = 2.0
+
 #: A link whose kind IS a page, not a file behind a page: an iframe, an
 #: embed, an external viewer, or a row already classified viewer/page.
 #: These never reach a live resolve — the contract excludes the quality
@@ -3614,16 +3622,20 @@ def _prepare_live_resolve_job(ledger_id, *, deadline):
     the same way. A resolve still running at the deadline is
     abandoned by the caller, never awaited (it finishes on its own
     thread and banks whatever it proved — a late bank is still a
-    true one). Returns the resolve dict on a proven file, else None.
-    Never raises.
+    true one). Returns ``(accepted, rate_limited)``: the resolve dict
+    on a proven file (else None), and whether the attempt died on an
+    upstream rate limit — the caller retries exactly those once,
+    after a backoff, inside the deadline (PL-14). Never raises.
     """
     try:
         import fast_fetch
         result = fast_fetch.resolve_live_source(
             int(ledger_id), v2=True, want="download", deadline=deadline)
     except Exception:  # noqa: BLE001 — a dead resolver is "unknown"
-        return None
-    return _prepare_accept_live_result(result)
+        return None, False
+    rate_limited = bool(
+        isinstance(result, dict) and result.get("rate_limited"))
+    return _prepare_accept_live_result(result), rate_limited
 
 
 def _prepare_ledger_for_link(conn, link):
@@ -3869,9 +3881,12 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     # slow slot cannot starve the others of the shared budget. The
     # deadline still bounds the whole call, and the live-resolve cap
     # still bounds the work; a resolve still running at the deadline
-    # is abandoned, never awaited.
+    # is abandoned, never awaited. A candidate that died on an upstream
+    # rate limit gets exactly one second chance (below), after a
+    # backoff, inside the same deadline — a dead candidate never does.
     live_resolves = 0
     executor = None
+    rate_limited_jobs = []
     try:
         max_rounds = max((len(c) for _q, _b, c in slots), default=0)
         for round_i in range(max_rounds):
@@ -3910,10 +3925,12 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 if quality in verified:
                     continue
                 try:
-                    result = fut.result()
+                    result, rate_limited = fut.result()
                 except Exception:  # noqa: BLE001 — a dead job is "unknown"
                     continue
                 if result is None:
+                    if rate_limited:
+                        rate_limited_jobs.append((quality, ledger_id))
                     continue
                 # A failover winner is a DIFFERENT row than the pressed
                 # one: the handle must name the row that actually
@@ -3927,6 +3944,53 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 verified[quality] = (serving, result.get("file_size_bytes"),
                                      result.get("mime_type"),
                                      result.get("url"))
+        # Second chance (PL-14): the candidates above that died on an
+        # upstream 429 get one more resolve of the SAME candidate, after
+        # one backoff, while the deadline and the live-resolve cap still
+        # allow it. The limiter that refused them clears in seconds —
+        # the device Retry proved it — so this is the press succeeding
+        # on its own instead of making the user press again. Only
+        # rate-limited candidates are retried; a dead candidate's
+        # failure is final for this call.
+        retry_jobs = [(q, lid) for q, lid in rate_limited_jobs
+                      if q not in verified]
+        if retry_jobs and live_resolves < _PREPARE_MAX_LIVE_RESOLVES:
+            retry_jobs = retry_jobs[
+                :_PREPARE_MAX_LIVE_RESOLVES - live_resolves]
+            if (time.monotonic()
+                    + _PREPARE_RATE_LIMIT_RETRY_DELAY_SECONDS < deadline):
+                time.sleep(_PREPARE_RATE_LIMIT_RETRY_DELAY_SECONDS)
+                if executor is None:
+                    executor = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=_PREPARE_MAX_PARALLEL_RESOLVES)
+                futures = {}
+                for quality, ledger_id in retry_jobs:
+                    live_resolves += 1
+                    futures[executor.submit(
+                        _prepare_live_resolve_job, ledger_id,
+                        deadline=deadline)] = (quality, ledger_id)
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    done, _not_done = concurrent.futures.wait(
+                        futures, timeout=remaining)
+                    for fut in done:
+                        quality, ledger_id = futures[fut]
+                        if quality in verified:
+                            continue
+                        try:
+                            result, _rate_limited = fut.result()
+                        except Exception:  # noqa: BLE001 — dead job
+                            continue
+                        if result is None:
+                            continue
+                        serving = result.get("failover_row_id") or ledger_id
+                        try:
+                            serving = int(serving)
+                        except (TypeError, ValueError):
+                            serving = ledger_id
+                        verified[quality] = (
+                            serving, result.get("file_size_bytes"),
+                            result.get("mime_type"), result.get("url"))
     finally:
         if executor is not None:
             # Never awaited: a worker still unwrapping at the deadline
