@@ -128,6 +128,7 @@ import javax.inject.Inject
 import kotlin.math.sign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1176,7 +1177,15 @@ class PlayerViewModel @Inject constructor(
                     // the audio does, and it ticks the cache on the cache's own cadence.
                     // The account's own heartbeat: one report per fifteen seconds at most, and
                     // the gate is a boolean read, so this tick costs nothing when it is not due.
-                    if (c.isPlaying) reportResume(c, c.currentPosition, forced = false)
+                    if (c.isPlaying) {
+                        reportResume(c, c.currentPosition, forced = false)
+                        // A local file has no sync scope, so reportResume
+                        // returns early for it — but the durable local store
+                        // still has to track playback, or a force-stop
+                        // mid-playback leaves the last pause's value standing
+                        // (2829 Test 4: paused at 2:00, offered 4:30).
+                        rememberLocalPosition(c, c.currentPosition, forced = false)
+                    }
                     lastSleepTick = now
                     // P12 (round 2): the stuck-rebuffer clock. The ticker
                     // already visits every 200 ms, so it is the clock — no
@@ -1951,6 +1960,15 @@ class PlayerViewModel @Inject constructor(
             loadNow(title, key, resumePosition = ms, override = null)
         } else {
             resumeByTarget.remove(key)
+            // "Start over" must also clear the durable store: the seed reads
+            // the store, not the map, so leaving the entry means the next
+            // Play offers the old position again — the stale 4:30 in 2829
+            // Test 4 survived exactly this way once the pause write was lost.
+            if (isLocalResumeUri(key)) {
+                viewModelScope.launch(NonCancellable) {
+                    localResumeRepository.removePosition(key)
+                }
+            }
             loadNow(title, key, resumePosition = 0, override = null)
         }
     }
@@ -1975,7 +1993,18 @@ class PlayerViewModel @Inject constructor(
         // with it, so a device address is also written to the local resume store
         // under the same guards (a finished file clears it).
         if (isLocalResumeUri(key)) {
-            viewModelScope.launch { localResumeRepository.savePosition(key, pos, c.duration) }
+            // 2829 Test 4 (paused at 2:00, offered 4:30): this write is the
+            // only durable record of where the viewer stopped, and it was a
+            // fire-and-forget launch — a Back press right after pausing clears
+            // the ViewModel and cancels it, and the store keeps the previous
+            // (later) value. Two guards: the duration is read here, before the
+            // launch, so a controller reset cannot turn the save into a silent
+            // no-op; and the launch is NonCancellable, so the edit runs to
+            // completion even if the ViewModel is cleared under it.
+            val duration = c.duration
+            viewModelScope.launch(NonCancellable) {
+                localResumeRepository.savePosition(key, pos, duration)
+            }
         }
         reportResume(c, pos, forced)
     }
@@ -2054,6 +2083,36 @@ class PlayerViewModel @Inject constructor(
 
     /** Epoch millis of the last local history write; see [rememberLocally]. */
     private var lastHistoryWriteAt: Long = 0L
+
+    /**
+     * Bank a local file's position in the durable store while it plays.
+     * [reportResume] returns early for local files (no sync scope), so until
+     * now the store was only written on pause / sheet / end / teardown — a
+     * force-stop mid-playback left whatever the last pause wrote standing,
+     * however long ago that was (2829 Test 4: paused at 2:00, offered 4:30).
+     * The ticker calls this five times a second, so the write rides the same
+     * 15 s gate as [rememberLocally]; a pause still banks the exact point
+     * through [rememberResume] and wins, because the gate is bypassed there
+     * and the ticker stops the moment playback pauses. Streams never reach
+     * here — the key must be a device address.
+     */
+    private fun rememberLocalPosition(c: MediaController, positionMs: Long, forced: Boolean) {
+        val key = activeResumeKey ?: store.bundle.value?.target?.workKey
+            ?: c.currentMediaItem?.mediaId ?: return
+        if (!isLocalResumeUri(key)) return
+        val now = System.currentTimeMillis()
+        if (!forced && now - lastLocalResumeWriteAt < HISTORY_WRITE_INTERVAL_MS) return
+        lastLocalResumeWriteAt = now
+        val pos = positionMs
+        val duration = c.duration
+        if (pos > 0 && pos < duration) resumeByTarget[key] = pos else resumeByTarget.remove(key)
+        viewModelScope.launch(NonCancellable) {
+            localResumeRepository.savePosition(key, pos, duration)
+        }
+    }
+
+    /** Epoch millis of the last local resume-store write; see [rememberLocalPosition]. */
+    private var lastLocalResumeWriteAt: Long = 0L
 
     // ── Transport & value controls ───────────────────────────────────────────────
 
