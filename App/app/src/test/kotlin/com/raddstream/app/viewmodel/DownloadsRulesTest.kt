@@ -1,5 +1,7 @@
 package com.raddstream.app.viewmodel
 
+import com.raddstream.app.data.cache.CachePriority
+import com.raddstream.app.data.cache.CacheTaskEntity
 import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.local.WatchHistoryEntity
@@ -10,6 +12,7 @@ import com.raddstream.app.ui.screens.metaRestForFontScale
 import com.raddstream.app.ui.screens.qualityBadgeParts
 import com.raddstream.app.ui.screens.shortenQualityRest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -366,5 +369,33 @@ class DownloadsRulesTest {
         assertEquals("Download removed.", removedDownloadMessage("", "720p HD"))
         assertEquals("Download removed.", removedDownloadMessage("Video", "720p HD"))
         assertEquals("Download removed.", removedDownloadMessage("720p HD", "720p HD"))
+    }
+
+    // ── 7 Dec 2026 (build 2817): a preview never renders a row ─────────
+    //
+    // The player seeds bytes ahead of the playhead as an AUTO_PREVIEW keep;
+    // the contract says it must never produce a Downloads row. Nothing
+    // enforced it, so the Auto tap's preview keep showed up as a phantom
+    // "Standard" row after a force-stop and relaunch. A promoted keep is
+    // USER_REQUESTED, so it still shows.
+
+    private fun keepTask(priority: CachePriority) = CacheTaskEntity(
+        sourceKey = "test",
+        releaseId = 1,
+        linkKind = "direct",
+        currentUrl = "https://example.invalid/file",
+        title = "Toy Story 5",
+        printLabel = "Standard",
+        priority = priority.name,
+    )
+
+    @Test
+    fun `an auto-preview keep never renders a downloads row`() {
+        assertFalse(shouldShowKeepRow(keepTask(CachePriority.AUTO_PREVIEW)))
+    }
+
+    @Test
+    fun `a user-requested keep still renders a downloads row`() {
+        assertTrue(shouldShowKeepRow(keepTask(CachePriority.USER_REQUESTED)))
     }
 }

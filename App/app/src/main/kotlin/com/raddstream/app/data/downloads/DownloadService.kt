@@ -232,9 +232,15 @@ class DownloadService : Service() {
         val storedJournal = repo.loadSegmentJournal(id)
         val journal = storedJournal
             ?.takeIf { it.totalBytes == entry.bytesTotal && it.segments.isNotEmpty() }
+        // The segmented attempt, when one runs, reports whether the upstream
+        // supports Range. A fallback on a resume is the 2817 defect: the copy
+        // ignores Range, so the single connection would restart from zero.
+        // Try a resumable runner-up first; only when none exists does the
+        // download restart, honestly, from zero (see downloadSingle).
+        var fellBack = false
         if (journal != null) {
             when (downloadSegmented(id, entry, journal.segments.size)) {
-                SegmentedOutcome.FallbackToSingle -> seedSingleFromJournal(id, entry)
+                SegmentedOutcome.FallbackToSingle -> fellBack = true
                 else -> return@withContext
             }
         } else {
@@ -248,10 +254,22 @@ class DownloadService : Service() {
             )
             if (segments >= 2 && entry.bytesDownloaded == 0L) {
                 when (downloadSegmented(id, entry, segments)) {
-                    SegmentedOutcome.FallbackToSingle -> seedSingleFromJournal(id, entry)
+                    SegmentedOutcome.FallbackToSingle -> fellBack = true
                     else -> return@withContext
                 }
             }
+        }
+        if (fellBack) {
+            val current = repo.entity(id) ?: entry
+            if (current.bytesDownloaded > 0 && current.backupHandles.isNotEmpty() &&
+                repo.switchToResumableBackup(id)
+            ) {
+                // The entry now names a resumable copy at zero bytes; run the
+                // download again on it. Bounded: each switch consumes a backup.
+                download(id)
+                return@withContext
+            }
+            seedSingleFromJournal(id, current)
         }
         // Re-read: a seed above re-pointed the entry at the public file with
         // the prefix as its byte count, and downloadSingle resumes from that.
@@ -557,7 +575,14 @@ class DownloadService : Service() {
                     if (!answer.isSuccessful) throw DownloadHttpException(answer.code)
                     val body = answer.body ?: throw IOException("empty body")
                     contentType = answer.header("Content-Type").orEmpty()
-                    if (downloaded > 0 && answer.code != 206) downloaded = 0L
+                    if (downloaded > 0 && answer.code != 206) {
+                        // 7 Dec 2026 (build 2817): the server ignored the
+                        // Range header, so this resume restarts from zero.
+                        // Zero the stored progress at once — the row must
+                        // never keep showing the bytes it is about to lose.
+                        downloaded = 0L
+                        repo.resetResume(id)
+                    }
                     val transportTotal = totalBytes(answer.header("Content-Range"), body.contentLength(), downloaded)
                     if (transportTotalMismatch(entry.bytesTotal, transportTotal)) {
                         // The file the server is sending is not the one the descriptor
