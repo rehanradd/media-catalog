@@ -2155,11 +2155,12 @@ class DetailViewModel @Inject constructor(
     fun seasonPlayLabel(seasonNumber: Int): String {
         val layout = _uiState.value.layout ?: return "Play Season"
         val next = nextUnwatchedEpisode(layout, _uiState.value.episodeProgress, seasonNumber)
-            ?: return "Play Season"
-        val band = ladderForEpisode(next.first, next.second)
-            .let { it.effectiveAutoBand ?: it.autoBand }
-            ?: episodePlayPrint(layout, next.first, next.second)?.resolution?.wire
-        return if (band != null) "Play Season · $band" else "Play Season"
+        val band = next?.let {
+            ladderForEpisode(it.first, it.second)
+                .let { ladder -> ladder.effectiveAutoBand ?: ladder.autoBand }
+                ?: episodePlayPrint(layout, it.first, it.second)?.resolution?.wire
+        }
+        return seasonPlayLabelFor(next, band)
     }
 
     /**
@@ -2350,10 +2351,14 @@ class DetailViewModel @Inject constructor(
      * load retries itself: up to [DETAIL_LOAD_MAX_ATTEMPTS] attempts for a
      * transient error ([isTransientDetailError]), and one retry of a null
      * detail ([DETAIL_LOAD_NULL_RETRIES]) — the v2 path swallows HTTP/IO
-     * failures into null inside the repository, so a null is the only shape
-     * a 429/503 takes there. A cancelled load is not a failed load: the
-     * [CancellationException] is rethrown so the coroutine ends cancelled
-     * instead of painting an error over a screen the viewer already left.
+     * failures into null inside the repository, and the v1 path answers
+     * null when the server sends no detail or the call could not be
+     * asked, so a null is the only shape those failures take there. A
+     * 429/503 on the v1 path throws instead (DT-8, Dec 2026) and
+     * retries through the transient branch. A cancelled load is not a
+     * failed load: the [CancellationException] is rethrown so the
+     * coroutine ends cancelled instead of painting an error over a
+     * screen the viewer already left.
      */
     private suspend fun fetchDetailWithRetry(): PostDetail? {
         var nullRetries = 0
@@ -2680,15 +2685,17 @@ class DetailViewModel @Inject constructor(
                 )
             }
             // Chunk 2 (2026-11-29, D-GAP-1 + D-GAP-4): the rail failure
-            // is recorded per post with the same cause the screen shows
-            // — a failed rail used to be UI-only, so a post whose rail
-            // never loads was invisible in diagnostics. Only on a
-            // transition (see [postHealthRecordKey]): a retry that fails
-            // the same way is the same failure, not a new one. A
-            // successful load clears the key, so a LATER failure with
-            // the same cause records again. The post itself is fine —
-            // its supporting load is what failed — so this is a rail
-            // failure, not a dead end.
+            // is recorded per post with its cause — a failed rail used
+            // to be UI-only, so a post whose rail never loads was
+            // invisible in diagnostics. The cause lives in diagnostics
+            // only now (DT-4, Dec 2026): the screen shows plain words,
+            // never the raw cause. Only on a transition (see
+            // [postHealthRecordKey]): a retry that fails the same way
+            // is the same failure, not a new one. A successful load
+            // clears the key, so a LATER failure with the same cause
+            // records again. The post itself is fine — its supporting
+            // load is what failed — so this is a rail failure, not a
+            // dead end.
             if (loadCause == null) lastRecordedRailKey = null
             postHealthRecordKey(seedPostId, loadCause, lastRecordedRailKey)?.let { key ->
                 lastRecordedRailKey = key

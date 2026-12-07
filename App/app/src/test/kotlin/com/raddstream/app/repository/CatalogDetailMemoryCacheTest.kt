@@ -16,13 +16,18 @@ import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import retrofit2.HttpException
+import retrofit2.Response
 
 /**
  * App-speed (Nov 2026): the repository's parsed-detail memory cache,
@@ -37,6 +42,9 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class CatalogDetailMemoryCacheTest {
 
+    private fun http(code: Int): HttpException =
+        HttpException(Response.error<Any>(code, "x".toResponseBody("text/plain".toMediaType())))
+
     private fun loadResponse(name: String): WireWorkDetailResponse {
         val json = javaClass.classLoader!!.getResourceAsStream("v2detail/$name")!!
             .bufferedReader().readText()
@@ -48,6 +56,7 @@ class CatalogDetailMemoryCacheTest {
         private val workDetail: WireWorkDetailResponse? = null,
         private val postDetail: PostDetail? = null,
         private val postDetailSuccess: Boolean = true,
+        private val postDetailError: Throwable? = null,
     ) : ApiProvider(settingsRepository) {
         var workDetailCalls = 0
         var postDetailCalls = 0
@@ -68,9 +77,13 @@ class CatalogDetailMemoryCacheTest {
                     }
                     "getPostDetail" -> {
                         postDetailCalls++
-                        continuation.resume(
-                            PostDetailResponse(success = postDetailSuccess, data = postDetail),
-                        )
+                        if (postDetailError != null) {
+                            continuation.resumeWithException(postDetailError)
+                        } else {
+                            continuation.resume(
+                                PostDetailResponse(success = postDetailSuccess, data = postDetail),
+                            )
+                        }
                     }
                     "getPosts" -> continuation.resume(PostsResponse(results = emptyList()))
                     else -> continuation.resumeWithException(
@@ -86,11 +99,12 @@ class CatalogDetailMemoryCacheTest {
         workDetail: WireWorkDetailResponse? = null,
         postDetail: PostDetail? = null,
         postDetailSuccess: Boolean = true,
+        postDetailError: Throwable? = null,
     ): Pair<CatalogRepository, FakeApiProvider> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = ServerSettingsRepository(context)
         runBlocking { settings.saveServerUrl("https://raddstream.duckdns.org") }
-        val provider = FakeApiProvider(settings, workDetail, postDetail, postDetailSuccess)
+        val provider = FakeApiProvider(settings, workDetail, postDetail, postDetailSuccess, postDetailError)
         return CatalogRepository(provider, settings) to provider
     }
 
@@ -143,6 +157,30 @@ class CatalogDetailMemoryCacheTest {
         assertNull(repository.getPostDetail(42))
         assertNull(repository.getPostDetail(42))
         assertEquals(2, provider.postDetailCalls)
+    }
+
+    @Test
+    fun `an HTTP refusal throws instead of reading as a missing title`() = runBlocking {
+        // DT-8 (Dec 2026): a 503 under sweep load used to collapse to
+        // null, and Detail told the viewer "This title is not available
+        // on the connected server" about a title that is on the server
+        // (Swapped (2026)). A refusal throws now, so the Detail load
+        // can retry a 429/5xx and fail a 404 fast into plain words —
+        // while a `success: false` body still answers null (above).
+        val (repository, _) = repositoryFor(postDetailError = http(503))
+        try {
+            repository.getPostDetail(42)
+            fail("a 503 refusal must throw, not answer null")
+        } catch (ex: HttpException) {
+            assertEquals(503, ex.code())
+        }
+        val (notFound, _) = repositoryFor(postDetailError = http(404))
+        try {
+            notFound.getPostDetail(42)
+            fail("a 404 refusal must throw, not answer null")
+        } catch (ex: HttpException) {
+            assertEquals(404, ex.code())
+        }
     }
 
     @Test

@@ -1130,8 +1130,8 @@ class PaparazziPreviewTest {
     }
 
     // P1 goldens (Nov 2026): the same hero shot mid-resolve — the Play
-    // button morphs into its spinner reading "Finding the best stream…"
-    // (P0-8). The retired determinate arc + stage label are gone:
+    // button morphs into its spinner reading "Finding the best copy…"
+    // (P0-8, DT-6 Dec 2026). The retired determinate arc + stage label are gone:
     // playProgress/playStage are retained-but-ignored params, so this
     // test passes neither — the morph is the whole state.
     @Test

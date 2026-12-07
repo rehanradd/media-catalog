@@ -7,9 +7,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,25 +27,22 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * P1-7 (Nov 2026): the utility row is four visible actions
- * — Save · Rate (thumbs) · Share · Download — plus a More overflow
- * [Follow, Report, Similar]. Audit Q6 (Dec 2026) put the visible
- * captions back — the P2-iconfirst label-less design left a sighted
- * user unable to tell the icons apart — so these tests pin what the
- * page itself can pin: only the four are visible with the menu closed,
- * the overflow carries the rest and fires each one, Download mirrors
- * the primary Download (same tap, same enabled state, same spoken
- * name), every target is 48dp, and the row holds at 200% font scale.
- * The actions are found by their spoken names (contentDescription),
- * and the "Download" text now appears twice on the page — the hero
- * pill's and the utility mirror's caption. The two Download actions
- * share the spoken name (P2, Nov 2026 — the hero pill shows the
- * short verb only, the full cost label as its TalkBack name), so the
- * Download queries scope to one action by tag (UtilityDownloadTag /
- * PrimaryDownloadPillTag) instead of by text or spoken name. The scroll to
- * the "More Like This" rail behind Similar is the dead end's
- * bringIntoView, owned by DetailContent — this file pins the tap reaches
- * it (the menu closes), not the scroll itself.
+ * DT-5 + removals (Dec 2026): the utility row is two visible actions
+ * with captions — Save · Share — plus a More overflow [Report,
+ * Similar]. The captions are visible (Audit Q6 put them back), so
+ * these tests pin what the page itself can pin: only the two are
+ * visible with the menu closed, the overflow carries the rest and
+ * fires each one, every target is 48dp, and the row holds at 200%
+ * font scale — two actions + More cannot drop out the way the old
+ * four-to-five did at 1.3x. The actions are found by their spoken
+ * names (contentDescription). The utility Download is gone — it
+ * mirrored the primary Download pill directly above it — the Rate
+ * thumbs are gone (votes fed an invisible on-device ranker), and
+ * the "Notify me" bell is gone (a daily check the viewer never
+ * sees), so "Download" appears once on the page now: the hero pill.
+ * The scroll to the "More Like This" rail behind Similar is the dead
+ * end's bringIntoView, owned by DetailContent — this file pins the
+ * tap reaches it (the menu closes), not the scroll itself.
  */
 @RunWith(RobolectricTestRunner::class)
 class DetailUtilityRowTest {
@@ -79,9 +74,6 @@ class DetailUtilityRowTest {
         postDetail: PostDetail = post,
         isSeries: Boolean = true,
         similarTitles: List<Post> = listOf(Post(id = 2, title = "Jawan 2")),
-        thumb: Int = 0,
-        onThumb: (Int) -> Unit = {},
-        onToggleFollow: () -> Unit = {},
         onReport: () -> Unit = {},
         downloadLabel: String = "Download · 720p · 1.3 GB",
         downloadEnabled: Boolean = true,
@@ -113,9 +105,6 @@ class DetailUtilityRowTest {
                         onRetryReload = {},
                         isFavorite = false,
                         onToggleFavorite = {},
-                        thumb = thumb,
-                        onThumb = onThumb,
-                        onToggleFollow = onToggleFollow,
                         onShare = {},
                         onReport = onReport,
                         contentPadding = PaddingValues(0.dp),
@@ -132,43 +121,38 @@ class DetailUtilityRowTest {
     }
 
     @Test
-    fun fourVisibleActionsOnly() {
+    fun twoVisibleActionsOnly() {
         content()
         // Audit Q6 (Dec 2026): the captions are back — each action shows
         // its short verb under the icon, and the spoken names still find
-        // them. The two "Download" texts on the page are the hero pill's
-        // and the utility mirror's caption.
+        // them. "Download" appears once on the page now: the hero pill's
+        // short verb. The removed actions are gone, not hidden: no Rate
+        // group, no utility Download mirror, no Follow bell anywhere.
         compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Like this title").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Dislike this title").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag(UtilityDownloadTag).performScrollTo().assertIsDisplayed()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
         compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Rate").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
-        compose.onAllNodesWithText("Download").assertCountEquals(2)
+        compose.onAllNodesWithText("Download").assertCountEquals(1)
+        compose.onNodeWithText("Rate").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Like this title").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dislike this title").assertDoesNotExist()
         // The overflow's actions are not on the page while the menu is
         // closed — Report never at icon parity with Save, Similar never
         // a visible icon at all, Follow never a sixth identical icon.
         compose.onNodeWithText("Report").assertDoesNotExist()
         compose.onNodeWithText("Similar").assertDoesNotExist()
         compose.onNodeWithText("Notify me").assertDoesNotExist()
-        // The thumbs carry no text labels of their own — the pair is
-        // one "Rate" group.
-        compose.onNodeWithText("Like").assertDoesNotExist()
-        compose.onNodeWithText("Dislike").assertDoesNotExist()
     }
 
     @Test
-    fun overflowCarriesFollowReportSimilar() {
+    fun overflowCarriesReportSimilar() {
         content()
         openOverflow()
-        compose.onNodeWithText("Notify me").assertIsDisplayed()
         compose.onNodeWithText("Report").assertIsDisplayed()
         compose.onNodeWithText("Similar").assertIsDisplayed()
+        compose.onNodeWithText("Notify me").assertDoesNotExist()
     }
 
     @Test
@@ -192,51 +176,11 @@ class DetailUtilityRowTest {
     }
 
     @Test
-    fun overflowFollowFires() {
-        var followed = false
-        content(onToggleFollow = { followed = true })
-        openOverflow()
-        compose.onNodeWithContentDescription("Notify me about new episodes").performClick()
-        assertEquals(true, followed)
-    }
-
-    @Test
-    fun thumbsVote() {
-        var voted: Int? = null
-        content(onThumb = { voted = it })
-        compose.onNodeWithContentDescription("Like this title")
-            .performScrollTo()
-            .performClick()
-        assertEquals(1, voted)
-        compose.onNodeWithContentDescription("Dislike this title")
-            .performScrollTo()
-            .performClick()
-        assertEquals(-1, voted)
-    }
-
-    @Test
-    fun downloadMirrorsThePrimaryDownload() {
-        var downloaded = false
-        content(onDownloadPrimary = { downloaded = true })
-        // The utility action's spoken name is the primary's full label
-        // — the cost, not just the verb. The pill carries the same
-        // spoken name (same tap, same label), so the utility query
-        // scopes by tag, and the pill's own spoken name is pinned too.
-        compose.onNodeWithTag(PrimaryDownloadPillTag)
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
-        compose.onNodeWithTag(UtilityDownloadTag)
-            .performScrollTo()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
-            .performClick()
-        assertEquals(true, downloaded)
-    }
-
-    @Test
     fun primaryPillShowsShortVerbWithFullSpokenName() {
         // P2 (Nov 2026): the hero pill shows the short verb only — the
         // full cost label never fit the narrow pill and wrapped
         // mid-word — while TalkBack still hears the full label. The
-        // utility mirror shares both, so this pins the pill itself,
+        // pill is the only Download on the page now, so this pins it
         // by tag.
         content()
         compose.onNodeWithTag(PrimaryDownloadPillTag)
@@ -247,34 +191,13 @@ class DetailUtilityRowTest {
     }
 
     @Test
-    fun disabledDownloadIsNotEnabled() {
-        content(downloadEnabled = false)
-        compose.onNodeWithTag(UtilityDownloadTag)
-            .performScrollTo()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
-            .assertIsNotEnabled()
-    }
-
-    @Test
     fun targetsAre48dp() {
         content()
         compose.onNodeWithContentDescription("Save to My List")
             .performScrollTo()
             .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("Like this title")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-            .assertWidthIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("Dislike this title")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-            .assertWidthIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("Share")
             .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithTag(UtilityDownloadTag)
-            .performScrollTo()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
             .assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("More actions")
             .performScrollTo()
@@ -287,24 +210,17 @@ class DetailUtilityRowTest {
         // the old row. At 2.0x every visible action is still on the
         // page, still 48dp — and the captions are still there too
         // (Audit Q6: the short verbs under the icons). TalkBack still
-        // hears the full names.
+        // hears the full names. Two actions + More cannot drop out
+        // the way the old four-to-five did.
         content(fontScale = 2f)
         compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Like this title").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag(UtilityDownloadTag).performScrollTo().assertIsDisplayed()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
         compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Rate").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Save to My List")
             .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithTag(UtilityDownloadTag)
-            .performScrollTo()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
             .assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("More actions")
             .performScrollTo()
@@ -312,16 +228,14 @@ class DetailUtilityRowTest {
     }
 
     @Test
-    fun noHandleMeansNoRateGroup() {
-        // A title the catalog never named with a handle has nothing a
-        // vote could name the work by — the Rate group is gone, and the
-        // row is Save · Share · Download + More.
+    fun movieRowIsTheSameAsSeriesRow() {
+        // A film has no next episode and no handle-dependent actions
+        // any more — the row is Save · Share + More on a movie exactly
+        // as on a series, with no Rate group anywhere.
         content(postDetail = moviePost, isSeries = false, similarTitles = emptyList())
         compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Rate").assertDoesNotExist()
         compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag(UtilityDownloadTag).performScrollTo().assertIsDisplayed()
-            .assertContentDescriptionEquals("Download · 720p · 1.3 GB")
         compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
     }
 }

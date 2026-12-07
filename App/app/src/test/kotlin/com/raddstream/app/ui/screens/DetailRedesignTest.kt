@@ -41,8 +41,9 @@ import org.robolectric.RobolectricTestRunner
  * actions, the version list and its summary are gone, the similar rail is
  * "More Like This", and a title with nothing to play gets its reason in
  * plain words plus a way out. P1-8 (Nov 2026): a series shows one
- * season dropdown + an inline episode list — no season rows, no
- * sub-page — and the genres live in a Details block, not the hero.
+ * season dropdown + an inline episode list — and the season header's
+ * "See all" opens the sub-page (DT-2, Dec 2026) — and the genres live
+ * in a Details block, not the hero.
  * 2-button detail (Nov 2026): the page shows exactly two
  * buttons — Play, then Download — and no quality ladder, no file cards,
  * no "Show all files" expander. The overflow menu itself (Report moved
@@ -80,6 +81,7 @@ class DetailRedesignTest {
         seasons: List<SeasonGroup> = emptyList(),
         similarTitles: List<Post> = emptyList(),
         deadEndReason: String? = null,
+        similarLoadCause: String? = null,
         postDetail: PostDetail = post,
         similarLoading: Boolean = false,
         onOpenSeason: (Int) -> Unit = {},
@@ -95,7 +97,6 @@ class DetailRedesignTest {
         playHint: String? = null,
         downloadHint: String? = null,
         onTryAgain: () -> Unit = {},
-        onShowAllVersions: () -> Unit = {},
         onPlayEpisode: (Int, Int) -> Unit = { _, _ -> },
         onDownloadEpisode: (Int, Int) -> Unit = { _, _ -> },
         // P1-8 fixup 2: the dropdown is stateless — the selection
@@ -126,7 +127,6 @@ class DetailRedesignTest {
                     playHint = playHint,
                     downloadHint = downloadHint,
                     onTryAgain = onTryAgain,
-                    onShowAllVersions = onShowAllVersions,
                     onPlayEpisode = onPlayEpisode,
                     onDownloadEpisode = onDownloadEpisode,
                     episodeRowSeason = episodeRowSeason?.value,
@@ -135,6 +135,7 @@ class DetailRedesignTest {
                     onActorClick = {},
                     similarTitles = similarTitles,
                     similarLoading = similarLoading,
+                    similarLoadCause = similarLoadCause,
                     onPostClick = {},
                     reloadError = null,
                     onRetryReload = {},
@@ -203,7 +204,6 @@ class DetailRedesignTest {
                 packedPrints = emptyList(),
             )
         }
-        var opened: Int? = null
         var played: Pair<Int, Int>? = null
         // P1-8 fixup 2: the dropdown only paints the selection — the
         // test holds it in state, the way the ViewModel does in
@@ -215,7 +215,6 @@ class DetailRedesignTest {
             seasons = seasons,
             episodeRowSeason = selectedSeason,
             onSelectEpisodeRowSeason = { selectedSeason.value = it },
-            onOpenSeason = { opened = it },
             onPlayEpisode = { season, episode -> played = season to episode },
         )
         // The dropdown sits below the fold in the test window, so like
@@ -235,11 +234,46 @@ class DetailRedesignTest {
         compose.onNodeWithText("Season 2").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("1080p · Hindi audio").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("720p · Hindi audio · English subtitles").assertDoesNotExist()
-        // Nothing here opens the season sub-page any more.
-        assertEquals(null, opened)
         // Tapping an episode row plays it.
         compose.onNodeWithText("1080p · Hindi audio").performScrollTo().performClick()
         assertEquals(2 to 1, played)
+    }
+
+    @Test
+    fun seasonHeaderSeeAllOpensSeasonSubPage() {
+        // DT-2 (Dec 2026): the season sub-page's entry point is back —
+        // the Seasons header carries a "See all" that opens the
+        // sub-page (tile grid + batch download) for the season on
+        // screen. The NavGraph already wired the callback; this pins
+        // the tap that reaches it.
+        val seasons = listOf(
+            SeasonGroup(
+                number = 1,
+                episodes = listOf(
+                    EpisodeGroup(
+                        season = 1,
+                        numberWithinSeason = 1,
+                        absoluteNumber = 1,
+                        title = "Pilot",
+                        prints = listOf(seasonPrint(1)),
+                    ),
+                ),
+                packedPrints = emptyList(),
+            ),
+        )
+        var opened: Int? = null
+        content(
+            isSeries = true,
+            seasons = seasons,
+            onOpenSeason = { opened = it },
+        )
+        for (i in 0 until 5) {
+            if (compose.onAllNodesWithContentDescription("See all Season 1 episodes").fetchSemanticsNodes().isNotEmpty()) break
+            compose.onRoot().performTouchInput { swipeUp() }
+        }
+        compose.onNodeWithContentDescription("See all Season 1 episodes")
+            .performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, opened)
     }
 
     // T6 fixture print: the structured fields the sub-line derives
@@ -311,31 +345,46 @@ class DetailRedesignTest {
     }
 
     @Test
-    fun truncatedDetailOffersShowAllVersions() {
-        // P0-9 (Nov 2026): the server caps the detail at 1,000
-        // releases — but the cap is the app's problem, not the
-        // viewer's, so the engineer-facing note ("Showing the first 2
-        // of 8,316 releases") is gone. Progressive disclosure instead:
-        // a truncated detail offers "Show all versions (1,000+)".
+    fun truncatedDetailOffersNoShowAllVersions() {
+        // DT-1 (Dec 2026): the server caps the detail at 1,000
+        // releases, and the "Show all versions (1,000+)" button only
+        // re-fetched the same capped list — getPostDetail takes no
+        // offset, so no next page exists to load. The button is gone
+        // rather than kept as a false promise: a truncated detail
+        // offers no affordance, and the engineer-facing note
+        // ("Showing the first 2 of 8,316 releases") stays gone too.
         // The two stacked buttons are taller than the old side-by-side
-        // row, so the affordance sits below the first viewport in this
-        // test — swipe until it composes, the same pattern the
-        // similar-rail test uses.
+        // row, so the affordance — had it existed — would sit below
+        // the first viewport in this test; swipe the whole page the
+        // way the similar-rail test does, then assert absence.
         val truncated = post.copy(
             releases = listOf(ReleaseDetail(id = 1), ReleaseDetail(id = 2)),
             releaseTotal = 8316,
             releasesTruncated = true,
         )
-        var shown = false
-        content(postDetail = truncated, onShowAllVersions = { shown = true })
+        content(postDetail = truncated)
         for (i in 0 until 5) {
-            if (compose.onAllNodesWithText("Show all versions (1,000+)").fetchSemanticsNodes().isNotEmpty()) break
             compose.onRoot().performTouchInput { swipeUp() }
         }
-        compose.onNodeWithText("Show all versions (1,000+)")
-            .performScrollTo().assertIsDisplayed().performClick()
-        assertTrue(shown)
+        compose.onNodeWithText("Show all versions (1,000+)").assertDoesNotExist()
         compose.onNodeWithText("Showing the first 2 of 8,316 releases").assertDoesNotExist()
+    }
+
+    @Test
+    fun similarFailureShowsPlainWordsNeverTheRawCause() {
+        // DT-4 (Dec 2026): a failed Similar rail says so in plain
+        // words — the raw cause (a timing, an HTTP code, an exception
+        // class name) stays in diagnostics and never reaches the
+        // screen. The retry is the action; the sentence is the news.
+        content(similarLoadCause = "slow — took 8579ms")
+        for (i in 0 until 5) {
+            if (compose.onAllNodesWithText("Similar titles couldn't load.").fetchSemanticsNodes().isNotEmpty()) break
+            compose.onRoot().performTouchInput { swipeUp() }
+        }
+        compose.onNodeWithText("Similar titles couldn't load.")
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Similar titles couldn't load — slow — took 8579ms.").assertDoesNotExist()
+        compose.onNodeWithText("8579ms").assertDoesNotExist()
     }
 
     @Test
