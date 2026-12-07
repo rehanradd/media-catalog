@@ -38,12 +38,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -55,6 +57,54 @@ import java.util.concurrent.TimeUnit
  * never sees it.
  */
 internal class DownloadHttpException(val code: Int) : IOException("HTTP $code")
+
+/** True when an HTTP code is worth one more try: 429, or any 5xx. */
+internal fun isTransientHttpCode(code: Int): Boolean = code == 429 || code in 500..599
+
+/**
+ * 7 Dec 2026 (flaky failed-load retry): the single connection's first
+ * request, retried on a transient failure. The download's first request
+ * used to get no retry at all — one dropped connection failed the whole
+ * download at 0 bytes (the build-2829 device proof: second tap, row
+ * Queued at 0% then FAILED). The retry covers only the initial execute,
+ * before any byte is read, so a resume's offset is never at risk; a
+ * terminal code (404/410/403/…) fails at once, exactly as before, and a
+ * pause still cancels (the delay is cancellable, and a cancelled call
+ * surfaces as CancellationException). Returns the (call, response) of
+ * the successful attempt: the call stays the caller's to track through
+ * the body read, and the response stays open for the caller to consume.
+ * A failed attempt's call is handed to [onFailedAttempt] first, so the
+ * caller can untrack it before the next try.
+ */
+internal suspend fun executeFirstFetchWithRetry(
+    newCall: () -> Call,
+    maxAttempts: Int = MAX_SEGMENT_RETRIES,
+    backoffMs: (attempt: Int) -> Long = { attempt -> SegmentedDownloader.defaultBackoffMs(attempt, null) },
+    onFailedAttempt: ((Call) -> Unit)? = null,
+): Pair<Call, Response> {
+    var attempt = 0
+    while (true) {
+        coroutineContext.ensureActive()
+        val call = newCall()
+        try {
+            val response = call.executeCancellable()
+            if (response.isSuccessful) return call to response
+            val code = response.code
+            response.close()
+            throw DownloadHttpException(code)
+        } catch (ce: CancellationException) {
+            onFailedAttempt?.invoke(call)
+            throw ce
+        } catch (e: DownloadHttpException) {
+            onFailedAttempt?.invoke(call)
+            if (!isTransientHttpCode(e.code) || ++attempt > maxAttempts) throw e
+        } catch (io: IOException) {
+            onFailedAttempt?.invoke(call)
+            if (++attempt > maxAttempts) throw io
+        }
+        delay(backoffMs(attempt))
+    }
+}
 
 /**
  * The one writer of public downloads. A foreground service is used instead of
@@ -584,13 +634,25 @@ class DownloadService : Service() {
             if (downloaded > 0) builder.header("Range", "bytes=$downloaded-")
             // 3 Dec 2026: the call is tracked for the whole fetch — the
             // pause handler cancels it, so a blocked read aborts at once
-            // instead of draining buffered data after the tap.
-            val call = client.newCall(builder.build())
-            fetchCall = call
-            trackCall(id, call, true)
+            // instead of draining buffered data after the tap. 7 Dec 2026
+            // (flaky failed-load retry): the first request retries a
+            // transient failure (see executeFirstFetchWithRetry) — one
+            // dropped connection used to fail the whole download at
+            // 0 bytes. The winning call stays tracked through the body,
+            // exactly as before; a failed attempt is untracked first.
+            val (call, firstResponse) = executeFirstFetchWithRetry(
+                newCall = {
+                    client.newCall(builder.build()).also {
+                        fetchCall = it
+                        trackCall(id, it, true)
+                    }
+                },
+                onFailedAttempt = { failed -> trackCall(id, failed, false) },
+            )
             try {
-                call.executeCancellable().use { answer ->
-                    if (!answer.isSuccessful) throw DownloadHttpException(answer.code)
+                // The helper only returns a successful response, so the
+                // old isSuccessful guard here is gone, not moved.
+                firstResponse.use { answer ->
                     val body = answer.body ?: throw IOException("empty body")
                     contentType = answer.header("Content-Type").orEmpty()
                     if (downloaded > 0 && answer.code != 206) {

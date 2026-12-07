@@ -302,24 +302,48 @@ class SegmentedDownloader(
         journal: SegmentJournal,
         onProgress: (Long, SegmentJournal) -> Unit,
     ): SegmentedOutcome {
-        val probe = try {
-            fetcher.probe(url)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: SegmentFetchException) {
-            return when (e.kind) {
-                SegmentFailureKind.HTTP_403 -> SegmentedOutcome.FallbackToSingle
-                // Phase 4 (Downloads #5): the raw code never survives into
-                // the reason — the clean form is the precedent (the
-                // SourceDead branch below already says it this way).
-                SegmentFailureKind.HTTP_404, SegmentFailureKind.HTTP_410 ->
-                    SegmentedOutcome.Failed(journal, "The source is no longer available.", "link_expired")
-                SegmentFailureKind.HTTP_429 ->
-                    SegmentedOutcome.Failed(journal, e.message ?: "The download could not start.", "rate_limited")
-                else -> SegmentedOutcome.Failed(journal, e.message ?: "The download could not start.")
+        // 7 Dec 2026 (flaky failed-load retry): the probe is the
+        // download's first request, and it used to get no retry — one
+        // dropped connection failed the whole download at 0 bytes (the
+        // build-2829 device proof: second tap, row Queued at 0% then
+        // FAILED). A transient probe failure retries with the same budget
+        // and backoff as a segment fetch; a dead source (404/410) and a
+        // refused host (403) still end at once, exactly as before.
+        val probe: RangeProbe
+        var probeAttempt = 0
+        while (true) {
+            try {
+                probe = fetcher.probe(url)
+                break
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: SegmentFetchException) {
+                when (e.kind) {
+                    SegmentFailureKind.HTTP_403 -> return SegmentedOutcome.FallbackToSingle
+                    // Phase 4 (Downloads #5): the raw code never survives into
+                    // the reason — the clean form is the precedent (the
+                    // SourceDead branch below already says it this way).
+                    SegmentFailureKind.HTTP_404, SegmentFailureKind.HTTP_410 ->
+                        return SegmentedOutcome.Failed(journal, "The source is no longer available.", "link_expired")
+                    SegmentFailureKind.HTTP_429 -> {
+                        if (++probeAttempt > maxRetriesPerSegment) {
+                            return SegmentedOutcome.Failed(journal, e.message ?: "The download could not start.", "rate_limited")
+                        }
+                        kotlinx.coroutines.delay(backoffMs(probeAttempt, e.retryAfterMs))
+                    }
+                    else -> {
+                        if (++probeAttempt > maxRetriesPerSegment) {
+                            return SegmentedOutcome.Failed(journal, e.message ?: "The download could not start.")
+                        }
+                        kotlinx.coroutines.delay(backoffMs(probeAttempt, null))
+                    }
+                }
+            } catch (io: IOException) {
+                if (++probeAttempt > maxRetriesPerSegment) {
+                    return SegmentedOutcome.Failed(journal, io.message ?: "The download could not start.")
+                }
+                kotlinx.coroutines.delay(backoffMs(probeAttempt, null))
             }
-        } catch (io: IOException) {
-            return SegmentedOutcome.Failed(journal, io.message ?: "The download could not start.")
         }
         if (!probe.rangeSupported) return SegmentedOutcome.FallbackToSingle
         if (probe.totalBytes <= 0) {

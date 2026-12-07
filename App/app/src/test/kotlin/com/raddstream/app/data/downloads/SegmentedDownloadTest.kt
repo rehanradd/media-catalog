@@ -208,12 +208,24 @@ class SegmentedDownloadTest {
         private val rangeSupported: Boolean = true,
         /** Segment index -> raw IOException to throw from the fetch (DL-1: a disk-full write). */
         private val throwIo: Map<Int, IOException> = emptyMap(),
+        /** Probe failures to throw before succeeding (7 Dec 2026, flaky retry). */
+        private val failProbeFirst: Int = 0,
+        /** Probe failure kind that never succeeds. */
+        private val alwaysFailProbe: SegmentFailureKind? = null,
     ) : SegmentFetcher {
         val fetchedIndices = ArrayList<Int>()
         private val attempts = HashMap<Int, Int>()
+        var probeAttempts = 0
+            private set
 
-        override suspend fun probe(url: String): RangeProbe =
-            RangeProbe(rangeSupported, bytes.size.toLong(), "video/mp4")
+        override suspend fun probe(url: String): RangeProbe {
+            probeAttempts++
+            alwaysFailProbe?.let { throw SegmentFetchException(it, message = "probe always fails") }
+            if (probeAttempts <= failProbeFirst) {
+                throw SegmentFetchException(SegmentFailureKind.IO, message = "connection dropped")
+            }
+            return RangeProbe(rangeSupported, bytes.size.toLong(), "video/mp4")
+        }
 
         override suspend fun fetch(
             url: String,
@@ -273,6 +285,75 @@ class SegmentedDownloadTest {
             val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
             assertTrue(outcome is SegmentedOutcome.Complete)
             assertEquals(fileBytes.toList(), temp.readBytes().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // 7 Dec 2026 (flaky failed-load retry): the probe is the download's
+    // first request, and it used to get NO retry — one dropped connection
+    // failed the whole download at 0 bytes (the build-2829 device proof:
+    // second tap, row Queued at 0% then FAILED). The probe retries a
+    // transient failure the way a segment fetch already does; a dead
+    // source (404/410) and a refused host (403) still end at once.
+
+    @Test
+    fun `a transient probe failure retries and still completes`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(fileBytes, failProbeFirst = 2)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a twice-dropped probe must still complete: $outcome", outcome is SegmentedOutcome.Complete)
+            assertEquals(3, fetcher.probeAttempts)
+            assertEquals(fileBytes.toList(), temp.readBytes().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a probe that never answers fails after the retry budget, never completes`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(fileBytes, alwaysFailProbe = SegmentFailureKind.IO)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a dead probe must fail: $outcome", outcome is SegmentedOutcome.Failed)
+            assertEquals(1 + MAX_SEGMENT_RETRIES, fetcher.probeAttempts)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a 404 probe fails at once without retrying`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(fileBytes, alwaysFailProbe = SegmentFailureKind.HTTP_404)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue("a 404 probe must fail: $outcome", outcome is SegmentedOutcome.Failed)
+            assertEquals("link_expired", (outcome as SegmentedOutcome.Failed).kind)
+            assertEquals(1, fetcher.probeAttempts)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a 403 probe falls back to one connection at once`() = runBlocking {
+        val dir = tempDir()
+        try {
+            val temp = File(dir, "out.tmp")
+            val fetcher = FakeFetcher(fileBytes, alwaysFailProbe = SegmentFailureKind.HTTP_403)
+            val journal = SegmentJournal.fresh(fileBytes.size.toLong(), planSegments(fileBytes.size.toLong(), 4))
+            val outcome = engine(fetcher).download("https://host.test/file", temp, journal) { _, _ -> }
+            assertTrue(outcome is SegmentedOutcome.FallbackToSingle)
+            assertEquals(1, fetcher.probeAttempts)
         } finally {
             dir.deleteRecursively()
         }
