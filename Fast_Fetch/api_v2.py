@@ -3755,20 +3755,6 @@ _PREPARE_MAX_BACKUPS_PER_QUALITY = 2
 #: second and third chance inside the shared resolve cap.
 _PREPARE_MAX_FALLBACK_PRINTS = 2
 
-#: Seconds one candidate resolve may run before the route abandons it
-#: and moves to the next candidate (Phase 2, 2026-12-08). Inception's
-#: best prints carry uploadflix links that take 30–37 s to fail, and
-#: the whole prepare call is only 15 s — without a per-candidate
-#: bound the fallback prints never get a turn. 8 s is above the
-#: slowest live host that still succeeds (themoviebox, 4.2–5.4 s
-#: measured 2026-12-08) and far below the 30 s a hung host costs, so
-#: a live host still wins and a dead one is cut off early. The bound
-#: is enforced twice: the resolver caps its own fetches at the
-#: remaining time (host_resolvers.resolve_deadline_scope, set by the
-#: job), and the route's round wait is capped at the same bound, so
-#: the call advances even if a resolver path ignores the deadline.
-_PREPARE_PER_CANDIDATE_SECONDS = 8.0
-
 #: Prints fetched for the work path's per-quality candidate selection.
 #: The old top-N-by-score list is the first N of these rows; the rest
 #: supply the per-band coverage and fallback prints. 200 bounds the
@@ -3975,25 +3961,24 @@ def _prepare_live_resolve_job(ledger_id, *, deadline):
     Calls the resolver directly (no nested submit: this already runs
     on the pool, so submitting again would deadlock it) with the same
     contract the old single-worker verify used — v2, want download —
-    and the per-candidate deadline the route computed for it. That
-    deadline is the earlier of the call's deadline and now + the
-    per-candidate bound, when the round blocks a later round (a slow
-    candidate must not hold the fallback round up); it is the call's
-    deadline itself when nothing waits behind the candidate, so a
-    10 s live re-unwrap still verifies. The resolver honours the
-    bound itself (its fetches cap at the remaining time, via
-    ``fast_fetch.resolve_deadline_scope``), so a slow host cannot eat
-    the whole call budget while the fallback prints wait; the route's
-    round wait is the backstop for a resolver path that ignores it.
-    A resolve still running at the deadline is abandoned by the
-    caller, never awaited (it finishes on its own thread and banks
-    whatever it proved — a late bank is still a true one). Returns
-    ``(accepted, rate_limited, host_failed)``: the resolve dict on a
-    proven file (else None), whether the attempt died on an upstream
-    rate limit — the caller retries exactly those once, after a
-    backoff, inside the deadline (PL-14) — and whether the failure
-    indicts the candidate's host for this call, so the caller skips
-    that host's later candidates. Never raises.
+    and the call's deadline. There is no per-candidate bound (Phase 3,
+    2026-12-08): the resolver ignores a bound for the hung hosts
+    (uploadflix took 31.1 s against an 8 s deadline), and the bound cut
+    a slow live print instead (FD's 1080p hubcloud, ~5–10 s). The
+    fallback gets its turn by running concurrently on another host —
+    the route's per-slot pipeline, one resolve per host at a time —
+    not by cutting the best print off. The resolver still honours the
+    deadline itself (its fetches cap at the remaining time, via
+    ``fast_fetch.resolve_deadline_scope``). A resolve still running at
+    the deadline is abandoned by the caller, never awaited (it finishes
+    on its own thread and banks whatever it proved — a late bank is
+    still a true one). Returns ``(accepted, rate_limited,
+    host_failed)``: the resolve dict on a proven file (else None),
+    whether the attempt died on an upstream rate limit — the caller
+    retries exactly those once, after a backoff, inside the deadline
+    (PL-14) — and whether the failure indicts the candidate's host
+    for this call, so the caller skips that host's later candidates.
+    Never raises.
     """
     try:
         import fast_fetch
@@ -4161,11 +4146,12 @@ def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
     the next print. Returns [(quality, band, [(ledger_id, kind), ...],
     tier_count), ...], where tier_count is how many of the leading
     candidates are tier links of distinct prints (the rest are backup
-    handles of those same prints): the route bounds a round at the
-    per-candidate bound only while a later TIER link waits behind
-    it — a backup handle of the same print is not a fallback worth
-    cutting a slow live tier link off for (a 10 s re-unwrap must
-    still verify, release 619440, 2026-12-06).
+    handles of those same prints): the route's per-slot pipeline
+    prefers tier links over backups, and a backup never spends the
+    last resolve a tier link still waiting for its host still needs.
+    A slow live tier link is never cut off for a backup handle of the
+    same print (a 10 s re-unwrap must still verify, release 619440,
+    2026-12-06) — the fallback runs concurrently on another host.
     """
     by_quality = {}
     order = []
@@ -4334,20 +4320,33 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 verified[quality] = (ledger_id, hit.get("file_size_bytes"),
                                      hit.get("mime_type"), hit.get("url"))
                 break
-    # Phase 2 — live resolves, best-first, inside the deadline. All
-    # unverified slots resolve CONCURRENTLY, in rounds: round r tries
-    # the r-th candidate of every still-unverified slot at once, so a
-    # slow slot cannot starve the others of the shared budget. A round
-    # that blocks a later round — some still-unverified slot holds a
-    # further candidate worth pressing — cuts its candidates off at
-    # the per-candidate bound (8 s) and waits at most that long, so
-    # one hung host cannot hold the fallback round up: the job
-    # enforces the same bound inside the resolver, and the wait is
-    # the backstop. A round with nothing behind it (the slot's only
-    # candidate, or its last one) gets the whole remaining call
-    # deadline instead — a 10 s live re-unwrap must still verify
-    # (release 619440, 2026-12-06), and nothing waits behind it.
-    # A host that already failed at host level in this call
+    # Phase 2 — live resolves, per-slot pipeline, inside the deadline.
+    # Each quality slot is an independent chain: its candidates are
+    # tried best-first, and a slot's next candidate starts as soon as
+    # a worker is free — never waiting for another slot's slow
+    # candidate. The old lockstep rounds submitted the r-th candidate
+    # of every slot at once and waited for the whole round, so one hung
+    # host starved the others: Inception's three best prints are all
+    # uploadflix (30–39 s to fail), and the rounds filled every worker
+    # with the same hung host while the live themoviebox fallbacks
+    # queued behind them and never started. Now at most one resolve
+    # per host runs at a time in the call, so the three uploadflix
+    # copies collapse to one worker and the other workers press the
+    # live hosts. A candidate is never cut off by a per-candidate
+    # bound: the resolver ignores the bound for the hung hosts
+    # (uploadflix took 31.1 s against an 8 s deadline, 2026-12-08),
+    # and the bound cut a slow live print instead (FD's 1080p
+    # hubcloud, ~5–10 s, lost its quality in the parent's 02:15
+    # scratch proof). Each job carries the whole remaining call
+    # deadline, and a slot's fallback gets its turn by running
+    # concurrently on another host — not by cutting the best print
+    # off. At most one resolve per host runs at a time, unless a
+    # slot has no other choice: a slot whose only remaining copy is
+    # on a busy host still presses it (Gated Twins, 2026-12-06),
+    # because a busy-host copy the slot cannot avoid is better than
+    # no turn at all. Tier links are always preferred over backup handles, and a
+    # backup never spends the last resolve a deferred tier still
+    # needs. A host that already failed at host level in this call
     # (transport, refusal, no unwrapper, bridge unresolved, rate
     # limit) is skipped for its later candidates: re-pressing the
     # same dead host burns the shared resolve cap and the deadline
@@ -4364,7 +4363,7 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     rate_limited_jobs = []
     skipped_hosts = set()
     # The host of each candidate, read once up front from the ledger
-    # row's URLs, so the skip check costs no query per round.
+    # row's URLs, so the skip check costs no query per refill.
     host_of_ledger = {}
     try:
         ledger_ids = {int(lid) for _q, _b, cands, _t in slots
@@ -4380,65 +4379,161 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                     or _prepare_host_key(row[2]))
     except Exception:  # noqa: BLE001 — an unreadable host is "unknown"
         host_of_ledger = {}
+    # Per-slot pipeline state: the untried candidate indices, best-first
+    # (tier links first, then backup handles, as built by
+    # _prepare_quality_slots). A candidate leaves the list when it is
+    # submitted, or when its host is skipped; a candidate whose host is
+    # busy stays, and is reconsidered once the host frees up.
+    pipeline = []
+    for quality, _band, candidates, tier_count in slots:
+        if quality in verified:
+            continue
+        pipeline.append({
+            "quality": quality,
+            "candidates": list(candidates),
+            "tier_count": int(tier_count),
+            "untried": list(range(len(candidates))),
+        })
+    in_flight = {}
+    in_flight_hosts = set()
+
+    def _pipeline_take(slot, *, tier_only):
+        """The first submittable candidate of one slot, or None.
+
+        Best-first in the slot's order. A candidate on a skipped host
+        is dropped (the host is dead for this call); a candidate on a
+        busy host is left for a later refill, not discarded — unless
+        it is the slot's only remaining choice (no untried candidate
+        on a free host passes the tier filter), in which case it is
+        taken anyway: a slot whose only copy is on a busy host must
+        not starve (Gated Twins, 2026-12-06 — its 1080p and 720p
+        copies share one host, and the slow 1080p must not hide the
+        fast 720p). A candidate that names no host is never busy and
+        never skipped. ``tier_only`` takes tier links only (indices
+        below tier_count); the backup pass takes the rest. Returns
+        (index, ledger_id, host).
+        """
+        keep = []
+        found = None
+        busy_fallback = None
+        for idx in slot["untried"]:
+            ledger_id, _kind = slot["candidates"][idx]
+            host = host_of_ledger.get(int(ledger_id))
+            if host in skipped_hosts:
+                continue
+            if (idx < slot["tier_count"]) != tier_only:
+                keep.append(idx)
+                continue
+            if host and host in in_flight_hosts:
+                # Busy host: keep it, but remember the first one as
+                # the fallback if the slot has no free-host choice —
+                # and only if this slot has no candidate already
+                # in-flight on that host (pressing a second copy of
+                # the same hung host for the same slot is redundant).
+                if busy_fallback is None and not any(
+                        q == slot["quality"] and h == host
+                        for q, _lid, h in in_flight.values()):
+                    busy_fallback = (idx, int(ledger_id), host)
+                keep.append(idx)
+                continue
+            if found is None:
+                found = (idx, int(ledger_id), host)
+                continue
+            keep.append(idx)
+        if found is None and busy_fallback is not None:
+            # No free-host candidate — take the busy-host fallback
+            # rather than starve the slot.
+            found = busy_fallback
+            keep = [i for i in keep if i != busy_fallback[0]]
+        slot["untried"] = keep
+        return found
+
+    def _pipeline_deferred_tiers():
+        """Untried tier links whose host is busy — the cap must keep a
+        resolve for them, so a backup never spends their last turn."""
+        count = 0
+        for slot in pipeline:
+            if slot["quality"] in verified:
+                continue
+            for idx in slot["untried"]:
+                if idx >= slot["tier_count"]:
+                    continue
+                ledger_id, _kind = slot["candidates"][idx]
+                host = host_of_ledger.get(int(ledger_id))
+                if host and host in in_flight_hosts:
+                    count += 1
+        return count
+
     try:
-        max_rounds = max((len(c) for _q, _b, c, _t in slots), default=0)
-        for round_i in range(max_rounds):
-            if time.monotonic() >= deadline:
-                break
-            # Does this round block a later TIER link? A further tier
-            # link in any still-unverified slot — a fallback print,
-            # not a backup handle of the same print — is what the
-            # per-candidate bound exists to reach. A round whose later
-            # candidates are only backups gets the whole remaining
-            # call deadline, so a slow live tier link still verifies.
-            blocks_later = False
-            for quality, _band, _cands, tier_count in slots:
-                if quality in verified:
-                    continue
-                if round_i + 1 < tier_count:
-                    blocks_later = True
+        while time.monotonic() < deadline:
+            # Refill free workers. One candidate per slot per round,
+            # tier links first across all slots, then backups — so the
+            # best quality cannot take every worker while a lower
+            # quality waits, and a tier is never starved by a backup
+            # handle. The refill repeats until a full round submits
+            # nothing: a slot's fallback on another host is pressed in
+            # the same round as its best (a hedge), not after the best
+            # finishes — otherwise a hung best holds the slot up for
+            # the whole call. Each submission spends a worker or a
+            # resolve, so the repeat always terminates.
+            while True:
+                submitted = False
+                for tier_only in (True, False):
+                    if len(in_flight) >= _PREPARE_MAX_PARALLEL_RESOLVES:
+                        break
+                    if live_resolves >= _PREPARE_MAX_LIVE_RESOLVES:
+                        break
+                    if not tier_only and live_resolves >= (
+                            _PREPARE_MAX_LIVE_RESOLVES
+                            - _pipeline_deferred_tiers()):
+                        break
+                    for slot in pipeline:
+                        if slot["quality"] in verified:
+                            continue
+                        if len(in_flight) >= _PREPARE_MAX_PARALLEL_RESOLVES:
+                            break
+                        if live_resolves >= _PREPARE_MAX_LIVE_RESOLVES:
+                            break
+                        found = _pipeline_take(slot, tier_only=tier_only)
+                        if found is None:
+                            continue
+                        if executor is None:
+                            executor = concurrent.futures.ThreadPoolExecutor(
+                                max_workers=_PREPARE_MAX_PARALLEL_RESOLVES)
+                        _idx, ledger_id, host = found
+                        live_resolves += 1
+                        submitted = True
+                        if host:
+                            in_flight_hosts.add(host)
+                        in_flight[executor.submit(
+                            _prepare_live_resolve_job, ledger_id,
+                            deadline=deadline)] = (
+                                slot["quality"], ledger_id, host)
+                if not submitted:
                     break
-            if blocks_later:
-                candidate_deadline = min(
-                    deadline,
-                    time.monotonic() + _PREPARE_PER_CANDIDATE_SECONDS)
-                round_wait = _PREPARE_PER_CANDIDATE_SECONDS
-            else:
-                candidate_deadline = deadline
-                round_wait = None
-            jobs = []
-            for quality, _band, candidates, _tier_count in slots:
-                if quality in verified:
-                    continue
-                if round_i >= len(candidates):
-                    continue
-                ledger_id, kind = candidates[round_i]
-                if str(kind or "").lower() in _PREPARE_PAGE_KINDS:
-                    continue
-                if host_of_ledger.get(int(ledger_id)) in skipped_hosts:
-                    continue
+                if len(in_flight) >= _PREPARE_MAX_PARALLEL_RESOLVES:
+                    break
                 if live_resolves >= _PREPARE_MAX_LIVE_RESOLVES:
                     break
-                jobs.append((quality, int(ledger_id)))
-                live_resolves += 1
-            if not jobs:
-                continue
-            if executor is None:
-                executor = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=_PREPARE_MAX_PARALLEL_RESOLVES)
-            futures = {}
-            for quality, ledger_id in jobs:
-                futures[executor.submit(
-                    _prepare_live_resolve_job, ledger_id,
-                    deadline=candidate_deadline)] = (quality, ledger_id)
+            if all(slot["quality"] in verified for slot in pipeline):
+                # Every slot is verified: the answer cannot change, so
+                # do not wait out the hedges that lost (a hung best
+                # print still unwrapping on its own thread).
+                break
+            if not in_flight:
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             done, _not_done = concurrent.futures.wait(
-                futures, timeout=remaining if round_wait is None
-                else min(remaining, round_wait))
+                list(in_flight), timeout=remaining,
+                return_when=concurrent.futures.FIRST_COMPLETED)
+            if not done:
+                break
             for fut in done:
-                quality, ledger_id = futures[fut]
+                quality, ledger_id, host = in_flight.pop(fut)
+                if host:
+                    in_flight_hosts.discard(host)
                 if quality in verified:
                     continue
                 try:
@@ -4448,10 +4543,8 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
                 if result is None:
                     if rate_limited:
                         rate_limited_jobs.append((quality, ledger_id))
-                    if host_failed:
-                        host = host_of_ledger.get(int(ledger_id))
-                        if host:
-                            skipped_hosts.add(host)
+                    if host_failed and host:
+                        skipped_hosts.add(host)
                     continue
                 # A failover winner is a DIFFERENT row than the pressed
                 # one: the handle must name the row that actually

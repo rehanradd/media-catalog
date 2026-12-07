@@ -1808,6 +1808,28 @@ class V2DownloadPrepareTests(V2WireFixture):
             "SELECT id FROM cat_works WHERE title = 'Fallback Twins'")
         return best, sibling, work_id
 
+    def _hedge_twins(self):
+        """A work with two 1080p prints on DIFFERENT hosts (best on
+        gdtot, fallback on googleusercontent), Inception's shape with
+        the hosts split: the best print's host hangs while the
+        fallback's host answers at once. Built inline (not in
+        build_corpus) so the shared corpus is untouched. Returns
+        (best, sibling, work_id), best-first by quality score."""
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/hedge-twins-2024/",
+                      clean_title="Hedge Twins", year=2024, releases=[
+                          {"release_title":
+                           "Hedge Twins (2024) 1080p WEB-DL",
+                           "sources": [hoster_page("HG-BEST")]},
+                          {"release_title":
+                           "Hedge Twins (2024) 1080p HDTV",
+                           "sources": [cdn("HG-FALLBACK")]}])
+        self.project(rev=2)
+        best, sibling = self._twin_prints("Hedge Twins")
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Hedge Twins'")
+        return best, sibling, work_id
+
     def _print_ledger_id(self, print_id):
         """The cdn ledger id of one print's only source."""
         row = self.conn.execute(
@@ -2016,37 +2038,36 @@ class V2DownloadPrepareTests(V2WireFixture):
                                self.secret),
             best_ledger)
 
-    def test_work_id_slow_candidate_is_abandoned_for_the_fallback(self):
-        # Phase 2 (Inception, 2026-12-08): the best print's uploadflix
-        # links take 30–37 s to fail, so the fallback never got a turn
-        # inside the 15 s call. A candidate now gets at most the
-        # per-candidate bound (patched to 0.3 s here): the slow first
-        # resolve is abandoned and the fallback resolves instead.
-        # FAILS without the bound (the call waits out the slow resolve
-        # and the answer takes the slow call's full time).
-        _best, _sibling, work_id = self._fallback_twins()
-        calls = []
+    def test_work_id_slow_best_is_hedged_by_fallback_on_another_host(self):
+        # Phase 3 (Inception, 2026-12-08): the best print's host hangs
+        # (uploadflix, 30–37 s to fail) while a fallback on another
+        # host answers at once. The fallback hedges the hung best —
+        # it runs concurrently on its own host, not after the best is
+        # cut off — so the quality lists from the fallback without
+        # waiting out the hung best. FAILS without the per-slot
+        # pipeline (the fallback queues behind the hung best and the
+        # quality answers empty).
+        best, sibling, work_id = self._hedge_twins()
+        best_ledger = self._print_ledger_id(best)
+        sibling_ledger = self._print_ledger_id(sibling)
         tried = []
 
-        def _slow_then_ok(source_id, **kwargs):
+        def _hung_best_then_ok(source_id, **kwargs):
             tried.append(int(source_id))
-            calls.append((time.monotonic(), kwargs.get("deadline")))
-            if len(tried) == 1:
+            if int(source_id) == int(best_ledger):
                 time.sleep(3.0)
                 return {"success": False, "code": "no_playable_source",
                         "reason": "re_resolve_failed"}
             return {"success": True,
                     "url": "https://video-downloads.googleusercontent.com/"
-                           "FB-FALLBACK/file.mp4",
+                           "HG-FALLBACK/file.mp4",
                     "mime_type": "video/mp4",
                     "file_size_bytes": 123456789}
 
         started = time.monotonic()
         with unittest.mock.patch.object(
-                api_v2, "_PREPARE_PER_CANDIDATE_SECONDS", 0.3), \
-                unittest.mock.patch.object(
-                    fast_fetch, "resolve_live_source",
-                    side_effect=_slow_then_ok):
+                fast_fetch, "resolve_live_source",
+                side_effect=_hung_best_then_ok):
             reply = self.post("/api/v2/download/prepare",
                               {"work_id": work_id})
         elapsed = time.monotonic() - started
@@ -2054,25 +2075,65 @@ class V2DownloadPrepareTests(V2WireFixture):
         self.assertEqual(
             [(q["quality"], q["filename"], q["size_bytes"])
              for q in reply.json["qualities"]],
-            [("1080p", "Fallback Twins 1080p.mp4", 123456789)])
+            [("1080p", "Hedge Twins 1080p.mp4", 123456789)])
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            sibling_ledger, "the quality must come from the fallback")
+        self.assertEqual(len(tried), 2,
+                         "the hung best print and its fallback are pressed")
+        # The fallback's answer arrived without waiting out the hung
+        # best's 3 s: the hedge, not the hung host, set the pace.
+        self.assertLess(elapsed, 2.5,
+                        "the call must return before the hung best does")
+
+    def test_work_id_slow_but_live_best_is_not_cut_for_the_fallback(self):
+        # Phase 3 (FD regression, 2026-12-08): the best print is slow
+        # but live (FD's 1080p hubcloud, ~5–10 s to re-unwrap), and
+        # its fallback on another host is dead. The best is given the
+        # whole call deadline — there is no per-candidate bound to cut
+        # it off — so the quality lists from the best, not from the
+        # dead fallback. FAILS on the Phase 2 bound (the best is cut
+        # at the bound and the quality answers empty).
+        best, sibling, work_id = self._hedge_twins()
+        best_ledger = self._print_ledger_id(best)
+        tried = []
+
+        def _slow_ok_then_dead(source_id, **kwargs):
+            tried.append(int(source_id))
+            if int(source_id) == int(best_ledger):
+                time.sleep(3.0)
+                return {"success": True,
+                        "url": "https://video-downloads.googleusercontent.com/"
+                               "HG-BEST/file.mp4",
+                        "mime_type": "video/mp4",
+                        "file_size_bytes": 987654321}
+            return {"success": False, "code": "no_playable_source",
+                    "reason": "re_resolve_failed"}
+
+        started = time.monotonic()
+        with unittest.mock.patch.object(
+                fast_fetch, "resolve_live_source",
+                side_effect=_slow_ok_then_dead):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        elapsed = time.monotonic() - started
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Hedge Twins 1080p.mp4", 987654321)])
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            best_ledger, "the quality must come from the slow live best")
         self.assertEqual(len(tried), 2,
                          "the slow best print and its fallback are pressed")
-        # The fallback's answer arrived without waiting out the slow
-        # resolve's 3 s: the bound, not the slow host, set the pace.
-        self.assertLess(elapsed, 2.5,
-                        "the call must return before the slow resolve does")
-        # And the job handed the resolver a per-candidate deadline,
-        # not the 15 s call deadline, for the round that blocks the
-        # fallback: the first recorded deadline sits ~0.3 s after the
-        # call that received it. (The fallback's own round is the
-        # last, so it carries the full call deadline — nothing waits
-        # behind it.)
-        self.assertTrue(calls, "the resolver must be called")
-        entered, deadline = calls[0]
-        self.assertIsNotNone(deadline)
-        self.assertLess(deadline - entered, 0.6,
-                        "the candidate deadline must be the bound, "
-                        "not the call deadline")
+        # The call waited for the slow best to finish (3 s), not cut
+        # off early: a lower bound, so a bound that cuts the best
+        # fails this test.
+        self.assertGreaterEqual(
+            elapsed, 2.5, "the slow live best must be given its time")
 
     def test_work_id_failed_host_is_skipped_for_later_candidates(self):
         # Phase 2: a host that already failed at host level in this

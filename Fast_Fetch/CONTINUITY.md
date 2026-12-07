@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 330 session files (327 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 331 session files (328 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-08:** Phase 3 prepare — `checkpoints/20261208-prepare-phase3.md`.
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
 - **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.
