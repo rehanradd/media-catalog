@@ -2979,9 +2979,26 @@ class DetailViewModel @Inject constructor(
             KeepTarget.DeviceFile
         }
         if (primaryTarget != KeepTarget.EngineHls) {
-            // A file primary stands: every runner-up rides along, untried,
-            // for the device-file path's retry failover (the batch path
-            // passed them to enqueue before 1-21, and still does).
+            // A resumable file primary stands: every runner-up rides along,
+            // untried, for the device-file path's retry failover (the batch
+            // path passed them to enqueue before 1-21, and still does).
+            if (primaryMeta?.resumable == true || backupHandles.isEmpty()) {
+                return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null })
+            }
+            // 7 Dec 2026 (build 2817): a non-resumable file primary does not
+            // stand unchallenged — resolve the runner-ups (bounded, as the
+            // playlist branch does) so a resumable one can win the download.
+            // The first resumable runner-up wins; the runner-ups after it
+            // ride along, then the non-resumable primary as the last resort.
+            val tried = mutableListOf<Pair<String, StreamResponse?>>()
+            for ((index, backup) in backupHandles.take(MAX_KEEP_BACKUP_RESOLVES).withIndex()) {
+                val meta = runCatching { catalogRepository.resolveStream(backup) }.getOrNull()
+                tried += backup to meta
+                val choice = chooseKeepDownload(handle, primaryMeta, tried)
+                if (choice.target == KeepTarget.DeviceFile && choice.handle != handle) {
+                    return choice.copy(remainingBackups = backupHandles.drop(index + 1) + handle)
+                }
+            }
             return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null })
         }
         if (backupHandles.isEmpty()) {
@@ -4271,6 +4288,30 @@ internal fun chooseKeepDownload(
     }
     val primaryFailed = primaryMeta == null
     if (primaryTarget != KeepTarget.EngineHls) {
+        // 7 Dec 2026 (build 2817): a file primary that cannot resume yields
+        // to a resumable runner-up. The 720p copy's upstream ignores Range,
+        // so a pause restarts the whole download from zero; a resumable
+        // runner-up is a download the viewer can actually pause and resume.
+        // The non-resumable primary rides along last — a download that
+        // completes beats none — after every runner-up that was not tried.
+        if (primaryMeta?.resumable != true) {
+            for ((index, backup) in backups.withIndex()) {
+                val (backupHandle, backupMeta) = backup
+                if (backupMeta == null || !backupMeta.success || backupMeta.streamId == null) continue
+                if (keepTargetFor(backupMeta.mimeType, backupMeta.kind, backupMeta.fileSizeBytes) != KeepTarget.DeviceFile) continue
+                val resolved = backupMeta.resolvedStreamId
+                if (resolved != null && resolved != backupHandle) continue
+                if (backupMeta.resumable != true) continue
+                return KeepDownloadChoice(
+                    handle = backupHandle,
+                    target = KeepTarget.DeviceFile,
+                    sizeBytes = backupMeta.fileSizeBytes?.takeIf { it > 0 },
+                    resumable = true,
+                    remainingBackups = backups.drop(index + 1).map { it.first } + primaryHandle,
+                    primaryResolveFailed = primaryFailed,
+                )
+            }
+        }
         return KeepDownloadChoice(
             handle = primaryHandle,
             target = KeepTarget.DeviceFile,

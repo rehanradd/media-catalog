@@ -987,6 +987,10 @@ class PlayerViewModel @Inject constructor(
                     // controller, the resume point and the state all read 0.
                     val position = c.currentPosition
                     if (position > 0) lastPlayingPositionMs = position
+                    // 7 Dec 2026 (build 2817): latch seekability (see
+                    // seekableLatch) — once this item has reported seekable,
+                    // a seek issued while it buffers still goes through.
+                    if (c.isCurrentMediaItemSeekable) seekableLatch = true
                     _ui.update {
                         val duration = if (live) it.durationMs
                             else if (c.duration > 0) c.duration else it.durationMs
@@ -1433,7 +1437,15 @@ class PlayerViewModel @Inject constructor(
                 ),
             ),
         )
-        beginBundle(bundle, title, resumeKey = clean)
+        // 7 Dec 2026 (build 2817): a paused local file lost its position
+        // after a force-stop — rememberResume banks it in the local store,
+        // but this entry point never seeded it back, so a fresh process
+        // always started at 0:00. Seed it first, as the stream path does;
+        // a hung lookup never holds back Play (five seconds, then start).
+        viewModelScope.launch {
+            withTimeoutOrNull(5_000) { seedResumeFromStoredPositions(clean, null) }
+            beginBundle(bundle, title, resumeKey = clean)
+        }
     }
 
     /**
@@ -1793,6 +1805,9 @@ class PlayerViewModel @Inject constructor(
         // the start phase or the deadline clock (see [loadNow]).
         isQualitySwitch: Boolean = false,
     ) {
+        // 7 Dec 2026 (build 2817): a new address is a new item — its
+        // seekability is unknown until it reports, so the latch resets here.
+        seekableLatch = false
         // B5: starting any playback is the first play — the first-run Pick 3
         // card waits for it, so a first play from Live TV or a detail page
         // unlocks it too. Fire-and-forget; the write is idempotent.
@@ -2057,6 +2072,17 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * 7 Dec 2026 (build 2817): seekability is a property of the media, not
+     * of the moment. A tail-cued local file reports unseekable while Media3
+     * resolves a seek (buffering while it reads the Cues at the file's
+     * tail), and a +10 pressed in that window was dropped by the guard in
+     * [seekBy]/[seekTo]. Once this item has reported seekable, the latch
+     * holds it — Media3 queues a seek issued while buffering. Reset in
+     * [beginBundle]: a new address is a new item, unknown until it reports.
+     */
+    private var seekableLatch = false
+
+    /**
      * PL-13 (7 Dec 2026): the gate is Media3's own seekability, read
      * fresh from the controller — not the 200 ms-stale state. A seek on
      * unseekable media (tail-cued MKV, FLAG_DISABLE_SEEK_FOR_CUES) is a
@@ -2067,7 +2093,10 @@ class PlayerViewModel @Inject constructor(
      */
     fun seekBy(deltaMs: Long): Boolean {
         val c = controller ?: return false
-        if (!_ui.value.seekEnabled || !c.isCurrentMediaItemSeekable) return false
+        // Locked and live still refuse; seekability itself uses the latch.
+        val s = _ui.value
+        if (s.locked || s.isLive) return false
+        if (!c.isCurrentMediaItemSeekable && !seekableLatch) return false
         // Media3 1.3.1's Player has no seekBy(); an absolute relative-position seek is equivalent.
         c.seekTo((c.currentPosition + deltaMs).coerceAtLeast(0L))
         return true
@@ -2075,7 +2104,9 @@ class PlayerViewModel @Inject constructor(
 
     fun seekTo(positionMs: Long): Boolean {
         val c = controller ?: return false
-        if (!_ui.value.seekEnabled || !c.isCurrentMediaItemSeekable) return false
+        val s = _ui.value
+        if (s.locked || s.isLive) return false
+        if (!c.isCurrentMediaItemSeekable && !seekableLatch) return false
         c.seekTo(positionMs.coerceAtLeast(0))
         return true
     }

@@ -283,4 +283,83 @@ class DetailKeepRoutingTest {
         assertEquals(KeepTarget.DeviceFile, choice.target)
         assertTrue(choice.primaryResolveFailed)
     }
+
+    // ── 7 Dec 2026 (build 2817): prefer a resumable copy ───────────────
+    //
+    // The 720p copy's upstream (Google Drive video-downloads) ignores
+    // Range: a pause restarts the whole download from zero. When a
+    // runner-up copy of the same quality says resumable, the download
+    // takes it instead; the non-resumable primary rides along last — a
+    // download that completes beats none.
+
+    @Test
+    fun `a non-resumable file primary yields to a resumable backup`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to fileMeta("4737", size = 890_890_071L).copy(resumable = true)),
+        )
+        assertEquals("4737", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(890_890_071L, choice.sizeBytes)
+        assertTrue(choice.resumable)
+        assertEquals(listOf("4710"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `a resumable file primary stands and every backup rides along`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = true),
+            backups = listOf("4737" to fileMeta("4737", size = 890_890_071L).copy(resumable = true)),
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("4737"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `a non-resumable primary with no resumable backup stands`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4738" to fileMeta("4738").copy(resumable = false)),
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("4738"), choice.remainingBackups)
+        assertFalse(choice.resumable)
+    }
+
+    @Test
+    fun `a resumable backup that substitutes a different file is skipped`() {
+        val substituted = fileMeta("4737").copy(
+            resumable = true,
+            resolvedStreamId = "some-other-handle",
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to substituted),
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("4737"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `the first resumable backup wins and the primary rides along last`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf(
+                "4736" to fileMeta("4736").copy(resumable = false),
+                "4737" to fileMeta("4737", size = 890_890_071L).copy(resumable = true),
+                "4738" to fileMeta("4738").copy(resumable = true),
+            ),
+        )
+        assertEquals("4737", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("4738", "4710"), choice.remainingBackups)
+    }
 }

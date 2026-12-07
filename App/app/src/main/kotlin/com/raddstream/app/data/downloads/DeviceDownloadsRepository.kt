@@ -718,6 +718,58 @@ class DeviceDownloadsRepository @Inject constructor(
         return true
     }
 
+    /**
+     * 7 Dec 2026 (build 2817): a resume against a copy whose upstream
+     * ignores Range restarts from zero — the probe says so, and the single
+     * connection then gets a 200 to its own Range request. When the row
+     * still has runner-ups, switch it to the first one whose descriptor
+     * says resumable (the server's own Range measurement, proven to agree
+     * with a live Range probe) and restart on that copy, from zero on the
+     * new file but resumable thereafter. Unlike [reResolveAndRequeue] this
+     * does NOT start the service: the caller is the service itself, already
+     * driving this id, and it re-runs the download inline. The switch
+     * consumes the winning backup, so repeated switches terminate.
+     */
+    internal suspend fun switchToResumableBackup(id: String): Boolean = withContext(Dispatchers.IO) {
+        val entry = load().firstOrNull { it.id == id } ?: return@withContext false
+        if (entry.backupHandles.isEmpty()) return@withContext false
+        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return@withContext false
+        for ((index, backup) in entry.backupHandles.withIndex()) {
+            val meta = runCatching { apiProvider.current().resolveStream(backup, "0") }.getOrNull()
+            if (meta == null || !meta.success || meta.streamId == null) continue
+            val resolved = meta.resolvedStreamId
+            if (resolved != null && resolved != backup) continue
+            if (meta.resumable != true) continue
+            if (videoMime(meta.mimeType, meta.kind) == null) continue
+            // A Mega ciphertext copy needs its own decrypting proxy, which
+            // is per-process; a switch must not hijack it mid-download.
+            if (meta.decrypt?.lowercase() == "aes-ctr") continue
+            val downloadUrl = withVipPass(
+                downloadRedirectUrl(baseUrl, backup),
+                syncAccountRepository.currentVipPass(),
+            )
+            // Restart from zero on the new copy: the fresh resolve may name
+            // a different file, and resetResume clears the segment journal,
+            // whose ranges describe bytes of a download that no longer exists.
+            // The old copy rides along last — a download that completes beats none.
+            resetResume(id)
+            update(id) {
+                it.copy(
+                    url = downloadUrl,
+                    handle = backup,
+                    backupHandles = entry.backupHandles.drop(index + 1) + entry.handle,
+                    state = DeviceDownloadState.QUEUED,
+                    bytesTotal = meta.fileSizeBytes?.takeIf { size -> size > 0 } ?: it.bytesTotal,
+                    error = null,
+                    errorKind = null,
+                    attempts = RetryPolicy.nextAttempt(it.attempts),
+                )
+            }
+            return@withContext true
+        }
+        false
+    }
+
     fun requestRemove(id: String) {
         val current = load().firstOrNull { it.id == id } ?: return
         if (current.state == DeviceDownloadState.READY ||

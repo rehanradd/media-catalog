@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.CacheOrigin
+import com.raddstream.app.data.cache.CachePriority
 import com.raddstream.app.data.cache.CacheTaskEntity
 import com.raddstream.app.data.cache.CacheTaskState
 import com.raddstream.app.data.cache.ConnectivityProbe
@@ -68,6 +69,18 @@ internal val QUALITY_ONLY_TITLE: Regex = Regex(
         "(?:Standard|High|Medium|Low|Best|Original)(?:\\s+quality)?|quality)$",
     RegexOption.IGNORE_CASE,
 )
+
+/**
+ * 7 Dec 2026 (build 2817): a preview is silent by contract — the player
+ * seeding bytes ahead of the playhead must never produce a Downloads row
+ * for bytes nobody asked for. The engine's own comments say so in three
+ * places, but nothing enforced it, so the Auto tap's preview keep showed
+ * up as a phantom "Standard" row after a force-stop and relaunch. A
+ * promoted keep is USER_REQUESTED, never AUTO_PREVIEW, so it still shows.
+ * Extracted so the rule is unit-testable (see DownloadsRulesTest).
+ */
+internal fun shouldShowKeepRow(task: CacheTaskEntity): Boolean =
+    task.priorityEnum != CachePriority.AUTO_PREVIEW
 
 /**
  * One offline keep as the Downloads screen should render it, projected from the cache engine's
@@ -765,6 +778,9 @@ class DownloadsViewModel @Inject constructor(
      * DELETED), so a row in either state is a stale read, not a list entry.
      */
     private fun toKeptItem(task: CacheTaskEntity): KeptItem? {
+        // A preview the viewer never asked for must never render a row
+        // (see shouldShowKeepRow above).
+        if (!shouldShowKeepRow(task)) return null
         val now = System.currentTimeMillis()
         val expiresAt = expiryFor(task)
         val state = when (task.stateEnum) {
