@@ -360,7 +360,7 @@ internal fun SleepSheet(state: PlayerUiState, vm: PlayerViewModel) {
             SheetSegmentedRow(
                 cells = SleepTimerState.SHEET_PRESETS_MS.map { preset ->
                     SheetSegmentedCell(
-                        label = "${preset / 60_000}",
+                        label = stringResource(R.string.player_sleep_preset_minutes, preset / 60_000),
                         selected = preset == runningPreset,
                     ) { vm.startSleepCountdown(preset); vm.hideSleepSheet() }
                 },
@@ -524,7 +524,7 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
             // directly below with no gap — one control, not three.
             StepperHeaderRow(
                 label = stringResource(R.string.player_subtitle_size_label),
-                valueLabel = stringResource(R.string.player_subtitle_percent_value, state.subtitle.sizePercent),
+                valueLabel = stringResource(R.string.player_percent, state.subtitle.sizePercent),
                 onDown = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent - 10).coerceIn(50, 200))) },
                 onUp = { vm.setSubtitleSettings(state.subtitle.copy(sizePercent = (state.subtitle.sizePercent + 10).coerceIn(50, 200))) },
                 downDescription = stringResource(R.string.player_subtitle_size_down),
@@ -539,7 +539,7 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
 
             StepperHeaderRow(
                 label = stringResource(R.string.player_subtitle_position_label),
-                valueLabel = stringResource(R.string.player_subtitle_percent_value, (state.subtitle.bottomFraction * 100).toInt()),
+                valueLabel = stringResource(R.string.player_percent, (state.subtitle.bottomFraction * 100).toInt()),
                 onDown = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction - 0.05f).coerceIn(0f, 0.3f))) },
                 onUp = { vm.setSubtitleSettings(state.subtitle.copy(bottomFraction = (state.subtitle.bottomFraction + 0.05f).coerceIn(0f, 0.3f))) },
                 downDescription = stringResource(R.string.player_subtitle_position_down),

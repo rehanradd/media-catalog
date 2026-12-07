@@ -247,10 +247,10 @@
          label lives apart from the formatted value above. -->
     <string name="player_subtitle_size_label">Size</string>
     <string name="player_subtitle_position_label">Bottom position</string>
-    <!-- Spacious pass: the merged stepper row prints the bare value in
-         the centre ("100%", "30%") — the formatted strings above already
-         carry the label, so they would repeat it. -->
-    <string name="player_subtitle_percent_value">%1$d%%</string>
+    <!-- Spacious pass: the Sleep sheet's segmented presets print the bare
+         minute number ("15", "30") — a positional placeholder, so the
+         prose stays in resources, not in the composable. -->
+    <string name="player_sleep_preset_minutes">%1$d</string>
     <!-- Round 2 (P10): the subtitle-sheet steppers — the button equivalents
          of the size/position sliders, a tap moves one step. -->
     <string name="player_subtitle_size_down">Decrease subtitle size</string>
