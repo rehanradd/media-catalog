@@ -14,6 +14,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -96,6 +98,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -157,16 +160,22 @@ import com.raddstream.app.ui.theme.RaddMotion
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 import com.raddstream.app.ui.components.isWhiteLogoArt
+import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.viewmodel.DOWNLOAD_PREPARING_LABEL
+import com.raddstream.app.viewmodel.DetailDownloadAction
+import com.raddstream.app.viewmodel.DetailDownloadProgress
 import com.raddstream.app.viewmodel.DetailNavigationEvent
 import com.raddstream.app.viewmodel.DetailViewModel
-import com.raddstream.app.viewmodel.DownloadBannerState
 import com.raddstream.app.viewmodel.EpisodeGroup
 import com.raddstream.app.viewmodel.EpisodeProgress
 import com.raddstream.app.viewmodel.QualitySheetMode
 import com.raddstream.app.viewmodel.QualitySheetRow
 import com.raddstream.app.viewmodel.QualitySheetState
 import com.raddstream.app.viewmodel.RankedPrint
+import com.raddstream.app.viewmodel.detailDownloadActionFor
+import com.raddstream.app.viewmodel.detailDownloadStateLabel
+import com.raddstream.app.viewmodel.downloadMorphDescriptionFor
+import com.raddstream.app.viewmodel.downloadMorphTextFor
 import com.raddstream.app.network.models.Resolution
 import com.raddstream.app.viewmodel.ResumePoint
 import com.raddstream.app.viewmodel.SHEET_BAND_ORDER
@@ -694,9 +703,12 @@ fun DetailScreen(
                 downloadLabel = state.downloadLabel,
                 downloadEnabled = state.downloadEnabled,
                 onDownloadPrimary = { downloadWithStoragePermission { viewModel.onDownloadPrimary() } },
-                // Frame-audit D1: the live download banner rides under
-                // the actions; a tap opens Downloads.
-                downloadBanner = state.downloadBanner,
+                // Spacious progress lane: the inline progress row rides
+                // under the actions; a tap opens Downloads, the row's
+                // action button pauses / resumes in place.
+                downloadProgress = state.downloadProgress,
+                onPauseDownload = viewModel::pauseActiveDownload,
+                onResumeDownload = viewModel::resumeActiveDownload,
                 onOpenDownloads = onOpenDownloads,
                 playHint = state.playHint,
                 downloadHint = state.downloadHint,
@@ -795,6 +807,9 @@ fun DetailScreen(
             onDismiss = viewModel::dismissQualitySheet,
             onSelectOption = { option -> viewModel.selectQualityBand(option.band) },
             onSelectAuto = { viewModel.selectQualityBand(LadderForScope.AUTO) },
+            // Spacious progress lane: the sheet's per-rung rows show
+            // their own rung's progress from the same ledger.
+            downloadProgressByHandle = state.downloadProgressByHandle,
         )
     }
 }
@@ -1098,11 +1113,17 @@ internal fun DetailContent(
     downloadEnabled: Boolean = false,
     onDownloadPrimary: () -> Unit = {},
     /**
-     * Frame-audit D1 (29 Nov 2026): the live download banner — null when
-     * nothing this screen started is downloading. [onOpenDownloads]
-     * opens Downloads when the banner is tapped.
+     * Spacious progress lane (7 Dec 2026): the active download for
+     * this title, from the same ledger the Downloads screen reads —
+     * null when nothing for this title is moving. The button morphs
+     * on it, the inline row under the actions paints it, and the
+     * sheet rungs read it by handle. [onPauseDownload] /
+     * [onResumeDownload] are the row's in-place actions; a tap on the
+     * row itself opens Downloads via [onOpenDownloads].
      */
-    downloadBanner: DownloadBannerState? = null,
+    downloadProgress: DetailDownloadProgress? = null,
+    onPauseDownload: () -> Unit = {},
+    onResumeDownload: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     playHint: String? = null,
     downloadHint: String? = null,
@@ -1344,6 +1365,7 @@ internal fun DetailContent(
                     onPlayPrimary = onPlayPrimary,
                 downloadLabel = downloadLabel,
                 downloadEnabled = downloadEnabled,
+                downloadProgress = downloadProgress,
                 onDownloadPrimary = onDownloadPrimary,
                 playHint = playHint,
                 downloadHint = downloadHint,
@@ -1353,17 +1375,29 @@ internal fun DetailContent(
             }
         }
 
-        // Frame-audit D1 (29 Nov 2026): the live download banner sits
-        // directly under the actions, as an in-flow list item — a dark
-        // card that matches the theme, never a white snackbar, never
-        // covering the episode rows below it. Real bytes / percent / ETA
-        // while the download moves, "Downloaded ✓" when it lands, gone
-        // 4 s later. A tap opens Downloads.
-        downloadBanner?.let { banner ->
+        // Spacious progress lane (7 Dec 2026): the inline progress row
+        // sits directly under the actions, as an in-flow list item —
+        // quality + % + bytes + state + pause/resume, from the same
+        // ledger the Downloads screen reads. It replaces the D1 banner
+        // card in this seat: same dark card, richer state, and it stays
+        // while the download moves instead of clearing 4 s after it
+        // lands (a landed file is the button's own "✓ Downloaded").
+        // A tap opens Downloads; the action button pauses / resumes in
+        // place. Nothing renders when no download exists for the title.
+        downloadProgress?.let { progress ->
             item {
-                DownloadBannerCard(
-                    banner = banner,
+                DetailDownloadProgressRow(
+                    progress = progress,
                     modifier = pageSides,
+                    onAction = {
+                        when (detailDownloadActionFor(progress, hasLocalUri = false)) {
+                            DetailDownloadAction.PAUSE -> onPauseDownload()
+                            DetailDownloadAction.RESUME,
+                            DetailDownloadAction.RETRY -> onResumeDownload()
+                            DetailDownloadAction.PLAY_LOCAL,
+                            DetailDownloadAction.NONE -> Unit
+                        }
+                    },
                     onOpenDownloads = onOpenDownloads,
                 )
             }
@@ -2291,19 +2325,55 @@ internal const val DetailContentListTag = "detailContentList"
  * line at PIXEL_5 width and at 1.3x font scale.
  */
 /**
- * Frame-audit D1 (29 Nov 2026): the live download banner — a dark
- * in-flow card under the action buttons, never a white snackbar and
- * never covering list rows. It shows the download's real progress
- * (bytes / percent / ETA from the ViewModel) while it moves, a jade
- * bar under the text, and "Downloaded ✓" when it lands; the ViewModel
- * clears it 4 s later. A tap opens Downloads.
+ * Spacious progress lane (7 Dec 2026): the inline download row — a
+ * dark in-flow card under the action buttons, never a white snackbar
+ * and never covering list rows. It shows the active download for THIS
+ * title: the rung's label, the real percent and bytes, the state
+ * (Downloading / Queued / Paused / failed with its cause), and a
+ * one-tap pause / resume / retry — all from the same ledger row the
+ * Downloads screen reads, never a fake animation. The wave bar is
+ * the M3 Expressive determinate [LinearWavyProgressIndicator] in
+ * jade; a paused row dims it instead of hiding it, so a pause reads
+ * as a pause and not a disappearance. A tap anywhere else on the card
+ * opens Downloads. The row only ever renders while a download for
+ * this title is moving or stopped — a landed file is the button's own
+ * "✓ Downloaded", and a title with no download shows nothing here.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DownloadBannerCard(
-    banner: DownloadBannerState,
+private fun DetailDownloadProgressRow(
+    progress: DetailDownloadProgress,
     modifier: Modifier = Modifier,
+    onAction: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
 ) {
+    val action = detailDownloadActionFor(progress, hasLocalUri = false)
+    val stateLabel = detailDownloadStateLabel(progress)
+    val percentText = progress.percent?.let { " · $it%" }.orEmpty()
+    val bytesLine = when (progress.state) {
+        DeviceDownloadState.DOWNLOADING -> when {
+            progress.stalled -> "Stalled — check connection"
+            progress.bytesTotal > 0 ->
+                "${QualityOption.formatBytes(progress.bytesDownloaded)} of " +
+                    "${QualityOption.formatBytes(progress.bytesTotal)}$percentText"
+            else -> "${QualityOption.formatBytes(progress.bytesDownloaded)} downloaded"
+        }
+        DeviceDownloadState.QUEUED -> "Waiting to start"
+        DeviceDownloadState.PAUSED -> if (progress.bytesTotal > 0) {
+            "${QualityOption.formatBytes(progress.bytesDownloaded)} of " +
+                "${QualityOption.formatBytes(progress.bytesTotal)} saved$percentText"
+        } else {
+            "${QualityOption.formatBytes(progress.bytesDownloaded)} saved"
+        }
+        DeviceDownloadState.FAILED ->
+            (progress.failureReason ?: "Download failed") +
+                (progress.percent?.let { " · $it% saved" } ?: "")
+        DeviceDownloadState.PARTIAL ->
+            progress.failureReason ?: "Partially saved — retry to finish the missing parts"
+        DeviceDownloadState.READY -> "Downloaded"
+    }
+    val pauseSource = remember { MutableInteractionSource() }
+    val resumeSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -2319,34 +2389,81 @@ private fun DownloadBannerCard(
         ) {
             Icon(
                 painter = painterResource(
-                    if (banner.isComplete) R.drawable.ic_action_check else R.drawable.ic_action_download,
+                    when (progress.state) {
+                        DeviceDownloadState.PAUSED -> R.drawable.ic_player_pause
+                        DeviceDownloadState.FAILED,
+                        DeviceDownloadState.PARTIAL -> R.drawable.ic_action_refresh
+                        DeviceDownloadState.READY -> R.drawable.ic_action_check
+                        else -> R.drawable.ic_action_download
+                    },
                 ),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
             )
-            Text(
-                text = banner.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "See downloads",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${progress.label} · $stateLabel",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = bytesLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            when (action) {
+                DetailDownloadAction.PAUSE -> {
+                    IconButton(
+                        onClick = onAction,
+                        interactionSource = pauseSource,
+                        modifier = Modifier
+                            .pressScale(pauseSource)
+                            .semantics { contentDescription = "Pause download" },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_player_pause),
+                            contentDescription = null,
+                        )
+                    }
+                }
+                DetailDownloadAction.RESUME, DetailDownloadAction.RETRY -> {
+                    val label = if (action == DetailDownloadAction.RETRY) "Retry" else "Resume"
+                    OutlinedButton(
+                        onClick = onAction,
+                        interactionSource = resumeSource,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .pressScale(resumeSource)
+                            .semantics { contentDescription = "$label download" },
+                    ) {
+                        Text(label)
+                    }
+                }
+                DetailDownloadAction.PLAY_LOCAL, DetailDownloadAction.NONE -> Unit
+            }
         }
-        if (!banner.isComplete && banner.progress != null) {
-            LinearProgressIndicator(
-                progress = { banner.progress },
-                modifier = Modifier.fillMaxWidth().height(6.dp),
+        if (progress.state == DeviceDownloadState.DOWNLOADING ||
+            progress.state == DeviceDownloadState.QUEUED ||
+            progress.state == DeviceDownloadState.PAUSED
+        ) {
+            LinearWavyProgressIndicator(
+                progress = { progress.progress ?: Float.NaN },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (progress.state == DeviceDownloadState.PAUSED) 0.45f else 1f),
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                strokeCap = StrokeCap.Round,
             )
         }
     }
+    PressHaptics(pauseSource)
+    PressHaptics(resumeSource)
 }
 
 @Composable
@@ -2365,6 +2482,15 @@ private fun PrimaryActions(
     /** The Download label: "Download", or "✓ Downloaded" when the file is already on this device. */
     downloadLabel: String,
     downloadEnabled: Boolean,
+    /**
+     * Spacious progress lane (7 Dec 2026): the active download for
+     * this title, or null when nothing for it is moving. The Download
+     * button morphs on it in place — ring + % while downloading,
+     * "Paused" / "Retry" while stopped, check + "Downloaded" once it
+     * lands — and the tap pauses / resumes / retries instead of
+     * opening the sheet. Null keeps the exact idle button.
+     */
+    downloadProgress: DetailDownloadProgress? = null,
     onDownloadPrimary: () -> Unit,
     /**
      * P0-8: only the reason a greyed Play is greyed still shows, as one
@@ -2388,6 +2514,36 @@ private fun PrimaryActions(
         // UI-fix P1-X1: press scale + haptic on the primary action.
         val playSource = remember { MutableInteractionSource() }
         PressHaptics(playSource)
+        // Spacious progress lane: the Download button's own press
+        // source, and the start confirmation — a brief spring scale
+        // the moment a download for this title starts moving. The
+        // pulse is a reaction to the real ledger state (QUEUED /
+        // DOWNLOADING), never a timer on its own: it fires once per
+        // transition into a moving state, rides the M3 Expressive
+        // spatial spring, and settles in ~450 ms. Calm, no confetti,
+        // no banner.
+        val downloadSource = remember { MutableInteractionSource() }
+        PressHaptics(downloadSource)
+        var downloadStartPulse by remember { mutableStateOf(false) }
+        var prevDownloadState by remember { mutableStateOf<DeviceDownloadState?>(null) }
+        LaunchedEffect(downloadProgress?.id, downloadProgress?.state) {
+            val moving = downloadProgress?.state == DeviceDownloadState.DOWNLOADING ||
+                downloadProgress?.state == DeviceDownloadState.QUEUED
+            if (moving && prevDownloadState != downloadProgress?.state) {
+                downloadStartPulse = true
+                try {
+                    delay(450)
+                } finally {
+                    downloadStartPulse = false
+                }
+            }
+            prevDownloadState = downloadProgress?.state
+        }
+        val downloadPulseScale by animateFloatAsState(
+            targetValue = if (downloadStartPulse) 1.04f else 1f,
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            label = "downloadStartPulse",
+        )
         // P2 (Nov 2026): the pill shows the short verb only — the full
         // cost label ("Download · 1080p · 1.3 GB", "Download S1:E2 · …")
         // never fits the narrow pill and wrapped mid-word ("Down /
@@ -2456,11 +2612,20 @@ private fun PrimaryActions(
             FilledTonalButton(
                 onClick = onDownloadPrimary,
                 enabled = downloadEnabled,
+                interactionSource = downloadSource,
                 modifier = Modifier
                     .weight(1.25f)
                     .heightIn(min = 48.dp)
+                    .graphicsLayer {
+                        scaleX = downloadPulseScale
+                        scaleY = downloadPulseScale
+                    }
+                    .pressScale(downloadSource)
                     .testTag(PrimaryDownloadPillTag)
-                    .semantics { contentDescription = downloadLabel },
+                    .semantics {
+                        contentDescription = downloadProgress?.let { downloadMorphDescriptionFor(it) }
+                            ?: downloadLabel
+                    },
                 shape = CircleShape,
                 // Audit Q3 (1 Dec 2026): explicit colors — the default tonal
                 // colors resolve to the coral secondaryContainer, which reads
@@ -2485,6 +2650,18 @@ private fun PrimaryActions(
                 // already says it better. The exact label stays the
                 // button's spoken name (the semantics above), so
                 // TalkBack hears the full sentence either way.
+                //
+                // Spacious progress lane (7 Dec 2026): the pill morphs
+                // in place on the live download — a determinate ring +
+                // % while it moves (indeterminate while the total is
+                // still unknown, never a guessed share), "Paused" /
+                // "Retry" while it is stopped, check + "Downloaded"
+                // once it lands. The morph rides the same state the
+                // inline row paints, so the button and the row can
+                // never disagree; the 2829 paths above (RETRY_LOAD /
+                // REPREPARE / SHOW_NO_COPY) never reach a morph state,
+                // because there is no download to morph on. The tap
+                // pauses / resumes / retries in place.
                 if (downloadLabel == DOWNLOAD_PREPARING_LABEL) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
@@ -2498,6 +2675,68 @@ private fun PrimaryActions(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                } else if (downloadProgress != null) {
+                    when (downloadProgress.state) {
+                        DeviceDownloadState.DOWNLOADING -> {
+                            CircularProgressIndicator(
+                                progress = { downloadProgress.progress ?: Float.NaN },
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.5.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = downloadMorphTextFor(downloadProgress),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DeviceDownloadState.QUEUED -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.5.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = downloadMorphTextFor(downloadProgress),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DeviceDownloadState.PAUSED -> {
+                            Icon(painterResource(R.drawable.ic_player_pause), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = downloadMorphTextFor(downloadProgress),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DeviceDownloadState.FAILED, DeviceDownloadState.PARTIAL -> {
+                            Icon(painterResource(R.drawable.ic_action_refresh), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = downloadMorphTextFor(downloadProgress),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DeviceDownloadState.READY -> {
+                            Icon(painterResource(R.drawable.ic_action_check), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = downloadMorphTextFor(downloadProgress),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 } else {
                     Icon(painterResource(R.drawable.ic_action_download_filled), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -2740,6 +2979,12 @@ internal fun DetailQualitySheet(
     onSelectOption: (QualityOption) -> Unit = {},
     /** Audit Detail #1: BROWSE mode only — the Auto row picks Auto. */
     onSelectAuto: () -> Unit = {},
+    /**
+     * Spacious progress lane (7 Dec 2026): the ledger rows for this
+     * title keyed by handle, so a DOWNLOAD row can show its own rung's
+     * progress from the same source as the inline row.
+     */
+    downloadProgressByHandle: Map<String, DetailDownloadProgress> = emptyMap(),
 ) {
     PlayerSheet(onDismiss = onDismiss) {
         DetailQualitySheetContent(
@@ -2751,6 +2996,7 @@ internal fun DetailQualitySheet(
             onLockedRow = onLockedRow,
             onSelectOption = onSelectOption,
             onSelectAuto = onSelectAuto,
+            downloadProgressByHandle = downloadProgressByHandle,
         )
     }
 }
@@ -2778,6 +3024,8 @@ internal fun DetailQualitySheetContent(
     onSelectOption: (QualityOption) -> Unit = {},
     /** Audit Detail #1: BROWSE mode only — the Auto row picks Auto. */
     onSelectAuto: () -> Unit = {},
+    /** Spacious progress lane: the ledger rows for this title, keyed by handle. */
+    downloadProgressByHandle: Map<String, DetailDownloadProgress> = emptyMap(),
 ) {
     Column(
         modifier = Modifier
@@ -2830,6 +3078,15 @@ internal fun DetailQualitySheetContent(
             for (row in sheet.rows) {
                 DetailQualityRowView(
                     row = row,
+                    // Spacious progress lane: a DOWNLOAD row shows its
+                    // own rung's progress from the same ledger the
+                    // inline row reads — same state, never a second
+                    // source. Other modes keep their rows bare.
+                    downloadProgress = if (sheet.mode == QualitySheetMode.DOWNLOAD) {
+                        row.option?.streamId?.let { downloadProgressByHandle[it] }
+                    } else {
+                        null
+                    },
                     onClick = {
                         val option = row.option
                         if (option == null) {
@@ -2860,6 +3117,13 @@ private fun DetailQualityRowView(
     row: QualitySheetRow,
     onClick: () -> Unit,
     onLocked: () -> Unit,
+    /**
+     * Spacious progress lane (7 Dec 2026): this rung's own download,
+     * when one is moving or stopped — the same ledger row the inline
+     * progress row paints. Null when the rung has no download (the
+     * usual state) or when the sheet is not in DOWNLOAD mode.
+     */
+    downloadProgress: DetailDownloadProgress? = null,
 ) {
     Surface(
         onClick = { if (row.isLocked) onLocked() else onClick() },
@@ -2930,6 +3194,56 @@ private fun DetailQualityRowView(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                // Spacious progress lane: the rung's own progress, under
+                // the details line — a slim jade bar (flat, not wavy:
+                // the wave lives on the inline row only) plus the state
+                // in plain words. Paused dims the bar; a failed rung
+                // names its cause instead of a bar; a landed rung shows
+                // its check. Same ledger row as the inline row, so the
+                // sheet and the page can never disagree.
+                downloadProgress?.let { rung ->
+                    Spacer(Modifier.height(4.dp))
+                    when (rung.state) {
+                        DeviceDownloadState.READY -> {
+                            Text(
+                                text = "Downloaded ✓",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        DeviceDownloadState.FAILED, DeviceDownloadState.PARTIAL -> {
+                            Text(
+                                text = rung.failureReason ?: detailDownloadStateLabel(rung),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        else -> {
+                            LinearProgressIndicator(
+                                progress = { rung.progress ?: Float.NaN },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .alpha(if (rung.state == DeviceDownloadState.PAUSED) 0.45f else 1f),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${rung.percent?.let { "$it% · " }.orEmpty()}${detailDownloadStateLabel(rung)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (rung.state == DeviceDownloadState.PAUSED) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

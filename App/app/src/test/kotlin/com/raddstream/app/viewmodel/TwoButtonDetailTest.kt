@@ -1,5 +1,7 @@
 package com.raddstream.app.viewmodel
 
+import com.raddstream.app.data.downloads.DeviceDownload
+import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.network.models.CoverageType
 import com.raddstream.app.network.models.LadderAuto
 import com.raddstream.app.network.models.LadderLink
@@ -974,5 +976,205 @@ class TwoButtonDetailTest {
         assertEquals(listOf("tok720", "tok480"), rows.map { it.option?.streamId })
         assertEquals(listOf("Show 720p.mkv", "Show 480p.mkv"), rows.map { it.option?.fileName })
         assertTrue(rows.none { it.isDead })
+    }
+
+    // ── Inline download progress (Dec 2026, spacious progress lane) ──
+
+    private fun download(
+        id: String,
+        handle: String,
+        state: DeviceDownloadState,
+        bytesDownloaded: Long = 0L,
+        bytesTotal: Long = 0L,
+        printLabel: String = "720p HD",
+        failureReason: String? = null,
+        stalled: Boolean = false,
+    ) = DeviceDownload(
+        id = id,
+        title = "Toy Story 5",
+        printLabel = printLabel,
+        state = state,
+        bytesDownloaded = bytesDownloaded,
+        bytesTotal = bytesTotal,
+        localUri = null,
+        handle = handle,
+        mimeType = "video/mp4",
+        fileName = "toy-story-5.mp4",
+        failureReason = failureReason,
+        stalled = stalled,
+    )
+
+    private fun progress(
+        id: String = "d1",
+        handle: String = "tok720",
+        state: DeviceDownloadState = DeviceDownloadState.DOWNLOADING,
+        percent: Int? = 58,
+        stalled: Boolean = false,
+        failureReason: String? = null,
+    ) = DetailDownloadProgress(
+        id = id,
+        handle = handle,
+        label = "720p HD",
+        state = state,
+        progress = percent?.let { it / 100f },
+        percent = percent,
+        bytesDownloaded = 376_000_000L,
+        bytesTotal = 646_000_000L,
+        failureReason = failureReason,
+        stalled = stalled,
+    )
+
+    @Test
+    fun `the active download is the moving row, not a paused or landed one`() {
+        val rows = listOf(
+            download("d-ready", "tok1080", DeviceDownloadState.READY, 1_000L, 1_000L, "1080p Full HD"),
+            download("d-paused", "tok480", DeviceDownloadState.PAUSED, 100L, 1_000L, "480p"),
+            download("d-moving", "tok720", DeviceDownloadState.DOWNLOADING, 376_000_000L, 646_000_000L),
+        )
+        val active = activeDownloadForTitle(rows, setOf("tok720", "tok480", "tok1080"))
+        assertEquals("d-moving", active?.id)
+        assertEquals(58, active?.percent)
+        assertEquals(376_000_000L, active?.bytesDownloaded)
+        assertEquals(646_000_000L, active?.bytesTotal)
+    }
+
+    @Test
+    fun `a queued row outranks a paused one, a paused one outranks a failed one`() {
+        val rows = listOf(
+            download("d-failed", "tok720", DeviceDownloadState.FAILED, 100L, 1_000L),
+            download("d-paused", "tok720", DeviceDownloadState.PAUSED, 200L, 1_000L),
+        )
+        assertEquals("d-paused", activeDownloadForTitle(rows, setOf("tok720"))?.id)
+        val queued = listOf(
+            download("d-paused", "tok720", DeviceDownloadState.PAUSED, 200L, 1_000L),
+            download("d-queued", "tok720", DeviceDownloadState.QUEUED, 0L, 1_000L),
+        )
+        assertEquals("d-queued", activeDownloadForTitle(queued, setOf("tok720"))?.id)
+    }
+
+    @Test
+    fun `a landed file alone is no progress row, and another title never matches`() {
+        val ready = listOf(
+            download("d-ready", "tok720", DeviceDownloadState.READY, 646_000_000L, 646_000_000L),
+        )
+        assertNull(activeDownloadForTitle(ready, setOf("tok720")))
+        val moving = listOf(
+            download("d-moving", "tok-other", DeviceDownloadState.DOWNLOADING, 10L, 100L),
+        )
+        assertNull(activeDownloadForTitle(moving, setOf("tok720")))
+        assertNull(activeDownloadForTitle(moving, emptySet()))
+    }
+
+    @Test
+    fun `the projection keeps the real numbers and falls back to the title for a blank label`() {
+        val row = download(
+            "d1", "tok720", DeviceDownloadState.DOWNLOADING,
+            bytesDownloaded = 376_000_000L, bytesTotal = 646_000_000L,
+            printLabel = "",
+        )
+        val mapped = detailDownloadProgressFor(row)
+        assertEquals("Toy Story 5", mapped.label)
+        assertEquals(0.58f, mapped.progress!!, 0.01f)
+        assertEquals(58, mapped.percent)
+        val unknownTotal = download("d2", "tok720", DeviceDownloadState.DOWNLOADING, 10L, 0L)
+        val unknown = detailDownloadProgressFor(unknownTotal)
+        assertNull(unknown.progress)
+        assertNull(unknown.percent)
+    }
+
+    @Test
+    fun `the per-handle map carries every rung including a landed one`() {
+        val rows = listOf(
+            download("d-ready", "tok1080", DeviceDownloadState.READY, 1_000L, 1_000L, "1080p Full HD"),
+            download("d-moving", "tok720", DeviceDownloadState.DOWNLOADING, 376_000_000L, 646_000_000L),
+            download("d-other", "tok-nope", DeviceDownloadState.DOWNLOADING, 1L, 2L),
+        )
+        val byHandle = downloadProgressByHandleFor(rows, setOf("tok720", "tok1080"))
+        assertEquals(setOf("tok720", "tok1080"), byHandle.keys)
+        assertEquals(DeviceDownloadState.READY, byHandle["tok1080"]?.state)
+        assertEquals(58, byHandle["tok720"]?.percent)
+    }
+
+    @Test
+    fun `the tap action follows the state: pause, resume, retry, play, none`() {
+        assertEquals(
+            DetailDownloadAction.PAUSE,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.DOWNLOADING), hasLocalUri = false),
+        )
+        assertEquals(
+            DetailDownloadAction.PAUSE,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.QUEUED), hasLocalUri = false),
+        )
+        assertEquals(
+            DetailDownloadAction.RESUME,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.PAUSED), hasLocalUri = false),
+        )
+        assertEquals(
+            DetailDownloadAction.RETRY,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.FAILED), hasLocalUri = false),
+        )
+        assertEquals(
+            DetailDownloadAction.RETRY,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.PARTIAL), hasLocalUri = false),
+        )
+        assertEquals(
+            DetailDownloadAction.PLAY_LOCAL,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.READY), hasLocalUri = true),
+        )
+        assertEquals(
+            DetailDownloadAction.NONE,
+            detailDownloadActionFor(progress(state = DeviceDownloadState.READY), hasLocalUri = false),
+        )
+        assertEquals(DetailDownloadAction.NONE, detailDownloadActionFor(null, hasLocalUri = false))
+    }
+
+    @Test
+    fun `the morph text and state label spell each state in plain words`() {
+        assertEquals("58%", downloadMorphTextFor(progress(percent = 58)))
+        assertEquals("Downloading", downloadMorphTextFor(progress(percent = null)))
+        assertEquals("Queued", downloadMorphTextFor(progress(state = DeviceDownloadState.QUEUED)))
+        assertEquals("Paused", downloadMorphTextFor(progress(state = DeviceDownloadState.PAUSED)))
+        assertEquals("Retry", downloadMorphTextFor(progress(state = DeviceDownloadState.FAILED)))
+        assertEquals("Downloaded", downloadMorphTextFor(progress(state = DeviceDownloadState.READY)))
+        assertEquals("Downloading", detailDownloadStateLabel(progress()))
+        assertEquals("Paused", detailDownloadStateLabel(progress(state = DeviceDownloadState.PAUSED)))
+        assertEquals("Download failed", detailDownloadStateLabel(progress(state = DeviceDownloadState.FAILED)))
+        assertEquals("Partially saved", detailDownloadStateLabel(progress(state = DeviceDownloadState.PARTIAL)))
+        assertTrue(downloadMorphDescriptionFor(progress()).contains("58 percent"))
+        assertTrue(downloadMorphDescriptionFor(progress(state = DeviceDownloadState.PAUSED)).contains("Tap to resume"))
+    }
+
+    @Test
+    fun `the throttle publishes presence, row and state changes at once`() {
+        // Nothing to nothing: quiet.
+        assertFalse(shouldPublishDownloadProgress(null, null, 0L, 1_000L))
+        // A download appearing or disappearing never waits out a throttle.
+        val moving = progress()
+        assertTrue(shouldPublishDownloadProgress(null, moving, 0L, 1_000L))
+        assertTrue(shouldPublishDownloadProgress(moving, null, 1_000L, 1_001L))
+        // A state change publishes at once, even inside the gap.
+        assertTrue(
+            shouldPublishDownloadProgress(moving, moving.copy(state = DeviceDownloadState.PAUSED), 1_000L, 1_001L),
+        )
+        // A different row publishes at once.
+        assertTrue(
+            shouldPublishDownloadProgress(moving, moving.copy(id = "d2"), 1_000L, 1_001L),
+        )
+        // A stall flag change publishes at once.
+        assertTrue(
+            shouldPublishDownloadProgress(moving, moving.copy(stalled = true), 1_000L, 1_001L),
+        )
+    }
+
+    @Test
+    fun `the throttle holds percent-only changes inside the gap and releases them after it`() {
+        val at58 = progress(percent = 58)
+        val at59 = progress(percent = 59)
+        // 50 ms after the last publish: a percent tick waits.
+        assertFalse(shouldPublishDownloadProgress(at58, at59, lastPublishMs = 1_000L, nowMs = 1_050L))
+        // 100 ms after: it publishes.
+        assertTrue(shouldPublishDownloadProgress(at58, at59, lastPublishMs = 1_000L, nowMs = 1_100L))
+        // The same percent twice in a row never publishes.
+        assertFalse(shouldPublishDownloadProgress(at58, at58.copy(), lastPublishMs = 1_000L, nowMs = 5_000L))
     }
 }
