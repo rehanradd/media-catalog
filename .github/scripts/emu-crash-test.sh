@@ -914,32 +914,14 @@ fi
 verdict "REOPEN-OK: app opened to Home after a download-only cycle (no crash, ${HOME_NODES} app text nodes)"
 
 # --- Play the downloaded file ---
-tap_text "Settings" || fail "Settings tab not found after reopen"
-sleep 4
-found=0
-prev_dump=""
-still=0
-for i in $(seq 1 20); do
-  if ui_has_text "Open Downloads"; then found=1; break; fi
-  this_dump=$(md5sum /tmp/ui.xml 2>/dev/null | cut -d' ' -f1)
-  if [ -n "$this_dump" ] && [ "$this_dump" = "$prev_dump" ]; then
-    still=$((still + 1))
-    if [ "$still" -ge 2 ]; then
-      echo "Downloads search: list stopped moving after $i swipes — at the bottom, button absent" >&2
-      break
-    fi
-  else
-    still=0
-  fi
-  prev_dump="$this_dump"
-  adb shell input swipe 540 1600 540 600 400
-  sleep 2
-done
-if [ "$found" -ne 1 ]; then
-  cp /tmp/ui.xml "$OUT/downloads-not-reachable-ui.xml" 2>/dev/null || true
-  fail "'Open Downloads' never appeared in Settings after reopen"
-fi
-tap_text "Open Downloads" || fail "'Open Downloads' tap failed after reopen"
+# The Downloads screen is a bottom tab (Home, Search, Downloads, Profile),
+# so go straight to it. The old path went via Settings -> "Open Downloads",
+# but Settings lives inside Profile now — there is no 'Settings' text on the
+# reopened Home screen, so that tap can never pass: run 14 proved it
+# (tap_text 'Settings' 10/10 not found while the app itself was fine —
+# REOPEN-OK, 5 app text nodes). tap_text matches text or content-desc, the
+# same mechanism that already taps the "Search" tab earlier in this script.
+tap_text "Downloads" || fail "Downloads tab not found after reopen"
 sleep 5
 screenshot "11-downloads-after-reopen.png"
 # Tap the downloaded title to play it.
