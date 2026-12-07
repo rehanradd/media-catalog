@@ -1096,7 +1096,7 @@ class TwoButtonDetailTest {
     }
 
     @Test
-    fun `the tap action follows the state: pause, resume, retry, play, none`() {
+    fun `the tap action follows the state - pause, resume, retry, play, none`() {
         assertEquals(
             DetailDownloadAction.PAUSE,
             detailDownloadActionFor(progress(state = DeviceDownloadState.DOWNLOADING), hasLocalUri = false),
