@@ -8,7 +8,6 @@ import app.cash.paparazzi.Paparazzi
 import com.android.resources.ScreenOrientation
 import com.raddstream.app.player.Coverage
 import com.raddstream.app.player.EpisodeCoverage
-import com.raddstream.app.player.KeepUiState
 import com.raddstream.app.player.LadderRung
 import com.raddstream.app.player.PlaybackInfo
 import com.raddstream.app.player.PlaybackRendition
@@ -94,7 +93,6 @@ class PlayerLandscapePaparazziTest {
                     onSeekTo = {},
                     onSeekBy = {},
                     onSetUserVolume = {},
-                    onKeepCurrent = {},
                     onEnterPip = {},
                     onActivity = {},
                     onScrubCommit = {},
@@ -113,7 +111,9 @@ class PlayerLandscapePaparazziTest {
         shotBottom(
             playerBase(isPlaying = false).copy(
                 castNames = listOf("Shah Rukh Khan", "Nayanthara", "Vijay Sethupathi"),
-                keep = KeepUiState.Stored(playableOffline = true, note = null),
+                // Removal candidate 14 (player polish): the keep status
+                // line is gone from the time row (it duplicated the
+                // Downloads tab), so no keep state is staged here any more.
                 // P9 (round 2): the X-Ray line renders with the episode,
                 // the rung and the subtitle state — the audio part is
                 // omitted (no track selected), never invented.
@@ -157,7 +157,6 @@ class PlayerLandscapePaparazziTest {
         shotBottom(
             playerBase(isPlaying = false).copy(
                 castNames = listOf("Shah Rukh Khan", "Shah Rukh Khan", "Nayanthara"),
-                keep = KeepUiState.Stored(playableOffline = true, note = null),
             ),
         )
     }

@@ -218,9 +218,17 @@ internal fun GestureOverlay(
                     // drop most of the drag. The local sum is the truth; the VM is told it.
                     var subtitleSeat = subtitleStartFraction
                     // Hate-audit H5: the screen edges belong to Android's back
-                    // gesture — a vertical drag that starts inside the edge
-                    // dead zone is the system gesture, not a brightness/volume
-                    // change, so it applies nothing here.
+                    // gesture — a drag that starts inside the edge dead zone
+                    // is the system gesture, not a scrub. PL-19 (player
+                    // polish): the old code gated the VERTICAL branch on
+                    // this, which killed the right-edge volume swipe (a
+                    // swipe starting at the extreme right edge is inside
+                    // the zone) while the left-edge brightness swipe worked
+                    // — its tester started inboard, in the pillarbox bar.
+                    // The back gesture is horizontal, so the dead zone
+                    // gates the horizontal branch only; a vertical drag
+                    // from the edge is a brightness/volume change, never a
+                    // back swipe.
                     val edgeDeadZonePx = with(density) { EDGE_DEAD_ZONE_DP.dp.toPx() }
                     val inEdgeDeadZone = isInEdgeDeadZone(
                         startX,
@@ -249,7 +257,7 @@ internal fun GestureOverlay(
                                         subtitleSeat = (subtitleSeat + fraction).coerceIn(0f, 0.4f)
                                         vm.setSubtitleBottomFraction(subtitleSeat)
                                         latestOnSubtitleHud(SubtitleHudValue.Position((subtitleSeat * 100).toInt()))
-                                    } else if (!inEdgeDeadZone) {
+                                    } else {
                                         when (val cmd = GestureMapper.onVerticalDrag(zone, dy, paneSize.height.toFloat(), latestSettings)) {
                                             is DragCommand.BrightnessDelta -> latestOnBrightness(cmd.fractionPerSwipe)
                                             is DragCommand.VolumeDelta -> latestOnVolume(cmd.fractionPerSwipe)
@@ -257,12 +265,21 @@ internal fun GestureOverlay(
                                         }
                                     }
                                 DominantAxis.HORIZONTAL ->
-                                    when (val cmd = GestureMapper.onHorizontalScrub(basePosition, totalDx, paneSize.width.toFloat(), latestDuration, latestSettings)) {
-                                        is DragCommand.ScrubTarget -> {
-                                            scrubTarget = cmd.targetMs
-                                            onScrubPreview(cmd.targetMs)
+                                    // PL-19: the edge dead zone gates the
+                                    // horizontal branch — the back gesture is
+                                    // horizontal, so a scrub starting at the
+                                    // extreme edge is the system gesture. The
+                                    // vertical branch is ungated (see H5
+                                    // above): a volume swipe from the right
+                                    // edge must reach the gesture.
+                                    if (!inEdgeDeadZone) {
+                                        when (val cmd = GestureMapper.onHorizontalScrub(basePosition, totalDx, paneSize.width.toFloat(), latestDuration, latestSettings)) {
+                                            is DragCommand.ScrubTarget -> {
+                                                scrubTarget = cmd.targetMs
+                                                onScrubPreview(cmd.targetMs)
+                                            }
+                                            else -> Unit
                                         }
-                                        else -> Unit
                                     }
                                 DominantAxis.NONE -> Unit
                             }
@@ -362,8 +379,13 @@ internal fun GestureOverlay(
                         else -> ""
                     }
                     when (GestureMapper.onPinch(cause, latestSettings)) {
-                        PinchCommand.ZoomFill -> vm.setAspect(AspectMode.ZOOM)
-                        PinchCommand.ZoomFit -> vm.setAspect(AspectMode.FIT)
+                        // PL-4 (player polish): the pinch path announces
+                        // the zoom (see setAspectFromPinch) — an accidental
+                        // pinch used to flip FIT ↔ ZOOM with zero
+                        // on-screen acknowledgment. The zoom chip and the
+                        // More sheet keep the silent setAspect.
+                        PinchCommand.ZoomFill -> vm.setAspectFromPinch(AspectMode.ZOOM)
+                        PinchCommand.ZoomFit -> vm.setAspectFromPinch(AspectMode.FIT)
                         else -> Unit
                     }
                 }

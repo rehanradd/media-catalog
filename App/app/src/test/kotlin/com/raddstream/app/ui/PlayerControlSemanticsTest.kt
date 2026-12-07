@@ -736,11 +736,12 @@ class PlayerControlSemanticsTest {
 
     @Test
     fun `a switch resets the keep request so the next title stays silent`() {
-        // Player review D3: keepStatusVisible gates the Keeping status on
-        // keepRequested (P1-16: the gate moved with the status into the
-        // time row), and refreshKeepState is what keeps that flag honest — a new title,
-        // episode or rendition has had no tap yet, so a stale true from the
-        // previous title must not un-silence its automatic ahead-window keep.
+        // Player review D3: keepRequested is the user-tap flag the old time-row
+        // status gated on (P1-16; removal candidate 14 removed the row — it
+        // duplicated the Downloads tab), and refreshKeepState is what keeps that
+        // flag honest — a new title, episode or rendition has had no tap yet, so a
+        // stale true from the previous title must not un-silence its automatic
+        // ahead-window keep.
         val vmSource = playerViewModel.readText()
         val refreshStart = vmSource.indexOf("fun refreshKeepState()")
         assertTrue("refreshKeepState is missing", refreshStart >= 0)
@@ -788,17 +789,23 @@ class PlayerControlSemanticsTest {
             "the sleep end-of-video row must close the Sleep sheet",
             source.contains("vm.sleepAtVideoEnd(); vm.hideSleepSheet()"),
         )
+        // PL-2 + PL-4 (rebase merge, 7 Dec 2026): a pick both announces
+        // itself and closes the sheet — the pins below carry the announce
+        // flag because PlayerPolishFixesTest pins it too, and both suites
+        // read the same PlayerSheets.kt source, so the plain form cannot
+        // satisfy both. The close is what these assertions pin; the
+        // announce flag is PL-4's, verified by its own suite.
         assertTrue(
             "an audio pick must close the Tracks sheet",
-            source.contains("vm.selectAudioTrack(track); vm.hideTracksSheet()"),
+            source.contains("vm.selectAudioTrack(track, announce = true); vm.hideTracksSheet()"),
         )
         assertTrue(
             "an audio pick must close the Subtitle sheet",
-            source.contains("vm.selectAudioTrack(track); vm.hideSubtitleSheet()"),
+            source.contains("vm.selectAudioTrack(track, announce = true); vm.hideSubtitleSheet()"),
         )
         assertTrue(
             "a subtitle pick must close the Subtitle sheet",
-            source.contains("vm.selectSubtitleTrack(track); vm.hideSubtitleSheet()"),
+            source.contains("vm.selectSubtitleTrack(track, announce = true); vm.hideSubtitleSheet()"),
         )
         // Pause-while-open: the four show/hide pairs pause on open and
         // resume on close (the offset sheet shares the subtitle pause).

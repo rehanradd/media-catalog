@@ -18,6 +18,11 @@
          identically. The slider is the level control; it says so. -->
     <string name="player_volume_level">Volume level, %1$d percent</string>
     <string name="player_volume_muted">Volume muted</string>
+    <!-- PL-19 (player polish): the edge feedback's bare number ("80%"). -->
+    <string name="player_percent">%1$d%%</string>
+    <!-- PL-19 (player polish): the volume popup's mute toggle. -->
+    <string name="player_mute">Mute</string>
+    <string name="player_unmute">Unmute</string>
     <string name="player_fullscreen">Fullscreen</string>
     <string name="player_exit_fullscreen">Exit fullscreen</string>
     <string name="player_more">More</string>
@@ -200,6 +205,8 @@
     <string name="player_open_external">Open with another player</string>
     <string name="player_close">Close</string>
     <string name="player_keep_waiting">Keep waiting</string>
+    <!-- Removal candidate 14 (player polish): the keep action's home in More. -->
+    <string name="player_keep_offline">Keep for offline</string>
     <string name="player_back_to_details">Back to details</string>
     <string name="player_scroll_for_more">Scroll for more</string>
     <string name="player_subtitles_for_colour">%1$s subtitles</string>

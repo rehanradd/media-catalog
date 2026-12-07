@@ -139,9 +139,10 @@ import kotlinx.coroutines.launch
  *    settings); embedded and Media3-parsed tracks get the same delay from the service's
  *    decoder wrapper.
  *  - Keep status — the signature "watching → keeping" affordance, fed by
- *    `ProgressiveCacheEngine` snapshots through [CacheAffordance], rides
- *    the scrubber/time row ([KeepTimeRowStatus]) instead of its own row
- *    (P1-16, audit B-21).
+ *    `ProgressiveCacheEngine` snapshots through [CacheAffordance], lives in
+ *    the Downloads tab (removal candidate 14, player polish): the player
+ *    time row's copy duplicated it, so the row is the time row again, and
+ *    the keep action itself is More → "Keep for offline".
  *
  * Entry points: the `streamId`/`title` route the NavGraph uses (an opaque handle of ours,
  * never an upstream address), plus a title-only overload for bundle-driven navigation.
@@ -240,8 +241,8 @@ private fun PlayerScreenContent(
     }
 
     // System Back always leaves the player (Session 117): the give-up card's
-    // AlertDialog declines Back while it is showing (PL-13: an outside tap is
-    // keep-waiting, Back is exit), and the top-left arrow always worked, but
+    // AlertDialog now accepts Back too (PL-6: Back is exit to details, the
+    // same place this handler goes), and the top-left arrow always worked, but
     // nothing handled Back during playback — the 114 device retest pressed it
     // three times on a stuck player and once while the card was up, and the
     // player never exited. This handler is the fallback underneath the dialog's
@@ -258,6 +259,28 @@ private fun PlayerScreenContent(
     var hud by remember { mutableStateOf<Hud?>(null) }
     var snackbar by remember { mutableStateOf<PlayerSnackbar?>(null) }
     var scrubPreviewMs by remember { mutableStateOf<Long?>(null) }
+
+    // PL-5 (player polish): the buffering spinner's anti-flicker delay. A
+    // sub-second stall used to flash the ring (and the "Buffering… 42%"
+    // plate) for a frame — the spinner only earns its place once the
+    // stall has lasted 300 ms. The gate lives here, outside CenterSpinner,
+    // so the playerCenterBuffering golden (which composes CenterSpinner
+    // directly) does not move. The wanted condition mirrors CenterSpinner's
+    // own early returns: after start, buffering; before the first frame,
+    // the SILENT stage only.
+    var bufferingFeedbackVisible by remember { mutableStateOf(false) }
+    val bufferingFeedbackWanted =
+        (state.startPhase == StartPhase.NONE && state.isBuffering) ||
+            (state.startPhase != StartPhase.NONE &&
+                state.startDeadlineStage == StartDeadlineStage.SILENT)
+    LaunchedEffect(bufferingFeedbackWanted) {
+        if (bufferingFeedbackWanted) {
+            delay(300)
+            bufferingFeedbackVisible = true
+        } else {
+            bufferingFeedbackVisible = false
+        }
+    }
 
     // Scrub thumbnails (P2-5, B-23): a sprite sheet built from the frames
     // the main player already decoded — no second ExoPlayer. The sheet
@@ -385,12 +408,20 @@ private fun PlayerScreenContent(
     // the hide fires the moment the first frame lands. A later flip of
     // the toggle still applies immediately; the gate only delays the
     // first entry into immersive.
+    // PL-20 (player polish): the entry effect sets TRANSIENT behaviour
+    // once, and with transient behaviour show() auto-hides the bars
+    // after ~2 s — so toggling fullscreen off looked like nothing
+    // happened in landscape. The behaviour is per state now: transient
+    // while immersive, default while normal, so off stays off.
     LaunchedEffect(state.fullscreen, state.startPhase) {
         val window = activity?.window ?: return@LaunchedEffect
         val insets = WindowInsetsControllerCompat(window, window.decorView)
         if (state.fullscreen && state.startPhase == StartPhase.NONE) {
+            insets.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             insets.hide(WindowInsetsCompat.Type.systemBars())
         } else {
+            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             insets.show(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -440,11 +471,13 @@ private fun PlayerScreenContent(
             hud = null
         }
     }
-    // Resume chip (redesign): PL-16 (7 Dec 2026) — the offer WAITS for
-    // the viewer. The old 3 s auto-resolve answered "Resume" for a viewer
+    // Resume chip (redesign): PL-16 / PL-8 (7 Dec 2026) — the offer WAITS
+    // for the viewer. The old 3 s auto-resolve answered "Resume" for a viewer
     // who had not decided (or was not looking), which is exactly how a
     // quality switch's position reset turned into a restart at 0:00 the
-    // viewer never asked for. resolveResume stays idempotent, so a tap
+    // viewer never asked for. The old LaunchedEffect is gone; the card stays
+    // up until the viewer picks Resume or Start over, and playback waits on
+    // the answer either way. resolveResume stays idempotent, so a tap
     // can never double-fire.
     LaunchedEffect(snackbar) {
         if (snackbar != null) {
@@ -612,25 +645,36 @@ private fun PlayerScreenContent(
         // MX #4 — the Skip button. It lives with the transient layers, not
         // in the chrome: the chrome auto-hides mid-intro, and a button that
         // hides with it would take two taps (one to reveal chrome, one to
-        // skip). It sits bottom-right above the controls, the same 130 dp
-        // clearance ScrubToast uses, and only while a segment is active —
+        // skip). It sits bottom-right above the controls, clear of the
+        // subtitle zone (152 dp seat), and only while a segment is active —
         // the ViewModel only ever sets one when a jump target is known.
+        // PL-3 (player polish): the pill's X dismisses it without seeking.
         // Locked or ended: no transport jumps from either state.
         state.activeSkipSegment?.let { segment ->
             if (!state.locked && !state.isEnded) {
-                SkipSegmentButton(segment = segment, onSkip = { vm.skipActiveSegment() })
+                SkipSegmentButton(
+                    segment = segment,
+                    onSkip = { vm.skipActiveSegment() },
+                    onDismiss = { vm.dismissSkipSegment() },
+                )
             }
         }
 
         // REA #1: the in-playback Next Episode pill — the last 30 s of an
         // episode whose successor is already prepared. It takes the same
-        // bottom-right seat as the Skip button (116 dp), sitting above it
-        // when both show (152 dp = 116 + ~28 pill + 8 gap), so the two
-        // never overlap and neither hides with the chrome.
-        if (showInPlaybackNext(state.positionMs, state.durationMs, state.nextEpisodeTitle != null, state.isEnded, state.locked)) {
+        // bottom-right seat as the Skip button (152 dp), sitting above it
+        // when both show (188 dp = 152 + ~28 pill + 8 gap), so the two
+        // never overlap and neither hides with the chrome. PL-3 (player
+        // polish): the pill's X dismisses it without advancing; the
+        // dismissal clears when the window closes, so seeking back into
+        // the window offers it again.
+        if (showInPlaybackNext(state.positionMs, state.durationMs, state.nextEpisodeTitle != null, state.isEnded, state.locked) &&
+            !state.nextEpisodePillDismissed
+        ) {
             NextEpisodePill(
-                bottomPadding = if (state.activeSkipSegment != null) 152.dp else 116.dp,
+                bottomPadding = if (state.activeSkipSegment != null) 188.dp else 152.dp,
                 onClick = { vm.requestNextEpisode() },
+                onDismiss = { vm.dismissNextEpisodePill() },
             )
         }
 
@@ -683,12 +727,16 @@ private fun PlayerScreenContent(
                     TopBar(state = state, onBack = onBackClick, onLock = { vm.setLocked(true) })
                 }
                 // P10 (round 2): the zoom-reset chip — a visible way back
-                // to Fit while zoomed. It rides the chrome visibility, so
-                // it hides with the bars; it never shows at FIT, locked,
-                // or in Ghost mode (that branch has no chip at all). The
-                // 80dp top clearance sits it just below the top bar.
+                // to Fit while zoomed. PL-4 (player polish): it stays
+                // visible while zoomed, NOT riding the chrome visibility —
+                // the old chip hid with the bars after 3 s, which is
+                // exactly when an accidental pinch leaves the viewer
+                // cropped with no hint how to undo it. It never shows at
+                // FIT, locked, or in Ghost mode (that branch has no chip
+                // at all). The 80dp top clearance sits it just below the
+                // top bar.
                 AnimatedVisibility(
-                    visible = chromeVisible && state.aspect != AspectMode.FIT,
+                    visible = state.aspect != AspectMode.FIT,
                     enter = chipEnter,
                     exit = chipExit,
                 ) {
@@ -704,7 +752,9 @@ private fun PlayerScreenContent(
                     enter = chromeEnter,
                     exit = chromeExit,
                 ) {
-                    CenterSpinner(state)
+                    // PL-5: the ring waits 300 ms (bufferingFeedbackVisible)
+                    // so a sub-second stall never flashes it.
+                    if (bufferingFeedbackVisible) CenterSpinner(state)
                     CenterPlayPause(
                         state,
                         onTogglePlayPause = { vm.togglePlayPause() },
@@ -722,7 +772,6 @@ private fun PlayerScreenContent(
                         onSeekTo = { vm.seekTo(it) },
                         onSeekBy = { vm.seekBy(it) },
                         onSetUserVolume = { vm.setUserVolume(it) },
-                        onKeepCurrent = { vm.keepCurrent() },
                         onEnterPip = launchPip,
                         onActivity = { interactTick = System.nanoTime() },
                         onScrubPreview = { scrubPreviewMs = it },
@@ -899,8 +948,11 @@ private fun PlayerScreenContent(
             )
         }
 
+        // PL-5: the plate waits the same 300 ms as the ring, so a sub-second
+        // stall flashes neither. (The stuck card only appears after 5 s of
+        // stall, so the gate is long satisfied by the time it shows.)
         if (state.isBuffering && !state.isPlaying && state.giveUp == null &&
-            state.startPhase == StartPhase.NONE
+            state.startPhase == StartPhase.NONE && bufferingFeedbackVisible
         ) {
             // P12 (round 2): a stall past 5 s gets the stuck card — the
             // bare plate stops being honest then. Otherwise the plate as

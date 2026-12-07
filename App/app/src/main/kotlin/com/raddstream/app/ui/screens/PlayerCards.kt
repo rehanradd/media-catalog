@@ -222,17 +222,20 @@ private fun PostPlayPreviewRow(
 
 /**
  * The autoplay-next countdown (Session 123, PL-1): what the viewer sees for
- * the ten seconds between an episode's end and the advance — now the
- * up-next end card (Stitch popups mockup), a bottom card, not a centred
- * one: a thin jade ring counting the seconds down around the "10s",
- * "Up next: S2:E5" bold with the episode title under it, an X that
- * cancels, and two pills: Cancel (dark) and Play now (jade).
+ * the ten seconds after an episode ends — now the up-next end card (Stitch
+ * popups mockup), a bottom card, not a centred one: a thin jade ring
+ * counting the seconds down around the "10s", "Up next: S2:E5" bold with
+ * the episode title under it, an X that cancels, and two pills: Cancel
+ * (dark) and Play now (jade).
  *
  * Session 126 (PL-12): the countdown names the episode it is counting toward,
  * and Play now skips the wait — the countdown is a convenience, not a hold.
- * The 10s countdown and the off switch are untouched — only the chrome
- * changed. The ring reads the same total the countdown was started
- * with ([AUTOPLAY_COUNTDOWN_SECONDS]), never a second number.
+ * PL-8 (player polish): the countdown is a heads-up, not a fuse — at zero
+ * it yields to the EndedButtons instead of advancing, so the next episode
+ * starts only on an explicit tap. The 10s countdown and the off switch are
+ * untouched — only what zero does changed. The ring reads the same total
+ * the countdown was started with ([AUTOPLAY_COUNTDOWN_SECONDS]), never a
+ * second number.
  */
 @Composable
 internal fun AutoplayCountdownCard(

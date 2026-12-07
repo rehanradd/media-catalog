@@ -300,6 +300,20 @@ class CastAvailabilityTracker(context: Context) {
     /** True when at least one Cast receiver is discoverable. */
     val devicesAvailable: StateFlow<Boolean> = _devicesAvailable.asStateFlow()
 
+    private val _initialised = MutableStateFlow(false)
+
+    /**
+     * PL-20 (player polish): true once [CastContext.getSharedInstance]
+     * succeeds — the Cast framework can run on this device. This is
+     * what the player button gates on, not [devicesAvailable]: Home's
+     * cast button shows whenever Cast can initialise, and the
+     * route-picker itself reports "no devices" when there is nothing
+     * to cast to. Gating the player button on a discovered receiver hid
+     * it on every receiver-less network, including the device that
+     * proved it — the button must be there to open the picker.
+     */
+    val initialised: StateFlow<Boolean> = _initialised.asStateFlow()
+
     private val listener = CastStateListener { state ->
         _devicesAvailable.value = state != CastState.NO_DEVICES_AVAILABLE
     }
@@ -307,6 +321,7 @@ class CastAvailabilityTracker(context: Context) {
     init {
         runCatching {
             val castContext = CastContext.getSharedInstance(appContext)
+            _initialised.value = true
             _devicesAvailable.value =
                 castContext.castState != CastState.NO_DEVICES_AVAILABLE
             castContext.addCastStateListener(listener)

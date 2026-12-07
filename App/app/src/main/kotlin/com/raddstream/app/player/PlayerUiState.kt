@@ -393,6 +393,21 @@ data class PlayerUiState(
      * Null the rest of the time: no segment, no button, never a guess.
      */
     val activeSkipSegment: MediaSegment? = null,
+    /**
+     * PL-3 (player polish): the Skip pill the viewer dismissed with its X.
+     * Dismissing is a refusal, not a seek — the pill stays down while this
+     * window is still the active one, and the ticker clears it the moment a
+     * different window (or none) is active, so the next episode's intro
+     * still offers its skip.
+     */
+    val dismissedSkipSegment: MediaSegment? = null,
+    /**
+     * PL-3 (player polish): the Next-episode pill the viewer dismissed with
+     * its X. Same rule as the skip pill — it stays down for this last-30s
+     * window, and the ticker clears it when the window closes, so seeking
+     * back into the window offers it again.
+     */
+    val nextEpisodePillDismissed: Boolean = false,
     val activeRendition: PlaybackRendition? = null,
     val failoverLog: List<FailoverRecord> = emptyList(),
     val settledBanner: String? = null,
