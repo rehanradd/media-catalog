@@ -75,6 +75,7 @@ import com.raddstream.app.ui.components.prefetchPosterArt
 import com.raddstream.app.ui.components.rememberDelayedVisible
 import com.raddstream.app.ui.components.raddFilterChipColors
 import com.raddstream.app.ui.layout.CardGeometry
+import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.viewmodel.LiveTvViewModel
 import com.raddstream.app.viewmodel.formatCacheAge
 import kotlinx.coroutines.launch
@@ -947,13 +948,54 @@ internal fun LiveTvChannelCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                // Video-audit #15 (Nov 2026): the star lived here, top-end
-                // of the logo plate — and covered the logo's corner on every
-                // wide logo (the plate is ~101dp wide at three columns, the
-                // logo safe zone reaches 80% of it, the 48dp star spans the
-                // corner). It now rides the name row below: same nested
-                // click, same 48dp target, no logo behind it, so it can
-                // cover nothing.
+                // Spacious pass (Dec 2026): the star is back on the logo
+                // plate's TopEnd corner — the PosterCard heart model: a
+                // 48dp hit area, a 40dp scrim disc, a 32dp glyph. The LIVE
+                // badge already owns TopStart; the logo safe zone is
+                // bottom-anchored at 60% with its top edge ~23dp down, so
+                // the TopEnd corner is clear of logo pixels. The star's
+                // own row below the meta line is gone — it cost a whole
+                // 48dp row per card. FLAG: video-audit #15 moved the star
+                // OFF this corner because it covered wide logos. The
+                // `liveTvPopulated` Paparazzi golden MUST be checked at
+                // record time; if it shows logo coverage, revert this one
+                // move (and restore the star row below the meta line).
+                IconButton(
+                    onClick = onFavoriteClick,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(RaddTokens.Space.Xs)
+                        .size(48.dp)
+                        .testTag("liveTv_favorite_${channel.id}")
+                        .semantics {
+                            contentDescription = if (isFavorite) {
+                                "Unstar ${channel.name}"
+                            } else {
+                                "Star ${channel.name}"
+                            }
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp) // token-exempt: on-plate button size, fixed component geometry
+                            .background(
+                                MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                                CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(if (isFavorite) R.drawable.ic_action_star_filled else R.drawable.ic_action_star),
+                            contentDescription = null,
+                            tint = if (isFavorite) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(32.dp), // token-exempt: icon size, not spacing
+                        )
+                    }
+                }
             }
             // Frame-audit L1 (29 Nov 2026): the name used to share its
             // row with the 48dp star, leaving it ~33dp — so even short
@@ -961,16 +1003,11 @@ internal fun LiveTvChannelCard(
             // Chann…"). The name now owns the full card width and wraps
             // to two lines at word boundaries.
             //
-            // Screenshot pass 2 (30 Nov 2026): the star then rode the
-            // meta line below — the same disease one row down. The grid
-            // is three ~101dp columns (CatalogGridColumns), so the star
-            // left the meta ~41dp and the category line truncated on
-            // every card ("News · Ur…"). The meta owns the full width
-            // now; the star rides its own end-aligned row beneath it
-            // (the card grows ~18dp — the star row is 48dp, the meta row
-            // it replaces was 48dp too, so the footer goes 48 → 66dp).
-            // The star stays 48dp (the touch floor); it never goes back
-            // over the logo (#15) or onto a text row (L1, this fix).
+            // Spacious pass (Dec 2026): the star's own end-aligned row
+            // beneath the meta line is gone — the star is back on the
+            // logo plate's TopEnd corner (see the plate above), so the
+            // card is one 48dp row shorter and the meta line owns the
+            // full width, as it already did.
             Text(
                 text = channel.name,
                 style = MaterialTheme.typography.bodySmall,
@@ -1002,46 +1039,13 @@ internal fun LiveTvChannelCard(
                 // 44238820887) before this order was fixed. Before the
                 // clear, the tag survives and the text stays paint-only.
                 modifier = Modifier.fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 2.dp)
+                    // Spacious pass (Dec 2026): the meta line is the
+                    // card's last row now that the star row below it is
+                    // gone, so it carries the 8dp bottom breathing room
+                    // the star row used to provide.
+                    .padding(start = 10.dp, end = 10.dp, bottom = RaddTokens.Space.Sm)
                     .testTag("liveTv_channelMeta").clearAndSetSemantics { },
             )
-            // E2 slice 1: the star is a nested click inside the card:
-            // tapping it stars the channel and never plays it. The
-            // filled star takes the Detail favourite's secondary tint,
-            // so a starred card reads starred at a glance without a
-            // second colour language. No disc background here — the
-            // disc existed only to keep the mark legible over logo art,
-            // and the card surface behind it needs none. It used to ride
-            // the meta row (L1) and before that the logo's corner (#15);
-            // both starved or covered something, so it owns this row.
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(end = 2.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = onFavoriteClick,
-                    modifier = Modifier.size(48.dp)
-                        .testTag("liveTv_favorite_${channel.id}")
-                        .semantics {
-                            contentDescription = if (isFavorite) {
-                                "Unstar ${channel.name}"
-                            } else {
-                                "Star ${channel.name}"
-                            }
-                        },
-                ) {
-                    Icon(
-                        painter = painterResource(if (isFavorite) R.drawable.ic_action_star_filled else R.drawable.ic_action_star),
-                        contentDescription = null,
-                        tint = if (isFavorite) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
-                }
-            }
         }
     }
 }
