@@ -178,7 +178,7 @@ class FlowMockupTest {
         compose.onNodeWithText("This title isn’t available").assertIsDisplayed()
         compose.onNodeWithText("No working sources right now. Try a similar title instead.")
             .assertIsDisplayed()
-        compose.onNodeWithText("Browse similar titles").performClick()
+        compose.onNodeWithText("Go to Home").performClick()
         assertEquals(1, homeClicks)
         // The back arrow is the same way home — there is no title to go back to.
         compose.onNodeWithContentDescription("Back").performClick()

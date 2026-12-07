@@ -34,33 +34,34 @@ enum class ListSort(val label: String) {
 
 /**
  * L1 (round 2): the filter chips that scope the list — All / Movies /
- * Series / Downloads. The brief's filters, not sorts: sort stays a
- * secondary control (see [MyListFilterRow]). Movies is the MOVIE work
- * type; Series is the whole series family (series + seasons + anime +
- * miniseries + TV specials — [WorkType.isSeriesFamily]); Downloads is
- * titles with a verified copy on the device (see [downloadedPostIdsFor]).
- * Anything the wire calls documentary, sport or music video fits neither
- * Movies nor Series and shows only under All — the chips name the brief's
- * four scopes, not every type the ledger holds.
+ * Series. The brief's filters, not sorts: sort stays a secondary control
+ * (see [MyListFilterRow]). Movies is the MOVIE work type; Series is the
+ * whole series family (series + seasons + anime + miniseries + TV
+ * specials — [WorkType.isSeriesFamily]). Anything the wire calls
+ * documentary, sport or music video fits neither Movies nor Series and
+ * shows only under All — the chips name the brief's three scopes, not
+ * every type the ledger holds.
+ *
+ * NV-2 (Dec 2026): the Downloads chip is gone — it duplicated the
+ * Downloads tab (same titles, one tab away). The downloaded badges on
+ * tiles stay: they answer "is this on the device?" without a separate
+ * view, and [downloadedPostIdsFor] still feeds them.
  */
 enum class MyListFilter(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
     SERIES("Series"),
-    DOWNLOADS("Downloads"),
 }
 
 /**
  * L1 (round 2): the filter as one pure function, so the filter + sort
- * composition is assertable without a layout. Identity is the post id
- * for Downloads (a title is downloaded when its post id is in the set —
- * the same id rule the sort's watched set uses, so a same-name remake
- * never cross-matches).
+ * composition is assertable without a layout. NV-2 (Dec 2026): no
+ * Downloads scope any more — the chip duplicated the Downloads tab; the
+ * downloaded ids still feed the tile badges, never a filter.
  */
 fun filterMyList(
     posts: List<Post>,
     filter: MyListFilter,
-    downloadedPostIds: Set<Int>,
 ): List<Post> = when (filter) {
     MyListFilter.ALL -> posts
     MyListFilter.MOVIES -> posts.filter {
@@ -69,7 +70,6 @@ fun filterMyList(
     MyListFilter.SERIES -> posts.filter {
         WorkType.fromContentType(it.contentType, it.isAnimated).isSeriesFamily
     }
-    MyListFilter.DOWNLOADS -> posts.filter { it.id in downloadedPostIds }
 }
 
 /**
@@ -79,7 +79,7 @@ fun filterMyList(
  * an expired one is pending deletion. Device downloads (the direct-file
  * path) carry no post id — only a stream handle Detail matches at the
  * print level — so they cannot join to a tile and are not in this set;
- * the badge and the Downloads filter read the keep store, the same
+ * the tile badge reads the keep store, the same
  * store the Downloads screen's Keep rows come from.
  */
 fun downloadedPostIdsFor(tasks: List<CacheTaskEntity>): Set<Int> =
@@ -90,13 +90,13 @@ fun downloadedPostIdsFor(tasks: List<CacheTaskEntity>): Set<Int> =
 data class MyListUiState(
     val favorites: List<Post> = emptyList(),
     val sort: ListSort = ListSort.RECENT,
-    /** L1 (round 2): the active filter chip — All / Movies / Series / Downloads. */
+    /** L1 (round 2): the active filter chip — All / Movies / Series. */
     val filter: MyListFilter = MyListFilter.ALL,
     val isLoading: Boolean = false,
     /**
      * L2 (round 2): the post ids with a verified copy on the device
-     * (see [downloadedPostIdsFor]) — the download badge and the
-     * Downloads filter read this, never a per-tile lookup.
+     * (see [downloadedPostIdsFor]) — the download badge reads this,
+     * never a per-tile lookup. NV-2: no Downloads filter any more.
      */
     val downloadedPostIds: Set<Int> = emptySet(),
     /** L3 (round 2): a pull-to-refresh is in flight — the Box's indicator. */
@@ -330,7 +330,7 @@ class MyListViewModel @Inject constructor(
     private val favoritesRepository: FavoritesRepository,
     private val watchHistoryDao: WatchHistoryDao,
     private val catalogRepository: CatalogRepository,
-    /** L2 (round 2): the keep store — the badge and the Downloads filter read it. */
+    /** L2 (round 2): the keep store — the tile badge reads it. */
     private val cacheRepository: CacheRepository,
 ) : ViewModel() {
 

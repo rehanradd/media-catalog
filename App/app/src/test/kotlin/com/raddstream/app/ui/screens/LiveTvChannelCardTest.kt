@@ -7,9 +7,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.ui.theme.RaddStreamTheme
@@ -283,5 +285,56 @@ class LiveTvChannelCardTest {
             metas[0].boundsInRoot.height,
             1.0f,
         )
+    }
+
+    @Test
+    fun deadChannelCardWearsUnavailableInsteadOfLive() {
+        // NV-3 (Dec 2026): a channel this device learned is dead marks
+        // itself in the grid — "Unavailable" where a live channel wears
+        // "LIVE". PROOF OF WHICH SIDE WAS WRONG (run 47713801279 failed
+        // this test on `onNodeWithText("Unavailable").assertIsDisplayed()`,
+        // merged tree): the badge text is paint-only BY DESIGN — its Row
+        // carries `.clearAndSetSemantics { }` (Robo run 2: one sentence
+        // per card; the logo, badge and texts are paint, exactly like the
+        // name and meta texts, which are cleared the same way). A
+        // semantics-cleared subtree is not in the merged tree, so a
+        // merged-tree lookup can never find the badge — and Compose's own
+        // `SemanticsNodeInteraction.isDisplayed()` returns false "if no
+        // matching node is found", which is why the failure read "is not
+        // displayed" instead of "not found". Production was right: the
+        // Text is composed with `stringResource(live_tv_channel_unavailable)`
+        // whenever `isDead` is true. So the badge is pinned where paint
+        // lives — the UNMERGED tree, which the framework docs say is "for
+        // tests with a special need to inspect implementation detail within
+        // children" — and the spoken sentence is pinned where a
+        // screen-reader viewer hears it, in the merged tree. Both read
+        // the same `isDead` flag, so a live badge cannot survive either.
+        val channel = LiveTvChannel(
+            id = 2,
+            name = "ARY Digital",
+            category = "entertainment",
+            country = "PK",
+            language = "Urdu",
+            logoUrl = "",
+            streamId = "stream-2",
+        )
+        compose.setContent {
+            RaddStreamTheme {
+                LiveTvChannelCard(
+                    channel = channel,
+                    onClick = {},
+                    modifier = Modifier.width(180.dp),
+                    isDead = true,
+                )
+            }
+        }
+        // The badge is painted: "Unavailable" is laid out and visible,
+        // and no "LIVE" badge survives anywhere on the card.
+        compose.onNodeWithText("Unavailable", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("LIVE", useUnmergedTree = true).assertDoesNotExist()
+        // The card announces the dead state in its one spoken sentence.
+        compose.onNode(
+            hasContentDescription("ARY Digital, unavailable · Entertainment · Pakistan · Urdu"),
+        ).assertExists()
     }
 }

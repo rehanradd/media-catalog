@@ -8,6 +8,7 @@ import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.network.models.LiveTvChannelsResponse
 import com.raddstream.app.player.PlayerSessionStore
 import com.raddstream.app.repository.CatalogRepository
+import com.raddstream.app.repository.LiveTvDeadChannelsRepository
 import com.raddstream.app.repository.LiveTvFavouritesRepository
 import com.raddstream.app.ui.screens.categoryLabel
 import com.raddstream.app.ui.screens.countryLabel
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import retrofit2.HttpException
 
 /**
  * The Live TV tab's state: one server fetch, then client-side filtering.
@@ -47,6 +49,7 @@ import kotlinx.coroutines.withTimeout
 class LiveTvViewModel @Inject constructor(
     private val repository: CatalogRepository,
     private val favouritesRepository: LiveTvFavouritesRepository,
+    private val deadChannelsRepository: LiveTvDeadChannelsRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -65,6 +68,17 @@ class LiveTvViewModel @Inject constructor(
         val favoriteChannelIds: Set<Int> = emptySet(),
         /** True while the Favourites chip owns the grid: only starred channels show. */
         val showFavoritesOnly: Boolean = false,
+        /**
+         * NV-3 (Dec 2026): the channel ids this device has learned are
+         * dead — see [LiveTvDeadChannelsRepository]. The grid marks them
+         * instead of letting the viewer pay a player round-trip to find out.
+         */
+        val deadChannelIds: Set<Int> = emptySet(),
+        /**
+         * NV-3: the one-shot notice from a dead channel's re-check — shown
+         * once by the screen, then cleared. Null when there is nothing to say.
+         */
+        val deadNotice: String? = null,
     ) {
         /** What the grid shows: favourites first, then the chosen category, then the search across name + language + country + category. */
         val visibleChannels: List<LiveTvChannel>
@@ -99,6 +113,13 @@ class LiveTvViewModel @Inject constructor(
         viewModelScope.launch {
             favouritesRepository.observeFavoriteIds().collect { ids ->
                 _uiState.update { it.copy(favoriteChannelIds = ids) }
+            }
+        }
+        // NV-3 (Dec 2026): the learned-dead ids ride the same flow shape
+        // as the stars, so the grid repaints its marks on its own.
+        viewModelScope.launch {
+            deadChannelsRepository.observeDeadIds().collect { ids ->
+                _uiState.update { it.copy(deadChannelIds = ids) }
             }
         }
         // Live TV review D1: stale-while-revalidate — paint the saved list
@@ -268,16 +289,66 @@ class LiveTvViewModel @Inject constructor(
      * not a file — and no warm store: the player never calls
      * `resolveStream` at start (it follows the redirector's 302), so the
      * banked server answer is the whole mechanism.
+     *
+     * NV-3 (Dec 2026): the warm is also the learning signal. A server
+     * refusal ([HttpException] — the handle is dead) marks the channel
+     * dead, so the grid shows it next time instead of sending another
+     * viewer into the player to find out. A transport failure never
+     * marks: a dead network is not a dead channel. A warm that succeeds
+     * clears the mark, so a recovered channel un-marks itself.
      */
-    fun warmChannel(streamId: String) {
+    fun warmChannel(channel: LiveTvChannel) {
+        val streamId = channel.streamId
         if (!shouldWarmHandle(streamId, lastWarmedHandle)) return
         warmJob?.cancel()
         warmJob = viewModelScope.launch {
             val warmed = runCatching {
                 withTimeout(30_000) { repository.resolveStream(streamId) }
-            }.isSuccess
-            if (warmed) lastWarmedHandle = streamId
+            }
+            if (warmed.isSuccess) {
+                lastWarmedHandle = streamId
+                deadChannelsRepository.clearDead(channel.id)
+            } else if (warmed.exceptionOrNull() is HttpException) {
+                deadChannelsRepository.markDead(channel.id)
+            }
         }
+    }
+
+    /**
+     * NV-3 (Dec 2026): the tap on a channel the grid already marks dead.
+     * It must NOT open the player — that round-trip is what the mark
+     * exists to save. Instead it re-presses the same cheap metadata call
+     * the warm makes: if the server answers now, the mark clears and the
+     * channel plays; if the server still refuses, the mark stays and the
+     * screen says so once ([deadNotice]). A transport failure says
+     * so too, without marking — the channel may be fine, the network is not.
+     */
+    fun recheckDeadChannel(channel: LiveTvChannel, onPlay: (streamId: String, title: String) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                withTimeout(30_000) { repository.resolveStream(channel.streamId) }
+            }
+            if (result.isSuccess) {
+                deadChannelsRepository.clearDead(channel.id)
+                onPlay(channel.streamId, channel.name)
+            } else {
+                val error = result.exceptionOrNull()
+                _uiState.update {
+                    it.copy(
+                        deadNotice = if (error is HttpException) {
+                            "${channel.name} is unavailable right now."
+                        } else {
+                            "Couldn't check ${channel.name} — check your connection and try again."
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /** NV-3: the screen consumed [UiState.deadNotice]; it must not show twice. */
+    fun clearDeadNotice() {
+        _uiState.update { it.copy(deadNotice = null) }
     }
 
     /**

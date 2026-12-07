@@ -105,23 +105,22 @@ class MyListMockupScreenTest {
     @Test
     fun filterChipsAreInMockupOrderWithAllSelected() {
         filterRowContent(filter = MyListFilter.ALL, sort = ListSort.RECENT)
-        // All four are on screen, in mockup order, left to right.
+        // NV-2 (Dec 2026): three chips, in mockup order, left to right —
+        // the Downloads chip duplicated the Downloads tab and is gone.
         compose.onNodeWithTag("myListFilterChip_ALL").assertIsDisplayed()
         compose.onNodeWithTag("myListFilterChip_MOVIES").assertIsDisplayed()
         compose.onNodeWithTag("myListFilterChip_SERIES").assertIsDisplayed()
-        compose.onNodeWithTag("myListFilterChip_DOWNLOADS").assertIsDisplayed()
+        compose.onNodeWithTag("myListFilterChip_DOWNLOADS").assertDoesNotExist()
         val lefts = listOf(
             chipLeft("myListFilterChip_ALL"),
             chipLeft("myListFilterChip_MOVIES"),
             chipLeft("myListFilterChip_SERIES"),
-            chipLeft("myListFilterChip_DOWNLOADS"),
         )
         assertTrue("filter chips read left-to-right as $lefts", lefts == lefts.sorted())
         // Only the active chip is selected.
         compose.onNodeWithTag("myListFilterChip_ALL").assertIsSelected()
         compose.onNodeWithTag("myListFilterChip_MOVIES").assertIsNotSelected()
         compose.onNodeWithTag("myListFilterChip_SERIES").assertIsNotSelected()
-        compose.onNodeWithTag("myListFilterChip_DOWNLOADS").assertIsNotSelected()
     }
 
     @Test
@@ -133,7 +132,6 @@ class MyListMockupScreenTest {
             "myListFilterChip_ALL",
             "myListFilterChip_MOVIES",
             "myListFilterChip_SERIES",
-            "myListFilterChip_DOWNLOADS",
         ).forEach { tag ->
             assertEquals("$tag is not 36dp tall", 36.dp, chipHeightDp(tag))
         }
@@ -564,16 +562,16 @@ class MyListMockupScreenTest {
     }
 
     @Test
-    fun filterDownloadsShowsOnlyDownloaded() {
-        // L1 + L2: the Downloads chip shows only titles with a verified
-        // copy on the device.
+    fun downloadsChipIsGoneButTheDownloadedBadgeStays() {
+        // NV-2 (Dec 2026): the Downloads chip duplicated the Downloads
+        // tab, so it is gone — but a downloaded title still wears its
+        // badge, which answers "is this on the device?" without a view.
         loadedContentFiltered(
             listOf(post(1, "Inception"), post(2, "Dune")),
             downloadedPostIds = setOf(2),
         )
-        tapFilterAndSettle(MyListFilter.DOWNLOADS)
+        compose.onNodeWithTag("myListFilterChip_DOWNLOADS").assertDoesNotExist()
         compose.onNodeWithContentDescription("Dune, 2024 · Movie, downloaded").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Inception, 2024 · Movie").assertDoesNotExist()
     }
 
     @Test

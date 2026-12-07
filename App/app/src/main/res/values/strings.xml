@@ -141,7 +141,7 @@
          one action is to browse similar titles from Home. -->
     <string name="dead_link_title">This title isn’t available</string>
     <string name="dead_link_body">No working sources right now. Try a similar title instead.</string>
-    <string name="dead_link_browse_similar">Browse similar titles</string>
+    <string name="dead_link_go_home">Go to Home</string>
     <!-- Detail review (Nov 2026): the two contradictory hero/quality lines,
          moved out of hardcoded literals so the words are the same everywhere. -->
     <!-- Dev-cleanup (Nov 2026): a print the server only offers for download
@@ -311,8 +311,11 @@
     <string name="embed_hosted_notice">Hosted by the provider — their player, their rules.</string>
     <string name="embed_blocked_scheme">This page can\'t be opened here. Try another version.</string>
     <string name="embed_retry">Try again</string>
+    <string name="embed_cancel">Cancel</string>
     <string name="embed_open_in_browser">Open in browser</string>
     <string name="embed_page_title">Provider page</string>
+    <!-- NV-3 (Dec 2026): the badge a learned-dead Live TV channel wears instead of "LIVE". -->
+    <string name="live_tv_channel_unavailable">Unavailable</string>
     <!-- ═══ UI FIX BATCH A (2026-11-14) ═══
          Plain-language replacements for the developer-speak paragraphs the
          November UI reviews flagged (F1). One short sentence each, no
@@ -355,7 +358,6 @@
     <string name="mylist_rails_retry">Retry</string>
     <string name="mylist_filter_empty_movies">No movies saved yet</string>
     <string name="mylist_filter_empty_series">No series saved yet</string>
-    <string name="mylist_filter_empty_downloads">No downloads yet</string>
     <string name="poster_downloaded">Downloaded</string>
 
     <!-- ═══ LOCAL LIBRARY ═══ the phone's own videos, folders first.
@@ -376,7 +378,6 @@
     <string name="local_library_videos_one">1 video</string>
     <string name="local_library_videos_many">%1$d videos</string>
     <string name="local_library_open_folder">Open %1$s</string>
-    <string name="local_library_play_video">Play %1$s</string>
     <string name="local_library_entry_subtitle">Browse folders on this phone</string>
 
     <!-- ═══ RESOLVE TEST (debug-only harness, 2026-11-16) ═══

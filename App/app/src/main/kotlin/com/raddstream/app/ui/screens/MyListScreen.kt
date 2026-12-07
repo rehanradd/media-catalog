@@ -102,8 +102,10 @@ fun MyListScreen(
     /** The empty list's way out: the catalog, not a sentence telling the user to go find it. */
     onBrowseClick: () -> Unit = {},
     // No-way-back (Nov 2026): My List is a route, not a tab — the same
-    // trap Live TV shipped with. Nothing navigates to it at this tip,
-    // so it is latent, not live — but the top bar carries the way back
+    // trap Live TV shipped with. NV-8 (Dec 2026): the old comment here
+    // claimed nothing navigates to My List; Dashboard and Profile both
+    // do (NavGraph wires onOpenMyList to this route), and Home's My List
+    // strip "See all" does too (NV-1). The top bar carries the way back
     // now, before anything can open it. Null outside navigation: no
     // icon, so the goldens do not move.
     onBackClick: (() -> Unit)? = null,
@@ -577,8 +579,8 @@ internal fun MyListLoadedContent(
             label = "myListFilter",
             modifier = Modifier.weight(1f),
         ) { filter ->
-            val visible = remember(state.favorites, filter, state.downloadedPostIds) {
-                filterMyList(state.favorites, filter, state.downloadedPostIds)
+            val visible = remember(state.favorites, filter) {
+                filterMyList(state.favorites, filter)
             }
             LazyVerticalGrid(
                 columns = CatalogGridColumns,
@@ -725,7 +727,6 @@ internal fun MyListLoadedContent(
                                     when (filter) {
                                         MyListFilter.MOVIES -> R.string.mylist_filter_empty_movies
                                         MyListFilter.SERIES -> R.string.mylist_filter_empty_series
-                                        MyListFilter.DOWNLOADS -> R.string.mylist_filter_empty_downloads
                                         MyListFilter.ALL -> R.string.mylist_filter_empty_movies
                                     },
                                 ),
@@ -771,7 +772,7 @@ internal fun MyListLoadedContent(
 }
 
 /**
- * L1 (round 2): the filter chips — All / Movies / Series / Downloads —
+ * L1 (round 2): the filter chips — All / Movies / Series —
  * the brief's filters, on top, with the sort as a visible secondary
  * control at the row's right end: one tap cycles Recently added →
  * Title A–Z → Unwatched first, no sheet. The chips keep the mockup's

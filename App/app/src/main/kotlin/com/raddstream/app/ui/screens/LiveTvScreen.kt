@@ -27,6 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -120,19 +123,30 @@ fun LiveTvScreen(
         onFavouritesSelected = viewModel::onFavouritesSelected,
         onToggleFavorite = { channel -> viewModel.toggleFavorite(channel.id) },
         onChannelClick = { channel ->
-            // Batch C: warm the channel's link in parallel
-            // with the navigation, so the player 302s from
-            // the banked answer instead of paying the live
-            // resolve inside "Finding your video".
-            viewModel.warmChannel(channel.streamId)
-            // A channel is always HLS: stage the manifest MIME
-            // so the player declares it before the first frame
-            // instead of opening the playlist with the
-            // progressive reader (Robo #4).
-            viewModel.stageLiveChannel(channel.streamId)
-            onPlayChannel(channel.streamId, channel.name)
+            // NV-3 (Dec 2026): a channel the grid marks dead never opens
+            // the player on a tap — the re-check is the cheap metadata
+            // call, and only a server answer now earns the player.
+            if (channel.id in state.deadChannelIds) {
+                viewModel.recheckDeadChannel(channel) { streamId, title ->
+                    viewModel.stageLiveChannel(streamId)
+                    onPlayChannel(streamId, title)
+                }
+            } else {
+                // Batch C: warm the channel's link in parallel
+                // with the navigation, so the player 302s from
+                // the banked answer instead of paying the live
+                // resolve inside "Finding your video".
+                viewModel.warmChannel(channel)
+                // A channel is always HLS: stage the manifest MIME
+                // so the player declares it before the first frame
+                // instead of opening the playlist with the
+                // progressive reader (Robo #4).
+                viewModel.stageLiveChannel(channel.streamId)
+                onPlayChannel(channel.streamId, channel.name)
+            }
         },
         onBackClick = onBackClick,
+        onDeadNoticeShown = { viewModel.clearDeadNotice() },
     )
 }
 
@@ -157,10 +171,22 @@ internal fun LiveTvContent(
     // instead. Null outside navigation (Paparazzi previews, tests that
     // do not wire back): no icon, so the goldens do not move.
     onBackClick: (() -> Unit)? = null,
+    /** NV-3 (Dec 2026): the dead re-check notice was shown — clear it once. */
+    onDeadNoticeShown: () -> Unit = {},
 ) {
+
+    // NV-3 (Dec 2026): the dead re-check's one-shot notice — shown once,
+    // then cleared so it never replays on recomposition.
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(state.deadNotice) {
+        val notice = state.deadNotice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice)
+        onDeadNoticeShown()
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 // CL-7, same as Settings: the title says "Live TV" and so does
@@ -401,6 +427,9 @@ internal fun LiveTvContent(
                         // E2 slice 1: the star state rides with the card,
                         // and the tap writes Room through the ViewModel.
                         favoriteChannelIds = state.favoriteChannelIds,
+                        // NV-3 (Dec 2026): the learned-dead marks ride
+                        // with the card too.
+                        deadChannelIds = state.deadChannelIds,
                         onFavoriteClick = { channel -> onToggleFavorite(channel) },
                         onChannelClick = onChannelClick,
                     )
@@ -463,6 +492,8 @@ internal fun LiveTvChannelGrid(
     modifier: Modifier = Modifier,
     /** Starred channel ids — a card draws its star filled when its id is in here. */
     favoriteChannelIds: Set<Int> = emptySet(),
+    /** NV-3 (Dec 2026): learned-dead channel ids — a card marks itself unavailable. */
+    deadChannelIds: Set<Int> = emptySet(),
     /** The star tap — never the card tap: starring must not play the channel. */
     onFavoriteClick: (LiveTvChannel) -> Unit = {},
 ) {
@@ -506,6 +537,7 @@ internal fun LiveTvChannelGrid(
                     channel = channel,
                     onClick = { onChannelClick(channel) },
                     isFavorite = channel.id in favoriteChannelIds,
+                    isDead = channel.id in deadChannelIds,
                     onFavoriteClick = { onFavoriteClick(channel) },
                 )
             }
@@ -775,6 +807,14 @@ internal fun LiveTvChannelCard(
     modifier: Modifier = Modifier,
     /** True when this channel is starred — the star draws filled. */
     isFavorite: Boolean = false,
+    /**
+     * NV-3 (Dec 2026): true when this device has learned the channel is
+     * dead — the card dims and wears "Unavailable" instead of "LIVE", so
+     * the viewer knows before tapping. The tap itself still fires
+     * [onClick]: the screen re-checks a dead channel with the cheap
+     * metadata call instead of opening the player.
+     */
+    isDead: Boolean = false,
     /** The star tap — a nested click, so starring never plays the channel. */
     onFavoriteClick: () -> Unit = {},
 ) {
@@ -784,8 +824,9 @@ internal fun LiveTvChannelCard(
     // ~18 channels. One sentence per card; the logo, badge and texts are paint.
     // E2 slice 1: a starred card says so in its sentence, so a screen-reader
     // viewer hears the star without hunting for it.
+    // NV-3: a dead card says "unavailable" in its sentence, not "live".
     val a11y = listOfNotNull(
-        "${channel.name}, live",
+        "${channel.name}, ${if (isDead) "unavailable" else "live"}",
         "starred".takeIf { isFavorite },
         metaLine.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
@@ -814,7 +855,7 @@ internal fun LiveTvChannelCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier.semantics { contentDescription = a11y },
+        modifier = modifier.alpha(if (isDead) 0.6f else 1f).semantics { contentDescription = a11y },
     ) {
         Column {
             Box(
@@ -898,7 +939,10 @@ internal fun LiveTvChannelCard(
                             ),
                     )
                     Text(
-                        text = "LIVE",
+                        // NV-3 (Dec 2026): a learned-dead channel wears
+                        // "Unavailable" where a live one wears "LIVE" —
+                        // the mark the grid exists to show.
+                        text = if (isDead) stringResource(R.string.live_tv_channel_unavailable) else "LIVE",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
