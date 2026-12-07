@@ -388,6 +388,10 @@ class PlaybackService : MediaSessionService() {
             // (see PlayerExtractors.kt) — without it a tail-cued MKV makes the
             // extractor seek ~973 MB in while preparing, which a Range-ignoring
             // host answers by making the player download the whole file first.
+            // Device-proof (7 Dec 2026, Revyl build 2811): the flag is
+            // scheme-aware now — a downloaded tail-cued MKV played from this
+            // device was unseekable under it, so local URIs get a plain
+            // factory and keep their cues; network addresses keep the flag.
             // Session 158 (S5): the factory also carries a load-error policy
             // that never retries a final answer from our own redirector (see
             // RedirectorLoadErrorPolicy) — Media3's default retries the media
@@ -396,7 +400,7 @@ class PlaybackService : MediaSessionService() {
             // per-minute bucket 429'd the session. A dead handle is the
             // failover machine's job, not a loader retry's.
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(dataFactory, buildPlayerExtractorsFactory())
+                DefaultMediaSourceFactory(dataFactory, buildSchemeAwarePlayerExtractorsFactory())
                     .setLoadErrorHandlingPolicy(RedirectorLoadErrorPolicy()),
             )
             .setLoadControl(loadControl())

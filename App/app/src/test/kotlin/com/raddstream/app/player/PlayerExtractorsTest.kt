@@ -8,6 +8,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
@@ -280,11 +281,15 @@ class PlayerExtractorsTest {
         return DriveOutcome(sniffed, outcome, input.seeks.toList(), output.samples)
     }
 
-    private fun matroskaFromFactory(factory: DefaultExtractorsFactory): Extractor {
-        val extractors = factory.createExtractors(
+    private fun matroskaFromFactory(factory: ExtractorsFactory): Extractor {
+        return matroskaFromFactoryFor(
+            factory,
             Uri.parse("https://example.invalid/salaar.mkv"),
-            emptyMap(),
         )
+    }
+
+    private fun matroskaFromFactoryFor(factory: ExtractorsFactory, uri: Uri): Extractor {
+        val extractors = factory.createExtractors(uri, emptyMap())
         return extractors.first { it is MatroskaExtractor }
     }
 
@@ -332,6 +337,56 @@ class PlayerExtractorsTest {
         val extractor = matroskaFromFactory(DefaultExtractorsFactory())
         val outcome = drive(extractor)
 
+        assertTrue(outcome.seeks.contains(advertisedCuesPosition + 52L))
+        assertEquals(0, outcome.samples)
+    }
+
+    @Test
+    fun `scheme-aware factory seeks for cues on a local file`() {
+        // Device-proof seek failure (7 Dec 2026, Revyl build 2811): the
+        // Toy Story 5 720p download is Matroska in a `.mp4`-named file,
+        // tail-cued — and the flagged factory made it unseekable, so the
+        // +10 buttons and the scrubber did nothing on the downloaded copy.
+        // A local file has no host to protect, so its extractor must read
+        // the cues like the unflagged one does.
+        val extractor = matroskaFromFactoryFor(
+            SchemeAwarePlayerExtractorsFactory(),
+            Uri.parse("content://media/external/video/media/42"),
+        )
+        val outcome = drive(extractor)
+
+        assertTrue(outcome.sniffed)
+        assertTrue(outcome.seeks.contains(advertisedCuesPosition + 52L))
+        assertEquals(0, outcome.samples)
+    }
+
+    @Test
+    fun `scheme-aware factory keeps the flag on a network address`() {
+        // The Salaar protection stays: a streamed tail-cued MKV must still
+        // start from the first cluster instead of seeking ~973 MB in on a
+        // host that ignores Range.
+        val extractor = matroskaFromFactoryFor(
+            SchemeAwarePlayerExtractorsFactory(),
+            Uri.parse("https://example.invalid/salaar.mkv"),
+        )
+        val outcome = drive(extractor)
+
+        assertTrue(outcome.sniffed)
+        assertTrue(outcome.seeks.none { it > 1_000_000L })
+        assertTrue(outcome.samples >= 1)
+    }
+
+    @Test
+    fun `scheme-aware factory seeks for cues on a file address too`() {
+        // A `file://` address is this device as well — same rule as
+        // `content://`: the cues are a free local read.
+        val extractor = matroskaFromFactoryFor(
+            SchemeAwarePlayerExtractorsFactory(),
+            Uri.parse("file:///storage/emulated/0/Movies/RaddStream/Toy%20Story%205%20720p.mp4"),
+        )
+        val outcome = drive(extractor)
+
+        assertTrue(outcome.sniffed)
         assertTrue(outcome.seeks.contains(advertisedCuesPosition + 52L))
         assertEquals(0, outcome.samples)
     }

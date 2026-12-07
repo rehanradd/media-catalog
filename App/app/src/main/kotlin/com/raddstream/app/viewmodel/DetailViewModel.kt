@@ -863,6 +863,21 @@ class DetailViewModel @Inject constructor(
             qualityVipAccess(serverVip, syncAccountRepository.hasLiveVipPass()),
         )
 
+    // Frame-audit D1 (29 Nov 2026): handles of device downloads this
+    // Detail started, so the live banner only ever tracks this title's
+    // download — never another screen's.
+    // Device-proof crash (7 Dec 2026, Revyl build 2811): these two MUST
+    // live above init, like freeQualityCap above (2026-11-28 NPE). The
+    // init block launches observeDownloads, whose first StateFlow emit
+    // lands synchronously during init and runs updateDownloadBanner —
+    // whose rows.filter reads bannerHandles. Below init the field was
+    // still JVM-default null, and the filter predicate only runs when
+    // rows is non-empty, so a clean open never touched it and the crash
+    // waited for the first finished download (Search → detail after a
+    // download died twice with "Radd keeps stopping").
+    private val bannerHandles = mutableSetOf<String>()
+    private var bannerClearJob: Job? = null
+
     init {
         // B5: opening any title is the first browse — the first-run Pick 3
         // card waits for it, so a viewer who came from Search or Similar
@@ -3320,12 +3335,6 @@ class DetailViewModel @Inject constructor(
     }
 
     private var lastDownload: Pair<String, String>? = null
-
-    // Frame-audit D1 (29 Nov 2026): handles of device downloads this
-    // Detail started, so the live banner only ever tracks this title's
-    // download — never another screen's.
-    private val bannerHandles = mutableSetOf<String>()
-    private var bannerClearJob: Job? = null
 
     /**
      * Gap A2 — the pre-resolved top link: the `playV2` bundle for the best

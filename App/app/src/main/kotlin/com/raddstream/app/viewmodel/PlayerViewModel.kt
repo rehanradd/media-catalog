@@ -1533,6 +1533,10 @@ class PlayerViewModel @Inject constructor(
     private fun armQualityChoices() {
         val handle = _ui.value.activeRendition?.playback?.streamId?.trim()?.takeIf { it.isNotEmpty() }
             ?: return
+        if (handle == "local") {
+            armLocalQualityChoices()
+            return
+        }
         val staged = store.peekAutoLadder(handle) ?: return
         // The detail screen already gates what it stages, but a deep link or a membership
         // that lapsed mid-session could still hand us a premium rung. The player applies the
@@ -1586,6 +1590,50 @@ class PlayerViewModel @Inject constructor(
                 // the viewer knows why Auto began at 480p instead of
                 // guessing. An explicit start is never capped, so never set.
                 dataSaverCappedStart = !staged.explicitStart && cappedStartBand != startBand,
+            )
+        }
+    }
+
+    /**
+     * Device-proof quality failure (7 Dec 2026, Revyl build 2811): the
+     * in-player options menu's "Quality: Auto" row closed without ever
+     * opening a quality list on a downloaded file — tapped four times.
+     * showQualitySheet returns silently when qualityRungs is empty, and
+     * the rungs are empty for a local file because nothing is ever staged
+     * for it (peekAutoLadder("local") is null, so armQualityChoices
+     * returned before arming anything). A downloaded file has one
+     * quality — the file itself — so arm it as a single rung: the sheet
+     * then opens with Auto selected, the one rung, and the note the More
+     * sheet already promises ("the sheet itself explains a single-rung
+     * title"). Tapping the rung is a no-op (selectQualityBand returns
+     * early on the same streamId) and tapping Auto keeps Auto. No cap
+     * applies: a file on the device is not a download, so Data Saver
+     * has nothing to cap.
+     */
+    private fun armLocalQualityChoices() {
+        val rendition = _ui.value.activeRendition ?: return
+        val band = rendition.print.label?.takeIf { it.isNotBlank() } ?: "Downloaded"
+        val rung = LadderRung(
+            band = band,
+            streamId = "local",
+            label = rendition.playback.label?.takeIf { it.isNotBlank() } ?: "Saved to device",
+            isHls = false,
+        )
+        val plan = PlayerSessionStore.AutoLadderPlan(
+            rungs = listOf(rung),
+            startBand = band,
+            auto = true,
+            autoBand = band,
+            explicitStart = false,
+        )
+        ladderPlan = plan
+        autoRungHandle = "local"
+        _ui.update {
+            it.copy(
+                qualityRungs = plan.rungs,
+                qualityBand = plan.startBand,
+                qualityAuto = true,
+                dataSaverCappedStart = false,
             )
         }
     }
