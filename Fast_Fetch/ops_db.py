@@ -323,6 +323,72 @@ CREATE TABLE IF NOT EXISTS watchdog_state (
 );
 """
 
+#: Device-probe assignments (design §10.4) — the same shape as
+#: `resolution_leases`, because it is the same problem (single-flight
+#: work with an owner and an expiry), but its own rows: a resolve
+#: lease and a probe assignment are different work, and mixing them
+#: would let a stuck resolve block a probe (or the reverse). One extra
+#: column the design's sketch omits: `link_id` — a handle is minted
+#: per call, so "is this link held right now?" cannot be answered
+#: from the handle string alone (`device_probes` documents why).
+_PROBE_ASSIGNMENTS_DDL = """
+CREATE TABLE IF NOT EXISTS probe_assignments (
+    lease_id TEXT PRIMARY KEY,
+    stream_id TEXT NOT NULL,
+    link_id INTEGER NOT NULL,
+    device_token_hash TEXT NOT NULL,
+    acquired_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'held'
+);
+CREATE INDEX IF NOT EXISTS idx_probe_assignments_link
+    ON probe_assignments(link_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_probe_assignments_device
+    ON probe_assignments(device_token_hash, acquired_at);
+CREATE INDEX IF NOT EXISTS idx_probe_assignments_stream
+    ON probe_assignments(stream_id, expires_at);
+"""
+
+#: Device-probe journal (design §2) — one row per accepted device
+#: result, tagged `source='device'`, in the ops DB beside
+#: `client_link_reports`. The audit trail every crowd verdict traces
+#: to, and the input the folding job drains. `folded`: 0 pending,
+#: 1 folded, 2 held (a failure run that has not met quorum yet —
+#: re-examined on the next fold, never dropped).
+_DEVICE_PROBE_REPORTS_DDL = """
+CREATE TABLE IF NOT EXISTS device_probe_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    link_id INTEGER NOT NULL,
+    ledger_link_id INTEGER NOT NULL,
+    device_token_hash TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 0,
+    protocol TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER,
+    speed_mbps REAL,
+    accepts_ranges INTEGER NOT NULL DEFAULT 0,
+    resumable INTEGER NOT NULL DEFAULT 0,
+    cors_open INTEGER NOT NULL DEFAULT 0,
+    streamable INTEGER NOT NULL DEFAULT 0,
+    downloadable INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    checked_at REAL NOT NULL,
+    app_version TEXT NOT NULL DEFAULT '',
+    device_form TEXT NOT NULL DEFAULT 'phone',
+    source TEXT NOT NULL DEFAULT 'device',
+    folded INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_probe_reports_device
+    ON device_probe_reports(device_token_hash, created_at);
+CREATE INDEX IF NOT EXISTS idx_device_probe_reports_link
+    ON device_probe_reports(link_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_device_probe_reports_folded
+    ON device_probe_reports(folded, created_at);
+"""
+
 _DAEMON_JOBS_DDL = """
 CREATE TABLE IF NOT EXISTS daemon_jobs (
     execution_id TEXT PRIMARY KEY,
@@ -398,6 +464,8 @@ def ensure_ops_schema(conn: sqlite3.Connection) -> None:
     for statement in host_clearance._DDL_STATEMENTS:
         conn.execute(statement)
     _exec_ddl(conn, _RESOLUTION_LEASES_DDL)
+    _exec_ddl(conn, _PROBE_ASSIGNMENTS_DDL)
+    _exec_ddl(conn, _DEVICE_PROBE_REPORTS_DDL)
     _exec_ddl(conn, _WATCHDOG_STATE_DDL)
     _exec_ddl(conn, _DAEMON_JOBS_DDL)
     _exec_ddl(conn, _DAEMON_METRICS_DDL)

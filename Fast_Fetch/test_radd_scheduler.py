@@ -750,5 +750,141 @@ class ConstantsTests(SchedulerTestCase):
         self.assertEqual(ops_db.OPS_LOCK_BACKGROUND_TIMEOUT_MS, 5000)
 
 
+class DeviceProbeFoldTests(SchedulerTestCase):
+    """The `apply_device_probes` folding job (design §§2-3).
+
+    One daemon job drains the ops `device_probe_reports` journal
+    through the sweep's own fold (`catalog_v2.apply_evidence`): a
+    success moves the rank, a single-device failure is held, and two
+    devices failing the same link on different days flip it dead.
+    """
+
+    def _ledger_with_link(self, *, link_id=7, ledger_id=70):
+        import catalog_v2
+        conn = sqlite3.connect(self.ledger)
+        # `ensure_schema` owns the projection tables: a hand-made
+        # `cat_works` without its `year` column breaks the index
+        # the DDL creates, so the schema goes first, rows second.
+        catalog_v2.ensure_schema(conn)
+        conn.execute(
+            "INSERT OR IGNORE INTO cat_works (id, work_key, title)"
+            " VALUES (1, 'fold:fold:2024', 'Fold')")
+        conn.execute(
+            "INSERT OR IGNORE INTO cat_releases (id, work_id)"
+            " VALUES (1, 1)")
+        conn.execute(
+            "INSERT INTO cat_links (id, release_id, ledger_link_id,"
+            " work_id, url, final_url, state, rank_score)"
+            " VALUES (?, 1, ?, 1, 'https://hub.example/f', '',"
+            " 'active', 500)",
+            (link_id, ledger_id))
+        conn.commit()
+        conn.close()
+        return link_id, ledger_id
+
+    def _report_row(self, *, link_id=7, ledger_id=70, token="hash-a",
+                    ok=1, status=200, error="", days_ago=0):
+        import ops_db
+        with ops_db.ops_write(ledger_path=self.ledger) as conn:
+            conn.execute(
+                "INSERT INTO device_probe_reports (link_id,"
+                " ledger_link_id, device_token_hash, ok, http_status,"
+                " protocol, content_type, size_bytes, latency_ms,"
+                " speed_mbps, accepts_ranges, resumable, cors_open,"
+                " streamable, downloadable, error, checked_at,"
+                " app_version, device_form, source, folded, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 'progressive', 'video/mp4',"
+                " 1500000, 120, 42.0, 1, 1, 0, 1, 1, ?, ?,"
+                " '2.0.0-test', 'phone', 'device', 0, ?)",
+                (link_id, ledger_id, token, ok, status, error,
+                 time.time() - days_ago * 86400,
+                 time.time() - days_ago * 86400))
+
+    def _run_fold(self):
+        daemon = self._daemon()
+        execution_id = submit_job(self.spool, "apply_device_probes",
+                                  "device-probes")
+        self.assertTrue(execution_id)
+        return daemon.run_once()
+
+    def _link_state(self, link_id=7):
+        conn = sqlite3.connect(self.ledger)
+        try:
+            return conn.execute(
+                "SELECT state, last_evidence_at, rank_score FROM cat_links"
+                " WHERE id = ?", (link_id,)).fetchone()
+        finally:
+            conn.close()
+
+    def _folded_flag(self, link_id=7):
+        import ops_db
+        with ops_db.ops_read(ledger_path=self.ledger) as conn:
+            row = conn.execute(
+                "SELECT folded FROM device_probe_reports WHERE link_id = ?",
+                (link_id,)).fetchone()
+        return row[0] if row else None
+
+    def test_a_success_folds_and_moves_the_rank(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id)
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(link_id), 1)
+        state, checked_at, rank = self._link_state(link_id)
+        self.assertEqual(state, "active")
+        self.assertIsNotNone(checked_at)
+        self.assertNotEqual(rank, 500)
+
+    def test_a_single_device_failure_is_held(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404")
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(link_id), 2)
+        state, checked_at, _rank = self._link_state(link_id)
+        self.assertNotEqual(state, "dead")
+        self.assertIsNone(checked_at)
+
+    def test_two_devices_failing_on_different_days_flip_dead(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="hash-a", days_ago=2)
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="hash-b", days_ago=0)
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(link_id), 1)
+        state, _checked_at, rank = self._link_state(link_id)
+        self.assertEqual(state, "dead")
+        self.assertEqual(rank, 0)
+
+    def test_a_no_verdict_sample_is_recorded_never_folded(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=0,
+                         error="blocked_target")
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(link_id), 1)
+        state, checked_at, _rank = self._link_state(link_id)
+        self.assertEqual(state, "active")
+        self.assertIsNone(checked_at)
+        conn = sqlite3.connect(self.ledger)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM cat_link_evidence WHERE link_id = ?",
+                (link_id,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 0)
+
+    def test_an_orphaned_link_is_counted_never_retried(self):
+        self._ledger_with_link()
+        self._report_row(link_id=999, ledger_id=999)
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(999), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

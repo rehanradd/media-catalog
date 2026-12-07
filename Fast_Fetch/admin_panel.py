@@ -1733,6 +1733,19 @@ _URL = "address"
 #: space or one uppercase digit is not a weaker check but a check that can never
 #: pass, and `_TEXT` would store all three.
 _DIGEST = "digest"
+#: A closed vocabulary: the value must be one of the key's allowed words, and
+#: anything else is refused at the write path (never stored, never clamped
+#: silently). The device-probe keys use it for `probe_frequency` and
+#: `probe_assign_policy` (design §10.2): a mistyped frequency reads as
+#: `daily` on the app side, but the panel refuses to save the typo.
+_ENUM = "enum"
+
+#: The allowed words per `_ENUM` key. One map, not one rule per key, so a
+#: new enum adds one line here and one tuple in the field spec.
+_ENUM_VALUES = {
+    "probe_frequency": ("every_session", "daily", "weekly", "monthly"),
+    "probe_assign_policy": ("hot_first", "oldest_first", "host", "site", "work"),
+}
 
 #: (key, label, kind, default). A key is the column name *and* the POST-body key
 #: *and* the admin-card field id, so a setting has exactly one spelling here.
@@ -1882,6 +1895,24 @@ MONETIZATION_FIELDS = (
     ("pass_day_pkr", "PKR: one-day pass", _MONEY, 20),
     ("pass_weekend_pkr", "PKR: weekend pass", _MONEY, 50),
     ("pass_monthly_vip_pkr", "PKR: 30-day VIP pass", _MONEY, 250),
+    # ---- device prober (design device-probe-ranking-design-20261208 §10.2) ----
+    # The crowd prober's live controls, on the same row and the same publish
+    # flow as every other key above — new keys in the existing table, not a
+    # new config system. The server enforces every one of them on the assign
+    # / report endpoints; the app reads them as a hint. Defaults are the
+    # shipped defaults the design states (and `device_probes.PROBE_DEFAULTS`
+    # mirrors them, so a deployment that predates these columns agrees with
+    # a fresh one). `probe_daily_cap` 0 means "no probing", not "default".
+    # These are v1-only fields by the same explicit decision as the ad
+    # cadence / coin / streak knobs (AdminV2 `V1_ONLY_LIVE_FIELDS`): no v2
+    # writer touches them; the v1 card is the write path.
+    ("probe_enabled", "Device prober: master switch (off = no assignments)", _FLAG, 1),
+    ("probe_frequency", "Device prober: how often a device gets new work", _ENUM, "daily"),
+    ("probe_batch_size", "Device prober: links per assignment (1-50)", _INT, 10),
+    ("probe_daily_cap", "Device prober: max results per device per day (0 = none)", _INT, 100),
+    ("probe_assign_policy", "Device prober: which links the fleet checks", _ENUM, "hot_first"),
+    ("probe_assign_target", "Device prober: focus target (host / site / work id)", _TEXT, ""),
+    ("probe_min_recheck_interval", "Device prober: seconds before a link is re-checked", _INT, 86400),
 )
 _FIELD_BY_KEY = {row[0]: row for row in MONETIZATION_FIELDS}
 
@@ -1931,6 +1962,13 @@ _INT_MAX = {
     # from the client, which decides for itself what "newer" means.
     "apk_update_size_bytes": 500_000_000,
     "apk_update_version_code": 2_100_000_000,
+    # Device prober (design §10.2): the ceilings are the design's own
+    # bounds, so a paste above them is refused at the write path rather
+    # than clamped behind the operator's back. `probe_daily_cap` 0 is
+    # legal (means "no probing"); the ceiling is the only refusal.
+    "probe_batch_size": 50,
+    "probe_daily_cap": 1000,
+    "probe_min_recheck_interval": 2592000,
 }
 
 #: A payment *handle*, as the guide writes one: `0300-1234567`, `+92 300 1234567`,
@@ -2223,6 +2261,20 @@ def _validated(key, value):
             return None, label
         return text, None
 
+    if kind == _ENUM:
+        # A closed vocabulary: the value must be one of the key's
+        # allowed words. A mistyped frequency or policy is refused
+        # here, at the write path — the app-side resolver would read
+        # it as the default, but the panel must not save a typo as if
+        # it were a choice.
+        allowed = _ENUM_VALUES.get(key, ())
+        if not isinstance(value, str):
+            return None, label
+        text = value.strip()
+        if text not in allowed:
+            return None, label
+        return text, None
+
     if isinstance(value, int):
         value = str(value)          # a numeric till id from a form is still a till id
     if not isinstance(value, str):
@@ -2424,6 +2476,50 @@ def _resolve_free_quality_cap(values):
     return cap if cap in ("480p", "720p") else "480p"
 
 
+def _probe_public(values):
+    """The device-prober block as a phone reads it (design §10.2).
+
+    Resolved the way the server enforces the same keys
+    (`device_probes.resolve_probe_config` applies the same clamps):
+    an unknown frequency reads as `daily`, a batch size outside
+    1..50 reads as 10, a daily cap below 0 reads as 100 and above
+    1000 as 1000 — except 0, which means "no probing" and stays 0 —
+    and a re-check interval outside 3600..2592000 reads as the
+    nearest bound. A malformed block reads as the shipped defaults,
+    never a crash, never an unbounded batch.
+    """
+    def _enum(key, default):
+        text = str(values.get(key, "") or "").strip()
+        return text if text in _ENUM_VALUES.get(key, ()) else default
+
+    def _count(key, low, high, default):
+        number = _int_or_none(str(values.get(key, "") or "").strip()
+                              if not isinstance(values.get(key), int)
+                              else values.get(key))
+        if number is None:
+            return default
+        return low if number < low else (high if number > high else number)
+
+    daily_cap = _int_or_none(values.get("probe_daily_cap"))
+    if daily_cap is None:
+        daily_cap = 100
+    elif daily_cap < 0:
+        daily_cap = 100
+    elif daily_cap > 1000:
+        daily_cap = 1000
+    return {
+        "enabled": bool(_as_flag(values.get("probe_enabled", 1))),
+        "frequency": _enum("probe_frequency", "daily"),
+        "batch_size": _count("probe_batch_size", 1, 50, 10),
+        "daily_cap": daily_cap,
+        "assign_policy": _enum("probe_assign_policy", "hot_first"),
+        "assign_target": redact.scrub_text(
+            str(values.get("probe_assign_target", "") or "")),
+        "min_recheck_interval": _count("probe_min_recheck_interval",
+                                       3600, 2592000, 86400),
+    }
+
+
 def remote_config(conn):
     """The app-facing projection: what a phone needs to take a payment and to
     hang a sponsor card, to decide whether an offered APK is the file the operator
@@ -2569,6 +2665,14 @@ def remote_config(conn):
                 shown("adsterra_tag_id")
                 if flag("ads_enabled") and not flag("clean_ads_only") else ""),
         },
+        # Device prober (design §10.2): flat and additive, like every
+        # other block — an old client ignores the whole block and keeps
+        # its shipped defaults. The values are resolved the way the
+        # server enforces them (`device_probes.resolve_probe_config`
+        # applies the same clamps), so a phone never reads a number
+        # the assign endpoint will not honor. `daily_cap` 0 stays 0
+        # here: it means "no probing", not "use the default".
+        "probe": _probe_public(values),
         "engagement": _engagement_public(values),
         "link_shorteners": [
             {"network": "shrinkme",

@@ -1,0 +1,581 @@
+"""Device-probe server logic (design `device-probe-ranking-design-20261208.md`).
+
+The pure half of the device-probe system: token hashing, remote-config
+resolution, probe-result validation, assignment picking, and the quorum
+rule. The HTTP routes in :mod:`api_v2` and the folding job in
+:mod:`radd_scheduler` call in here; nothing in this module opens a
+socket, touches the live API, or writes the ledger on its own.
+
+Two deliberate deviations from the design's letter, both documented
+where they happen:
+
+* §2 says the per-device rate limits are "a token bucket per hash, in
+  memory". The limits here are counted from the ops journal instead
+  (`device_probe_reports`): the same caps (1 batch / 5 min, N results /
+  day) survive a process restart and hold across processes, and the
+  journal is the audit trail anyway. A device that floods still gets
+  429 + ``Retry-After``; it just cannot reset its budget by waiting
+  for a restart.
+* §10.4's lease table carries one extra column the design's sketch
+  omits: ``link_id`` (the ``cat_links.id``). The design stores only
+  the ``stream_id`` handle string, but a handle is minted per call
+  (its bytes change every mint), so "is this link held right now?"
+  cannot be answered from the handle alone. ``stream_id`` stays the
+  handle the device reports; ``link_id`` is the join key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import time
+import urllib.parse
+import uuid
+
+import link_health
+import redact
+
+#: Lease length, seconds (design §10.4). A server constant, not a
+#: remote-config key: a correctness bound (prevent double-work,
+#: reclaim dead work), not a policy dial.
+PROBE_LEASE_SECONDS = 900
+
+#: Batch intake caps (design §2). The batch ceiling is also the
+#: per-batch result ceiling; the daily cap is the remote-config key
+#: `probe_daily_cap` (shipped default below).
+PROBE_MAX_RESULTS_PER_BATCH = 100
+PROBE_MIN_BATCH_INTERVAL_S = 300
+
+PROBE_FREQUENCIES = ("every_session", "daily", "weekly", "monthly")
+PROBE_FREQUENCY_WINDOW_S = {
+    "every_session": 0,
+    "daily": 86400,
+    "weekly": 604800,
+    "monthly": 2592000,
+}
+PROBE_POLICIES = ("hot_first", "oldest_first", "host", "site", "work")
+
+#: Shipped defaults (design §10.2) — the same numbers the field spec in
+#: `admin_panel.MONETIZATION_FIELDS` carries, so a fresh install and an
+#: old deployment agree before any publish.
+PROBE_DEFAULTS = {
+    "probe_enabled": 1,
+    "probe_frequency": "daily",
+    "probe_batch_size": 10,
+    "probe_daily_cap": 100,
+    "probe_assign_policy": "hot_first",
+    "probe_assign_target": "",
+    "probe_min_recheck_interval": 86400,
+}
+PROBE_CONFIG_KEYS = tuple(PROBE_DEFAULTS)
+
+#: Server-side clamps (design §10.2, app-side resolver rules applied
+#: here too, so a bad stored value falls back instead of crashing).
+#: `probe_daily_cap` is the exception to the "0 means default" rule:
+#: 0 means "no probing" (design §10.2), so its floor is 0, not 1.
+PROBE_INT_BOUNDS = {
+    "probe_batch_size": (1, 50),
+    "probe_daily_cap": (0, 1000),
+    "probe_min_recheck_interval": (3600, 2592000),
+}
+
+#: Protocols a device may claim to have measured. Anything else is
+#: stored as "" (unmeasured) — a device must not invent a protocol.
+PROBE_PROTOCOLS = ("hls", "dash", "progressive", "embed", "html_page",
+                   "unusable")
+
+#: How many candidates the queue query pulls before policy filtering.
+#: Bounded: the assign call is per-device and must stay cheap on a
+#: 645k-link catalog.
+PROBE_CANDIDATE_POOL = 500
+
+#: How many unfolded journal rows one folding job drains at most.
+PROBE_FOLD_BATCH = 500
+
+
+# ── device token ─────────────────────────────────────────────────────────
+
+def device_token_hash(token) -> str | None:
+    """SHA-256 hex of a per-install UUID, or None when it is not one.
+
+    The server stores only the hash — the token itself is never stored,
+    and it is not linked to any account, phone number, or identity
+    (design §2). A malformed token is refused, never hashed as-is:
+    hashing an attacker's free text would mint unlimited identities.
+    """
+    if token is None:
+        return None
+    text = str(token).strip()
+    if not text:
+        return None
+    try:
+        parsed = uuid.UUID(text)
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return hashlib.sha256(str(parsed).encode("utf-8")).hexdigest()
+
+
+# ── remote config ────────────────────────────────────────────────────────
+
+def _as_flag(value):
+    """1 / 0 / None, same rule as `admin_panel._as_flag`."""
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int):
+        return value if value in (0, 1) else None
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("1", "true", "on", "yes"):
+        return 1
+    if text in ("0", "false", "off", "no", ""):
+        return 0
+    return None
+
+
+def _as_int(value, default: int) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        return int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def resolve_probe_config(values) -> dict:
+    """The live prober config, clamped to the shipped safe shape.
+
+    `values` is the `app_remote_config` row (a dict, a `sqlite3.Row`,
+    or None for "no row"). A missing row, a missing key, or an
+    out-of-range value all fall back to the shipped default — never a
+    crash, never an unbounded batch (design §10.2 / §10.6).
+    """
+    out = dict(PROBE_DEFAULTS)
+    if values is None:
+        return out
+    get = (values.get if isinstance(values, dict) else
+           (lambda key, default=None: _row_get(values, key, default)))
+    flag = _as_flag(get("probe_enabled", out["probe_enabled"]))
+    out["probe_enabled"] = flag if flag is not None else 1
+    frequency = str(get("probe_frequency", out["probe_frequency"]) or "").strip()
+    out["probe_frequency"] = (frequency if frequency in PROBE_FREQUENCIES
+                              else "daily")
+    for key, (low, high) in PROBE_INT_BOUNDS.items():
+        number = _as_int(get(key, out[key]), out[key])
+        if key == "probe_daily_cap":
+            # 0 means "no probing", not "use the default"; a negative
+            # paste reads as the shipped 100 (design §10.2).
+            out[key] = 0 if number == 0 else (100 if number < 0
+                                               else min(number, high))
+        elif key == "probe_batch_size":
+            out[key] = 10 if number <= 0 or number > high else number
+        elif number < low:
+            out[key] = low
+        elif number > high:
+            out[key] = high
+        else:
+            out[key] = number
+    policy = str(get("probe_assign_policy", out["probe_assign_policy"]) or "").strip()
+    out["probe_assign_policy"] = (policy if policy in PROBE_POLICIES
+                                  else "hot_first")
+    target = str(get("probe_assign_target", "") or "").strip()
+    out["probe_assign_target"] = target[:128]
+    return out
+
+
+def _row_get(row, key, default=None):
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return getattr(row, key, default)
+    return row[key] if key in keys else default
+
+
+def read_probe_config(conn) -> dict:
+    """The live prober config, read fresh from `app_remote_config`.
+
+    Fail-open to the shipped defaults on any unreadable table or
+    missing row — the same rule `api_v2._gate_is_on` applies to the
+    quality gate: refusing every assignment over a config that could
+    not be read is an availability failure. The assign endpoint reads
+    this on every call, never a cached copy (design §10.3).
+    """
+    try:
+        row = conn.execute(
+            "SELECT probe_enabled, probe_frequency, probe_batch_size,"
+            " probe_daily_cap, probe_assign_policy, probe_assign_target,"
+            " probe_min_recheck_interval FROM app_remote_config WHERE id = 1"
+        ).fetchone()
+    except Exception:  # noqa: BLE001 — an unreadable ledger means defaults
+        return dict(PROBE_DEFAULTS)
+    if row is None:
+        return dict(PROBE_DEFAULTS)
+    return resolve_probe_config(row)
+
+
+# ── probe results ────────────────────────────────────────────────────────
+
+def _clean_text(value, limit: int) -> str:
+    text = str(value or "")
+    text = "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127)
+    return text.strip()[:limit]
+
+
+def _as_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return default
+
+
+def _as_nonneg_int(value, default: int = 0, cap: int | None = None) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if number < 0:
+        number = 0
+    if cap is not None and number > cap:
+        number = cap
+    return number
+
+
+def _as_nonneg_float(value, default: float = 0.0,
+                     cap: float | None = None) -> float:
+    try:
+        if isinstance(value, bool):
+            return default
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number < 0:
+        number = 0.0
+    if cap is not None and number > cap:
+        number = cap
+    return number
+
+
+def normalize_probe_result(raw, *, now: float | None = None) -> dict | None:
+    """One batch result -> the stored shape, or None when unusable.
+
+    Only the `ProbeResult` fields the design allows (design §2):
+    handle, outcome, latency, speed, stable error code, timestamp, app
+    version, phone/tablet. No personal data, no raw URLs. A free-text
+    `error` is dropped to "" (never stored) — the same rule
+    `link_health` applies to client strings. A result whose `ok` is
+    not a boolean is dropped outright: an outcome the caller cannot
+    state plainly is not evidence.
+    """
+    if not isinstance(raw, dict):
+        return None
+    handle = str(raw.get("stream_id") or "").strip()
+    if not handle or len(handle) > 512:
+        return None
+    ok = raw.get("ok")
+    if isinstance(ok, bool):
+        pass
+    elif isinstance(ok, int) and ok in (0, 1):
+        ok = bool(ok)
+    else:
+        return None
+    moment = time.time() if now is None else float(now)
+    checked_at = raw.get("checked_at")
+    try:
+        checked_at = float(checked_at) if checked_at is not None else moment
+    except (TypeError, ValueError):
+        checked_at = moment
+    if checked_at < moment - 7 * 86400 or checked_at > moment + 300:
+        checked_at = moment
+    error = str(raw.get("error") or "").strip()
+    http_status = _as_nonneg_int(raw.get("http_status"), 0, cap=999)
+    if not http_status and error.startswith("http_") \
+            and error[5:].isdigit():
+        http_status = _as_nonneg_int(error[5:], 0, cap=999)
+    if error and not link_health.is_stable_error_code(error):
+        error = ""  # free text is dropped, never stored
+    protocol = str(raw.get("protocol") or "").strip().lower()
+    if protocol not in PROBE_PROTOCOLS:
+        protocol = ""
+    device_form = str(raw.get("device_form") or raw.get("form") or "phone")
+    device_form = device_form.strip().lower()
+    if device_form not in ("phone", "tablet"):
+        device_form = "phone"
+    return {
+        "stream_id": handle,
+        "ok": bool(ok),
+        "http_status": http_status,
+        "protocol": protocol,
+        "content_type": _clean_text(raw.get("content_type"), 128),
+        "size_bytes": _as_nonneg_int(raw.get("size_bytes"), 0),
+        "latency_ms": _as_nonneg_int(raw.get("latency_ms"), 0, cap=600000),
+        "speed_mbps": _as_nonneg_float(raw.get("speed_mbps"), 0.0, cap=10000.0),
+        "accepts_ranges": _as_bool(raw.get("accepts_ranges"), False),
+        "resumable": _as_bool(raw.get("resumable"), False),
+        "cors_open": _as_bool(raw.get("cors_open"), False),
+        "streamable": _as_bool(raw.get("streamable"), False),
+        "downloadable": _as_bool(raw.get("downloadable"), False),
+        "error": error,
+        "checked_at": float(checked_at),
+        "app_version": _clean_text(raw.get("app_version"), 64),
+        "device_form": device_form,
+    }
+
+
+def probe_result_to_evidence(sample: dict, *, link_id: int,
+                             link_url: str = "") -> dict:
+    """A normalized device sample -> `catalog_v2.apply_evidence` input.
+
+    The journal row is probe-shaped (an HTTP status, a measured
+    protocol, or a stable error code), so `_blend_link()` scores it on
+    the measured scale — a bare client-style row (ok + latency only)
+    would keep the structural prior. `cors_open` travels as the extra
+    key `_result_to_journal` already carries.
+    """
+    return {
+        "link_id": int(link_id),
+        "url": str(link_url or ""),
+        "probed_at": float(sample["checked_at"]),
+        "ok": 1 if sample["ok"] else 0,
+        "protocol": sample["protocol"],
+        "http_status": int(sample["http_status"]),
+        "content_type": sample["content_type"],
+        "size_bytes": int(sample["size_bytes"]),
+        "latency_ms": int(sample["latency_ms"]),
+        "speed_mbps": float(sample["speed_mbps"]),
+        "accepts_ranges": 1 if sample["accepts_ranges"] else 0,
+        "error": sample["error"] or None,
+        "cors_open": bool(sample["cors_open"]),
+    }
+
+
+def host_of_url(url: str) -> str:
+    """The lowercased host of a URL, "" when it has none."""
+    try:
+        host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+    except ValueError:
+        return ""
+    return host.split(":")[0].strip()
+
+
+# ── ops journal + leases ─────────────────────────────────────────────────
+
+def live_leased_link_ids(ops_conn, *, now: float | None = None) -> set[int]:
+    """Link ids with a live (`held`, unexpired) probe lease right now."""
+    moment = time.time() if now is None else float(now)
+    try:
+        rows = ops_conn.execute(
+            "SELECT link_id FROM probe_assignments"
+            " WHERE status = 'held' AND expires_at > ?",
+            (moment,)).fetchall()
+    except sqlite3.Error:
+        return set()
+    return {int(row[0]) for row in rows if row[0] is not None}
+
+
+def device_last_assignment_at(ops_conn, token_hash: str) -> float | None:
+    """Newest `acquired_at` this device was ever assigned work, or None."""
+    try:
+        row = ops_conn.execute(
+            "SELECT MAX(acquired_at) FROM probe_assignments"
+            " WHERE device_token_hash = ?",
+            (token_hash,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return float(row[0]) if row and row[0] is not None else None
+
+
+def device_reports_today(ops_conn, token_hash: str, *,
+                         now: float | None = None) -> int:
+    """Device results stored since the start of this UTC day."""
+    moment = time.time() if now is None else float(now)
+    day_start = moment - (moment % 86400)
+    try:
+        row = ops_conn.execute(
+            "SELECT COUNT(*) FROM device_probe_reports"
+            " WHERE device_token_hash = ? AND created_at >= ?",
+            (token_hash, day_start)).fetchone()
+    except sqlite3.Error:
+        return 0
+    return int(row[0]) if row else 0
+
+
+def device_last_batch_at(ops_conn, token_hash: str) -> float | None:
+    """Newest `created_at` this device stored a batch, or None."""
+    try:
+        row = ops_conn.execute(
+            "SELECT MAX(created_at) FROM device_probe_reports"
+            " WHERE device_token_hash = ?",
+            (token_hash,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return float(row[0]) if row and row[0] is not None else None
+
+
+def live_lease_for_link(ops_conn, link_id: int, token_hash: str, *,
+                        now: float | None = None):
+    """This device's live lease row for one link, or None.
+
+    Assignment-only reporting (design §2/§4): a report for a link the
+    server did not assign to this device — or whose lease already
+    expired — is dropped, because nobody can prove that device
+    checked that link when asked.
+    """
+    moment = time.time() if now is None else float(now)
+    try:
+        return ops_conn.execute(
+            "SELECT lease_id, stream_id FROM probe_assignments"
+            " WHERE link_id = ? AND device_token_hash = ?"
+            " AND status = 'held' AND expires_at > ?"
+            " ORDER BY acquired_at DESC LIMIT 1",
+            (int(link_id), token_hash, moment)).fetchone()
+    except sqlite3.Error:
+        return None
+
+
+# ── assignment queue ─────────────────────────────────────────────────────
+
+def pick_assignment_candidates(ledger_conn, *, config: dict,
+                               now: float | None = None,
+                               adult_where: str = "",
+                               limit: int = PROBE_CANDIDATE_POOL) -> list[dict]:
+    """Links whose last check is older than `probe_min_recheck_interval`.
+
+    The queue is a query, not a table (design §10.4): it is derived
+    from the live catalog on each assign call. The pool is ordered
+    oldest-check first and capped, so one assign call never scans the
+    whole catalog into memory; policy ordering and lease exclusion
+    happen in Python over the pool (`issue_assignment`).
+
+    `hot_first` orders the pool by work popularity — the number of
+    links the work carries in the pool — because the catalog keeps no
+    opens/trending table yet, and the shared core (popular new
+    releases) is exactly the works with the most mirrors. `oldest_first`
+    is pure oldest-check. `host` / `site` / `work` filter to
+    `probe_assign_target`, then oldest.
+    """
+    moment = time.time() if now is None else float(now)
+    cutoff = moment - float(config["probe_min_recheck_interval"])
+    where = ["(l.last_evidence_at IS NULL OR l.last_evidence_at < ?)"]
+    params: list = [cutoff]
+    if adult_where:
+        where.append(adult_where)
+    policy = config["probe_assign_policy"]
+    target = config["probe_assign_target"]
+    if policy == "site" and target:
+        where.append("l.source_site = ?")
+        params.append(target)
+    if policy == "work" and target:
+        try:
+            where.append("l.work_id = ?")
+            params.append(int(target))
+        except (TypeError, ValueError):
+            return []
+    rows = ledger_conn.execute(
+        "SELECT l.id, l.ledger_link_id, l.work_id, l.url, l.final_url,"
+        " l.source_site, l.last_evidence_at FROM cat_links l"
+        " JOIN cat_works w ON w.id = l.work_id"
+        f" WHERE {' AND '.join(where)}"
+        " ORDER BY l.last_evidence_at ASC, l.id ASC LIMIT ?",
+        params + [int(limit)]).fetchall()
+    out = []
+    for row in rows:
+        try:
+            out.append({
+                "link_id": int(row["id"]),
+                "ledger_link_id": int(row["ledger_link_id"])
+                if row["ledger_link_id"] is not None else None,
+                "work_id": int(row["work_id"]),
+                "url": str(row["url"] or ""),
+                "final_url": str(row["final_url"] or ""),
+                "source_site": str(row["source_site"] or ""),
+                "last_evidence_at": row["last_evidence_at"],
+            })
+        except (TypeError, ValueError, KeyError):
+            continue
+    if policy == "host" and target:
+        wanted = target.strip().lower()
+        out = [row for row in out
+               if host_of_url(row["url"] or row["final_url"]) == wanted
+               or host_of_url(row["url"] or row["final_url"]).endswith(
+                   "." + wanted)]
+    if policy == "hot_first":
+        counts: dict[int, int] = {}
+        for row in out:
+            counts[row["work_id"]] = counts.get(row["work_id"], 0) + 1
+        out.sort(key=lambda row: (-counts[row["work_id"]],
+                                  row["last_evidence_at"] is not None,
+                                  row["last_evidence_at"] or 0.0,
+                                  row["link_id"]))
+    return out
+
+
+def issue_assignment(ledger_conn, ops_conn, *, token_hash: str,
+                     config: dict, secret: str,
+                     now: float | None = None,
+                     adult_where: str = "",
+                     limit: int | None = None) -> list[dict]:
+    """Pick a batch, write its leases, return the minted handles.
+
+    The caller holds the ops write transaction (`ops_db.ops_write`):
+    the live-lease re-check runs inside that same transaction, so two
+    assign calls racing for the same link cannot both win — SQLite's
+    write lock serialises writers on the ops file, and the second
+    sees the first's lease and skips that link (design §10.4 step 5).
+    A link with no ledger id cannot be reported back (the report
+    route resolves handles to ledger ids), so it is never assigned.
+    """
+    moment = time.time() if now is None else float(now)
+    wanted = int(limit) if limit is not None else int(config["probe_batch_size"])
+    wanted = max(1, min(wanted, int(config["probe_batch_size"])))
+    leased = live_leased_link_ids(ops_conn, now=moment)
+    pool = pick_assignment_candidates(
+        ledger_conn, config=config, now=moment, adult_where=adult_where,
+        limit=max(PROBE_CANDIDATE_POOL, wanted * 4))
+    chosen = []
+    for row in pool:
+        if len(chosen) >= wanted:
+            break
+        if row["link_id"] in leased:
+            continue
+        if row["ledger_link_id"] is None:
+            continue
+        chosen.append(row)
+    assignments = []
+    for row in chosen:
+        # Re-check inside this transaction: a lease written after the
+        # pool read still wins over this call.
+        held = ops_conn.execute(
+            "SELECT 1 FROM probe_assignments WHERE link_id = ?"
+            " AND status = 'held' AND expires_at > ? LIMIT 1",
+            (row["link_id"], moment)).fetchone()
+        if held is not None:
+            continue
+        handle = redact.mint_token(int(row["ledger_link_id"]), secret)
+        lease_id = str(uuid.uuid4())
+        ops_conn.execute(
+            "INSERT INTO probe_assignments (lease_id, stream_id, link_id,"
+            " device_token_hash, acquired_at, expires_at, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'held')",
+            (lease_id, handle, row["link_id"], token_hash, moment,
+             moment + PROBE_LEASE_SECONDS))
+        assignments.append({
+            "stream_id": handle,
+            "link_id": row["link_id"],
+            "lease_id": lease_id,
+            "expires_at": moment + PROBE_LEASE_SECONDS,
+        })
+    return assignments
+
+
+# ── quorum ───────────────────────────────────────────────────────────────
+
+def device_failure_quorum(token_hashes, *, sweep_corroborated: bool) -> bool:
+    """May this link's failure run flip its state? (design §3/§4)
+
+    True when the run's failures come from **>=2 distinct device
+    tokens**, or when a fresh sweep verdict corroborates it. Ten
+    reports from one token are one voice, not ten.
+    """
+    distinct = {str(token) for token in (token_hashes or ()) if token}
+    return len(distinct) >= 2 or bool(sweep_corroborated)

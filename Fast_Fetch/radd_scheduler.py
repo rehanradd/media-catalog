@@ -133,6 +133,7 @@ JOB_TYPES = {
     "set_entitlement": "P1",    # paid/free offer for a work
     "apply_verdicts": "P2",     # sweep verdicts (batched, bounded drain)
     "record_evidence": "P2",    # one cat_link_evidence row per client report
+    "apply_device_probes": "P2",  # fold device-probe journal rows (bounded drain)
     "fleet_audit": "P3",        # fleet-run audit rows (idle periods)
 }
 
@@ -269,6 +270,21 @@ def spool_depth(spool_dir) -> dict:
         except OSError:
             out[name] = 0
     return out
+
+
+def _mark_probe_rows(ops_conn, row_ids, *, folded: int) -> None:
+    """Mark device-probe journal rows folded/held on an open ops connection.
+
+    The caller owns the transaction (and the flock); this only runs the
+    UPDATE. An empty id list is a no-op — never a malformed `IN ()`.
+    """
+    ids = [int(value) for value in (row_ids or ())]
+    if not ids:
+        return
+    marks = ",".join("?" * len(ids))
+    ops_conn.execute(
+        f"UPDATE device_probe_reports SET folded = ? WHERE id IN ({marks})",
+        [int(folded)] + ids)
 
 
 def list_pending(spool_dir) -> list[dict]:
@@ -922,6 +938,239 @@ class Daemon:
                              ledger_link_id)).rowcount
                 return {"inserted": inserted, "link_id": link_id,
                         "negative_cache": neg}
+
+    def _handle_apply_device_probes(self, job: dict) -> dict:
+        """Fold device-probe journal rows into the sweep's own path (P2).
+
+        Design §2/§3: each accepted device result (ops
+        `device_probe_reports`, `folded = 0` or `2`) is folded exactly
+        like a sweep probe — `catalog_v2.apply_evidence()` (which
+        blends via `link_health.merge_health_history()` and flips
+        state only on the existing `corroborated_dead()` rule), plus
+        `serve_verify.record_probe_failure()` for failures (resolved-
+        cache circuit + host circuit on the ops connection) and
+        `link_state._record_host_health()` for the successes. The one
+        difference from a sweep probe is the quorum gate: a failure
+        run flips a link only when its failures come from >=2 distinct
+        device tokens, unless a sweep verdict already corroborates
+        it (`device_probes.device_failure_quorum`). A run that has
+        not met quorum is HELD (`folded = 2`) — journaled, never
+        dropped — and re-examined on the next fold, when a second
+        device may have reported the same link. A success needs no
+        quorum and always folds. A no-verdict sample (blocked /
+        blocklisted / invalid URL) is recorded and marked folded: it
+        carries no endpoint evidence and must never reach the journal.
+
+        One report never flips a state: `apply_evidence` itself gates
+        the flip on 2 hard / 3 flaky failures spanning >=2 UTC days,
+        and this handler additionally refuses to fold a single-device
+        failure run at all. The ledger negative cache is written only
+        when a link actually flips to dead (the same values
+        `record_probe_failure` writes for a hard sweep failure), so a
+        lone device failure can demote a link's score — that is what
+        an EWMA is for — but can never make the /play walk skip it.
+
+        Bounded (`PROBE_FOLD_BATCH` rows per run) and idempotent: a
+        re-run folds only rows still marked 0/2, and `apply_evidence`
+        re-derives every value from the whole journal. A link whose
+        projected row is gone is orphaned (marked folded, counted,
+        never retried). Never a dead-letter: a lost device sample is
+        re-measured by the next assignment. Ops marking happens in
+        one ops write AFTER the ledger transaction — never nested
+        inside it (the lock-order guard forbids an ops flock inside a
+        ledger write scope).
+        """
+        import device_probes
+        import link_health
+
+        import catalog_v2
+        import fast_fetch
+        import link_state
+        import ops_db
+        import serve_verify
+
+        now = time.time()
+        with ops_db.ops_write(ledger_path=self.ledger_path,
+                              timeout_ms=ops_db.OPS_LOCK_BACKGROUND_TIMEOUT_MS) as ops_conn:
+            rows = ops_conn.execute(
+                "SELECT * FROM device_probe_reports"
+                " WHERE folded IN (0, 2) ORDER BY created_at ASC LIMIT ?",
+                (device_probes.PROBE_FOLD_BATCH,)).fetchall()
+            link_ids = sorted({int(row["link_id"]) for row in rows})
+            token_sets: dict[int, list] = {}
+            if link_ids:
+                marks = ",".join("?" * len(link_ids))
+                for link_id, token_hash, first_at in ops_conn.execute(
+                        "SELECT link_id, device_token_hash, MIN(created_at)"
+                        " FROM device_probe_reports"
+                        f" WHERE link_id IN ({marks})"
+                        " GROUP BY link_id, device_token_hash",
+                        tuple(link_ids)).fetchall():
+                    entry = token_sets.setdefault(
+                        int(link_id), [set(), None])
+                    entry[0].add(str(token_hash))
+                    first = float(first_at) if first_at is not None else None
+                    if entry[1] is None or (first is not None
+                                            and first < entry[1]):
+                        entry[1] = first
+        rows = [dict(row) for row in rows]
+        if not rows:
+            return {"folded": 0, "held": 0, "skipped_no_verdict": 0,
+                    "links": 0, "state_flips_dead": [], "orphaned": 0}
+        by_link: dict[int, list] = {}
+        for row in rows:
+            by_link.setdefault(int(row["link_id"]), []).append(row)
+        folded_ids: list[int] = []
+        held_ids: list[int] = []
+        no_verdict_ids: list[int] = []
+        orphaned_ids: list[int] = []
+        failure_records: list[tuple] = []
+        host_successes: list[tuple[str, bool]] = []
+        folded = held = no_verdict = orphaned = 0
+        flips_dead: list[int] = []
+        with self._ledger_connect() as conn:
+            with ops_db.ledger_write_scope("apply_device_probes"):
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type = 'table'").fetchall()}
+                if "cat_links" not in tables \
+                        or "cat_link_evidence" not in tables:
+                    return {"skipped": "no cat_link_evidence table",
+                            "folded": 0, "held": 0,
+                            "skipped_no_verdict": 0, "links": 0,
+                            "state_flips_dead": [], "orphaned": 0}
+                for link_id, samples in sorted(by_link.items()):
+                    link = conn.execute(
+                        "SELECT id, ledger_link_id, url, final_url, state"
+                        " FROM cat_links WHERE id = ?",
+                        (link_id,)).fetchone()
+                    if link is None:
+                        orphaned += len(samples)
+                        orphaned_ids.extend(int(r["id"]) for r in samples)
+                        continue
+                    # The trailing failure run for this link: device
+                    # tokens that ever reported it, and whether a sweep
+                    # failure predates the first device report (a
+                    # journal row can only be sweep evidence before
+                    # any device row for this link exists, because
+                    # device rows enter the journal only through here).
+                    tokens, first_device_at = token_sets.get(
+                        link_id, (set(), None))
+                    sweep_ok = False
+                    if first_device_at is not None:
+                        sweep_row = conn.execute(
+                            "SELECT 1 FROM cat_link_evidence"
+                            " WHERE link_id = ? AND ok = 0 AND probed_at < ?"
+                            " LIMIT 1",
+                            (link_id, first_device_at)).fetchone()
+                        sweep_ok = sweep_row is not None
+                    quorate = device_probes.device_failure_quorum(
+                        tokens, sweep_corroborated=sweep_ok)
+                    link_url = str(link["url"] or link["final_url"] or "")
+                    foldable = []
+                    for sample in samples:
+                        sample_dict = {
+                            "ok": bool(sample["ok"]),
+                            "http_status": int(sample["http_status"] or 0),
+                            "protocol": str(sample["protocol"] or ""),
+                            "content_type": str(sample["content_type"] or ""),
+                            "size_bytes": int(sample["size_bytes"] or 0),
+                            "latency_ms": int(sample["latency_ms"] or 0),
+                            "speed_mbps": float(sample["speed_mbps"] or 0.0),
+                            "accepts_ranges": bool(sample["accepts_ranges"]),
+                            "resumable": bool(sample["resumable"]),
+                            "cors_open": bool(sample["cors_open"]),
+                            "streamable": bool(sample["streamable"]),
+                            "downloadable": bool(sample["downloadable"]),
+                            "error": str(sample["error"] or ""),
+                            "checked_at": float(sample["checked_at"] or 0.0),
+                            "app_version": str(sample["app_version"] or ""),
+                            "device_form": str(sample["device_form"] or ""),
+                        }
+                        if link_health.is_no_verdict(sample_dict["error"]):
+                            no_verdict += 1
+                            no_verdict_ids.append(int(sample["id"]))
+                            continue
+                        if not sample_dict["ok"] and not quorate:
+                            held += 1
+                            held_ids.append(int(sample["id"]))
+                            continue
+                        foldable.append((sample, sample_dict))
+                    if not foldable:
+                        continue
+                    state_before = str(link["state"] or "")
+                    evidence = [device_probes.probe_result_to_evidence(
+                        sample_dict, link_id=link_id, link_url=link_url)
+                        for _sample, sample_dict in foldable]
+                    try:
+                        catalog_v2.apply_evidence(conn, evidence)
+                    except Exception:  # noqa: BLE001 — one link must not
+                        continue       # eat the batch; the rows stay 0/2
+                    folded += len(foldable)
+                    folded_ids.extend(int(s["id"]) for s, _d in foldable)
+                    state_after = conn.execute(
+                        "SELECT state FROM cat_links WHERE id = ?",
+                        (link_id,)).fetchone()
+                    state_after = str(state_after[0] or "") if state_after else ""
+                    if state_after == "dead" and state_before != "dead":
+                        flips_dead.append(link_id)
+                        # Corroborated dead: the /play walk skips this
+                        # winner on the next press, exactly as a hard
+                        # sweep failure would.
+                        try:
+                            if link["ledger_link_id"] is not None:
+                                fast_fetch._record_resolve_failure_on(
+                                    conn, int(link["ledger_link_id"]),
+                                    "probe_failed", now=now)
+                        except Exception:  # noqa: BLE001 — best-effort
+                            pass
+                    host = device_probes.host_of_url(link_url)
+                    for sample, sample_dict in foldable:
+                        if not host:
+                            continue
+                        if sample_dict["ok"]:
+                            host_successes.append((host, True))
+                        else:
+                            failure_records.append((
+                                int(link["ledger_link_id"])
+                                if link["ledger_link_id"] is not None else 0,
+                                sample_dict["error"] or
+                                "http_%d" % sample_dict["http_status"],
+                                int(sample_dict["http_status"]),
+                                link_url,
+                                float(sample_dict["checked_at"] or now)))
+        # Ops side, after the ledger transaction: mark the rows, feed
+        # the failures to the resolved-cache + host circuits, and the
+        # successes to the host counters. Failures go through
+        # `record_probe_failure` (which owns the host failure record);
+        # successes go through `_record_host_health` — never both for
+        # one outcome, or a single failure would count twice.
+        with ops_db.ops_write(ledger_path=self.ledger_path,
+                              timeout_ms=ops_db.OPS_LOCK_BACKGROUND_TIMEOUT_MS) as ops_conn:
+            _mark_probe_rows(ops_conn, folded_ids, folded=1)
+            _mark_probe_rows(ops_conn, held_ids, folded=2)
+            _mark_probe_rows(ops_conn, no_verdict_ids, folded=1)
+            _mark_probe_rows(ops_conn, orphaned_ids, folded=1)
+            for ledger_id, reason, http_status, final_url, checked_at \
+                    in failure_records:
+                if not ledger_id:
+                    continue
+                try:
+                    serve_verify.record_probe_failure(
+                        ops_conn, ledger_id, reason,
+                        http_status=http_status, final_url=final_url,
+                        now=checked_at)
+                except Exception:  # noqa: BLE001 — best-effort
+                    pass
+            if host_successes:
+                try:
+                    link_state._record_host_health(ops_conn, host_successes)
+                except Exception:  # noqa: BLE001 — best-effort
+                    pass
+        return {"folded": folded, "held": held,
+                "skipped_no_verdict": no_verdict,
+                "links": len(by_link), "state_flips_dead": flips_dead,
+                "orphaned": orphaned}
 
     def _handle_fleet_audit(self, job: dict) -> dict:
         """One fleet-run audit row (P3, idle periods only)."""

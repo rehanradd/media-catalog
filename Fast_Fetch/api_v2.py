@@ -253,6 +253,7 @@ ROUTE_BUCKETS = {
     "sync": "browse",
     "collections": "browse",
     "health": "browse",
+    "probes": "reports",
     "feed.m3u": "browse",
 }
 
@@ -265,9 +266,9 @@ ROUTE_ARITY = {
     "GET": {"manifest": (1,), "browse": (1,), "search": (1,), "suggest": (1,),
             "sync": (1,), "stats": (1,), "health": (1,), "feed.m3u": (1,),
             "works": (2, 4), "episodes": (2,), "releases": (2,), "resolve": (2,),
-            "collections": (1, 2)},
+            "collections": (1, 2), "probes": (2,)},
     "POST": {"play": (1,), "links": (3,), "episodes": (3,), "enrich": (1,),
-             "download": (2,)},
+             "download": (2,), "probes": (2,)},
 }
 
 
@@ -1790,6 +1791,265 @@ def _retire_cache_row(ledger_conn, link_id: int) -> None:
             resolved_cache.note_failure(ops_conn, int(link_id))
 
 
+# ── device probes (§2 / §10 of the device-probe design) ───────────────────
+#
+# The server half of the crowd prober: assignment (`GET
+# /api/v2/probes/assign`) hands each device a leased slice of links to
+# check, and the batch report (`POST /api/v2/probes/report`) takes the
+# results back in packets. Both read the live prober config fresh from
+# `app_remote_config` on every call (the server is the authority —
+# §10.3); the app's copy of the config is only a hint. The folding
+# itself is the daemon's job (`radd_scheduler.apply_device_probes`),
+# never this route's: the API writes no ledger row (G3 §3.1).
+
+def _device_token_hash(handler):
+    """The caller's per-install token, as the SHA-256 the server stores.
+
+    None when the header is absent or not a UUID — a caller with no
+    token gets no work and stores no report, never a minted identity.
+    """
+    import device_probes
+
+    try:
+        raw = handler.headers.get("X-Device-Token")
+    except Exception:  # noqa: BLE001 — a header read must not 500 the route
+        raw = None
+    return device_probes.device_token_hash(raw)
+
+
+def route_probes_assign(handler, conn, query, *, rid: str, path: str,
+                        operator: bool, secret: str) -> None:
+    """GET /api/v2/probes/assign — one leased batch of links to check.
+
+    Order (design §10.4): read the live config fresh; off returns []
+    and writes no lease; the frequency throttle and the daily cap
+    return [] too (an empty assignment, not an error — the device
+    simply has no work yet); then pick the batch from the queue and
+    write its leases atomically under the ops flock.
+    """
+    import device_probes
+    import ops_db
+
+    token_hash = _device_token_hash(handler)
+    if token_hash is None:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="A per-install device token (X-Device-Token) is required.")
+        return
+    config = device_probes.read_probe_config(conn)
+    if not config["probe_enabled"]:
+        json_response(handler, {"ok": True, "probe_enabled": False,
+                                "assignments": []},
+                      rid=rid, cache=CACHE_NO_STORE, operator=operator)
+        return
+    now = time.time()
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            last_assigned = device_probes.device_last_assignment_at(
+                ops_conn, token_hash)
+            reported_today = device_probes.device_reports_today(
+                ops_conn, token_hash, now=now)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The assignment could not be read right now.",
+                headers=[("Retry-After", "60")])
+        return
+    window = device_probes.PROBE_FREQUENCY_WINDOW_S[config["probe_frequency"]]
+    if window and last_assigned is not None and now - last_assigned < window:
+        json_response(handler, {"ok": True, "probe_enabled": True,
+                                "assignments": [],
+                                "retry_after_seconds": int(
+                                    window - (now - last_assigned))},
+                      rid=rid, cache=CACHE_NO_STORE, operator=operator)
+        return
+    if reported_today >= config["probe_daily_cap"]:
+        json_response(handler, {"ok": True, "probe_enabled": True,
+                                "assignments": []},
+                      rid=rid, cache=CACHE_NO_STORE, operator=operator)
+        return
+    requested = _int_or_none(_q(query, "limit"))
+    try:
+        with ops_db.ops_write(
+                ledger_conn=conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+            assignments = device_probes.issue_assignment(
+                conn, ops_conn, token_hash=token_hash, config=config,
+                secret=secret, now=now,
+                adult_where="" if operator else adult_scope("w"),
+                limit=requested)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The assignment could not be written right now.",
+                headers=[("Retry-After", "60")])
+        return
+    json_response(handler, {
+        "ok": True, "probe_enabled": True,
+        "assignments": [{"stream_id": item["stream_id"],
+                         "lease_seconds": device_probes.PROBE_LEASE_SECONDS,
+                         "expires_at": item["expires_at"]}
+                        for item in assignments],
+        "batch_size": config["probe_batch_size"],
+        "policy": config["probe_assign_policy"]},
+        rid=rid, cache=CACHE_NO_STORE, operator=operator)
+
+
+def route_probes_report(handler, conn, body, *, rid: str, path: str,
+                        operator: bool, secret: str) -> None:
+    """POST /api/v2/probes/report — one batch of probe results.
+
+    Hard rule (design §2, owner 01:55 PKT 8 Dec): results travel in
+    packets, never one call per check. At most 100 results per batch,
+    at most 1 batch / 5 min per device, at most `probe_daily_cap`
+    results per device per day — excess answers 429 + `Retry-After`
+    and is not stored. A result is stored only for a link this device
+    currently holds a lease on; anything else is dropped and counted,
+    never folded. Stored rows are folded by the daemon
+    (`apply_device_probes` spool job), never here.
+    """
+    import device_probes
+    import ops_db
+    import radd_scheduler
+
+    token_hash = _device_token_hash(handler)
+    if token_hash is None:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="A per-install device token (X-Device-Token) is required.")
+        return
+    results = body.get("results")
+    if not isinstance(results, list) or not results:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="`results` must be a non-empty list of probe results.")
+        return
+    if len(results) > device_probes.PROBE_MAX_RESULTS_PER_BATCH:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="A batch holds at most %d results."
+                       % device_probes.PROBE_MAX_RESULTS_PER_BATCH,
+                extra={"max_results": device_probes.PROBE_MAX_RESULTS_PER_BATCH})
+        return
+    config = device_probes.read_probe_config(conn)
+    now = time.time()
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            last_batch = device_probes.device_last_batch_at(
+                ops_conn, token_hash)
+            reported_today = device_probes.device_reports_today(
+                ops_conn, token_hash, now=now)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    if (last_batch is not None
+            and now - last_batch < device_probes.PROBE_MIN_BATCH_INTERVAL_S):
+        retry = int(device_probes.PROBE_MIN_BATCH_INTERVAL_S
+                    - (now - last_batch)) or 1
+        problem(handler, code="rate_limited", rid=rid, instance=path,
+                detail="One probe batch per device every 5 minutes.",
+                headers=[("Retry-After", str(retry))])
+        return
+    if reported_today + len(results) > config["probe_daily_cap"]:
+        problem(handler, code="rate_limited", rid=rid, instance=path,
+                detail="This device is over its daily probe cap.",
+                headers=[("Retry-After", "86400")])
+        return
+    app_version = str(body.get("app_version") or "")[:64]
+    try:
+        accepted, dropped = _store_probe_batch(
+            conn, results, token_hash, app_version,
+            operator=operator, secret=secret, now=now)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    if accepted:
+        try:
+            radd_scheduler.submit_job(
+                _spool_dir_for_conn(conn), "apply_device_probes",
+                "device-probes")
+        except Exception:  # noqa: BLE001 — the fold is best-effort here
+            pass  # the rows stay unfolded; the next batch's job drains them
+    json_response(handler, {
+        "ok": True, "accepted": len(accepted),
+        "dropped": sum(dropped.values()), "dropped_reasons": dropped,
+        "stored": len(accepted)},
+        rid=rid, cache=CACHE_NO_STORE, operator=operator)
+
+
+def _store_probe_batch(conn, results, token_hash, app_version, *,
+                       operator: bool, secret: str, now: float):
+    """Resolve, lease-check and store one batch. Returns (accepted, dropped).
+
+    Runs inside one ops write: the lease check and the journal insert
+    for a link happen in the same transaction, so a lease expiring
+    mid-batch cannot admit a report for it.
+    """
+    import device_probes
+    import ops_db
+
+    accepted: list[dict] = []
+    dropped: dict[str, int] = {}
+    try:
+        with ops_db.ops_write(
+                ledger_conn=conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+            for raw in results:
+                sample = device_probes.normalize_probe_result(raw, now=now)
+                if sample is None:
+                    dropped["invalid"] = dropped.get("invalid", 0) + 1
+                    continue
+                ledger_id = link_ref_parse(
+                    sample["stream_id"], secret, operator=bool(operator))
+                if ledger_id is None:
+                    dropped["invalid_handle"] = dropped.get("invalid_handle", 0) + 1
+                    continue
+                row = link_row_by_ledger(conn, int(ledger_id),
+                                         operator=bool(operator))
+                if row is None:
+                    dropped["unknown_link"] = dropped.get("unknown_link", 0) + 1
+                    continue
+                lease = device_probes.live_lease_for_link(
+                    ops_conn, int(row["id"]), token_hash, now=now)
+                if lease is None:
+                    dropped["not_assigned"] = dropped.get("not_assigned", 0) + 1
+                    continue
+                if str(lease[1]) != sample["stream_id"]:
+                    # The device holds this link under a different
+                    # handle (a re-issue after the first lease): the
+                    # report names a handle it was never given.
+                    dropped["not_assigned"] = dropped.get("not_assigned", 0) + 1
+                    continue
+                sample["app_version"] = (
+                    sample["app_version"] or app_version)[:64]
+                ops_conn.execute(
+                    "INSERT INTO device_probe_reports (link_id,"
+                    " ledger_link_id, device_token_hash, ok, http_status,"
+                    " protocol, content_type, size_bytes, latency_ms,"
+                    " speed_mbps, accepts_ranges, resumable, cors_open,"
+                    " streamable, downloadable, error, checked_at,"
+                    " app_version, device_form, source, folded, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                    " ?, ?, ?, ?, 'device', 0, ?)",
+                    (int(row["id"]), int(ledger_id), token_hash,
+                     1 if sample["ok"] else 0, sample["http_status"],
+                     sample["protocol"], sample["content_type"],
+                     sample["size_bytes"], sample["latency_ms"],
+                     sample["speed_mbps"],
+                     1 if sample["accepts_ranges"] else 0,
+                     1 if sample["resumable"] else 0,
+                     1 if sample["cors_open"] else 0,
+                     1 if sample["streamable"] else 0,
+                     1 if sample["downloadable"] else 0,
+                     sample["error"], sample["checked_at"],
+                     sample["app_version"], sample["device_form"], now))
+                ops_conn.execute(
+                    "UPDATE probe_assignments SET status = 'reported'"
+                    " WHERE lease_id = ?", (str(lease[0]),))
+                accepted.append(sample)
+    except ops_db.OpsLockBusy:
+        raise
+    return accepted, dropped
+
+
 # ── routing ──────────────────────────────────────────────────────────────────
 
 def is_v2(path: str) -> bool:
@@ -1830,6 +2090,8 @@ def bucket_for(path: str, method: str = "GET", warm: bool = False) -> str:
             return ROUTE_BUCKETS["offset"]
         if head == "enrich":
             return ROUTE_BUCKETS["enrich"]
+        if head == "probes":
+            return ROUTE_BUCKETS["probes"]
         return ROUTE_BUCKETS["browse"]
     if head == "resolve":
         return "warm" if warm else ROUTE_BUCKETS["resolve"]
@@ -2210,6 +2472,11 @@ def route_get(handler, path: str, query: dict, *, db_path, operator: bool,
                           operator=operator)
             return True
 
+        if head == "probes" and len(segments) == 2 and segments[1] == "assign":
+            route_probes_assign(handler, conn, query, rid=rid, path=path,
+                                operator=operator, secret=secret)
+            return True
+
     problem(handler, code="not_found", rid=rid, instance=path,
             detail="No such v2 route.")
     return True
@@ -2422,6 +2689,11 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
         if head == "enrich":
             route_enrich(handler, conn, body, rid=rid, path=path,
                          operator=operator, base_url=base_url, secret=secret)
+            return True
+
+        if head == "probes" and len(segments) == 2 and segments[1] == "report":
+            route_probes_report(handler, conn, body, rid=rid, path=path,
+                                operator=operator, secret=secret)
             return True
 
     problem(handler, code="not_found", rid=rid, instance=path,

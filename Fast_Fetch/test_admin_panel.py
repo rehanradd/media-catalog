@@ -1116,6 +1116,61 @@ class Monetization(Fixture):
         self.assertEqual(view["streak"]["grants"], base["streak"]["grants"])
         self.assertEqual(view["passes"]["day"], base["passes"]["day"])
 
+    # ── the device prober (design §10.2) ──────────────────────────────────
+    def test_the_probe_block_publishes_the_shipped_defaults(self):
+        """The prober keys ride the same row and the same publish flow:
+        an untouched row answers the design's shipped defaults, and the
+        field spec's defaults agree with them (one spelling, two readers)."""
+        data = self.public()
+        self.assertEqual(data["probe"], {
+            "enabled": True, "frequency": "daily", "batch_size": 10,
+            "daily_cap": 100, "assign_policy": "hot_first",
+            "assign_target": "", "min_recheck_interval": 86400})
+        spec = {key: default for key, _label, _kind, default
+                in admin_panel.MONETIZATION_FIELDS}
+        for key, value in (("probe_enabled", True),
+                           ("probe_batch_size", 10),
+                           ("probe_daily_cap", 100),
+                           ("probe_min_recheck_interval", 86400)):
+            self.assertEqual(spec[key], value if value is not True else 1)
+        self.assertEqual(spec["probe_frequency"], "daily")
+        self.assertEqual(spec["probe_assign_policy"], "hot_first")
+        self.assertEqual(spec["probe_assign_target"], "")
+
+    def test_a_saved_probe_knob_reaches_the_phone(self):
+        self.save({"probe_enabled": 0, "probe_frequency": "weekly",
+                   "probe_batch_size": 25, "probe_daily_cap": 0,
+                   "probe_assign_policy": "work",
+                   "probe_assign_target": "9921",
+                   "probe_min_recheck_interval": 3600})
+        probe = self.public()["probe"]
+        self.assertEqual(probe, {
+            "enabled": False, "frequency": "weekly", "batch_size": 25,
+            "daily_cap": 0, "assign_policy": "work",
+            "assign_target": "9921", "min_recheck_interval": 3600})
+        # 0 daily cap stays 0: it means "no probing", not "default".
+        self.assertEqual(self.values()["probe_daily_cap"], "0")
+
+    def test_a_bad_probe_value_is_refused_not_stored(self):
+        """An enum outside its set and a number past its ceiling are
+        refused at the write path — the panel must not save a typo as
+        if it were a choice (design §10.2)."""
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_frequency": "hourly"})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_batch_size": 500})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_assign_policy": "sideways"})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        # The row is untouched by the three refusals.
+        self.assertEqual(self.public()["probe"]["frequency"], "daily")
+        self.assertEqual(self.public()["probe"]["batch_size"], 10)
+
     def test_a_zero_override_is_the_default_and_never_unlimited(self):
         """The owner's rule for every one of these knobs.
 

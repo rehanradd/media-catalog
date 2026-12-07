@@ -513,6 +513,12 @@ jobs:
       - name: 🧪 test_api_v2.py
         run: python3 -S Fast_Fetch/test_api_v2.py
 
+      # Device-probe server (design device-probe-ranking-design-20261208):
+      # the pure prober logic — token hashing, config clamps, result
+      # validation, the assignment queue, the two-token quorum.
+      - name: 🧪 test_device_probes.py
+        run: python3 -S Fast_Fetch/test_device_probes.py
+
       - name: 🧪 test_redact.py
         run: python3 -S Fast_Fetch/test_redact.py
 

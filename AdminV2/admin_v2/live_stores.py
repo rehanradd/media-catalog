@@ -144,12 +144,19 @@ V1_ONLY_LIVE_FIELDS = [
     "streak_day_boundary_hour", "streak_tz",
     "coin_redeem_day", "coin_redeem_weekend", "coin_redeem_monthly",
     "coin_redeem_download", "coin_redeem_request", "coin_redeem_theme",
+    # Device prober (design §10.2): v1-only by the same explicit
+    # decision as the ad cadence / coin / streak knobs above — no v2
+    # UI, no v2 writer; the v1 card is the write path, and the v1
+    # save stamps the same version allocator.
+    "probe_enabled", "probe_frequency", "probe_batch_size",
+    "probe_daily_cap", "probe_assign_policy", "probe_assign_target",
+    "probe_min_recheck_interval",
 ]
 
 # Every field on the live app_remote_config row (19 v2-writable + 4
-# release-owned + 22 v1-only = 45). The startup migration adds all of
-# them (the v1 read path SELECTs all 45); the coverage test pins the
-# 45 against admin_panel.MONETIZATION_FIELDS.
+# release-owned + 29 v1-only = 52). The startup migration adds all of
+# them (the v1 read path SELECTs all 52); the coverage test pins the
+# 52 against admin_panel.MONETIZATION_FIELDS.
 ALL_LIVE_REMOTE_CONFIG_FIELDS = (REMOTE_CONFIG_FIELDS
                                  + RELEASE_OWNED_LIVE_FIELDS
                                  + V1_ONLY_LIVE_FIELDS)
@@ -164,9 +171,10 @@ V2_ONLY_SNAPSHOT_FIELDS = [
 REMOTE_CONFIG_SECRETS = ("shrinkme_api_token", "droplink_api_token")
 
 # Columns stored as INTEGER (everything else in the live-row field
-# sets is TEXT). Covers all 45 live-row fields: the startup migration
-# adds every live-row column, and the only TEXT v1-only field is
-# streak_tz.
+# sets is TEXT). Covers all 52 live-row fields: the startup migration
+# adds every live-row column, and the TEXT v1-only fields are streak_tz
+# plus the three device-prober text keys (probe_frequency,
+# probe_assign_policy, probe_assign_target).
 # True defaults for added live-row columns (must agree with the v1
 # field spec admin_panel.MONETIZATION_FIELDS - the migration seeds
 # the SERVED value, not just the column: a catalog predating
@@ -194,6 +202,12 @@ _LIVE_COLUMN_DEFAULTS = {
     "pass_day_pkr": 20,
     "pass_monthly_vip_pkr": 250,
     "pass_weekend_pkr": 50,
+    "probe_assign_policy": "hot_first",
+    "probe_batch_size": 10,
+    "probe_daily_cap": 100,
+    "probe_enabled": 1,
+    "probe_frequency": "daily",
+    "probe_min_recheck_interval": 86400,
     "rewarded_daily_cap": 10,
     "streak_day1_coins": 10,
     "streak_day3_coins": 30,
@@ -217,6 +231,7 @@ _REMOTE_CONFIG_INT_FIELDS = frozenset({
     "pass_day_pkr", "pass_weekend_pkr", "pass_monthly_vip_pkr",
     "streak_day1_coins", "streak_day3_coins", "streak_day7_pass_hours",
     "streak_day_boundary_hour",
+    "probe_batch_size", "probe_daily_cap", "probe_min_recheck_interval",
     "coin_redeem_day", "coin_redeem_weekend", "coin_redeem_monthly",
     "coin_redeem_download", "coin_redeem_request", "coin_redeem_theme",
 })
@@ -302,12 +317,12 @@ def _has_table(conn, name):
 def ensure_live_remote_config_columns(catalog_path):
     """Startup migration for the live app_remote_config row (PNL-01 D7).
 
-    Adds every column in ALL_LIVE_REMOTE_CONFIG_FIELDS (all 45 live-row
-    fields — the 19 v2-writable plus the 4 release-owned plus the 22
+    Adds every column in ALL_LIVE_REMOTE_CONFIG_FIELDS (all 52 live-row
+    fields — the 19 v2-writable plus the 4 release-owned plus the 29
     v1-only) plus config_version
     that the catalog predates, idempotently. The v1-only columns must
     be here too: the v1 read path (`admin_panel.remote_config`) SELECTs
-    all 45, so a catalog that only ever saw the v2 migration would
+    all 52, so a catalog that only ever saw the v2 migration would
     answer settings_unavailable on every poll. Runs at panel startup —
     Service construction calls it when a live catalog is wired — never
     in the request path, so a publish never takes an exclusive schema

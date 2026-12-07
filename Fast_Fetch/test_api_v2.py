@@ -47,6 +47,7 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -57,9 +58,11 @@ import api_v2
 import catalog_api
 import catalog_v2
 import current_hosts
+import device_probes
 import fast_fetch
 import metadata_backfill as mb
 import ops_db
+import radd_scheduler
 import redact
 import resolved_cache
 import viewer
@@ -4108,7 +4111,7 @@ class V2SurfaceTests(V2WireFixture):
             get_heads,
             {"manifest", "browse", "search", "suggest", "works", "episodes",
              "releases", "resolve", "sync", "collections", "feed.m3u", "stats",
-             "health"},
+             "health", "probes"},
             "the GET surface changed; §12 and this suite must change with it")
         self.assertEqual(
             post_heads - get_heads, {"play", "links", "enrich", "download"},
@@ -4359,6 +4362,276 @@ def base64_text(value: str) -> str:
 
 
 #: head → the test in this file that exercises it, for the structural guard.
+# ── 19. device probes: assignment leases + batch reports + quorum fold ───
+
+class V2DeviceProbeTests(V2WireFixture):
+    """`GET /api/v2/probes/assign` + `POST /api/v2/probes/report`.
+
+    The crowd prober's server half (design §§2, 10): assignment hands
+    each device a leased slice, the batch report takes results back in
+    packets, and the daemon folds them through the sweep's own path.
+    A report for a link the device was never assigned is dropped, a
+    lone device's failure is held (never folded), and two devices
+    failing the same link on different days flips it dead.
+    """
+
+    def _token(self):
+        return str(uuid.uuid4())
+
+    def _headers(self, token):
+        return {"X-Device-Token": token}
+
+    def _assign(self, token, **kwargs):
+        return self.get("/api/v2/probes/assign",
+                        headers=self._headers(token), **kwargs)
+
+    def _report(self, token, results, **kwargs):
+        return self.post("/api/v2/probes/report", {"results": results},
+                         headers=self._headers(token), **kwargs)
+
+    def _ops(self, sql, params=()):
+        conn = sqlite3.connect(str(Path(self.tmp.name) / "radd_ops.db"))
+        try:
+            rows = conn.execute(sql, params).fetchall()
+            conn.commit()
+            return rows
+        finally:
+            conn.close()
+
+    def _ops_one(self, sql, params=()):
+        rows = self._ops(sql, params)
+        return rows[0][0] if rows else None
+
+    def _fold(self):
+        daemon = radd_scheduler.Daemon(
+            ledger_path=self.db_path,
+            spool_dir=Path(self.tmp.name) / "spool")
+        self.addCleanup(daemon.release_daemon_lock)
+        return daemon.run_once()
+
+    def _fresh_link(self, link_id):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(
+                "SELECT id, ledger_link_id, work_id, url, state,"
+                " last_evidence_at, rank_score FROM cat_links WHERE id = ?",
+                (link_id,)).fetchone()
+        finally:
+            conn.close()
+
+    def _sample(self, handle, *, ok=True, status=200, error="",
+                protocol="progressive", days_ago=0):
+        return {
+            "stream_id": handle, "ok": ok, "http_status": status,
+            "protocol": protocol, "content_type": "video/mp4",
+            "size_bytes": 1500000, "latency_ms": 120, "speed_mbps": 42.0,
+            "accepts_ranges": True, "resumable": True, "cors_open": False,
+            "streamable": True, "downloadable": True, "error": error,
+            "checked_at": time.time() - days_ago * 86400,
+            "app_version": "1.0.0-test", "device_form": "phone",
+        }
+
+    def _link_without_evidence(self, handles):
+        for handle in handles:
+            link_id = self._ops_one(
+                "SELECT link_id FROM probe_assignments WHERE stream_id = ?",
+                (handle,))
+            count = self._one(
+                "SELECT COUNT(*) FROM cat_link_evidence WHERE link_id = ?",
+                (link_id,)) if link_id else 1
+            if link_id and count == 0:
+                return handle, link_id
+        self.fail("no assigned link without prior evidence: %r" % (handles,))
+
+    def test_assign_returns_leased_links_and_report_folds_them(self):
+        token = self._token()
+        reply = self._assign(token)
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertTrue(reply.json["probe_enabled"])
+        handles = [item["stream_id"]
+                   for item in reply.json["assignments"]]
+        self.assertEqual(len(handles), 10)
+        self.assertEqual(len(set(handles)), 10)
+        for item in reply.json["assignments"]:
+            self.assertEqual(item["lease_seconds"], 900)
+        # A second device gets a different slice: the lease is the lock.
+        other = self._assign(self._token())
+        other_handles = {item["stream_id"]
+                         for item in other.json["assignments"]}
+        self.assertFalse(set(handles) & other_handles)
+        # The first device reports its batch; the fold moves the rank.
+        handle, link_id = self._link_without_evidence(handles)
+        before = self._fresh_link(link_id)
+        self.assertIsNone(before[5])  # last_evidence_at: never checked
+        report = self._report(token, [self._sample(handle)])
+        self.assertEqual(report.status, 200, report.json)
+        self.assertEqual(report.json["accepted"], 1)
+        self.assertEqual(report.json["dropped"], 0)
+        result = self._fold()
+        self.assertEqual(result["ran"], 1, result)
+        folded = self._ops_one(
+            "SELECT folded FROM device_probe_reports WHERE link_id = ?",
+            (link_id,))
+        self.assertEqual(folded, 1)
+        after = self._fresh_link(link_id)
+        self.assertIsNotNone(after[5])  # last_evidence_at is stamped
+        self.assertNotEqual(after[6], before[6])  # rank_score moved
+        self.assert_clean(report.json, label="probes/report")
+
+    def test_assign_without_a_token_is_refused(self):
+        reply = self.get("/api/v2/probes/assign")
+        self.assert_problem(reply, code="invalid_params", status=400,
+                            instance="/api/v2/probes/assign")
+        reply = self.get("/api/v2/probes/assign",
+                         headers={"X-Device-Token": "not-a-uuid"})
+        self.assert_problem(reply, code="invalid_params", status=400,
+                            instance="/api/v2/probes/assign")
+
+    def test_report_without_a_lease_is_dropped(self):
+        owner = self._token()
+        handles = [item["stream_id"]
+                   for item in self._assign(owner).json["assignments"]]
+        stranger = self._token()
+        reply = self._report(stranger, [self._sample(handles[0])])
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["accepted"], 0)
+        self.assertEqual(reply.json["dropped_reasons"], {"not_assigned": 1})
+
+    def test_second_batch_inside_five_minutes_is_429(self):
+        token = self._token()
+        handles = [item["stream_id"]
+                   for item in self._assign(token).json["assignments"]]
+        first = self._report(token, [self._sample(handles[0])])
+        self.assertEqual(first.status, 200, first.json)
+        # A fresh lease for the same device (as a second assign would
+        # have written after the window) — the report still 429s on
+        # the batch interval, not on the lease.
+        link_id = self._ops_one(
+            "SELECT link_id FROM probe_assignments WHERE stream_id = ?",
+            (handles[1],))
+        ledger_id = self._fresh_link(link_id)[1]
+        handle = api_v2.link_ref_for(int(ledger_id), self.secret)
+        token_hash = device_probes.device_token_hash(token)
+        self._ops("INSERT INTO probe_assignments (lease_id, stream_id,"
+                  " link_id, device_token_hash, acquired_at, expires_at,"
+                  " status) VALUES (?, ?, ?, ?, ?, ?, 'held')",
+                  (str(uuid.uuid4()), handle, link_id, token_hash,
+                   time.time(), time.time() + 900))
+        second = self._report(token, [self._sample(handle)])
+        self.assertEqual(second.status, 429, second.json)
+        self.assertEqual(second.code, "rate_limited")
+        self.assertIsNotNone(second.header("retry-after"))
+
+    def test_report_over_100_results_is_refused(self):
+        token = self._token()
+        handles = [item["stream_id"]
+                   for item in self._assign(token).json["assignments"]]
+        too_many = [self._sample(handles[0]) for _ in range(101)]
+        reply = self._report(token, too_many)
+        self.assert_problem(reply, code="invalid_params", status=400,
+                            instance="/api/v2/probes/report")
+
+    def test_assign_when_probe_disabled_returns_empty(self):
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_remote_config ("
+            " id INTEGER PRIMARY KEY, probe_enabled INTEGER,"
+            " probe_frequency TEXT, probe_batch_size INTEGER,"
+            " probe_daily_cap INTEGER, probe_assign_policy TEXT,"
+            " probe_assign_target TEXT,"
+            " probe_min_recheck_interval INTEGER,"
+            " feature_quality_gate INTEGER)")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO app_remote_config (id, probe_enabled,"
+            " probe_frequency, probe_batch_size, probe_daily_cap,"
+            " probe_assign_policy, probe_assign_target,"
+            " probe_min_recheck_interval, feature_quality_gate)"
+            " VALUES (1, 0, 'daily', 10, 100, 'hot_first', '', 86400, 0)")
+        self.conn.commit()
+        reply = self._assign(self._token())
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertFalse(reply.json["probe_enabled"])
+        self.assertEqual(reply.json["assignments"], [])
+        # Off writes no lease: the ops file is never even touched.
+        self.assertFalse((Path(self.tmp.name) / "radd_ops.db").exists())
+
+    def test_single_device_failure_is_held_not_folded(self):
+        token = self._token()
+        handles = [item["stream_id"]
+                   for item in self._assign(token).json["assignments"]]
+        handle, link_id = self._link_without_evidence(handles)
+        reply = self._report(token, [self._sample(
+            handle, ok=False, status=404, error="http_404", protocol="")])
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["accepted"], 1)
+        result = self._fold()
+        self.assertEqual(result["ran"], 1, result)
+        folded = self._ops_one(
+            "SELECT folded FROM device_probe_reports WHERE link_id = ?",
+            (link_id,))
+        self.assertEqual(folded, 2)  # held: one voice is not a quorum
+        self.assertEqual(self._one(
+            "SELECT COUNT(*) FROM cat_link_evidence WHERE link_id = ?",
+            (link_id,)), 0)
+        self.assertNotEqual(self._fresh_link(link_id)[4], "dead")
+
+    def test_two_device_failures_on_different_days_flip_dead(self):
+        first_token = self._token()
+        handles = [item["stream_id"]
+                   for item in self._assign(first_token).json["assignments"]]
+        handle, link_id = self._link_without_evidence(handles)
+        work_id = self._fresh_link(link_id)[2]
+        first = self._report(first_token, [self._sample(
+            handle, ok=False, status=404, error="http_404", protocol="",
+            days_ago=2)])
+        self.assertEqual(first.status, 200, first.json)
+        self._fold()
+        self.assertEqual(self._ops_one(
+            "SELECT folded FROM device_probe_reports WHERE link_id = ?",
+            (link_id,)), 2)  # held until a second voice arrives
+        # The first lease expires; a second device is then assigned the
+        # same work (policy `work`, target the work id) and fails it too.
+        self._ops("UPDATE probe_assignments SET expires_at = 1"
+                  " WHERE link_id = ?", (link_id,))
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_remote_config ("
+            " id INTEGER PRIMARY KEY, probe_enabled INTEGER,"
+            " probe_frequency TEXT, probe_batch_size INTEGER,"
+            " probe_daily_cap INTEGER, probe_assign_policy TEXT,"
+            " probe_assign_target TEXT,"
+            " probe_min_recheck_interval INTEGER,"
+            " feature_quality_gate INTEGER)")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO app_remote_config (id, probe_enabled,"
+            " probe_frequency, probe_batch_size, probe_daily_cap,"
+            " probe_assign_policy, probe_assign_target,"
+            " probe_min_recheck_interval, feature_quality_gate)"
+            " VALUES (1, 1, 'daily', 10, 100, 'work', ?, 86400, 0)",
+            (str(work_id),))
+        self.conn.commit()
+        second_token = self._token()
+        second_handles = [item["stream_id"] for item in
+                          self._assign(second_token).json["assignments"]]
+        second_link_ids = {
+            self._ops_one("SELECT link_id FROM probe_assignments"
+                          " WHERE stream_id = ?", (h,)): h
+            for h in second_handles}
+        self.assertIn(link_id, second_link_ids)
+        second = self._report(second_token, [self._sample(
+            second_link_ids[link_id], ok=False, status=404,
+            error="http_404", protocol="")])
+        self.assertEqual(second.status, 200, second.json)
+        result = self._fold()
+        self.assertEqual(result["ran"], 1, result)
+        rows = self._ops(
+            "SELECT folded FROM device_probe_reports WHERE link_id = ?",
+            (link_id,))
+        self.assertEqual([row[0] for row in rows], [1, 1])
+        self.assertEqual(self._one(
+            "SELECT COUNT(*) FROM cat_link_evidence"
+            " WHERE link_id = ? AND ok = 0", (link_id,)), 2)
+        self.assertEqual(self._fresh_link(link_id)[4], "dead")
+
+
 ROUTE_TESTS = {
     "manifest": ("V2SurfaceTests", "test_manifest_publishes_the_contract_it_keeps"),
     "browse": ("V2SurfaceTests", "test_browse_search_and_detail_shapes_a_client_needs"),
@@ -4381,6 +4654,8 @@ ROUTE_TESTS = {
     "enrich": ("V2LiveFillTests", "test_enrich_fills_a_work_and_persists"),
     "download": ("V2DownloadPrepareTests",
                  "test_verified_cache_hit_lists_only_that_quality"),
+    "probes": ("V2DeviceProbeTests",
+               "test_assign_returns_leased_links_and_report_folds_them"),
 }
 
 class V2PlayMegaDecryptTests(V2WireFixture):
