@@ -220,12 +220,13 @@ internal const val FuzzyBannerExactLinkTag = "searchFuzzyBannerExactLink"
  * P1-11 (Nov 2026): the one fuzzy-recovery banner. The server found
  * nothing exact and answered one edit away instead — the banner names the
  * query, so the viewer knows why "Avengers" is what came back for
- * "Avngers", and the exact-only view is an inline text link inside the
- * banner ("search exact?"), not a button. A FlowRow carries the two
- * Texts, so the link flows with the sentence and wraps like text instead
- * of sitting on its own row. The banner is a polite live region: it is
- * the announcement of what happened, now that the result count line that
- * used to carry the live region is gone.
+ * "Avngers", and the exact-only view is a proper 48dp TextButton inside
+ * the banner ("search exact?"), the same control the no-results state's
+ * "Did you mean X?" uses — a bare clickable Text was too small a target
+ * (SR-2, Dec 2026). A FlowRow carries the sentence and the button, so the
+ * action flows with the text and wraps instead of sitting on its own row.
+ * The banner is a polite live region: it is the announcement of what
+ * happened when the page lands, without the focus being stolen.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -249,18 +250,26 @@ internal fun FuzzyBanner(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = "search exact?",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
+            // SR-2: a proper 48dp TextButton, like the no-results state's
+            // "Did you mean X?" — the bare clickable Text it replaces had
+            // no minimum touch height.
+            TextButton(
+                onClick = onShowExactOnly,
                 modifier = Modifier
-                    .clickable(onClick = onShowExactOnly)
+                    .heightIn(min = 48.dp)
                     .testTag(FuzzyBannerExactLinkTag)
                     .semantics {
                         contentDescription = "Search exact matches only"
                         onClick(label = "Search exact matches only") { onShowExactOnly(); true }
                     },
-            )
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = "search exact?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -271,14 +280,33 @@ internal const val SearchResultsListTag = "searchResultsList"
 /** Test tag on the append spinner footer, so a test can tell the spinner from the rows above it. */
 internal const val SearchAppendSpinnerTag = "searchAppendSpinner"
 
+/** Test tag on the "N results" count line, so a test can pin it without counting rows. */
+internal const val SearchResultCountTag = "searchResultCount"
+
+/**
+ * SR-3 (Dec 2026): the count line's words, as a pure function so a test
+ * can pin it without composition. The total is the first page's total —
+ * never the loaded rows, never an appended page. A capped total (the
+ * server's 1000 cap) says so out loud instead of pretending 1000 is the
+ * whole answer; a single result reads as one, not "1 results".
+ */
+internal fun resultCountText(total: Int, capped: Boolean): String = when {
+    capped -> "1,000+ results"
+    total == 1 -> "1 result"
+    else -> "$total results"
+}
+
 /**
  * The Browse route's type for a "See all" tap: the rail's type values are
  * the Browse route's, except "kpop" — the server has no kpop content_type
  * (SearchViewModel: content_type='kpop' answers zero rows), so K-pop
- * expands to the whole trending catalog rather than an empty one.
- * Browse serves sort=trending, so the expanded "For you" grid
- * is the same scope in trending order, not newest order — a sort argument
- * on the Browse route is a later slice, not this one.
+ * expands to the whole trending catalog rather than an empty one. That
+ * expansion is only ever the no-results "Browse trending" fallback now:
+ * the discovery sections hide their "See all" for kpop instead
+ * (SR-4, [SearchContent]), because a section labelled by its scope must
+ * not open a different one. Browse serves sort=trending, so the expanded
+ * "For you" grid is the same scope in trending order, not newest order —
+ * a sort argument on the Browse route is a later slice, not this one.
  */
 internal fun browseTypeForSeeAll(type: String?): String? = when (type) {
     "movie", "series", "anime" -> type
@@ -355,6 +383,12 @@ fun SearchScreen(
             searchFocusRequester.requestFocus()
             keyboardController?.show()
         }
+    }
+
+    // SR-1: a local row the ViewModel resolved to a page opens Detail
+    // through the same door every server row uses.
+    LaunchedEffect(viewModel) {
+        viewModel.openPostEvents.collect { post -> onPostClick(post) }
     }
 
     // SE-3 (round 2): voice entry. The mic opens the platform speech
@@ -620,6 +654,9 @@ fun SearchScreen(
                     onShowCloseMatches = viewModel::showCloseMatches,
                     onShowExactOnly = viewModel::showExactOnly,
                     onRunSuggestion = viewModel::runSuggestion,
+                    // SR-1: a local row opens its title, it does not
+                    // re-run the search for it.
+                    onOpenLocalResult = viewModel::openLocalResult,
                     onPostClick = onPostClick,
                     onOpenSettings = onOpenSettings,
                     onSeeAllTrending = { onBrowse(browseTypeForSeeAll(state.filters.type)) },
@@ -1580,14 +1617,15 @@ internal const val LocalResultRowTagPrefix = "local-result:"
  * Feel-instant S3a/S3c: the instant local answer — titles this device
  * already knows, painted while the server search is still out (or after
  * it failed). One row per title: a small poster, the title, and the year
- * + type line the rail already paints. A tap runs the server search for
- * that title — the index carries no id to open, so the row is a question
- * restated, not a page.
+ * + type line the rail already paints. SR-1: a tap opens the title — the
+ * row is a page, not a question restated. The ViewModel resolves the
+ * title through the server search and opens Detail; the index itself
+ * still carries no id.
  */
 @Composable
 internal fun LocalSearchResults(
     results: List<LocalSearchResult>,
-    onRunSuggestion: (String) -> Unit,
+    onResultClick: (LocalSearchResult) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1613,7 +1651,7 @@ internal fun LocalSearchResults(
                     .fillMaxWidth()
                     .heightIn(min = 64.dp)
                     .testTag("$LocalResultRowTagPrefix${result.title}")
-                    .clickable { onRunSuggestion(result.title) },
+                    .clickable { onResultClick(result) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -1765,8 +1803,12 @@ internal fun SearchDiscoveryContent(
     onRunQuery: (String) -> Unit,
     onRemoveRecent: (String) -> Unit,
     onPostClick: (Post) -> Unit,
-    onSeeAllTrending: () -> Unit = {},
-    onSeeAllRecommended: () -> Unit = {},
+    // SR-4: null hides the section's "See all" — the scope Browse cannot
+    // carry (K-pop). A null here never hides the no-results "Browse
+    // trending" fallback; that one lives on [SearchNoResultsContent] and
+    // keeps its own non-null callback.
+    onSeeAllTrending: (() -> Unit)? = null,
+    onSeeAllRecommended: (() -> Unit)? = null,
     // P1-12: the empty state's action chips apply a genre at once — the
     // same callback the results list's category tabs already take.
     onSelectGenre: (GenreFilter) -> Unit = {},
@@ -1808,7 +1850,9 @@ internal fun SearchDiscoveryContent(
             SectionHeader(
                 title = "Trending now",
                 modifier = Modifier.padding(top = 16.dp),
-                action = { SeeAllButton(onClick = onSeeAllTrending, tag = SeeAllTrendingTag) },
+                action = onSeeAllTrending?.let { seeAll ->
+                    { SeeAllButton(onClick = seeAll, tag = SeeAllTrendingTag) }
+                },
                 titleStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             )
             Spacer(Modifier.height(8.dp))
@@ -1826,7 +1870,9 @@ internal fun SearchDiscoveryContent(
             SectionHeader(
                 title = "For you",
                 modifier = Modifier.padding(top = 20.dp),
-                action = { SeeAllButton(onClick = onSeeAllRecommended, tag = SeeAllRecommendedTag) },
+                action = onSeeAllRecommended?.let { seeAll ->
+                    { SeeAllButton(onClick = seeAll, tag = SeeAllRecommendedTag) }
+                },
                 titleStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             )
             Spacer(Modifier.height(8.dp))
@@ -2269,6 +2315,9 @@ internal fun SearchContent(
     onShowCloseMatches: () -> Unit,
     onShowExactOnly: () -> Unit,
     onRunSuggestion: (String) -> Unit,
+    // SR-1: a local row opens its title — the default re-runs the search
+    // for it, which is what every test caller that never passes this gets.
+    onOpenLocalResult: (LocalSearchResult) -> Unit = { onRunSuggestion(it.title) },
     onPostClick: (Post) -> Unit,
     onOpenSettings: () -> Unit = {},
     onSeeAllTrending: () -> Unit = {},
@@ -2334,8 +2383,13 @@ internal fun SearchContent(
                 onRunQuery = onRunQuery,
                 onRemoveRecent = onRemoveRecent,
                 onPostClick = onPostClick,
-                onSeeAllTrending = onSeeAllTrending,
-                onSeeAllRecommended = onSeeAllRecommended,
+                // SR-4: K-pop is a query preset, not a content_type the
+                // Browse route can carry — a "See all" here would open the
+                // whole trending catalog, not K-pop. The section keeps its
+                // rows and loses only the action that would lie about its
+                // scope. Every other type passes its own See-all through.
+                onSeeAllTrending = onSeeAllTrending.takeIf { state.filters.type != "kpop" },
+                onSeeAllRecommended = onSeeAllRecommended.takeIf { state.filters.type != "kpop" },
                 onSelectGenre = onSelectGenre,
             )
         }
@@ -2359,11 +2413,12 @@ internal fun SearchContent(
         // Feel-instant S3a/S3c: the instant local answer — titles this
         // device already knows, painted while the server search is still
         // out (or after it failed: a dead connection still answers from
-        // the device). A tap runs the server search for that title; the
-        // index carries no id to open.
+        // the device). SR-1: a tap opens the title on Detail; the index
+        // carries no id, so the ViewModel resolves it through the server
+        // search first.
         state.hasLocalResults && groups.isEmpty() -> LocalSearchResults(
             results = state.visibleLocalResults,
-            onRunSuggestion = onRunSuggestion,
+            onResultClick = onOpenLocalResult,
         )
         // Audit #36: "No matches" only after a completed search returns zero
         // rows — never while a search is still in flight (the skeleton owns
@@ -2405,6 +2460,21 @@ internal fun SearchContent(
                         modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                     )
                 }
+                // SR-3 (Dec 2026): the count is back — "N results", read
+                // from the first page's total only ([SearchUiState.firstPageTotal]),
+                // so appending pages never moves it. Hidden while a fresh
+                // search is still out (the total on screen would be the old
+                // search's) and before the first page lands.
+                if (!isRefreshing && state.firstPageTotal > 0) {
+                    item {
+                        Text(
+                            text = resultCountText(state.firstPageTotal, state.totalCapped),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp).testTag(SearchResultCountTag),
+                        )
+                    }
+                }
                 // Feel-instant S3a: the previous results stay on screen while a
                 // fresh search runs — and this one skeleton row on top is the
                 // signal that they are refreshing, so the stale list below it
@@ -2424,17 +2494,19 @@ internal fun SearchContent(
                 // three old paths at once: the fuzzy notice, the
                 // did-you-mean chip and the "Show exact matches only"
                 // OutlinedButton (an outlined button is high visual weight
-                // for a rare toggle). The exact-only action is an inline
-                // text link inside the banner, not a button. The result
-                // count ("Showing 34 of 52 results") is gone entirely —
-                // the filter rail carries count context, and the count
-                // broke the moment pagination appended. The banner is the
-                // page's polite live region now: a TalkBack viewer hears
-                // what happened when the page lands, without the focus
-                // being stolen. A did-you-mean spelling with no fuzzy
-                // answer has no banner — the results themselves are the
-                // answer then — and the no-results state's own
-                // "Did you mean …?" action is untouched.
+                // for a rare toggle). The exact-only action is a 48dp
+                // TextButton inside the banner (SR-2). The result count
+                // ("N results") sits above, read from the first page's
+                // total so pagination never moves it (SR-3) — the old
+                // "Showing X of Y" line is still gone: it counted the
+                // loaded rows against the total and broke the moment
+                // pagination appended. The banner is the page's polite
+                // live region now: a TalkBack viewer hears what happened
+                // when the page lands, without the focus being stolen. A
+                // did-you-mean spelling with no fuzzy answer has no banner
+                // — the results themselves are the answer then — and the
+                // no-results state's own "Did you mean …?" action is
+                // untouched.
                 if (state.isFuzzy) {
                     item {
                         FuzzyBanner(

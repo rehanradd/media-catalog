@@ -210,10 +210,11 @@ class SearchAuditFixesTest {
         compose.onNodeWithText("Did you mean jawan?").assertDoesNotExist()
         compose.onNodeWithText("Show exact matches only").assertDoesNotExist()
         compose.onNodeWithText("Showing 3 of 3 results").assertDoesNotExist()
-        // The inline link is the exact-only action — and it is a text
-        // link, not an OutlinedButton.
+        // SR-2: the inline link is a proper 48dp TextButton now — the
+        // bare clickable Text it replaced had no minimum touch height.
+        // The tag is unchanged, so the tap still lands on the same node.
         compose.onNodeWithTag(FuzzyBannerExactLinkTag).performClick()
-        assertTrue("The banner's inline link must show exact matches only", exactOnly)
+        assertTrue("The banner's TextButton must show exact matches only", exactOnly)
     }
 
     // ── Audit #7: the Filters action never wears the selected fill ──
