@@ -469,6 +469,11 @@ class DeviceDownloadsRepository @Inject constructor(
         // that did not come from a prepare answer, which keeps the old
         // derived name.
         fileName: String? = null,
+        // 7 Dec 2026 (flaky failed-load retry, Defect C): the picked
+        // band ("720p") — a same-quality failover substitution is
+        // acceptable against it. Null when the caller never named one
+        // (Smart Downloads, season keeps): the strict 1-2 rule stands.
+        band: String? = null,
     ): DeviceDownloadResult = withContext(Dispatchers.IO) {
         if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
             "This copy has no address to download.",
@@ -503,8 +508,13 @@ class DeviceDownloadsRepository @Inject constructor(
         // a 720p press banked a 25.59 GB 1080p BluRay). Never fetch a
         // different file than the user picked: refuse before any byte moves.
         // Absent when the pressed copy served, so a plain descriptor passes.
-        val resolved = meta.resolvedStreamId
-        if (resolved != null && resolved != handle) {
+        // 7 Dec 2026 (flaky failed-load retry, Defect C): the one
+        // exception — a substitution to the SAME quality as the picked
+        // band is the picked file under a fresh handle (the server mints
+        // resolved handles per resolve), so it stands; anything else is
+        // still refused. The download URL is built from the asked handle
+        // either way — the server substitutes again at serve time.
+        if (!meta.substitutionAcceptableFor(handle, band)) {
             return@withContext DeviceDownloadResult.Refused(
                 "This copy is no longer available; the server offered a different file instead. Try another version.",
             )

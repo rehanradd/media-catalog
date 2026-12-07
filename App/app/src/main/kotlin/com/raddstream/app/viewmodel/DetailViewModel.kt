@@ -426,6 +426,12 @@ data class PendingKeep(
      * answer, which keeps the old derived name.
      */
     val fileName: String? = null,
+    /**
+     * 7 Dec 2026 (flaky failed-load retry, Defect C): the picked band
+     * ("720p") this keep was chosen for — the enqueue's same-quality
+     * substitution check reads it. Null when the keep never named one.
+     */
+    val band: String? = null,
 )
 
 /**
@@ -3048,6 +3054,10 @@ class DetailViewModel @Inject constructor(
             // own filename rides along, so the file lands under the name
             // the server verified instead of a rebuilt one.
             fileName = option.fileName,
+            // 7 Dec 2026 (flaky failed-load retry, Defect C): the picked
+            // band — a same-quality failover substitution is acceptable
+            // against it.
+            band = option.band,
         )
     }
 
@@ -3101,6 +3111,12 @@ class DetailViewModel @Inject constructor(
         // filename for this copy — verbatim, never rebuilt. Null for a
         // keep that did not come from a prepare answer.
         fileName: String? = null,
+        // 7 Dec 2026 (flaky failed-load retry, Defect C): the picked
+        // band ("720p") — a same-quality failover substitution is only
+        // acceptable against it. Null when the caller never named one
+        // (season/series keeps, the last-download retry): the strict
+        // 1-2 rule stands there.
+        band: String? = null,
     ) {
         lastDownload = handle to printLabel
         if (!downloadsEnabled) {
@@ -3131,7 +3147,7 @@ class DetailViewModel @Inject constructor(
             // there is no second dialog, so the download starts here.
             // 1-21: a failed ask is never silent — the viewer hears it now, even if
             // the device-file path's own refusal is lost on the way.
-            val choice = resolveKeepChoice(handle, backupHandles)
+            val choice = resolveKeepChoice(handle, backupHandles, band = band)
             if (choice.primaryResolveFailed) {
                 _uiState.update { it.copy(actionMessage = "Couldn't reach the server just now — try again.") }
             }
@@ -3158,6 +3174,7 @@ class DetailViewModel @Inject constructor(
                     // is a different file, so it must not wear the
                     // primary's name — it falls back to the derived one.
                     fileName = if (choice.handle == handle) fileName else null,
+                    band = band,
                 ),
             )
         }
@@ -3173,6 +3190,8 @@ class DetailViewModel @Inject constructor(
     private suspend fun resolveKeepChoice(
         handle: String,
         backupHandles: List<String>,
+        /** The picked band ("720p"), or null when the caller never named one — null keeps the strict 1-2 rule. */
+        band: String? = null,
     ): KeepDownloadChoice {
         val primaryMeta = runCatching { catalogRepository.resolveStream(handle) }.getOrNull()
         val primaryTarget = if (primaryMeta != null && primaryMeta.success) {
@@ -3185,7 +3204,7 @@ class DetailViewModel @Inject constructor(
             // untried, for the device-file path's retry failover (the batch
             // path passed them to enqueue before 1-21, and still does).
             if (primaryMeta?.resumable == true || backupHandles.isEmpty()) {
-                return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null })
+                return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null }, band = band)
             }
             // 7 Dec 2026 (build 2817): a non-resumable file primary does not
             // stand unchallenged — resolve the runner-ups (bounded, as the
@@ -3199,28 +3218,28 @@ class DetailViewModel @Inject constructor(
             for ((index, backup) in backupHandles.take(MAX_KEEP_RESUMABLE_RESOLVES).withIndex()) {
                 val meta = runCatching { catalogRepository.resolveStream(backup) }.getOrNull()
                 tried += backup to meta
-                val choice = chooseKeepDownload(handle, primaryMeta, tried)
+                val choice = chooseKeepDownload(handle, primaryMeta, tried, band = band)
                 if (choice.target == KeepTarget.DeviceFile && choice.handle != handle) {
                     return choice.copy(remainingBackups = backupHandles.drop(index + 1) + handle)
                 }
             }
-            return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null })
+            return chooseKeepDownload(handle, primaryMeta, backupHandles.map { it to null }, band = band)
         }
         if (backupHandles.isEmpty()) {
-            return chooseKeepDownload(handle, primaryMeta, emptyList())
+            return chooseKeepDownload(handle, primaryMeta, emptyList(), band = band)
         }
         val tried = mutableListOf<Pair<String, StreamResponse?>>()
         for ((index, backup) in backupHandles.take(MAX_KEEP_BACKUP_RESOLVES).withIndex()) {
             val meta = runCatching { catalogRepository.resolveStream(backup) }.getOrNull()
             tried += backup to meta
-            val choice = chooseKeepDownload(handle, primaryMeta, tried)
+            val choice = chooseKeepDownload(handle, primaryMeta, tried, band = band)
             if (choice.target == KeepTarget.DeviceFile) {
                 // The runner-ups after the winner ride along too — tried
                 // or not — for the device-file path's retry failover.
                 return choice.copy(remainingBackups = backupHandles.drop(index + 1))
             }
         }
-        return chooseKeepDownload(handle, primaryMeta, tried)
+        return chooseKeepDownload(handle, primaryMeta, tried, band = band)
     }
 
     /**
@@ -3275,6 +3294,10 @@ class DetailViewModel @Inject constructor(
                 // Verified-only downloads (Dec 2026): the prepare
                 // answer's own filename, verbatim.
                 fileName = pending.fileName,
+                // 7 Dec 2026 (flaky failed-load retry, Defect C): the
+                // picked band — a same-quality failover substitution is
+                // acceptable against it.
+                band = pending.band,
             )) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
@@ -4485,9 +4508,10 @@ internal data class KeepDownloadChoice(
  * file runner-up wins: the download is that handle, on the device-file
  * path, with its own size and resumable flag, and the runner-ups after it
  * ride along for retry failover. A runner-up only counts when its
- * descriptor routes to DeviceFile AND names no failover substitution
- * (`resolvedStreamId` absent, or equal to the runner-up's own handle —
- * the 1-2 rule: never fetch a different file than the viewer picked).
+ * descriptor routes to DeviceFile AND its substitution, if any, is
+ * acceptable for the picked [band] (see [StreamResponse.substitutionAcceptableFor] —
+ * the 1-2 rule: never fetch a different file than the viewer picked, with
+ * a same-quality substitution the one exception the server itself names).
  * When no runner-up names a file, the playlist primary stands and the
  * keep engine is the unchanged fallback; when the primary is already a
  * file, it stands and every runner-up rides along for retry failover; a
@@ -4497,6 +4521,8 @@ internal fun chooseKeepDownload(
     primaryHandle: String,
     primaryMeta: StreamResponse?,
     backups: List<Pair<String, StreamResponse?>>,
+    /** The picked band ("720p"), or null when the caller never named one — null keeps the strict 1-2 rule. */
+    band: String? = null,
 ): KeepDownloadChoice {
     val primaryTarget = if (primaryMeta != null && primaryMeta.success) {
         keepTargetFor(primaryMeta.mimeType, primaryMeta.kind, primaryMeta.fileSizeBytes)
@@ -4516,8 +4542,7 @@ internal fun chooseKeepDownload(
                 val (backupHandle, backupMeta) = backup
                 if (backupMeta == null || !backupMeta.success || backupMeta.streamId == null) continue
                 if (keepTargetFor(backupMeta.mimeType, backupMeta.kind, backupMeta.fileSizeBytes) != KeepTarget.DeviceFile) continue
-                val resolved = backupMeta.resolvedStreamId
-                if (resolved != null && resolved != backupHandle) continue
+                if (!backupMeta.substitutionAcceptableFor(backupHandle, band)) continue
                 if (backupMeta.resumable != true) continue
                 return KeepDownloadChoice(
                     handle = backupHandle,
@@ -4542,8 +4567,7 @@ internal fun chooseKeepDownload(
         val (backupHandle, backupMeta) = backup
         if (backupMeta == null || !backupMeta.success || backupMeta.streamId == null) continue
         if (keepTargetFor(backupMeta.mimeType, backupMeta.kind, backupMeta.fileSizeBytes) != KeepTarget.DeviceFile) continue
-        val resolved = backupMeta.resolvedStreamId
-        if (resolved != null && resolved != backupHandle) continue
+        if (!backupMeta.substitutionAcceptableFor(backupHandle, band)) continue
         return KeepDownloadChoice(
             handle = backupHandle,
             target = KeepTarget.DeviceFile,

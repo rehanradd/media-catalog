@@ -347,6 +347,84 @@ class DetailKeepRoutingTest {
         assertEquals(listOf("4737"), choice.remainingBackups)
     }
 
+    // 7 Dec 2026 (flaky failed-load retry, Defect C): the server
+    // substitutes routinely and names the substituted file's quality
+    // (`resolved_quality`) — a 720p runner-up that resolves to a
+    // different 720p file IS the file the viewer picked, so the
+    // resumable preference takes it. A substitution to another quality
+    // is still refused (the 3 Dec 25.59 GB 1080p-for-720p case), and
+    // with no named quality — or no picked band to compare it against
+    // — the old 1-2 rule stands.
+
+    @Test
+    fun `a resumable backup that substitutes the same quality file wins`() {
+        val substituted = fileMeta("4737").copy(
+            resumable = true,
+            resolvedStreamId = "some-other-handle",
+            resolvedQuality = "720p",
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to substituted),
+            band = "720p",
+        )
+        assertEquals("4737", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertTrue(choice.resumable)
+        assertEquals(listOf("4710"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `a resumable backup that substitutes a different quality file is skipped`() {
+        val substituted = fileMeta("4737").copy(
+            resumable = true,
+            resolvedStreamId = "some-other-handle",
+            resolvedQuality = "1080p",
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to substituted),
+            band = "720p",
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertEquals(listOf("4737"), choice.remainingBackups)
+    }
+
+    @Test
+    fun `a playlist backup that substitutes the same quality file wins`() {
+        val substituted = fileMeta("8012674").copy(
+            resolvedStreamId = "some-other-handle",
+            resolvedQuality = "720p",
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf("8012674" to substituted),
+            band = "720p",
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+    }
+
+    @Test
+    fun `a substitution with no picked band is skipped even when the server names its quality`() {
+        val substituted = fileMeta("4737").copy(
+            resumable = true,
+            resolvedStreamId = "some-other-handle",
+            resolvedQuality = "720p",
+        )
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to substituted),
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+    }
+
     @Test
     fun `the first resumable backup wins and the primary rides along last`() {
         val choice = chooseKeepDownload(

@@ -706,6 +706,25 @@ data class StreamResponse(
     /** True when the answer is "looked successful but produced nothing usable". */
     val isFalseSuccess: Boolean get() = success && streamId == null
 
+    /**
+     * 7 Dec 2026 (flaky failed-load retry, Defect C): whether this
+     * descriptor may stand despite naming a failover substitution. No
+     * substitution named — or the named handle is the asked handle — is
+     * not a substitution at all. A substitution to the SAME quality as
+     * the picked band is the picked file under a fresh handle (the
+     * server mints resolved handles per resolve and names the
+     * substituted file's quality in [resolvedQuality]), so it stands.
+     * A substitution to another quality, an unnamed one, or one with
+     * no picked band to compare against keeps the old refusal — the
+     * 3 Dec 25.59 GB 1080p-for-720p case stays refused.
+     */
+    fun substitutionAcceptableFor(askedHandle: String, band: String?): Boolean {
+        val resolved = resolvedStreamId ?: return true
+        if (resolved == askedHandle) return true
+        if (band.isNullOrBlank()) return false
+        return resolvedQuality == band
+    }
+
     /** Expiry of the handle in epoch millis, or null when the link is durable. */
     fun expiresAtEpochMillis(nowEpochMillis: Long): Long? =
         if (expiresIn == null) null else nowEpochMillis + expiresIn * 1000L
