@@ -176,11 +176,15 @@ class DownloadResumeSwitchTest {
 
     @Test
     fun `an unresolvable current copy is left alone`() = runBlocking {
+        // The seed needs the primary to resolve (enqueue verifies it),
+        // so resolve it for the seed and take it away before the switch:
+        // the switch then faces the unresolvable copy a dead link leaves.
         provider.answers = mapOf(
-            // No entry for "primary": the fake answers success=false.
+            "primary" to fileMeta("primary", resumable = false),
             "b1" to fileMeta("b1", resumable = true),
         )
         val id = seedPaused("primary", listOf("b1"))
+        provider.answers = mapOf("b1" to fileMeta("b1", resumable = true))
 
         assertFalse(repo.switchIfCurrentNotResumable(id))
 
