@@ -1,0 +1,8 @@
+## Session 2026-12-08 — prepare fallback to next print in same band
+- Branch `fix/prepare-fallback-next-print` from main e6b82e8c. Inception prepare was 0 qualities: `_prepare_quality_slots` took only the first print per quality; best ssrmovies prints dead, live hubcloud/vcloud links on lower prints never tried.
+- `api_v2.py`: work-path candidates now include next prints per band (≤2 fallbacks + per-band coverage); slots carry tier links first, then backups, so the fallback is reachable inside the 6-resolve/15 s cap. FD happy path unchanged. Tests: 4 new in `V2DownloadPrepareTests`; all 4 fail on old code; full `test_api_v2.py` 160 OK locally. CI + scratch proof after push; NOT merged (parent decides).
+
+## Follow-up 2026-12-08 01:16 PKT — docs-budget fix + scratch-proof result
+- Docs fix: this entry pushed CONTINUITY.md to 12,268 B (over the 12,000 B ceiling), failing Backend CI test_docs_invariants.py; rotated out verbatim here and replaced by a pointer (count 328→329).
+- CI on tip 325111ae: Android run 47905955968 SUCCESS; Backend run 47905924197 FAILED only at test_docs_invariants.py (byte budget); test_api_v2.py green on CI (160 tests incl. the 4 new fallback tests).
+- Scratch proof 01:02 PKT (scratch API from branch code on a copy of the live DB): FD 3 qualities as before; Inception STILL 0 qualities. The fallback links ARE in the slots (diagnostic), but the best prints' uploadflix links take 30–37 s to fail and eat the 15 s deadline, so later rounds never run; the live links (themoviebox, 1080p idx2 / 480p idx1) sit past the 6-resolve cap + band order. 720p has no live tier link. The per-band fallback alone does not satisfy the Inception proof bar — a Phase 2 time/cap fix is owed (parent decision).
