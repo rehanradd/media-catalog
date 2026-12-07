@@ -136,7 +136,6 @@ import kotlinx.coroutines.flow.collect
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.raddstream.app.viewmodel.HomeFilter
-import com.raddstream.app.viewmodel.HomeMood
 import com.raddstream.app.viewmodel.HomeSection
 import com.raddstream.app.viewmodel.HomeUiState
 import com.raddstream.app.viewmodel.LiveTvViewModel
@@ -484,9 +483,9 @@ internal fun HomeContent(
     // it enters like one.
     var enteredRailKeys by remember { mutableStateOf(setOf<String>()) }
     // P0-5: the mood row is gone as a filter (one taxonomy: the sticky
-    // category chips). The [HomeMoodRow] composable stays for its standalone
-    // Paparazzi golden and a future single Mood rail — it is no longer
-    // wired into the feed, and no rail is mood-filtered.
+    // category chips). The [HomeMood] enum and [moodMatchesPost] stay in
+    // the ViewModel — the taxonomy still exists as data — but the row
+    // itself was deleted with the sweep (7 Dec 2026): unwired dead code.
     // P0-5: the status strip's sync row dismisses for this visit only — a
     // fresh sync brings the line back on its own.
     var syncDismissed by remember { mutableStateOf(false) }
@@ -710,45 +709,57 @@ internal fun HomeContent(
         // The strip and Continue Watching stay off the fatal screen: the
         // error owns that page, with the operator's broadcast above it.
         if (!isFatal) {
-            // P1-5 (re-rate 6, evidence gap #6): ONE status strip, one row
-            // max — ops and billing messages as a single compact one-line
-            // row, only when it matters, never as feed rows above Rail 1.
-            // Priority: operator broadcast (outage/announcement) > offline
-            // > free-trial note > stale sync line. Only the winner renders;
-            // dismissing it reveals the next one on the next composition
-            // (each dismiss stays persistent per item, as before) — so
-            // "Live TV is here" + "Free VIP: 5 days left." can never stack
-            // above Continue Watching again. Each dismissible row keeps its
-            // 48dp dismiss (the pinned touch floor — the audit's 32dp visual
-            // ideal yields to it); the sync row dismisses for this visit,
-            // the offline row is live state and clears itself when the phone
-            // is back online.
-            val firstBroadcast = state.broadcasts.firstOrNull()
+            // HM-2 (sweep, 7 Dec 2026): the status messages STACK, one row
+            // each, in the same priority order (broadcast > offline >
+            // trial > sync) — the old single-winner strip hid the trial
+            // note and the offline banner behind a long-lived broadcast,
+            // so a viewer could dismiss the broadcast and only then
+            // discover the next message, and the trial countdown could
+            // stay hidden for days. Each row keeps its own dismiss and
+            // its own lazy key, so dismissing one never disturbs the
+            // others; the sync row still dismisses for this visit only,
+            // the offline row is live state and clears itself when the
+            // phone is back online.
             val trialDays = state.trialDaysRemaining
-            val showStatusStrip = firstBroadcast != null ||
+            val showStatusStrip = state.broadcasts.isNotEmpty() ||
                 (state.isOffline && hasSaved) ||
                 trialDays != null ||
                 (showSyncLine && !syncDismissed)
             if (showStatusStrip) {
-                item(key = "statusStrip") {
-                    when {
-                        firstBroadcast != null -> HomeStatusRow(
-                            text = firstBroadcast.title,
-                            onDismiss = { onDismissBroadcast(firstBroadcast.id) },
+                state.broadcasts.forEach { broadcast ->
+                    item(key = "statusBroadcast:${broadcast.id}") {
+                        HomeStatusRow(
+                            text = broadcast.title,
+                            onDismiss = { onDismissBroadcast(broadcast.id) },
                             dismissDescription = "Dismiss announcement",
                         )
-                        state.isOffline && hasSaved -> OfflineBanner()
-                        trialDays != null -> TrialNoteLine(
+                        Spacer(Modifier.height(RaddTokens.Space.Xs))
+                    }
+                }
+                if (state.isOffline && hasSaved) {
+                    item(key = "statusOffline") {
+                        OfflineBanner()
+                        Spacer(Modifier.height(RaddTokens.Space.Xs))
+                    }
+                }
+                if (trialDays != null) {
+                    item(key = "statusTrial") {
+                        TrialNoteLine(
                             daysRemaining = trialDays,
                             onDismiss = onDismissTrialNote,
                         )
-                        showSyncLine && !syncDismissed -> HomeStatusRow(
+                        Spacer(Modifier.height(RaddTokens.Space.Xs))
+                    }
+                }
+                if (showSyncLine && !syncDismissed) {
+                    item(key = "statusSync") {
+                        HomeStatusRow(
                             text = syncLine ?: "",
                             onDismiss = { syncDismissed = true },
                             dismissDescription = "Dismiss sync notice",
                         )
+                        Spacer(Modifier.height(RaddTokens.Space.Xs))
                     }
-                    Spacer(Modifier.height(RaddTokens.Space.Xs))
                 }
             }
             // Continue Watching sits ABOVE the hero now — the resume row is
@@ -1192,8 +1203,6 @@ internal fun HomeContent(
 /** The header's tap targets for the header test. */
 internal const val HomeLogoTag = "homeLogo"
 internal const val HomeFilterRowTag = "homeFilterRow"
-/** H9: the mood row, so tests can find it without the labels. */
-internal const val HomeMoodRowTag = "homeMoodRow"
 /** The feed itself, so tests can scroll it deterministically by index. */
 internal const val HomeFeedTag = "homeFeed"
 
@@ -1471,74 +1480,6 @@ internal fun HomeFilterRow(
                 },
                 modifier = Modifier.testTag("filterChip_${filter.name}"),
             )
-        }
-    }
-}
-
-/**
- * H9 (2027 Home fix, round 2): the mood row — "Something short", "Feel
- * good", "Mind-bending", "Dark & gritty" — a discovery prompt, not a
- * navigation. Rides [ScrollingChipRow] + [RaddChip] like the category
- * row, so the fade and the 48dp touch floor are the shared component.
- * Tapping the active mood clears it.
- *
- * P0-5 (2027 Home fix): the feed no longer wires this row in — one
- * taxonomy (the sticky category chips), moods folded into rail headers
- * or a single Mood rail instead of a second filter system. The composable
- * stays for its standalone Paparazzi golden and that future Mood rail.
- *
- * Award lift: the row animates in with the S7 spring when the category
- * changes — a fresh `filter` value recreates the entrance state, so the
- * row settles in instead of appearing pasted on. In inspection mode it
- * renders immediately, so the golden shows what the phone shows after
- * the entrance. Reduced-motion users get a plain fade, never the rise —
- * the same guard [HomeRailSection] uses.
- */
-@Composable
-internal fun HomeMoodRow(
-    selected: HomeMood?,
-    onSelect: (HomeMood) -> Unit,
-    /** The category filter, so the row re-enters when the category changes. */
-    filter: HomeFilter,
-    modifier: Modifier = Modifier,
-) {
-    val inInspectionMode = LocalInspectionMode.current
-    val reduceMotion = rememberReduceMotion()
-    var visible by remember(filter) { mutableStateOf(inInspectionMode) }
-    LaunchedEffect(filter) {
-        if (inInspectionMode) return@LaunchedEffect
-        visible = true
-    }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(
-            animationSpec = if (reduceMotion) snap() else RaddMotion.defaultEffects(),
-        ) + if (reduceMotion) {
-            EnterTransition.None
-        } else {
-            slideInVertically(
-                initialOffsetY = { it / 4 },
-                animationSpec = RaddMotion.defaultSpatial(),
-            )
-        },
-    ) {
-        ScrollingChipRow(
-            modifier = modifier,
-            rowTestTag = HomeMoodRowTag,
-        ) {
-            items(HomeMood.entries) { mood ->
-                RaddChip(
-                    selected = mood == selected,
-                    onClick = { onSelect(mood) },
-                    label = {
-                        Text(
-                            mood.label,
-                            fontWeight = if (mood == selected) FontWeight.Bold else FontWeight.Normal,
-                        )
-                    },
-                    modifier = Modifier.testTag("moodChip_${mood.name}"),
-                )
-            }
         }
     }
 }
@@ -2165,6 +2106,18 @@ private fun PlaySomethingButton(onClick: () -> Unit) {
     }
 }
 
+/**
+ * HM-4 (sweep, 7 Dec 2026): the line under a rail header that has no
+ * "See all". A rail Browse can reproduce ([HomeSection.browseEquivalent])
+ * needs no explanation — it carries the button. A rail it cannot
+ * reproduce gets this note instead of a bare header: the order lives
+ * only on this page, and the full catalog is one tab away in Search.
+ * Rails with their own reason line ("For you") keep that line instead.
+ */
+private fun shortListNote(section: HomeSection): String? =
+    if (section.browseEquivalent) null
+    else "Only on this page — the full catalog is in Search"
+
 @Composable
 private fun HomeRailSection(
     section: HomeSection,
@@ -2283,7 +2236,13 @@ private fun HomeRailSection(
                     // E2 "For you": the reason line under the rail title
                     // ("Because you watched One Piece"). Ordinary rails
                     // carry no subtitle, so nothing else moves.
-                    subtitle = section.subtitle,
+                    // HM-4 (sweep, 7 Dec 2026): a rail with no "See all"
+                    // says so under its title instead of leaving the
+                    // viewer guessing why the header has no action — the
+                    // order Browse cannot reproduce (a release-date sort,
+                    // a taste-ranked row) lives only on this page, and
+                    // the full catalog is one tab away in Search.
+                    subtitle = section.subtitle ?: shortListNote(section),
                     // Robo run 6: every rail's "See all" announced identically.
                     // The button speaks its section, so Movies and Series are
                     // distinct; the painted text stays the short "See all".
@@ -2313,13 +2272,11 @@ private fun HomeRailSection(
                         else -> null
                     },
                 )
-                val isRanked = section.sort == "trending"
-                val indexedItems = section.items.mapIndexed { itemIndex, post -> itemIndex to post }
                 MediaRail(
-                    items = indexedItems,
-                    key = { (_, post) -> post.id },
+                    items = section.items,
+                    key = { post -> post.id },
                     itemWidthDp = itemWidthDp,
-                ) { (itemIndex, post) ->
+                ) { post ->
                     PosterCard(
                         post = post,
                         onClick = { onPostClick(post) },
@@ -2328,7 +2285,15 @@ private fun HomeRailSection(
                         onPlayClick = { onPlayClick(post) },
                         sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = animatedVisibilityScope,
-                        rank = if (isRanked && itemIndex < 10) itemIndex + 1 else null,
+                        // HM-1 (sweep, 7 Dec 2026): NO rank numerals.
+                        // The trending-sorted rail used to paint 1–10
+                        // over its tiles, but the sort is copy-count,
+                        // not plays — the numerals read as a popularity
+                        // chart that does not exist. The rail keeps its
+                        // order and its "Most available" title; only the
+                        // chart implication is gone. (PosterCard still
+                        // carries the rank slot for its standalone
+                        // goldens; Home simply never passes one now.)
                         // Audit #8, refined direction (21:51 PKT 27 Nov
                         // 2026): the old full "2023 · ★ 7.0 · Movie" line
                         // truncated the type word mid-word ("Mo…") on a

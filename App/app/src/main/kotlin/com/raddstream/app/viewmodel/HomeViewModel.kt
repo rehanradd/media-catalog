@@ -335,6 +335,18 @@ data class HomeSection(
      * change is owed.
      */
     val matchScores: Map<Int, Int> = emptyMap(),
+    /**
+     * Sweep (7 Dec 2026): true when the rail feeds another rail but never
+     * renders itself. Only "Because you watch" sets it (see
+     * [HomeViewModel.syncBecauseYouWatch]): the /related rows are the
+     * personalised row's pool, not a second personalised rail — two
+     * adjacent personalised rows ("Because you watch" + "For you") read
+     * as the same shelf twice. The hidden rail still loads, still seeds
+     * the "For you" ranker through [sections], and still counts in
+     * [forYouInsertIndex]; [HomeUiState.visibleSections] is the only
+     * gate that drops it, so nothing else has to know it is hidden.
+     */
+    val hidden: Boolean = false,
 ) {
     val visible: Boolean get() = items.isNotEmpty() && error == null
 
@@ -476,9 +488,9 @@ data class HomeUiState(
      * are the same in kids mode, only the rows inside are filtered.
      */
     val visibleSections: List<HomeSection>
-        get() = if (!kidsMode) sections else sections
-            .map { section -> section.copy(items = section.items.filter { KidsLock.isKidAppropriate(it) }) }
-            .filter { it.visible || it.loading || it.error != null }
+        get() = (if (!kidsMode) sections else sections
+            .map { section -> section.copy(items = section.items.filter { KidsLock.isKidAppropriate(it) }) })
+            .filter { !it.hidden && (it.visible || it.loading || it.error != null) }
 
     /** MX #7 — Kids Lock: Continue Watching with only the rows a kid may see. */
     val visibleContinueWatching: List<ResumeTile>
@@ -1030,8 +1042,13 @@ class HomeViewModel @Inject constructor(
 
     /**
      * The "Because you watch" rail, seeded from the first Continue Watching
-     * post. The rail is inserted after "Recently added" and loaded once;
-     * a later refresh reloads it like any other rail through [loadSection].
+     * post. Sweep (7 Dec 2026): it no longer renders as its own rail —
+     * it loads as a HIDDEN source ([HomeSection.hidden]) whose rows feed
+     * the single personalised row, "For you" (see [refreshForYou]):
+     * two adjacent personalised rails read as the same shelf twice, and
+     * the /related rows are worth more as ranker input than as a second
+     * shelf. It is inserted after "Recently added" and loaded once; a
+     * later refresh reloads it like any other rail through [loadSection].
      * A new seed replaces the rail and reloads it; no seed removes it.
      * A seed that is already loaded is a no-op, so a re-emitted watch
      * history does not reload the rail for nothing.
@@ -1054,7 +1071,8 @@ class HomeViewModel @Inject constructor(
             title = "Because you watch",
             type = null,
             loading = true,
-        )).copy(relatedWorkId = seedPostId, loading = true, error = null)
+            hidden = true,
+        )).copy(relatedWorkId = seedPostId, loading = true, error = null, hidden = true)
         val sections = if (existing != null) {
             current.map { if (it.key == BECAUSE_YOU_WATCH_KEY) section else it }
         } else {
@@ -1091,7 +1109,13 @@ class HomeViewModel @Inject constructor(
             val sections = state.sections
             val index = forYouInsertIndex(sections)
             val excluded = buildList {
-                sections.take(index).forEach { section ->
+                // Sweep (7 Dec 2026): the hidden "Because you watch"
+                // source rail sits above the row's slot, but its rows are
+                // the row's pool, not its competition — excluding them
+                // here would make the merge a no-op (the ranker could
+                // never pick a related title). Every other rail above
+                // the slot still excludes its titles, as before.
+                sections.take(index).filterNot { it.hidden }.forEach { section ->
                     section.items.forEach { post ->
                         add(ForYouWork(post.workRef, post.displayTitle, post.year, post.id))
                     }

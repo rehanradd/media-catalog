@@ -269,9 +269,11 @@ class HomeAuditFixesTest {
             .assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
         compose.onNodeWithContentDescription("Remove Jawan from Continue Watching")
             .assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
-        // The trial note loses to the broadcast in the single strip: its
-        // dismiss must not exist while the broadcast is showing.
-        compose.onNodeWithContentDescription("Dismiss trial note").assertDoesNotExist()
+        // HM-2 (sweep, 7 Dec 2026): the strip STACKS now — the trial note
+        // no longer loses to the broadcast. With both showing, both
+        // dismisses exist and both are 48dp.
+        compose.onNodeWithContentDescription("Dismiss trial note")
+            .assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
     }
 
     @Test

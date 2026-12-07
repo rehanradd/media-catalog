@@ -70,6 +70,11 @@ internal fun restoreHomeSections(payload: CachedHomePayload): List<HomeSection> 
             relatedWorkId = cached.relatedWorkId,
             loading = false,
             industry = cached.industry,
+            // Sweep (7 Dec 2026): a cached "Because you watch" was
+            // written before the merge — it restores hidden, like the
+            // live one, or it would render as a second personalised
+            // rail until the Continue Watching observer re-syncs it.
+            hidden = cached.key == BECAUSE_YOU_WATCH_KEY,
         )
     }
 
