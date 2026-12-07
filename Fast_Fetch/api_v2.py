@@ -3747,6 +3747,20 @@ _PREPARE_MAX_PARALLEL_RESOLVES = 3
 #: the band.
 _PREPARE_MAX_BACKUPS_PER_QUALITY = 2
 
+#: Fallback prints tried per quality band, beyond the best print, when
+#: the best print's copies all fail to resolve (Inception, 2026-12-08:
+#: the best ssrmovies prints are dead while lower-ranked prints in the
+#: same band hold live hubcloud/vcloud links). Two fallbacks keep the
+#: per-quality candidate list bounded while giving the band a real
+#: second and third chance inside the shared resolve cap.
+_PREPARE_MAX_FALLBACK_PRINTS = 2
+
+#: Prints fetched for the work path's per-quality candidate selection.
+#: The old top-N-by-score list is the first N of these rows; the rest
+#: supply the per-band coverage and fallback prints. 200 bounds the
+#: read (one indexed query) while covering any work's bands.
+_PREPARE_CANDIDATE_PRINTS_FETCH = 200
+
 #: Seconds to sit out before a second-chance resolve of a candidate the
 #: upstream host just rate-limited (PL-14, 2026-12-07). A 429 inside the
 #: 15 s deadline is retried once, after this backoff, instead of leaving
@@ -3981,18 +3995,65 @@ def _prepare_candidate_prints(conn, *, release_id, work_id, operator,
         (int(work_id),)).fetchone()
     if row is None:
         return None
+    # The candidate prints, best-first by score — and, for every quality
+    # band the work carries, the next prints in that band. The old
+    # top-N-by-score list starved lower bands (a 480p print can rank
+    # below the cap while 1080p prints fill it), and a band with only
+    # its best print in the list has no fallback when that print is dead
+    # (Inception, 2026-12-08: best ssrmovies prints dead, live links on
+    # lower prints never tried). The list is still band-ordered below,
+    # and the live-resolve cap still bounds the work. The quality key
+    # matches the tier quality the slot builder reads
+    # (`resolution` or `quality_label`), so a fallback print lands in
+    # the same slot as the best print it backs up.
     rows = conn.execute(
         f"""
-        SELECT r.id FROM cat_releases r JOIN cat_works w ON w.id = r.work_id
+        SELECT r.id, r.resolution, r.quality_label, r.quality_score
+        FROM cat_releases r JOIN cat_works w ON w.id = r.work_id
         WHERE r.work_id = :wid{where}
         ORDER BY r.quality_score DESC, r.id ASC LIMIT :lim
-        """, {"wid": int(work_id), "lim": _candidate_cap()}).fetchall()
-    return _band_order(conn, [int(r["id"]) for r in rows])
+        """, {"wid": int(work_id),
+              "lim": _PREPARE_CANDIDATE_PRINTS_FETCH}).fetchall()
+
+    def _quality_key(r):
+        return str(r["resolution"] or r["quality_label"] or "").strip()
+
+    cap = _candidate_cap()
+    selected = [int(r["id"]) for r in rows[:cap]]
+    selected_set = set(selected)
+    by_key = {}
+    for r in rows:
+        by_key.setdefault(_quality_key(r), []).append(r)
+    # A band with no print in the top-N still gets its best print, so
+    # the quality can list at all.
+    for key, group in by_key.items():
+        if not key:
+            continue
+        if not any(int(r["id"]) in selected_set for r in group):
+            best = group[0]
+            selected.append(int(best["id"]))
+            selected_set.add(int(best["id"]))
+    # Up to two more prints per band, best-first, so a dead best print
+    # has a next print to fall back to.
+    for key, group in by_key.items():
+        if not key:
+            continue
+        extra = 0
+        for r in group:
+            if extra >= _PREPARE_MAX_FALLBACK_PRINTS:
+                break
+            if int(r["id"]) in selected_set:
+                continue
+            selected.append(int(r["id"]))
+            selected_set.add(int(r["id"]))
+            extra += 1
+    return _band_order(conn, selected)
 
 
 def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
     """One slot per quality: the tier link + backup handles of the
-    best print in that band.
+    best print in that band, with the next prints in the same band as
+    fallback candidates.
 
     A print whose tier has no link (every copy dead) holds no slot — a
     band with nothing to press is not a quality the picker can offer.
@@ -4000,10 +4061,20 @@ def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
     what the press would refuse (Session 123), so a listed 1080p
     never 402s on press. The first print per quality wins the slot;
     the prints arrive band-ordered, so the slot order is best-first.
-    Returns [(quality, band, [(ledger_id, kind), ...]), ...].
+
+    Fallback (Inception, 2026-12-08): the best print's copies can all
+    be dead while a lower-ranked print in the same band holds a live
+    one — the old code never tried it, so the quality answered empty
+    although a playable copy existed. A slot now also carries the next
+    prints in its band (up to _PREPARE_MAX_FALLBACK_PRINTS each): the
+    tier link of each fallback print, then every print's backup
+    handles. Tier links come first so the fallback is reachable inside
+    the shared live-resolve cap — a strict best-print-first order
+    would spend the cap on the dead print's backups and never reach
+    the next print. Returns [(quality, band, [(ledger_id, kind), ...]), ...].
     """
-    slots = []
-    seen_qualities = set()
+    by_quality = {}
+    order = []
     for print_id in print_ids:
         bundle = catalog_api.play_bundle(
             conn, release_id=int(print_id), include_adult=bool(operator),
@@ -4017,24 +4088,44 @@ def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
             continue
         tier = tier_list[0]
         quality = str(tier.get("quality") or "")
-        if not quality or quality in seen_qualities:
+        if not quality:
             continue
-        seen_qualities.add(quality)
-        link = tier.get("link") or {}
+        group = by_quality.get(quality)
+        if group is None:
+            group = {"band": str(tier.get("band") or ""), "prints": []}
+            by_quality[quality] = group
+            order.append(quality)
+        if len(group["prints"]) >= 1 + _PREPARE_MAX_FALLBACK_PRINTS:
+            continue
+        group["prints"].append(tier)
+    slots = []
+    for quality in order:
+        group = by_quality[quality]
         candidates = []
-        ledger_id = _prepare_ledger_for_link(conn, link)
-        if ledger_id is not None:
-            candidates.append((ledger_id, str(link.get("kind") or "")))
-        for handle in (tier.get("backup_handles") or [])[
-                :_PREPARE_MAX_BACKUPS_PER_QUALITY]:
-            backup_id = redact.parse_token(str(handle), secret)
-            if backup_id is None:
-                continue
-            candidates.append((int(backup_id),
-                               _prepare_kind_for_ledger(conn, int(backup_id))))
+        seen = set()
+        # Tier links first (best print, then fallbacks), so a dead best
+        # print's slot still reaches the next print inside the cap.
+        for tier in group["prints"]:
+            link = tier.get("link") or {}
+            ledger_id = _prepare_ledger_for_link(conn, link)
+            if ledger_id is not None and ledger_id not in seen:
+                seen.add(ledger_id)
+                candidates.append((ledger_id, str(link.get("kind") or "")))
+        # Then every print's backup handles, best print first.
+        for tier in group["prints"]:
+            for handle in (tier.get("backup_handles") or [])[
+                    :_PREPARE_MAX_BACKUPS_PER_QUALITY]:
+                backup_id = redact.parse_token(str(handle), secret)
+                if backup_id is None:
+                    continue
+                backup_id = int(backup_id)
+                if backup_id in seen:
+                    continue
+                seen.add(backup_id)
+                candidates.append((backup_id,
+                                   _prepare_kind_for_ledger(conn, backup_id)))
         if candidates:
-            slots.append((quality, str(tier.get("band") or ""),
-                          candidates))
+            slots.append((quality, group["band"], candidates))
     return slots
 
 

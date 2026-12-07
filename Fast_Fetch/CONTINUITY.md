@@ -85,3 +85,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
+
+## Session 2026-12-08 — prepare fallback to next print in same band
+- Branch `fix/prepare-fallback-next-print` from main e6b82e8c. Inception prepare was 0 qualities: `_prepare_quality_slots` took only the first print per quality; best ssrmovies prints dead, live hubcloud/vcloud links on lower prints never tried.
+- `api_v2.py`: work-path candidates now include next prints per band (≤2 fallbacks + per-band coverage); slots carry tier links first, then backups, so the fallback is reachable inside the 6-resolve/15 s cap. FD happy path unchanged. Tests: 4 new in `V2DownloadPrepareTests`; all 4 fail on old code; full `test_api_v2.py` 160 OK locally. CI + scratch proof after push; NOT merged (parent decides).

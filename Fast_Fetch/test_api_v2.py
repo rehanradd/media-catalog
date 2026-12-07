@@ -1787,6 +1787,36 @@ class V2DownloadPrepareTests(V2WireFixture):
         return self._one(
             "SELECT id FROM download_sources WHERE resource_id = ?", (tag,))
 
+    def _fallback_twins(self):
+        """A work with two 1080p prints (best + fallback), Inception's
+        shape: the best print's copies are dead while a lower-ranked
+        print in the same band holds a live one. Built inline (not in
+        build_corpus) so the shared corpus is untouched. Returns
+        (best, sibling, work_id), best-first by quality score."""
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/fallback-twins-2024/",
+                      clean_title="Fallback Twins", year=2024, releases=[
+                          {"release_title":
+                           "Fallback Twins (2024) 1080p WEB-DL",
+                           "sources": [cdn("FB-BEST")]},
+                          {"release_title":
+                           "Fallback Twins (2024) 1080p HDTV",
+                           "sources": [cdn("FB-FALLBACK")]}])
+        self.project(rev=2)
+        best, sibling = self._twin_prints("Fallback Twins")
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Fallback Twins'")
+        return best, sibling, work_id
+
+    def _print_ledger_id(self, print_id):
+        """The cdn ledger id of one print's only source."""
+        row = self.conn.execute(
+            "SELECT ds.id FROM download_sources ds"
+            " JOIN cat_links cl ON cl.ledger_link_id = ds.id"
+            " WHERE cl.release_id = ?", (int(print_id),)).fetchone()
+        self.assertIsNotNone(row, f"no ledger row for print {print_id}")
+        return int(row[0])
+
     def _never_resolve(self):
         """A stub that fails the test if the route live-resolves at all."""
         return unittest.mock.patch.object(
@@ -1890,6 +1920,122 @@ class V2DownloadPrepareTests(V2WireFixture):
         self.assertEqual(reply.status, 200, reply.json)
         self.assertTrue(reply.json["ok"])
         self.assertEqual(reply.json["qualities"], [])
+
+    def test_work_id_falls_back_to_next_print_in_same_quality(self):
+        # Inception live 2026-12-08: the best ssrmovies prints are dead
+        # while lower-ranked prints in the same band hold live links,
+        # and prepare answered [] because it only ever tried the best
+        # print. The first candidate tried (best print) fails; the
+        # second (the sibling print in the same 1080p band) resolves —
+        # the quality must list, from the sibling. FAILS without the
+        # fallback (the quality stays empty after the first failure).
+        _best, _sibling, work_id = self._fallback_twins()
+        tried = []
+
+        def _mixed(source_id, **kwargs):
+            tried.append(int(source_id))
+            if len(tried) == 1:
+                return {"success": False, "code": "no_playable_source",
+                        "reason": "re_resolve_failed"}
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "FB-FALLBACK/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 123456789}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_mixed):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Fallback Twins 1080p.mp4", 123456789)])
+        self.assertEqual(len(tried), 2,
+                         "the best print and its fallback must both be tried")
+        self.assertEqual(len(set(tried)), 2,
+                         "each candidate is resolved exactly once")
+        # The handle must name the sibling row that actually served,
+        # not the dead best print.
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            tried[1])
+
+    def test_work_id_fallback_exhausted_returns_empty(self):
+        # Both prints in the band dead: the fallback must not invent a
+        # quality — the answer is the same empty list as before, after
+        # both prints were tried.
+        best, sibling, work_id = self._fallback_twins()
+        tried = []
+
+        def _dead(source_id, **kwargs):
+            tried.append(int(source_id))
+            return {"success": False, "code": "no_playable_source",
+                    "reason": "re_resolve_failed"}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_dead):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["qualities"], [])
+        self.assertEqual(sorted(tried), sorted(
+            [self._print_ledger_id(best), self._print_ledger_id(sibling)]),
+            "both prints in the band must be tried, each once")
+
+    def test_work_id_best_print_still_wins_when_it_resolves(self):
+        # The fallback must not change the happy path: when the best
+        # print resolves, it serves and the sibling is never pressed.
+        best, _sibling, work_id = self._fallback_twins()
+        best_ledger = self._print_ledger_id(best)
+        tried = []
+
+        def _ok(source_id, **kwargs):
+            tried.append(int(source_id))
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "FB-BEST/file.mkv",
+                    "mime_type": "video/x-matroska",
+                    "file_size_bytes": 987654321}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_ok):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Fallback Twins 1080p.mkv", 987654321)])
+        self.assertEqual(tried, [best_ledger],
+                         "only the best print is pressed on the happy path")
+        self.assertEqual(
+            redact.parse_token(reply.json["qualities"][0]["stream_id"],
+                               self.secret),
+            best_ledger)
+
+    def test_quality_slots_carry_fallback_print_tier_links(self):
+        # The slot for a band lists the tier link of each print in the
+        # band (best first), then the backup handles — so the fallback
+        # is reachable inside the shared live-resolve cap. This pins
+        # the slot construction the route tests above exercise.
+        best, sibling, work_id = self._fallback_twins()
+        print_ids = api_v2._prepare_candidate_prints(
+            self.conn, release_id=None, work_id=work_id, operator=False)
+        self.assertIn(best, print_ids)
+        self.assertIn(sibling, print_ids)
+        slots = api_v2._prepare_quality_slots(
+            self.conn, print_ids, operator=False, is_vip=False,
+            secret=self.secret)
+        self.assertEqual([q for q, _b, _c in slots], ["1080p"])
+        candidates = slots[0][2]
+        self.assertEqual(
+            {ledger for ledger, _kind in candidates},
+            {self._print_ledger_id(best),
+             self._print_ledger_id(sibling)},
+            "the slot must carry both prints' tier links")
 
     def test_page_only_print_is_excluded_without_a_resolve(self):
         self.add_post("vegamovies",
