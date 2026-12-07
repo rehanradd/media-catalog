@@ -1886,10 +1886,13 @@ class DetailViewModel @Inject constructor(
      * Verified-only downloads (Dec 2026): the sheet only ever opens
      * from a prepare verdict, and its quality rows are the prepare's
      * own qualities — never the ladder's unverified options. The button
-     * is disabled in every other state, so the guard below is defence
-     * in depth for any other caller; the sheet must never fall back to
-     * the old unverified path, not even when the verified list is
-     * somehow empty. The whole-season row is the one deliberate
+     * is disabled in every other state, except one: a failed reload
+     * keeps the last good layout, so the legacy rules still enable the
+     * button while the verdict is NotStarted — the guard below is the
+     * recovery for that state (retry the load, re-fire the prepare, or
+     * say there is no copy), never a silent return. The sheet must
+     * never fall back to the old unverified path, not even when the
+     * verified list is somehow empty. The whole-season row is the one deliberate
      * exception: a season spans many releases, and a single-release
      * prepare cannot verify it, so it still downloads episode by
      * episode through the existing keep routing (a follow-up to extend
@@ -1901,7 +1904,37 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
             return
         }
-        val ready = state.downloadPrepare as? DownloadPrepareState.Ready ?: return
+        // Detail-load follow-up (7 Dec 2026): the guard here used to be
+        // a bare `as? Ready ?: return` — a Download tap on a page whose
+        // reload had failed died there with no feedback at all, because
+        // the reload reset the verdict to NotStarted while the kept
+        // layout left the button enabled (three dead taps on the
+        // build-2826 device proof, on a page showing "Showing saved
+        // details"). A tap never silently dies now: it retries the
+        // failed load, re-fires a missing prepare, or says there is no
+        // verified copy. The comment above the old guard claimed the
+        // button is disabled in every other state — that is false for a
+        // failed reload, which is exactly the state this fixes.
+        when (downloadTapAction(state.downloadPrepare, state.error != null)) {
+            DownloadTapAction.OPEN_SHEET -> Unit
+            DownloadTapAction.RETRY_LOAD -> {
+                _uiState.update { it.copy(actionMessage = DOWNLOAD_TAP_RETRY_LOAD_MESSAGE) }
+                loadDetail()
+                return
+            }
+            DownloadTapAction.SHOW_NO_COPY -> {
+                _uiState.update { it.copy(actionMessage = DOWNLOAD_TAP_NO_COPY_MESSAGE) }
+                return
+            }
+            DownloadTapAction.REPREPARE -> {
+                _uiState.update { it.copy(actionMessage = DOWNLOAD_TAP_REPREPARE_MESSAGE) }
+                prepareDownloadForDetail()
+                return
+            }
+        }
+        // The when above returned for every non-Ready verdict, so the
+        // verdict here is Ready.
+        val ready = state.downloadPrepare as DownloadPrepareState.Ready
         // Lane 3 (7 Dec 2026): the verified ladder also carries the v2
         // ladder rung's runner-ups per band (same scope the Video row
         // uses — the next episode for a series, the whole work otherwise),
