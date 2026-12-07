@@ -4815,3 +4815,5 @@ Tests updated (only where a test asserted the old layout): `PlayerReviewFixesTes
 Deliberately left out: `SubtitleOffsetSheet.kt` (the audio/subtitle sync sheet) — it has its own title (no `SheetTitle`, different package, private helper not reachable) and 28dp bottom padding, outside the listed files; its X/padding are a follow-up, not this lane. The two-line title still grows the top bar to 72dp (pre-existing `TOP_BAR_TWO_LINE_DP`); "bar stays 56dp max" was read as the one-line case, which is unchanged.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM). Verification is Android CI on the new tip (run ID in the parent report), then Paparazzi record + device re-proof by the coordinator/parent.
+
+**Paparazzi record (7 Dec, ~17:05 PKT) — run 47813987234 SUCCESS on fc9f7d60.** 14 goldens refreshed (top bar variants, centre paused, zoom chip, 7 landscape bottom variants); viewed before accepting — top bar compact (title + year, lock in corner, no clutter), diffs are the intended 48dp rows / grouped More rows / rail-floor change. Committed as the golden-record commit; CI re-runs on the push.
