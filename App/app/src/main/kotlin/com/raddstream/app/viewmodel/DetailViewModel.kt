@@ -1902,7 +1902,15 @@ class DetailViewModel @Inject constructor(
             return
         }
         val ready = state.downloadPrepare as? DownloadPrepareState.Ready ?: return
-        val verifiedLadder = verifiedDownloadLadder(ready.qualities)
+        // Lane 3 (7 Dec 2026): the verified ladder also carries the v2
+        // ladder rung's runner-ups per band (same scope the Video row
+        // uses — the next episode for a series, the whole work otherwise),
+        // so the tap-time keep can prefer a resumable copy. Without them
+        // the choice had no candidate and every resume restarted.
+        val verifiedLadder = verifiedDownloadLadder(
+            ready.qualities,
+            backupsByBand = selectorLadder().options.associate { it.band to it.backupHandles },
+        )
         if (layout.isSeriesLike) {
             val next = nextUnwatchedEpisode(layout, state.episodeProgress) ?: run {
                 _uiState.update { it.copy(actionMessage = "Nothing to save for this title.") }
@@ -2990,8 +2998,11 @@ class DetailViewModel @Inject constructor(
             // playlist branch does) so a resumable one can win the download.
             // The first resumable runner-up wins; the runner-ups after it
             // ride along, then the non-resumable primary as the last resort.
+            // Lane 3: the bound here is MAX_KEEP_RESUMABLE_RESOLVES (6),
+            // not the playlist bound (3) — the first resumable 720p
+            // runner-up for Toy Story 5 sits at backup index 5.
             val tried = mutableListOf<Pair<String, StreamResponse?>>()
-            for ((index, backup) in backupHandles.take(MAX_KEEP_BACKUP_RESOLVES).withIndex()) {
+            for ((index, backup) in backupHandles.take(MAX_KEEP_RESUMABLE_RESOLVES).withIndex()) {
                 val meta = runCatching { catalogRepository.resolveStream(backup) }.getOrNull()
                 tried += backup to meta
                 val choice = chooseKeepDownload(handle, primaryMeta, tried)
@@ -4242,6 +4253,18 @@ class DetailViewModel @Inject constructor(
 
 /** How many runner-ups a playlist primary may resolve while looking for a file (1-21). */
 internal const val MAX_KEEP_BACKUP_RESOLVES = 3
+
+/**
+ * Lane 3 (7 Dec 2026): how many runner-ups a non-resumable FILE primary
+ * may resolve while looking for a resumable one. Six, not three: the
+ * first resumable 720p runner-up for Toy Story 5 (print 4730) sits at
+ * backup index 5 of the rung — live-measured 7 Dec — and the old bound
+ * of three only ever tried the two non-resumable 4710 copies and one
+ * dead 4733 link, so the preference never fired. The loop still stops
+ * at the first resumable winner, so the bound is only paid when no
+ * runner-up in the window resumes.
+ */
+internal const val MAX_KEEP_RESUMABLE_RESOLVES = 6
 
 /**
  * Which handle a download tap actually downloads, and on which system.

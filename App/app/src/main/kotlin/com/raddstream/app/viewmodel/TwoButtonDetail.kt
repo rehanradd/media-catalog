@@ -382,8 +382,19 @@ fun downloadButtonState(
  * with no band has no name — so the sheet can never offer a quality the
  * prepare did not return. The filename rides along verbatim for the
  * download; the size is the server's own, omitted when it named none.
+ *
+ * Lane 3 (7 Dec 2026): the rung's runner-ups ride along per band
+ * ([backupsByBand], from the v2 ladder for this scope) so the tap-time
+ * keep can prefer a resumable copy over the prepare-verified primary.
+ * Before this the options carried no backups at all, and the resumable
+ * preference never had a candidate to pick — the 2820 device proof
+ * restarted every resume from near zero for exactly this reason.
+ * A band with no ladder entry keeps no backups, as before.
  */
-fun verifiedDownloadOptions(qualities: List<VerifiedDownloadQuality>): List<QualityOption> =
+fun verifiedDownloadOptions(
+    qualities: List<VerifiedDownloadQuality>,
+    backupsByBand: Map<String, List<String>> = emptyMap(),
+): List<QualityOption> =
     qualities.mapNotNull { quality ->
         val band = quality.quality?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         val handle = quality.streamId?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -395,7 +406,9 @@ fun verifiedDownloadOptions(qualities: List<VerifiedDownloadQuality>): List<Qual
             // by a stored play URL — and the prepare answer carries none.
             playUrl = null,
             sizeBytes = quality.sizeBytes?.takeIf { it > 0 },
-            backupHandles = emptyList(),
+            backupHandles = backupsByBand[band]
+                ?.filter { it.isNotBlank() && it.trim() != handle }
+                .orEmpty(),
             // The handle is the same kind /api/v2/play returns in its
             // tiers, so it names a playable copy; these options only ever
             // feed the DOWNLOAD sheet, never Play. Resumability is
@@ -418,8 +431,11 @@ fun verifiedDownloadOptions(qualities: List<VerifiedDownloadQuality>): List<Qual
  * quality, so the sheet's recommendation and the next-episode row agree
  * with the server's order instead of re-ranking it.
  */
-fun verifiedDownloadLadder(qualities: List<VerifiedDownloadQuality>): LadderForScope {
-    val options = verifiedDownloadOptions(qualities)
+fun verifiedDownloadLadder(
+    qualities: List<VerifiedDownloadQuality>,
+    backupsByBand: Map<String, List<String>> = emptyMap(),
+): LadderForScope {
+    val options = verifiedDownloadOptions(qualities, backupsByBand)
     return LadderForScope(
         options = options,
         autoBand = options.firstOrNull()?.band,
