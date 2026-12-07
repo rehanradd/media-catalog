@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -245,7 +246,9 @@ fun DownloadsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(RaddTokens.Space.Gutter),
-            verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Lg),
+            // Spacious pass (7 Dec 2026): the list gap tightens 16→8dp —
+            // the 16dp outer gutter stays, the rows sit closer together.
+            verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
         ) {
             item { StorageCard(state.storage, onFreeUpSpace = viewModel::freeUpSpace) }
             item { LocalFilesEntry(onOpenLocalFiles) }
@@ -269,11 +272,16 @@ fun DownloadsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         if (state.canUndoSweep) {
+                            // Spacious pass (7 Dec 2026): Undo stays the
+                            // notice's primary action, but as a compact
+                            // text button — 48dp target, no extra
+                            // horizontal padding.
                             TextButton(
                                 onClick = viewModel::undoSweep,
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .semantics { contentDescription = "Undo delete" },
+                                contentPadding = PaddingValues(0.dp),
                             ) {
                                 Text("Undo")
                             }
@@ -379,6 +387,7 @@ fun DownloadsScreen(
                     // top bar + storage + local-files + empty state — fits
                     // above the fold on a 360×640dp viewport with room to
                     // spare, whatever the message wraps to.
+                    // Spacious pass (7 Dec 2026): the icon shrinks 40→32dp.
                     EmptyState(
                         title = "Nothing downloaded yet",
                         message = "Use the Download button on a movie or episode to watch offline.",
@@ -387,7 +396,7 @@ fun DownloadsScreen(
                                 painter = painterResource(R.drawable.ic_action_download),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(32.dp),
                             )
                         },
                         fillScreen = false,
@@ -474,20 +483,23 @@ private fun DownloadRowEntrance(
 
 @Composable
 private fun LocalFilesEntry(onOpenLocalFiles: () -> Unit) {
+    // Spacious pass (7 Dec 2026): demoted from a full card to a slim list
+    // row — 12dp padding, a 24dp icon, a one-line bodySmall subtitle. The
+    // chevron stays: the row still opens the local library in one tap.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RaddTokens.Shape.Card)
             .background(MaterialTheme.colorScheme.surface)
             .clickable { onOpenLocalFiles() }
-            .padding(RaddTokens.Space.Lg),
+            .padding(RaddTokens.Space.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             painter = painterResource(R.drawable.ic_action_folder),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(24.dp),
         )
         Column(
             modifier = Modifier.weight(1f).padding(start = RaddTokens.Space.Md),
@@ -500,8 +512,10 @@ private fun LocalFilesEntry(onOpenLocalFiles: () -> Unit) {
             )
             Text(
                 stringResource(R.string.local_library_entry_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Icon(
@@ -517,13 +531,17 @@ internal fun StorageCard(
     storage: StorageInfo?,
     onFreeUpSpace: () -> Unit = {},
 ) {
+    // Spacious pass (7 Dec 2026): 12dp padding, 6dp inner gaps, and the
+    // wide "How to free space" text button becomes a compact info icon
+    // docked at the header's top-right corner — same action, same
+    // contentDescription, 48dp target.
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RaddTokens.Shape.Card)
             .background(MaterialTheme.colorScheme.surface)
-            .padding(RaddTokens.Space.Lg),
-        verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+            .padding(RaddTokens.Space.Md),
+        verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xxs),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -547,18 +565,22 @@ internal fun StorageCard(
                 modifier = Modifier.weight(1f),
             )
             if (storage != null) {
-                TextButton(
-                    // DL-2 (7 Dec 2026): the button explains how to free
+                IconButton(
+                    // DL-2 (7 Dec 2026): the icon explains how to free
                     // space — it deletes nothing itself, so the label says
                     // what it does instead of promising an action. The old
                     // "Free up space" read as a button that frees space;
                     // tapping it only showed a message.
                     onClick = onFreeUpSpace,
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .size(48.dp)
                         .semantics { contentDescription = "How to free space" },
                 ) {
-                    Text("How to free space")
+                    Icon(
+                        painter = painterResource(R.drawable.ic_action_info),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -625,7 +647,26 @@ internal fun DeviceDownloadRow(
     val pauseSource = remember { MutableInteractionSource() }
     val resumeSource = remember { MutableInteractionSource() }
     val removeSource = remember { MutableInteractionSource() }
-    Row(
+    // Spacious pass (7 Dec 2026): the meta line drops the total whenever a
+    // bytes/saved line already carries it — downloading (the bytes line),
+    // queued/paused/failed/partial with bytes saved. READY keeps it: the
+    // sole total. A row with nothing saved yet keeps it too — the total is
+    // the only number it has.
+    val showMetaSize = when (item.state) {
+        DeviceDownloadState.DOWNLOADING -> false
+        DeviceDownloadState.QUEUED,
+        DeviceDownloadState.PAUSED,
+        DeviceDownloadState.FAILED,
+        DeviceDownloadState.PARTIAL -> item.bytesDownloaded <= 0L
+        DeviceDownloadState.READY -> true
+    }
+    // Spacious pass (7 Dec 2026): the row is a Box so the × can dock to
+    // the card's top-right corner (4dp inset, 48dp target) instead of the
+    // action row, which then holds only the primary pill. The pause rides
+    // the right end of the progress-bar row while the file is moving.
+    // Layout only — no logic change: pause/resume/cancel/play stay one
+    // tap away, and the swipe shortcuts are untouched.
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RaddTokens.Shape.Card)
@@ -637,279 +678,299 @@ internal fun DeviceDownloadRow(
                 enabled = item.playing,
                 onClickLabel = if (item.playing) "Play $cleanTitle offline" else null,
                 onClick = onPlay,
-            )
-            .padding(RaddTokens.Space.Lg),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+            ),
     ) {
-        DownloadThumb(posterUrl = item.posterUrl)
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(RaddTokens.Space.Md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
         ) {
-            Text(
-                text = cleanTitle,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-            )
-            DownloadMetaLine(
-                // D3 (29 Nov 2026): the label compares against the PAINTED
-                // title — cleanTitle may have replaced a label-only title
-                // with "Untitled download", and then the label is new
-                // information, not a duplicate.
-                printLabel = item.shownPrintLabel(cleanTitle),
-                printLabelDescription = item.printLabelDescription(cleanTitle),
-                // Dev-cleanup (Nov 2026): an unknown total paints no size
-                // segment at all — the old lowercase "unknown size" read as
-                // a broken value, and the progress bar already says the
-                // download is moving.
-                sizeText = if (item.bytesTotal > 0) formatMiB(item.bytesTotal) else null,
-            )
-            // Round 6: a state change animates — the status content fades
-            // + scales in on the expressive effects spec while the old one
-            // fades + scales out, so downloading → completed/failed/paused
-            // reads as a change, not a swap. The progress bar collapses
-            // with the old content. On first composition AnimatedContent
-            // shows the initial content directly, so Paparazzi goldens
-            // show the settled state.
-            AnimatedContent(
-                targetState = item.state,
-                transitionSpec = {
-                    // Paparazzi renders with a frozen clock — an animated
-                    // swap would be captured mid-flight (both contents
-                    // visible, overlapping), so in inspection mode the
-                    // change is instant and the golden shows the settled
-                    // state, the same rule as the entrance stagger.
-                    if (inInspectionMode) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        // Frame-audit D3 (29 Nov 2026): the old content
-                        // exits FAST (100ms) while the new one fades in on
-                        // the effects spec — the crossfade used to stack
-                        // both states ("Paused" over a dimmer progress
-                        // fragment) for the full transition, and a frame
-                        // grabbed mid-swap read as overlapping text. The
-                        // overlap window is now a blink, not a state.
-                        (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
-                            scaleIn(
-                                initialScale = 0.92f,
-                                animationSpec = RaddMotion.defaultEffects(),
-                            )) togetherWith
-                            (fadeOut(animationSpec = tween(100)) +
-                                scaleOut(
-                                    targetScale = 0.92f,
-                                    animationSpec = tween(100),
-                                ))
-                    }
-                },
-                label = "deviceDownloadStateChange",
-            ) { rowState ->
-            // AnimatedContent lays its content out in a Box — a `when`
-            // that emits several children (bar + status + attempt + saved
-            // + reason) would stack them all on top of each other. The
-            // inner Column restores the vertical layout the `when` had
-            // when it was a direct child of the outer Column (same 2.dp
-            // spacing), so the row renders exactly as before.
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            when (rowState) {
-                DeviceDownloadState.DOWNLOADING -> {
-                    // Restyle 2026-11-13: rounded ends + a visible track — the bar
-                    // reads as a progress bar, not a hairline. Jade now, so the
-                    // bar reads as progress, not a grey hairline.
-                    // An unknown size is an indeterminate bar, not a flat 0%: the
-                    // bytes are moving, the total is what is unknown — and the
-                    // completion gate still refuses to mark it READY.
-                    // D17: the bar is 6dp, not the 4dp hairline — it reads at
-                    // render scale.
-                    if (item.bytesTotal > 0) {
-                        LinearProgressIndicator(
-                            progress = { shownProgress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                    }
-                    Text(
-                        deviceProgressBytesLine(item),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Screenshot pass 2 (30 Nov 2026): the speed rides its
-                    // own line — the one-string form wrapped mid-unit
-                    // ("174 KB/ s"). The speed token never splits now.
-                    deviceProgressSpeedLine(item)?.let { speed ->
-                        Text(
-                            speed,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                DeviceDownloadState.QUEUED -> {
-                    // Phase 4 (Downloads #7): a queued download is waiting,
-                    // not downloading at 0% — no determinate bar, and the
-                    // line names its place in line when it is not next.
-                    Text(
-                        if (queuePosition != null && queuePosition > 1) {
-                            "Queued · #$queuePosition in queue"
+            DownloadThumb(posterUrl = item.posterUrl)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Micro),
+            ) {
+                Text(
+                    text = cleanTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                )
+                DownloadMetaLine(
+                    // D3 (29 Nov 2026): the label compares against the PAINTED
+                    // title — cleanTitle may have replaced a label-only title
+                    // with "Untitled download", and then the label is new
+                    // information, not a duplicate.
+                    printLabel = item.shownPrintLabel(cleanTitle),
+                    printLabelDescription = item.printLabelDescription(cleanTitle),
+                    // Dev-cleanup (Nov 2026): an unknown total paints no size
+                    // segment at all — the old lowercase "unknown size" read as
+                    // a broken value, and the progress bar already says the
+                    // download is moving.
+                    sizeText = if (showMetaSize && item.bytesTotal > 0) formatMiB(item.bytesTotal) else null,
+                )
+                // Round 6: a state change animates — the status content fades
+                // + scales in on the expressive effects spec while the old one
+                // fades + scales out, so downloading → completed/failed/paused
+                // reads as a change, not a swap. The progress bar collapses
+                // with the old content. On first composition AnimatedContent
+                // shows the initial content directly, so Paparazzi goldens
+                // show the settled state.
+                AnimatedContent(
+                    targetState = item.state,
+                    transitionSpec = {
+                        // Paparazzi renders with a frozen clock — an animated
+                        // swap would be captured mid-flight (both contents
+                        // visible, overlapping), so in inspection mode the
+                        // change is instant and the golden shows the settled
+                        // state, the same rule as the entrance stagger.
+                        if (inInspectionMode) {
+                            EnterTransition.None togetherWith ExitTransition.None
                         } else {
-                            "Queued"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                            // Frame-audit D3 (29 Nov 2026): the old content
+                            // exits FAST (100ms) while the new one fades in on
+                            // the effects spec — the crossfade used to stack
+                            // both states ("Paused" over a dimmer progress
+                            // fragment) for the full transition, and a frame
+                            // grabbed mid-swap read as overlapping text. The
+                            // overlap window is now a blink, not a state.
+                            (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
+                                scaleIn(
+                                    initialScale = 0.92f,
+                                    animationSpec = RaddMotion.defaultEffects(),
+                                )) togetherWith
+                                (fadeOut(animationSpec = tween(100)) +
+                                    scaleOut(
+                                        targetScale = 0.92f,
+                                        animationSpec = tween(100),
+                                    ))
+                        }
+                    },
+                    label = "deviceDownloadStateChange",
+                ) { rowState ->
+                // AnimatedContent lays its content out in a Box — a `when`
+                // that emits several children (bar + status + attempt + saved
+                // + reason) would stack them all on top of each other. The
+                // inner Column restores the vertical layout the `when` had
+                // when it was a direct child of the outer Column (same 2.dp
+                // spacing), so the row renders exactly as before.
+                Column(verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Micro)) {
+                when (rowState) {
+                    DeviceDownloadState.DOWNLOADING -> {
+                        // Restyle 2026-11-13: rounded ends + a visible track — the bar
+                        // reads as a progress bar, not a hairline. Jade now, so the
+                        // bar reads as progress, not a grey hairline.
+                        // An unknown size is an indeterminate bar, not a flat 0%: the
+                        // bytes are moving, the total is what is unknown — and the
+                        // completion gate still refuses to mark it READY.
+                        // D17: the bar is 6dp, not the 4dp hairline — it reads at
+                        // render scale.
+                        // Spacious pass (7 Dec 2026): the pause docks to the
+                        // right end of the bar row instead of the action row
+                        // (canPause is definitionally true here — only a row
+                        // actually moving can be paused).
+                        if (item.canPause) {
+                            ProgressBarWithPause(
+                                progress = if (item.bytesTotal > 0) ({ shownProgress }) else null,
+                                onPause = onPause,
+                                pauseSource = pauseSource,
+                                pauseDescription = "Pause $cleanTitle",
+                            )
+                        } else if (item.bytesTotal > 0) {
+                            LinearProgressIndicator(
+                                progress = { shownProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                        }
                         Text(
-                            saved,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                DeviceDownloadState.PAUSED, DeviceDownloadState.FAILED, DeviceDownloadState.PARTIAL -> {
-                    // Phase 4 (Downloads #2): a stalled row keeps its
-                    // progress — a dimmed bar at the saved share, so the
-                    // viewer can see how far it got instead of losing the
-                    // bar the moment it stops moving.
-                    if (item.bytesTotal > 0) {
-                        LinearProgressIndicator(
-                            progress = { shownProgress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                    }
-                    Text(
-                        deviceStatusLine(item),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    // D12: a failed row names its attempt, so a retry is a
-                    // counted try, not a mystery.
-                    deviceAttemptLine(item.attempts)?.let { attempt ->
-                        Text(
-                            attempt,
+                            deviceProgressBytesLine(item),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        // Screenshot pass 2 (30 Nov 2026): the speed rides its
+                        // own line — the one-string form wrapped mid-unit
+                        // ("174 KB/ s"). The speed token never splits now.
+                        deviceProgressSpeedLine(item)?.let { speed ->
+                            Text(
+                                speed,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                    DeviceDownloadState.QUEUED -> {
+                        // Phase 4 (Downloads #7): a queued download is waiting,
+                        // not downloading at 0% — no determinate bar, and the
+                        // line names its place in line when it is not next.
                         Text(
-                            saved,
+                            if (queuePosition != null && queuePosition > 1) {
+                                "Queued · #$queuePosition in queue"
+                            } else {
+                                "Queued"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
+                        bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                            Text(
+                                saved,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    // The stored reason, under the generic line: a dead source, a
-                    // wrong content type and a full disk must not all read the same.
-                    item.failureReason?.let { reason ->
-                        Text(
-                            reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                DeviceDownloadState.READY -> {
-                    // D15: a finished row says so — a jade check that draws
-                    // in with the S7 spring, plus "Downloaded ✓" in words.
-                    // Distinct from paused/failed at a glance.
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
-                    ) {
-                        DoneCheck()
+                    DeviceDownloadState.PAUSED, DeviceDownloadState.FAILED, DeviceDownloadState.PARTIAL -> {
+                        // Phase 4 (Downloads #2): a stalled row keeps its
+                        // progress — a dimmed bar at the saved share, so the
+                        // viewer can see how far it got instead of losing the
+                        // bar the moment it stops moving.
+                        if (item.bytesTotal > 0) {
+                            LinearProgressIndicator(
+                                progress = { shownProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                        }
                         Text(
                             deviceStatusLine(item),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        // Spacious pass (7 Dec 2026): the attempt folds into
+                        // the saved line — one bodySmall line ("Attempt 2 ·
+                        // 300 MB of 1.3 GB · 23%") instead of two stacked
+                        // lines. The reason stays its own line when present.
+                        attemptAndSavedLine(
+                            attempt = deviceAttemptLine(item.attempts),
+                            saved = bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent),
+                        )?.let { folded ->
+                            Text(
+                                folded,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        // The stored reason, under the generic line: a dead source, a
+                        // wrong content type and a full disk must not all read the same.
+                        item.failureReason?.let { reason ->
+                            Text(
+                                reason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    DeviceDownloadState.READY -> {
+                        // D15: a finished row says so — a jade check that draws
+                        // in with the S7 spring, plus "Downloaded ✓" in words.
+                        // Distinct from paused/failed at a glance.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+                        ) {
+                            DoneCheck()
+                            Text(
+                                deviceStatusLine(item),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
-            }
-            }
-            }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Audit 3-15 (Dec 2026): one affordance for the row's primary
-            // action — the outlined pill the keep rows already use for
-            // Resume/Retry. The finished row's dark play circle and the
-            // paused row's bare play icon were different shapes for the
-            // same job (play / resume / retry), and the circle read as a
-            // dark blob against the row. Pause stays an icon: it is a
-            // secondary action while the file is moving, same as the
-            // keep rows.
-            if (item.playing) {
-                OutlinedButton(
-                    onClick = onPlay,
-                    interactionSource = playSource,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .pressScale(playSource)
-                        .semantics { contentDescription = "Play $cleanTitle" },
-                ) { Text("Play") }
-            }
-            if (item.canPause) {
-                IconButton(
-                    onClick = onPause,
-                    interactionSource = pauseSource,
-                    modifier = Modifier
-                        .pressScale(pauseSource)
-                        .semantics { contentDescription = "Pause $cleanTitle" },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_player_pause),
-                        contentDescription = null,
-                    )
+                }
                 }
             }
-            if (item.canResume) {
-                // A failed row retries; a paused or partial row resumes —
-                // the keep rows' convention, so the label says what the
-                // tap does.
-                val resumeLabel = if (item.state == DeviceDownloadState.FAILED) "Retry" else "Resume"
-                OutlinedButton(
-                    onClick = onResume,
-                    interactionSource = resumeSource,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .pressScale(resumeSource)
-                        .semantics { contentDescription = "$resumeLabel $cleanTitle" },
-                ) { Text(resumeLabel) }
-            }
-            IconButton(
-                onClick = onRemove,
-                interactionSource = removeSource,
-                modifier = Modifier
-                    .pressScale(removeSource)
-                    .semantics {
-                        contentDescription = "${if (item.playing) "Delete" else "Cancel"} $cleanTitle"
-                    },
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_action_close),
-                    contentDescription = null,
-                )
+            // Spacious pass (7 Dec 2026): the pill sits BELOW the corner ×
+            // band — the × occupies 4..52dp from the card top, so the pill
+            // starts at 56dp (4dp inset + 48dp × + 4dp gap). The 44dp top
+            // padding is that 56dp minus the 12dp card padding; on a
+            // taller row the centred column only pushes it further down,
+            // never up. A moving or queued row has no pill — the bare 48dp
+            // spacer keeps the corner × clear of the title above, without
+            // growing the row the way the padded column would.
+            if (item.playing || item.canResume) {
+                Row(
+                    modifier = Modifier.padding(top = 44.dp),
+                    horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Audit 3-15 (Dec 2026): one affordance for the row's primary
+                    // action — the outlined pill the keep rows already use for
+                    // Resume/Retry. The finished row's dark play circle and the
+                    // paused row's bare play icon were different shapes for the
+                    // same job (play / resume / retry), and the circle read as a
+                    // dark blob against the row. Pause stays an icon: it is a
+                    // secondary action while the file is moving, same as the
+                    // keep rows.
+                    // Spacious pass (7 Dec 2026): the pause now docks to the
+                    // progress-bar row and the × to the card's top-right corner,
+                    // so this row holds only the primary pill.
+                    if (item.playing) {
+                        OutlinedButton(
+                            onClick = onPlay,
+                            interactionSource = playSource,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(playSource)
+                                .semantics { contentDescription = "Play $cleanTitle" },
+                        ) { Text("Play") }
+                    }
+                    if (item.canResume) {
+                        // A failed row retries; a paused or partial row resumes —
+                        // the keep rows' convention, so the label says what the
+                        // tap does.
+                        val resumeLabel = if (item.state == DeviceDownloadState.FAILED) "Retry" else "Resume"
+                        OutlinedButton(
+                            onClick = onResume,
+                            interactionSource = resumeSource,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(resumeSource)
+                                .semantics { contentDescription = "$resumeLabel $cleanTitle" },
+                        ) { Text(resumeLabel) }
+                    }
+                }
+            } else {
+                Spacer(Modifier.size(48.dp))
             }
             PressHaptics(playSource)
             PressHaptics(pauseSource)
             PressHaptics(resumeSource)
             PressHaptics(removeSource)
         }
+    // Spacious pass (7 Dec 2026): delete/cancel × docked to the card's
+    // top-right corner — 4dp inset, 48dp target, same action and label.
+    IconButton(
+        onClick = onRemove,
+        interactionSource = removeSource,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(4.dp)
+            .pressScale(removeSource)
+            .semantics {
+                contentDescription = "${if (item.playing) "Delete" else "Cancel"} $cleanTitle"
+            },
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_action_close),
+            contentDescription = null,
+        )
+    }
     }
 }
 
@@ -927,9 +988,12 @@ internal fun deviceStatusLine(item: DeviceDownload): String {
         // viewer knows Resume is the fix, not a mystery. An old row
         // (pauseKind null) keeps the generic line — an unknown cause is
         // never invented.
+        // Spacious pass (7 Dec 2026): the generic line is just "Paused" —
+        // the Resume pill beside it already says what to do. The cause
+        // stays only for STOPPED.
         DeviceDownloadState.PAUSED -> when (item.pauseKind) {
-            DeviceDownloadPauseKind.STOPPED -> "Paused — it stopped on its own, resume to continue"
-            else -> "Paused — resume when you are ready"
+            DeviceDownloadPauseKind.STOPPED -> "Paused — stopped on its own"
+            else -> "Paused"
         }
         // D15: a finished row says so in words, with the jade check beside it.
         // P1-13: "saved on this device" — the old "plays here or in any
@@ -1057,375 +1121,332 @@ internal fun KeptItemRow(
     val retrySource = remember { MutableInteractionSource() }
     val cancelSource = remember { MutableInteractionSource() }
     val upgradeSource = remember { MutableInteractionSource() }
-    Row(
+    // Spacious pass (7 Dec 2026): the meta line drops the total whenever a
+    // bytes/saved line already carries it — downloading / no-space (the
+    // bytes line), queued/paused/failed/expiring/expired with bytes saved.
+    // READY and GATED keep it: the sole total there by the plan's rule.
+    val showMetaSize = when (item.state) {
+        KeepState.DOWNLOADING, KeepState.NO_SPACE -> false
+        KeepState.QUEUED,
+        KeepState.PAUSED,
+        KeepState.FAILED,
+        KeepState.EXPIRING,
+        KeepState.EXPIRED -> item.bytesDownloaded <= 0L
+        KeepState.GATED, KeepState.READY -> true
+    }
+    // Spacious pass (7 Dec 2026): same Box as the device row — the ×
+    // docks to the card's top-right corner (4dp inset, 48dp target) and
+    // the action column holds only the primary pill. The pause rides the
+    // right end of the progress-bar row while the keep is moving.
+    // Layout only — no logic change.
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RaddTokens.Shape.Card)
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(RaddTokens.Space.Lg),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+            .background(MaterialTheme.colorScheme.surface),
     ) {
-        DownloadThumb(posterUrl = item.posterUrl)
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
-        ) {
-            Text(cleanTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 2)
-            DownloadMetaLine(
-                // D3 (29 Nov 2026): the label compares against the PAINTED
-                // title — cleanTitle may have replaced a label-only title
-                // with "Untitled download", and then the label is new
-                // information, not a duplicate.
-                printLabel = item.shownPrintLabel(cleanTitle),
-                printLabelDescription = item.printLabelDescription(cleanTitle),
-                sizeText = if (item.bytesTotal > 0) formatMiB(item.bytesTotal) else null,
-            )
-            // Round 6: a state change animates — same fade + scale on the
-            // expressive effects spec as the device row, so downloading →
-            // completed/failed/paused reads as a change, not a swap. The
-            // progress bar collapses with the old content. On first
-            // composition AnimatedContent shows the initial content
-            // directly, so Paparazzi goldens show the settled state.
-            AnimatedContent(
-                targetState = item.state,
-                transitionSpec = {
-                    // Paparazzi renders with a frozen clock — an animated
-                    // swap would be captured mid-flight (both contents
-                    // visible, overlapping), so in inspection mode the
-                    // change is instant and the golden shows the settled
-                    // state, the same rule as the entrance stagger.
-                    if (inInspectionMode) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        // Frame-audit D3 (29 Nov 2026): the old content
-                        // exits FAST (100ms) while the new one fades in on
-                        // the effects spec — the crossfade used to stack
-                        // both states ("Paused" over a dimmer progress
-                        // fragment) for the full transition, and a frame
-                        // grabbed mid-swap read as overlapping text. The
-                        // overlap window is now a blink, not a state.
-                        (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
-                            scaleIn(
-                                initialScale = 0.92f,
-                                animationSpec = RaddMotion.defaultEffects(),
-                            )) togetherWith
-                            (fadeOut(animationSpec = tween(100)) +
-                                scaleOut(
-                                    targetScale = 0.92f,
-                                    animationSpec = tween(100),
-                                ))
-                    }
-                },
-                label = "keepStateChange",
-            ) { rowState ->
-            // AnimatedContent lays its content out in a Box — a `when`
-            // that emits several children would stack them all on top of
-            // each other. The inner Column restores the vertical layout
-            // the `when` had as a direct child of the outer Column (same
-            // 2.dp spacing), so the row renders exactly as before.
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            when (rowState) {
-                KeepState.DOWNLOADING, KeepState.NO_SPACE -> {
-                    // Restyle 2026-11-13: rounded ends + a visible track, same as
-                    // the active-download bar above — one progress language. Jade now.
-                    // D17: the bar is 6dp, not the 4dp hairline.
-                    LinearProgressIndicator(
-                        progress = { shownProgress },
-                        modifier = Modifier.fillMaxWidth().height(6.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        strokeCap = StrokeCap.Round,
-                    )
-                    Text(
-                        keepProgressBytesLine(item),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Screenshot pass 2 (30 Nov 2026): the speed rides its
-                    // own line — the one-string form wrapped mid-unit
-                    // ("174 KB/ s"). The speed token never splits now.
-                    keepProgressSpeedLine(item, includeSpeed = item.state == KeepState.DOWNLOADING)?.let { speed ->
-                        Text(
-                            speed,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // The bar is the progress, the line is the reason: a stalled
-                    // NO_SPACE row must say why, not just show a frozen bar and
-                    // a button.
-                    if (item.state == KeepState.NO_SPACE) {
-                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                KeepState.QUEUED -> {
-                    // Phase 4 (Downloads #7): waiting, not downloading at
-                    // 0% — no determinate bar, just the reason it waits.
-                    Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
-                        Text(
-                            saved,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                KeepState.GATED -> {
-                    // Phase 4 (Downloads #4): gated, not downloading — no
-                    // bar, just the reason, same shape as the QUEUED branch.
-                    // (Fix 2026-11-24: this branch was missing and the
-                    // 'when' failed to compile — GATED is the 8th state.)
-                    // Round-2 wart fix: the status sentence used to wrap to
-                    // five narrow lines because the wide "View VIP options"
-                    // pill squeezed its column. The pill now rides BELOW the
-                    // text, full-width, so the sentence has the whole row.
-                    Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
-                        Text(
-                            saved,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onUpgrade,
-                        interactionSource = upgradeSource,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .pressScale(upgradeSource)
-                            .semantics { contentDescription = "View VIP options $cleanTitle" },
-                    ) { Text("View VIP options") }
-                    PressHaptics(upgradeSource)
-                }
-                KeepState.PAUSED, KeepState.FAILED -> {
-                    // Phase 4 (Downloads #2): a stalled row keeps its
-                    // progress — a dimmed bar at the saved share.
-                    if (item.bytesTotal > 0) {
-                        LinearProgressIndicator(
-                            progress = { shownProgress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                    }
-                    Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    // D12: a failed row names its attempt, so a retry is a
-                    // counted try, not a mystery.
-                    keepAttemptLine(item.attempt)?.let { attempt ->
-                        Text(
-                            attempt,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
-                        Text(
-                            saved,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // The stored reason, under the generic line — same rule as
-                    // the device row.
-                    item.failureReason?.let { reason ->
-                        Text(
-                            reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                KeepState.READY, KeepState.EXPIRING -> {
-                    // D15: a finished keep says so — the jade check draws in
-                    // with the S7 spring, plus "Downloaded" in words.
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
-                    ) {
-                        DoneCheck()
-                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    // The stored reason, under the generic line — same rule as
-                    // the device row.
-                    item.failureReason?.let { reason ->
-                        Text(
-                            reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                KeepState.EXPIRED -> {
-                    // Frame-audit D4 (29 Nov 2026): the TTL-aged keep stays
-                    // visible — no DoneCheck (it is not a good download any
-                    // more), no progress bar (nothing is moving), just the
-                    // status line and the bytes still on the device, so the
-                    // list and the storage meter agree again.
-                    Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
-                        Text(
-                            saved,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            }
-            }
-        }
         Row(
-            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(RaddTokens.Space.Md),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
         ) {
-            // Audit 3-15 (Dec 2026): the playable keep's primary action is
-            // the same outlined pill as Resume/Retry below — not the dark
-            // play circle the device rows used to wear.
-            if (item.playable) {
-                OutlinedButton(
-                    onClick = onPlay,
-                    interactionSource = playSource,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .pressScale(playSource)
-                        .semantics { contentDescription = "Play $cleanTitle" },
-                ) { Text("Play") }
+            DownloadThumb(posterUrl = item.posterUrl)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Micro),
+            ) {
+                Text(cleanTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 2)
+                DownloadMetaLine(
+                    // D3 (29 Nov 2026): the label compares against the PAINTED
+                    // title — cleanTitle may have replaced a label-only title
+                    // with "Untitled download", and then the label is new
+                    // information, not a duplicate.
+                    printLabel = item.shownPrintLabel(cleanTitle),
+                    printLabelDescription = item.printLabelDescription(cleanTitle),
+                    sizeText = if (showMetaSize && item.bytesTotal > 0) formatMiB(item.bytesTotal) else null,
+                )
+                // Round 6: a state change animates — same fade + scale on the
+                // expressive effects spec as the device row, so downloading →
+                // completed/failed/paused reads as a change, not a swap. The
+                // progress bar collapses with the old content. On first
+                // composition AnimatedContent shows the initial content
+                // directly, so Paparazzi goldens show the settled state.
+                AnimatedContent(
+                    targetState = item.state,
+                    transitionSpec = {
+                        // Paparazzi renders with a frozen clock — an animated
+                        // swap would be captured mid-flight (both contents
+                        // visible, overlapping), so in inspection mode the
+                        // change is instant and the golden shows the settled
+                        // state, the same rule as the entrance stagger.
+                        if (inInspectionMode) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            // Frame-audit D3 (29 Nov 2026): the old content
+                            // exits FAST (100ms) while the new one fades in on
+                            // the effects spec — the crossfade used to stack
+                            // both states ("Paused" over a dimmer progress
+                            // fragment) for the full transition, and a frame
+                            // grabbed mid-swap read as overlapping text. The
+                            // overlap window is now a blink, not a state.
+                            (fadeIn(animationSpec = RaddMotion.defaultEffects()) +
+                                scaleIn(
+                                    initialScale = 0.92f,
+                                    animationSpec = RaddMotion.defaultEffects(),
+                                )) togetherWith
+                                (fadeOut(animationSpec = tween(100)) +
+                                    scaleOut(
+                                        targetScale = 0.92f,
+                                        animationSpec = tween(100),
+                                    ))
+                        }
+                    },
+                    label = "keepStateChange",
+                ) { rowState ->
+                // AnimatedContent lays its content out in a Box — a `when`
+                // that emits several children would stack them all on top of
+                // each other. The inner Column restores the vertical layout
+                // the `when` had as a direct child of the outer Column (same
+                // 2.dp spacing), so the row renders exactly as before.
+                Column(verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Micro)) {
+                when (rowState) {
+                    KeepState.DOWNLOADING, KeepState.NO_SPACE -> {
+                        // Restyle 2026-11-13: rounded ends + a visible track, same as
+                        // the active-download bar above — one progress language. Jade now.
+                        // D17: the bar is 6dp, not the 4dp hairline.
+                        // Spacious pass (7 Dec 2026): while the keep is moving,
+                        // the pause docks to the right end of the bar row. A
+                        // stalled NO_SPACE row keeps the bar alone — it has no
+                        // pause, only Retry.
+                        if (item.state == KeepState.DOWNLOADING) {
+                            ProgressBarWithPause(
+                                progress = { shownProgress },
+                                onPause = onPause,
+                                pauseSource = pauseSource,
+                                pauseDescription = "Pause $cleanTitle",
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { shownProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                        }
+                        Text(
+                            keepProgressBytesLine(item),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        // Screenshot pass 2 (30 Nov 2026): the speed rides its
+                        // own line — the one-string form wrapped mid-unit
+                        // ("174 KB/ s"). The speed token never splits now.
+                        keepProgressSpeedLine(item, includeSpeed = item.state == KeepState.DOWNLOADING)?.let { speed ->
+                            Text(
+                                speed,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        // The bar is the progress, the line is the reason: a stalled
+                        // NO_SPACE row must say why, not just show a frozen bar and
+                        // a button.
+                        if (item.state == KeepState.NO_SPACE) {
+                            Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                    KeepState.QUEUED -> {
+                        // Phase 4 (Downloads #7): waiting, not downloading at
+                        // 0% — no determinate bar, just the reason it waits.
+                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                            Text(
+                                saved,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    KeepState.GATED -> {
+                        // Phase 4 (Downloads #4): gated, not downloading — no
+                        // bar, just the reason, same shape as the QUEUED branch.
+                        // (Fix 2026-11-24: this branch was missing and the
+                        // 'when' failed to compile — GATED is the 8th state.)
+                        // Spacious pass (7 Dec 2026): the full-width "View VIP
+                        // options" pill is gone from below the text — it rides
+                        // the action column as the short "VIP options" pill,
+                        // and the × rides the card's top-right corner. The
+                        // status sentence keeps the whole text column.
+                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                            Text(
+                                saved,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    KeepState.PAUSED, KeepState.FAILED -> {
+                        // Phase 4 (Downloads #2): a stalled row keeps its
+                        // progress — a dimmed bar at the saved share.
+                        if (item.bytesTotal > 0) {
+                            LinearProgressIndicator(
+                                progress = { shownProgress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                            )
+                        }
+                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        // Spacious pass (7 Dec 2026): the attempt folds into
+                        // the saved line — one bodySmall line ("Attempt 3 of 6
+                        // · 100 MB of 1.0 GB · 10%") instead of two stacked
+                        // lines. The reason stays its own line when present.
+                        attemptAndSavedLine(
+                            attempt = keepAttemptLine(item.attempt),
+                            saved = bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent),
+                        )?.let { folded ->
+                            Text(
+                                folded,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        // The stored reason, under the generic line — same rule as
+                        // the device row.
+                        item.failureReason?.let { reason ->
+                            Text(
+                                reason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    KeepState.READY, KeepState.EXPIRING -> {
+                        // D15: a finished keep says so — the jade check draws in
+                        // with the S7 spring, plus "Downloaded" in words.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
+                        ) {
+                            DoneCheck()
+                            Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        // The stored reason, under the generic line — same rule as
+                        // the device row.
+                        item.failureReason?.let { reason ->
+                            Text(
+                                reason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    KeepState.EXPIRED -> {
+                        // Frame-audit D4 (29 Nov 2026): the TTL-aged keep stays
+                        // visible — no DoneCheck (it is not a good download any
+                        // more), no progress bar (nothing is moving), just the
+                        // status line and the bytes still on the device, so the
+                        // list and the storage meter agree again.
+                        Text(statusLine(item), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        bytesSavedLine(item.bytesDownloaded, item.bytesTotal, item.percent)?.let { saved ->
+                            Text(
+                                saved,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                }
+                }
             }
-            when (item.state) {
-                KeepState.FAILED, KeepState.NO_SPACE -> {
-                    // Phase 4 (Downloads #3): a dead keep can be removed,
-                    // not only retried forever.
-                    OutlinedButton(
-                        onClick = onRetry,
-                        interactionSource = retrySource,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .pressScale(retrySource)
-                            .semantics { contentDescription = "Retry $cleanTitle" },
-                    ) { Text("Retry") }
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "Cancel $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
+            // Spacious pass (7 Dec 2026): the pill sits BELOW the corner ×
+            // band — the × occupies 4..52dp from the card top, so the pill
+            // starts at 56dp (4dp inset + 48dp × + 4dp gap). The 44dp top
+            // padding is that 56dp minus the 12dp card padding; on a
+            // taller row the centred column only pushes it further down,
+            // never up. A moving, queued or unplayable finished row has no
+            // pill — the bare 48dp spacer keeps the corner × clear of the
+            // title above, without growing the row the way the padded
+            // column would.
+            val hasPrimaryPill = item.playable ||
+                item.state == KeepState.FAILED ||
+                item.state == KeepState.NO_SPACE ||
+                item.state == KeepState.GATED ||
+                item.state == KeepState.PAUSED
+            if (hasPrimaryPill) {
+                Row(
+                    modifier = Modifier.padding(top = 44.dp),
+                    horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Audit 3-15 (Dec 2026): the playable keep's primary action is
+                    // the same outlined pill as Resume/Retry below — not the dark
+                    // play circle the device rows used to wear.
+                    // Spacious pass (7 Dec 2026): the pause now docks to the
+                    // progress-bar row and the × to the card's top-right corner,
+                    // so this column holds only the primary pill.
+                    if (item.playable) {
+                        OutlinedButton(
+                            onClick = onPlay,
+                            interactionSource = playSource,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(playSource)
+                                .semantics { contentDescription = "Play $cleanTitle" },
+                        ) { Text("Play") }
+                    }
+                    when (item.state) {
+                        KeepState.FAILED, KeepState.NO_SPACE -> {
+                            // Phase 4 (Downloads #3): a dead keep can be removed,
+                            // not only retried forever.
+                            OutlinedButton(
+                                onClick = onRetry,
+                                interactionSource = retrySource,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(retrySource)
+                                    .semantics { contentDescription = "Retry $cleanTitle" },
+                            ) { Text("Retry") }
+                        }
+                        KeepState.GATED -> {
+                            // Phase 4 (Downloads #4): Retry cannot succeed — the
+                            // gate will refuse again. The short "VIP options" pill
+                            // rides here in the action column now, not full-width
+                            // below the status text.
+                            OutlinedButton(
+                                onClick = onUpgrade,
+                                interactionSource = upgradeSource,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(upgradeSource)
+                                    .semantics { contentDescription = "View VIP options $cleanTitle" },
+                            ) { Text("VIP options") }
+                        }
+                        KeepState.PAUSED -> {
+                            OutlinedButton(
+                                onClick = onRetry,
+                                interactionSource = retrySource,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(retrySource)
+                                    .semantics { contentDescription = "Resume $cleanTitle" },
+                            ) { Text("Resume") }
+                        }
+                        // DOWNLOADING (pause rides the bar row), QUEUED (D19: a
+                        // queued keep is not downloading yet — a Pause button on
+                        // it is a contradiction) and finished rows carry no pill
+                        // here; only the corner ×.
+                        KeepState.DOWNLOADING, KeepState.QUEUED, KeepState.READY, KeepState.EXPIRING, KeepState.EXPIRED -> {}
                     }
                 }
-                KeepState.GATED -> {
-                    // Phase 4 (Downloads #4): Retry cannot succeed — the
-                    // gate will refuse again. The upgrade pill rides below
-                    // the status text now (round-2 wart fix); the × here
-                    // only dismisses the row.
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "${keepActionLabel(item.state) ?: "Dismiss"} $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
-                    }
-                }
-                KeepState.PAUSED -> {
-                    OutlinedButton(
-                        onClick = onRetry,
-                        interactionSource = retrySource,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .pressScale(retrySource)
-                            .semantics { contentDescription = "Resume $cleanTitle" },
-                    ) { Text("Resume") }
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "${keepActionLabel(item.state) ?: "Cancel"} $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
-                    }
-                }
-                KeepState.DOWNLOADING -> {
-                    IconButton(
-                        onClick = onPause,
-                        interactionSource = pauseSource,
-                        modifier = Modifier
-                            .pressScale(pauseSource)
-                            .semantics { contentDescription = "Pause $cleanTitle" },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_player_pause),
-                            contentDescription = null,
-                        )
-                    }
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "${keepActionLabel(item.state) ?: "Cancel"} $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
-                    }
-                }
-                KeepState.QUEUED -> {
-                    // D19 note: a queued keep is not downloading yet — a
-                    // Pause button on it is a contradiction. Only the ×.
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "${keepActionLabel(item.state) ?: "Cancel"} $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
-                    }
-                }
-                KeepState.READY, KeepState.EXPIRING, KeepState.EXPIRED ->
-                    IconButton(
-                        onClick = onCancel,
-                        interactionSource = cancelSource,
-                        modifier = Modifier
-                            .pressScale(cancelSource)
-                            .semantics {
-                                contentDescription = "${keepActionLabel(item.state) ?: "Cancel"} $cleanTitle"
-                            },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_action_close),
-                            contentDescription = null,
-                        )
-                    }
+            } else {
+                Spacer(Modifier.size(48.dp))
             }
             PressHaptics(playSource)
             PressHaptics(pauseSource)
@@ -1433,6 +1454,30 @@ internal fun KeptItemRow(
             PressHaptics(cancelSource)
             PressHaptics(upgradeSource)
         }
+    // Spacious pass (7 Dec 2026): delete/cancel/dismiss × docked to the
+    // card's top-right corner — 4dp inset, 48dp target, same action. The
+    // label per state is the one the old in-row × wore: "Cancel" on a
+    // failed / no-space row (the Retry pill beside it is the retry),
+    // "Dismiss" on a gated row, "Delete" once finished on device.
+    IconButton(
+        onClick = onCancel,
+        interactionSource = cancelSource,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(4.dp)
+            .pressScale(cancelSource)
+            .semantics {
+                contentDescription = "${
+                    if (item.state == KeepState.FAILED || item.state == KeepState.NO_SPACE) "Cancel"
+                    else keepActionLabel(item.state) ?: "Cancel"
+                } $cleanTitle"
+            },
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_action_close),
+            contentDescription = null,
+        )
+    }
     }
 }
 
@@ -1578,8 +1623,9 @@ private fun DownloadThumb(posterUrl: String?) {
     // two-letter box, and never the title twice — the title already sits
     // in the text column beside the thumb, and a monogram ("IO", "IC")
     // reads as content that is not there). Same fix as SearchResultRow.
+    // Spacious pass (7 Dec 2026): the thumb shrinks 56×84→48×72dp.
     val thumbModifier = Modifier
-        .size(width = 56.dp, height = 84.dp)
+        .size(width = 48.dp, height = 72.dp)
         .clip(RaddTokens.Shape.Thumb)
     if (posterUrl == null) {
         ImageFallbackCard(
@@ -1660,6 +1706,70 @@ internal fun shortenQualityRest(rest: String): String {
     if (!rest.endsWith(" quality")) return rest
     val tier = rest.removeSuffix(" quality").trim()
     return if (tier.isNotBlank() && ' ' !in tier) tier else rest
+}
+
+/**
+ * Spacious pass (7 Dec 2026): the attempt + saved-bytes fold — one line
+ * ("Attempt 2 · 300 MB of 1.3 GB · 23%") on a paused/failed row, instead
+ * of an attempt line stacked over a saved line. Either half may be
+ * absent; null when there is nothing to say at all. The [deviceAttemptLine]
+ * / [keepAttemptLine] wordings stay the single source of truth.
+ */
+internal fun attemptAndSavedLine(attempt: String?, saved: String?): String? = when {
+    attempt != null && saved != null -> "$attempt · $saved"
+    attempt != null -> attempt
+    saved != null -> saved
+    else -> null
+}
+
+/**
+ * Spacious pass (7 Dec 2026): the determinate/indeterminate progress bar
+ * with the pause action docked at its right end — a 40dp glyph in a 48dp
+ * target, vertically centred on the 6dp bar. Used by the downloading
+ * branches of both row kinds; stalled rows keep the bar alone.
+ */
+@Composable
+private fun ProgressBarWithPause(
+    progress: (() -> Float)?,
+    onPause: () -> Unit,
+    pauseSource: MutableInteractionSource,
+    pauseDescription: String,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
+    ) {
+        if (progress != null) {
+            LinearProgressIndicator(
+                progress = progress,
+                modifier = Modifier.weight(1f).height(6.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.weight(1f).height(6.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+        IconButton(
+            onClick = onPause,
+            interactionSource = pauseSource,
+            modifier = Modifier
+                .size(48.dp)
+                .pressScale(pauseSource)
+                .semantics { contentDescription = pauseDescription },
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_player_pause),
+                contentDescription = null,
+                modifier = Modifier.size(40.dp),
+            )
+        }
+    }
 }
 
 /** D12: a failed keep names its attempt — "Attempt 2 of 6" (the engine caps retries at 6). Null when the count was never recorded. The display is capped at the max too: rows written before the loop fix can still carry 7+, and the screen never prints above 6. */

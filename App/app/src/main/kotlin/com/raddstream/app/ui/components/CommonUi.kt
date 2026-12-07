@@ -1053,7 +1053,9 @@ fun EmptyState(
     val containerModifier = if (fillScreen) {
         modifier.fillMaxSize().padding(32.dp)
     } else {
-        modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp)
+        // Spacious pass (7 Dec 2026): the wrapped empty state's vertical
+        // padding tightens 20→16dp.
+        modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)
     }
     Box(containerModifier, contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
