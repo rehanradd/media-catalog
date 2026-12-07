@@ -1421,5 +1421,49 @@ class HubcdnRegistryTests(unittest.TestCase):
         self.assertEqual(winner["backend"], "hubcdn")
 
 
+class DefaultFetchDeadlineTests(unittest.TestCase):
+    """default_fetch honours the per-candidate resolve bound (Phase 2,
+    2026-12-08): when the prepare job sets a deadline on this thread,
+    a Stage-1 unwrap or probe caps its socket timeout at the
+    remaining time instead of the 15 s default. No deadline set means
+    unchanged behaviour."""
+
+    def test_fetch_caps_timeout_inside_a_deadline_scope(self):
+        import time
+        import urllib.request
+        import fast_fetch
+
+        hr = fast_fetch._embed_resolvers()
+        self.assertIsNotNone(hr, "host_resolvers must load")
+        seen = {}
+
+        class _Resp:
+            status = 200
+            headers = {}
+            def read(self, _n=-1):
+                return b""
+            def geturl(self):
+                return "https://example.com/x"
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                seen["timeout"] = timeout
+                return _Resp()
+
+        with mock.patch.object(urllib.request, "build_opener",
+                               return_value=_Opener()):
+            current_hosts.default_fetch("https://example.com/x")
+            self.assertEqual(seen.get("timeout"),
+                             current_hosts.DEFAULT_TIMEOUT)
+            with hr.resolve_deadline_scope(time.monotonic() + 2.0):
+                current_hosts.default_fetch("https://example.com/x")
+                self.assertLessEqual(seen.get("timeout"), 2.0)
+                self.assertGreater(seen.get("timeout"), 1.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

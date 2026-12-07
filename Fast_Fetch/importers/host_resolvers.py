@@ -280,6 +280,7 @@ egress: the hatch egress proxy gets an empty reply from gamerxyt.
 from __future__ import annotations
 
 import base64
+import contextlib
 from datetime import datetime, timezone
 import functools
 import gzip
@@ -393,6 +394,65 @@ DEFAULT_TIMEOUT = 15
 RANGE_PROBE_BYTES = 512
 # A probe reads a header-sized slice, never a whole file.
 PROBE_READ_BYTES = 200_000
+
+#: Per-candidate resolve deadline (Phase 2, 2026-12-08): a thread-local
+#: absolute ``time.monotonic`` bound a caller sets for ONE candidate
+#: resolve, honoured by every fetch in this module. The prepare route
+#: sets it per candidate (8 s) so one slow host — uploadflix's XFS
+#: chain measured 30–37 s on a single candidate — cannot eat the whole
+#: 15 s prepare deadline while the fallback prints wait. A fetch caps
+#: its own timeout at the remaining time, so an in-flight unwrap stops
+#: starting new requests past the bound instead of running to 60 s.
+#: No deadline set means unchanged behaviour: the sweep, /play, and
+#: background resolves that pass no bound fetch exactly as before.
+#: Nested scopes take the earlier deadline (a failover sibling cannot
+#: outlive the slice its parent was given) and restore the outer one
+#: on exit, so a leaked deadline can never poison the next resolve on
+#: the same pool thread. The fetch functions read this local on the
+#: thread that does the network work — a caller must set it on the
+#: same thread that resolves (the prepare job does; the Stage-1
+#: sibling failover runs on pool threads and is NOT covered — its own
+#: 10 s budget and the route's wait bound it instead).
+_RESOLVE_DEADLINE = threading.local()
+
+
+@contextlib.contextmanager
+def resolve_deadline_scope(deadline):
+    """Set this thread's per-candidate resolve deadline for the block.
+
+    ``deadline`` is an absolute ``time.monotonic`` value, or None to
+    clear it. Nested scopes take the minimum and restore the outer
+    deadline on exit.
+    """
+    previous = getattr(_RESOLVE_DEADLINE, "value", None)
+    if deadline is None:
+        value = previous
+    elif previous is None:
+        value = deadline
+    else:
+        value = min(previous, deadline)
+    _RESOLVE_DEADLINE.value = value
+    try:
+        yield
+    finally:
+        _RESOLVE_DEADLINE.value = previous
+
+
+def _cap_fetch_timeout(timeout):
+    """Cap one fetch's timeout at the resolve deadline's remainder.
+
+    Returns the caller's timeout unchanged when no deadline is set,
+    and never below 0.05 s — a fetch started just inside the bound
+    still gets a real (if tiny) socket timeout instead of an instant
+    failure that would read as a transport error.
+    """
+    deadline = getattr(_RESOLVE_DEADLINE, "value", None)
+    if deadline is None:
+        return timeout
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 0.05
+    return min(timeout, max(0.05, remaining))
 
 # Hosts whose page holds a packed MDCore config. `mxdrop.to` and `mxdrop.top`
 # both serve it; membership is label-anchored so a look-alike host is not
@@ -1009,6 +1069,7 @@ def _http_request_urllib(url: str, headers: dict | None = None, timeout: float =
     ``HOST_TIMEOUT_CONSECUTIVE`` consecutive timeouts the host is skipped
     without a socket call until ``HOST_TIMEOUT_COOLDOWN_SECONDS`` lapses.
     """
+    timeout = _cap_fetch_timeout(timeout)
     fields = {"User-Agent": USER_AGENT}
     fields.update(headers or {})
     request = urllib.request.Request(url, headers=fields, method=method,
@@ -1077,6 +1138,7 @@ def http_request(url: str, headers: dict | None = None, timeout: float = DEFAULT
                                     method=method, follow=follow, data=data,
                                     transport_retries=transport_retries,
                                     timeout_retries=timeout_retries)
+    timeout = _cap_fetch_timeout(timeout)
     if parts.scheme in ("http", "https") and parts.hostname:
         return _KEEPALIVE.fetch(url, headers=headers, timeout=timeout,
                                 method=method, follow=follow, data=data,
@@ -1199,6 +1261,7 @@ class KeepAliveFetch:
         Redirects follow urllib's shape: up to KEEPALIVE_MAX_REDIRECTS
         hops, and a POST becomes a GET on 301/302/303.
         """
+        timeout = _cap_fetch_timeout(timeout)
         parts = urllib.parse.urlsplit(url or "")
         host = parts.hostname or ""
         if not host:
@@ -1334,6 +1397,7 @@ def _cookie_jar_fetch():
         fields.update(headers or {})
         request = urllib.request.Request(url, headers=fields, method=method,
                                          data=data)
+        timeout = _cap_fetch_timeout(timeout)
         try:
             with opener.open(request, timeout=timeout) as response:
                 return (int(response.status), response.read(PROBE_READ_BYTES),
@@ -1364,6 +1428,7 @@ def _unverified_fetch(url, headers=None, timeout=DEFAULT_TIMEOUT,
     fields.update(headers or {})
     request = urllib.request.Request(url, headers=fields, method=method,
                                      data=data)
+    timeout = _cap_fetch_timeout(timeout)
     _handlers = [urllib.request.HTTPSHandler(context=_UNVERIFIED_CONTEXT)]
     _ph = _warp_proxy.urllib_proxy_handler()
     if _ph is not None:

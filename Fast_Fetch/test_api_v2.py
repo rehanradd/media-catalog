@@ -2016,6 +2016,193 @@ class V2DownloadPrepareTests(V2WireFixture):
                                self.secret),
             best_ledger)
 
+    def test_work_id_slow_candidate_is_abandoned_for_the_fallback(self):
+        # Phase 2 (Inception, 2026-12-08): the best print's uploadflix
+        # links take 30–37 s to fail, so the fallback never got a turn
+        # inside the 15 s call. A candidate now gets at most the
+        # per-candidate bound (patched to 0.3 s here): the slow first
+        # resolve is abandoned and the fallback resolves instead.
+        # FAILS without the bound (the call waits out the slow resolve
+        # and the answer takes the slow call's full time).
+        _best, _sibling, work_id = self._fallback_twins()
+        calls = []
+        tried = []
+
+        def _slow_then_ok(source_id, **kwargs):
+            tried.append(int(source_id))
+            calls.append((time.monotonic(), kwargs.get("deadline")))
+            if len(tried) == 1:
+                time.sleep(3.0)
+                return {"success": False, "code": "no_playable_source",
+                        "reason": "re_resolve_failed"}
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "FB-FALLBACK/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 123456789}
+
+        started = time.monotonic()
+        with unittest.mock.patch.object(
+                api_v2, "_PREPARE_PER_CANDIDATE_SECONDS", 0.3), \
+                unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source",
+                    side_effect=_slow_then_ok):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        elapsed = time.monotonic() - started
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Fallback Twins 1080p.mp4", 123456789)])
+        self.assertEqual(len(tried), 2,
+                         "the slow best print and its fallback are pressed")
+        # The fallback's answer arrived without waiting out the slow
+        # resolve's 3 s: the bound, not the slow host, set the pace.
+        self.assertLess(elapsed, 2.5,
+                        "the call must return before the slow resolve does")
+        # And the job handed the resolver a per-candidate deadline,
+        # not the 15 s call deadline, for the round that blocks the
+        # fallback: the first recorded deadline sits ~0.3 s after the
+        # call that received it. (The fallback's own round is the
+        # last, so it carries the full call deadline — nothing waits
+        # behind it.)
+        self.assertTrue(calls, "the resolver must be called")
+        entered, deadline = calls[0]
+        self.assertIsNotNone(deadline)
+        self.assertLess(deadline - entered, 0.6,
+                        "the candidate deadline must be the bound, "
+                        "not the call deadline")
+
+    def test_work_id_failed_host_is_skipped_for_later_candidates(self):
+        # Phase 2: a host that already failed at host level in this
+        # call is not re-pressed on a later candidate — the second
+        # gdtot print in the 1080p band is skipped after the first
+        # gdtot print fails bridge_unresolved, and the 720p print on
+        # another host still resolves. FAILS without the skip (the
+        # second gdtot print is pressed and the call burns a resolve
+        # on an answer already known).
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/host-skip-2024/",
+                      clean_title="Host Skip", year=2024, releases=[
+                          {"release_title":
+                           "Host Skip (2024) 1080p WEB-DL",
+                           "sources": [hoster_page("HS-FIRST")]},
+                          {"release_title":
+                           "Host Skip (2024) 1080p HDTV",
+                           "sources": [hoster_page("HS-SECOND")]},
+                          {"release_title":
+                           "Host Skip (2024) 720p WEB-DL",
+                           "quality": "720p",
+                           "sources": [cdn("HS-CDN")]}])
+        self.project(rev=2)
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Host Skip'")
+        print_ids = api_v2._prepare_candidate_prints(
+            self.conn, release_id=None, work_id=work_id, operator=False)
+        gdtot_ids = set()
+        cdn_id = None
+        for pid in print_ids:
+            lid = self._print_ledger_id(pid)
+            url = self.conn.execute(
+                "SELECT source_url FROM download_sources WHERE id = ?",
+                (lid,)).fetchone()[0]
+            if "gdtot" in str(url):
+                gdtot_ids.add(lid)
+            else:
+                cdn_id = lid
+        self.assertEqual(len(gdtot_ids), 2,
+                         "both 1080p prints must sit on the same host")
+        self.assertIsNotNone(cdn_id, "the 720p print must be the other host")
+        tried = []
+
+        def _by_host(source_id, **kwargs):
+            tried.append(int(source_id))
+            if int(source_id) in gdtot_ids:
+                return {"success": False, "code": "no_playable_source",
+                        "reason": "bridge_unresolved"}
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "HS-CDN/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 555555555}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_by_host):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("720p", "Host Skip 720p.mp4", 555555555)])
+        self.assertIn(cdn_id, tried, "the other host must still be tried")
+        self.assertEqual(len([t for t in tried if t in gdtot_ids]), 1,
+                         "the second print on the failed host must never "
+                         "be pressed")
+
+    def test_work_id_file_level_failure_does_not_skip_the_host(self):
+        # The skip is host-level only: a 404 on one file must not
+        # blacklist the host's other copies — the second gdtot print
+        # is still tried after the first fails with a file-level 404.
+        # The mirror of the skip test above, same fixture shape.
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/host-skip-2024/",
+                      clean_title="Host Skip", year=2024, releases=[
+                          {"release_title":
+                           "Host Skip (2024) 1080p WEB-DL",
+                           "sources": [hoster_page("HS-FIRST")]},
+                          {"release_title":
+                           "Host Skip (2024) 1080p HDTV",
+                           "sources": [hoster_page("HS-SECOND")]},
+                          {"release_title":
+                           "Host Skip (2024) 720p WEB-DL",
+                           "quality": "720p",
+                           "sources": [cdn("HS-CDN")]}])
+        self.project(rev=2)
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Host Skip'")
+        print_ids = api_v2._prepare_candidate_prints(
+            self.conn, release_id=None, work_id=work_id, operator=False)
+        gdtot_ids = set()
+        cdn_id = None
+        for pid in print_ids:
+            lid = self._print_ledger_id(pid)
+            url = self.conn.execute(
+                "SELECT source_url FROM download_sources WHERE id = ?",
+                (lid,)).fetchone()[0]
+            if "gdtot" in str(url):
+                gdtot_ids.add(lid)
+            else:
+                cdn_id = lid
+        tried = []
+
+        def _file_then_ok(source_id, **kwargs):
+            tried.append(int(source_id))
+            if int(source_id) in gdtot_ids and len(
+                    [t for t in tried if t in gdtot_ids]) == 1:
+                return {"success": False, "code": "no_playable_source",
+                        "reason": "re_resolve_failed", "fail_cause": 404}
+            return {"success": True,
+                    "url": "https://video-downloads.googleusercontent.com/"
+                           "HS-CDN/file.mp4",
+                    "mime_type": "video/mp4",
+                    "file_size_bytes": 555555555}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_file_then_ok):
+            reply = self.post("/api/v2/download/prepare",
+                              {"work_id": work_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["filename"])
+             for q in reply.json["qualities"]],
+            [("1080p", "Host Skip 1080p.mp4"),
+             ("720p", "Host Skip 720p.mp4")])
+        self.assertEqual(len([t for t in tried if t in gdtot_ids]), 2,
+                         "both prints on the host must be tried after a "
+                         "file-level failure")
+
     def test_quality_slots_carry_fallback_print_tier_links(self):
         # The slot for a band lists the tier link of each print in the
         # band (best first), then the backup handles — so the fallback
@@ -2029,8 +2216,10 @@ class V2DownloadPrepareTests(V2WireFixture):
         slots = api_v2._prepare_quality_slots(
             self.conn, print_ids, operator=False, is_vip=False,
             secret=self.secret)
-        self.assertEqual([q for q, _b, _c in slots], ["1080p"])
+        self.assertEqual([q for q, _b, _c, _t in slots], ["1080p"])
         candidates = slots[0][2]
+        self.assertEqual(slots[0][3], 2,
+                         "both candidates are tier links, not backups")
         self.assertEqual(
             {ledger for ledger, _kind in candidates},
             {self._print_ledger_id(best),

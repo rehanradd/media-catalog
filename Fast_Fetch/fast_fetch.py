@@ -10384,6 +10384,29 @@ def _embed_resolvers():
     return _RESOLVERS
 
 
+@contextmanager
+def resolve_deadline_scope(deadline):
+    """Set this thread's per-candidate resolve deadline for the block.
+
+    Delegates to ``host_resolvers.resolve_deadline_scope`` when the
+    resolvers module loads, and is a no-op otherwise — so a caller
+    (the prepare job) can bound one candidate's fetches without
+    knowing whether the resolver module is present. ``deadline`` is
+    an absolute ``time.monotonic`` value, or None to clear it. The
+    scope must be entered on the thread that does the resolving: the
+    fetch functions read the deadline from that thread's local, so a
+    scope set on a pool worker covers the resolve that worker runs,
+    including its failover siblings on the same thread.
+    """
+    resolvers = _embed_resolvers()
+    scope = getattr(resolvers, "resolve_deadline_scope", None) if resolvers else None
+    if scope is None:
+        yield
+        return
+    with scope(deadline):
+        yield
+
+
 # Stage-2 (resolver-stage2-strict-gate): the strict gate. Stage-1 probed
 # only proven backends; every other backend's cached or freshly unwrapped
 # address used to reach the player unprobed — that is how a saved page

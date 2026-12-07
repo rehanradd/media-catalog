@@ -295,6 +295,20 @@ def default_fetch(url: str, referer: str | None = None, method: str = "GET",
             method = "POST"
     req = urllib.request.Request(url, headers=req_headers, method=method,
                                  data=body_data)
+    # Per-candidate resolve bound (Phase 2, 2026-12-08): when the caller
+    # set a resolve deadline on this thread (the prepare job does, via
+    # fast_fetch.resolve_deadline_scope), cap this fetch's timeout at
+    # the remaining time, so a Stage-1 unwrap or probe cannot outlive
+    # the slice the candidate was given. The cap lives in
+    # host_resolvers and is borrowed defensively: if that module is
+    # not importable here the timeout is left as-is and behaviour is
+    # unchanged.
+    try:
+        from host_resolvers import _cap_fetch_timeout as _cap_timeout
+    except Exception:  # noqa: BLE001 — no resolvers module, no cap
+        _cap_timeout = None
+    if _cap_timeout is not None:
+        timeout = _cap_timeout(timeout)
     # WARP proxy (RADD_WARP_PROXY): when on, the resolver's fetches go
     # through 127.0.0.1:40000; when off this is exactly the opener
     # built before (no proxy handler, direct egress).

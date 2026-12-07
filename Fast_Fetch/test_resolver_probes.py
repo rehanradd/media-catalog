@@ -485,5 +485,68 @@ class BankLawTests(ResolverProbesFixture):
         self.assertIsNone(self.lookup())
 
 
+class ResolveDeadlineTests(unittest.TestCase):
+    """The per-candidate resolve bound (Phase 2, 2026-12-08): a caller
+    sets one candidate's deadline on its thread and every resolver
+    fetch caps its own timeout at the remaining time, so a slow host
+    cannot eat the whole prepare call. No deadline set means
+    unchanged behaviour."""
+
+    def _resolvers(self):
+        hr = fast_fetch._embed_resolvers()
+        self.assertIsNotNone(hr, "host_resolvers must load")
+        return hr
+
+    def test_cap_is_identity_without_a_deadline(self):
+        hr = self._resolvers()
+        self.assertEqual(hr._cap_fetch_timeout(15), 15)
+        self.assertEqual(hr._cap_fetch_timeout(2.5), 2.5)
+
+    def test_cap_limits_timeout_to_the_remaining_deadline(self):
+        hr = self._resolvers()
+        now = time.monotonic()
+        with hr.resolve_deadline_scope(now + 2.0):
+            capped = hr._cap_fetch_timeout(15)
+            self.assertLessEqual(capped, 2.0)
+            self.assertGreater(capped, 1.0)
+            # A nested scope takes the earlier deadline.
+            with hr.resolve_deadline_scope(now + 1.0):
+                nested = hr._cap_fetch_timeout(15)
+                self.assertLessEqual(nested, 1.0)
+                self.assertGreater(nested, 0.0)
+            # The outer deadline is restored on exit.
+            restored = hr._cap_fetch_timeout(15)
+            self.assertLessEqual(restored, 2.0)
+            self.assertGreater(restored, 1.0)
+        # And cleared after the scope exits: the next resolve on this
+        # thread fetches with its own timeout, not a stale bound.
+        self.assertEqual(hr._cap_fetch_timeout(15), 15)
+
+    def test_cap_never_below_a_real_timeout(self):
+        hr = self._resolvers()
+        with hr.resolve_deadline_scope(time.monotonic() - 1.0):
+            self.assertEqual(hr._cap_fetch_timeout(15), 0.05)
+
+    def test_http_request_passes_the_capped_timeout(self):
+        # The bound is honoured where the network actually happens:
+        # http_request hands the keep-alive pool a timeout capped at
+        # the deadline's remainder, not its own 15 s default.
+        hr = self._resolvers()
+        seen = {}
+
+        def _capture(url, **kwargs):
+            seen.update(kwargs)
+            return (0, "", {}, url)
+
+        with mock.patch.object(hr._KEEPALIVE, "fetch",
+                               side_effect=_capture):
+            hr.http_request("https://example.com/x")
+            self.assertEqual(seen.get("timeout"), hr.DEFAULT_TIMEOUT)
+            with hr.resolve_deadline_scope(time.monotonic() + 2.0):
+                hr.http_request("https://example.com/x")
+                self.assertLessEqual(seen.get("timeout"), 2.0)
+                self.assertGreater(seen.get("timeout"), 1.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
