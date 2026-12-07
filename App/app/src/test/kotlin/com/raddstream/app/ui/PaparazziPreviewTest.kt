@@ -1503,7 +1503,7 @@ class PaparazziPreviewTest {
     // snapshot until the harness can host a MediaRouteButton.
 
     // P4 (player fixes): the long title wraps to two lines and the bar
-    // grows to 72dp instead of clipping — the subtitle is year · Auto only.
+    // grows to 72dp instead of clipping — the subtitle is the year only.
     @Test
     fun playerTopBarTwoLine() {
         paparazzi.snapshot {

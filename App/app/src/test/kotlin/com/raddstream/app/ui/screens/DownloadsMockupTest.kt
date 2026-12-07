@@ -135,13 +135,13 @@ class DownloadsMockupTest {
         compose.onNode(hasContentDescription("Pause Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Cancel Echoes of Silence")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Play Echoes of Silence")).assertDoesNotExist()
-        // D21: the quality is a badge now — "1080p" never truncates — and
-        // the size is its own node, so it never truncates either (the
-        // joined "High bitrate · 1.0 GB" string cut the size to "·…" on
-        // rows with action buttons; the remainder flexes instead).
+        // D21: the quality is a badge now — "1080p" never truncates.
+        // Spacious pass (7 Dec 2026): the total is deduplicated — it
+        // lives on the bytes line ("45% · 450 MB / 1.0 GB") now, so the
+        // meta line carries no standalone size node on a downloading row.
         compose.onNodeWithText("1080p").assertIsDisplayed()
         compose.onNodeWithText("High bitrate").assertIsDisplayed()
-        compose.onNodeWithText("1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("1.0 GB").assertDoesNotExist()
     }
 
     @Test
@@ -239,8 +239,9 @@ class DownloadsMockupTest {
             }
         }
         // Phase 4 (Downloads #2): a paused row keeps its progress in words
-        // as well as in the dimmed bar.
-        compose.onNodeWithText("Paused — resume when you are ready").assertIsDisplayed()
+        // as well as in the dimmed bar. Spacious pass (7 Dec 2026): the
+        // status is just "Paused" — the Resume pill says what to do.
+        compose.onNodeWithText("Paused").assertIsDisplayed()
         compose.onNodeWithText("300 MB of 1.3 GB · 23%").assertIsDisplayed()
     }
 
@@ -374,7 +375,7 @@ class DownloadsMockupTest {
         }
         compose.onNode(hasContentDescription("Resume Solaris Drift")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Cancel Solaris Drift")).assertIsDisplayed()
-        compose.onNodeWithText("Paused — resume when you are ready").assertIsDisplayed()
+        compose.onNodeWithText("Paused").assertIsDisplayed()
     }
 
     @Test
@@ -453,10 +454,10 @@ class DownloadsMockupTest {
             }
         }
         compose.onNodeWithText("Locked to VIP — this quality needs a VIP plan").assertIsDisplayed()
-        compose.onNodeWithText("View VIP options").assertIsDisplayed()
+        compose.onNodeWithText("VIP options").assertIsDisplayed()
         compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.onNode(hasContentDescription("Dismiss Salaar")).assertIsDisplayed()
-        compose.onNodeWithText("View VIP options").performClick()
+        compose.onNodeWithText("VIP options").performClick()
         assertTrue(upgraded)
         compose.onNode(hasContentDescription("Dismiss Salaar")).performClick()
         assertTrue(dismissed)
@@ -847,7 +848,7 @@ class DownloadsMockupTest {
             bytesTotal = 2_300_000_000L,
             pauseKind = DeviceDownloadPauseKind.USER,
         )
-        assertEquals("Paused — resume when you are ready", deviceStatusLine(byTap))
+        assertEquals("Paused", deviceStatusLine(byTap))
         val stopped = deviceFile(
             id = "p2",
             title = "Echoes of Silence",
@@ -857,7 +858,7 @@ class DownloadsMockupTest {
             bytesTotal = 2_300_000_000L,
             pauseKind = DeviceDownloadPauseKind.STOPPED,
         )
-        assertEquals("Paused — it stopped on its own, resume to continue", deviceStatusLine(stopped))
+        assertEquals("Paused — stopped on its own", deviceStatusLine(stopped))
         val oldRow = deviceFile(
             id = "p3",
             title = "Echoes of Silence",
@@ -866,7 +867,7 @@ class DownloadsMockupTest {
             bytesDownloaded = 42_000_000L,
             bytesTotal = 2_300_000_000L,
         )
-        assertEquals("Paused — resume when you are ready", deviceStatusLine(oldRow))
+        assertEquals("Paused", deviceStatusLine(oldRow))
     }
 
     @Test
@@ -874,6 +875,20 @@ class DownloadsMockupTest {
         assertEquals("300 MB of 1.3 GB · 23%", bytesSavedLine(300_000_000L, 1_300_000_000L, 23))
         assertEquals("450 MB", bytesSavedLine(450_000_000L, 0L, null))
         assertEquals(null, bytesSavedLine(0L, 1_000_000_000L, 0))
+    }
+
+    @Test
+    fun attemptAndSavedLineFoldsAttemptIntoSavedBytes() {
+        // Spacious pass (7 Dec 2026): one line on a paused/failed row —
+        // the attempt joins the saved bytes with " · ", and either half
+        // stands alone when the other is absent.
+        assertEquals(
+            "Attempt 2 · 300 MB of 1.3 GB · 23%",
+            attemptAndSavedLine("Attempt 2", "300 MB of 1.3 GB · 23%"),
+        )
+        assertEquals("Attempt 3 of 6", attemptAndSavedLine("Attempt 3 of 6", null))
+        assertEquals("300 MB of 1.3 GB · 23%", attemptAndSavedLine(null, "300 MB of 1.3 GB · 23%"))
+        assertEquals(null, attemptAndSavedLine(null, null))
     }
 
     @Test
@@ -1094,7 +1109,9 @@ class DownloadsMockupTest {
     @Test
     fun qualityBadgeNeverTruncatesMidWord() {
         // D21: the quality is a badge that never truncates; the rest of the
-        // label shares one short line with the size — no "1080p…" anywhere.
+        // label is one short line — no "1080p…" anywhere. Spacious pass
+        // (7 Dec 2026): the size rides the bytes line now, so the meta
+        // line is badge + rest only, with no standalone size node.
         compose.setContent {
             RaddStreamTheme {
                 DeviceDownloadRow(
@@ -1115,7 +1132,7 @@ class DownloadsMockupTest {
         }
         compose.onNodeWithText("1080p").assertIsDisplayed()
         compose.onNodeWithText("High bitrate").assertIsDisplayed()
-        compose.onNodeWithText("1.0 GB").assertIsDisplayed()
+        compose.onNodeWithText("1.0 GB").assertDoesNotExist()
         compose.onAllNodes(hasText("1080p…")).assertCountEquals(0)
     }
 
@@ -1171,7 +1188,8 @@ class DownloadsMockupTest {
     @Test
     fun failedDeviceRowNamesItsAttempt() {
         // D12: a failed row names its attempt — a retry is a counted try,
-        // not a mystery.
+        // not a mystery. Spacious pass (7 Dec 2026): the attempt folds
+        // into the saved line — one line, not two stacked lines.
         compose.setContent {
             RaddStreamTheme {
                 DeviceDownloadRow(
@@ -1192,7 +1210,7 @@ class DownloadsMockupTest {
                 )
             }
         }
-        compose.onNodeWithText("Attempt 2").assertIsDisplayed()
+        compose.onNodeWithText("Attempt 2 · 100 MB of 1.0 GB · 10%").assertIsDisplayed()
     }
 
     @Test

@@ -1158,7 +1158,11 @@ internal fun SavedFilterRow(
                 modifier = Modifier
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(top = 4.dp, bottom = 4.dp)
+                    // Spacious pass (Dec 2026): no vertical padding here —
+                    // the × is a 48dp hit area now, and the chip's height
+                    // is the button's 48dp; the old 4dp top/bottom padding
+                    // would have ballooned the chip to 56dp. The label box
+                    // below still carries its own 4dp vertical padding.
                     .heightIn(min = 36.dp),
             ) {
                 // The label is the apply control: its spoken name and its
@@ -1190,7 +1194,7 @@ internal fun SavedFilterRow(
                 }
                 IconButton(
                     onClick = { onRemove(saved) },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_action_close),

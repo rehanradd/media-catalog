@@ -70,7 +70,7 @@ internal fun ContinueWatchingRow(
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Row(
-            modifier = Modifier.padding(RaddTokens.Space.Md),
+            modifier = Modifier.padding(RaddTokens.Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val thumbModifier = Modifier
@@ -107,24 +107,20 @@ internal fun ContinueWatchingRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // E2 Ratings (Nov 2026): the rail used to show where viewing
-                // stopped and nothing about the title itself. The rating
-                // rides one small line under the title — "★ 8.6" — and
-                // only when the row actually carries one (rows written
-                // before DB v12, and titles the catalog never rated, paint
-                // nothing rather than a 0.0).
-                UserWords.displayRating(tile.post.imdbRating)?.let { rating ->
+                // Spacious pass (Dec 2026): the rating and the resume
+                // label are ONE bodySmall line — "★ 8.6 · 20 min left" —
+                // instead of two stacked lines saying the same thing in
+                // the same style. Either half may be absent (an unrated
+                // title, a row with no resume label); the line paints
+                // only the halves that exist, and nothing when neither
+                // does — the E2 rule that an unrated row paints no 0.0.
+                val metaLine = listOfNotNull(
+                    UserWords.displayRating(tile.post.imdbRating)?.let { rating -> "★ $rating" },
+                    tile.resumeLabel,
+                ).joinToString(" · ")
+                if (metaLine.isNotEmpty()) {
                     Text(
-                        text = "★ $rating",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                tile.resumeLabel?.let { label ->
-                    Text(
-                        text = label,
+                        text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
