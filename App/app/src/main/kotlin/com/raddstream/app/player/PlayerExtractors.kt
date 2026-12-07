@@ -80,6 +80,14 @@ internal class SchemeAwarePlayerExtractorsFactory : ExtractorsFactory {
         }
         return factory.createExtractors(uri, responseHeaders)
     }
+
+    /**
+     * The no-address variant: with no URI there is no scheme to decide
+     * on, so the flagged factory answers — the same behaviour as before
+     * this class existed.
+     */
+    override fun createExtractors(): Array<Extractor> =
+        networkFactory.createExtractors()
 }
 
 /**
