@@ -186,6 +186,30 @@ class DownloadCompletionGateTest {
         assertFalse(DownloadService.resumeNeedsRestart(0L, 1_000L, -1L))
     }
 
+    // ── Lane 3 (7 Dec 2026): the resume-time switch gate ──
+    //
+    // The switch only ran on a segmented fallback, and a resume with
+    // bytes and no journal never runs one — so the 2820 device proof
+    // restarted every resume from near zero. The service now tries the
+    // switch on exactly this resume: no fallback ran, bytes are already
+    // on disk, and runner-ups exist.
+
+    @Test
+    fun `a resume with bytes and backups and no fallback may try the switch`() {
+        assertTrue(DownloadService.shouldAttemptResumeSwitch(false, 623_000_000L, listOf("b1")))
+    }
+
+    @Test
+    fun `a resume after a fallback never tries the switch twice`() {
+        assertFalse(DownloadService.shouldAttemptResumeSwitch(true, 623_000_000L, listOf("b1")))
+    }
+
+    @Test
+    fun `a fresh download and a row with no backups never try the switch`() {
+        assertFalse(DownloadService.shouldAttemptResumeSwitch(false, 0L, listOf("b1")))
+        assertFalse(DownloadService.shouldAttemptResumeSwitch(false, 623_000_000L, emptyList()))
+    }
+
     // ── 3 Dec 2026 (inventory 1-18): the container sniff ──
     //
     // The completion gate trusted byte counts and the Content-Type header

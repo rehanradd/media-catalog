@@ -78,6 +78,16 @@ object DeviceDownloadPauseKind {
  */
 internal const val DOWNLOAD_STALL_AFTER_MS = 30_000L
 
+/**
+ * Lane 3 (7 Dec 2026): how many runner-ups [switchToResumableBackup]
+ * may resolve while looking for a resumable copy. Ten: the first
+ * resumable 720p runner-up for Toy Story 5 (print 4730) sits at backup
+ * index 5, the second (4731) at 6 — both inside the bound — while an
+ * unbounded walk of a 39-copy rung would stall a resume for minutes.
+ * The walk still stops at the first resumable winner.
+ */
+internal const val MAX_SWITCH_BACKUP_TRIES = 10
+
 /** One public download as the Downloads screen and the service both see it. */
 data class DeviceDownload(
     val id: String,
@@ -719,6 +729,27 @@ class DeviceDownloadsRepository @Inject constructor(
     }
 
     /**
+     * Lane 3 (7 Dec 2026): the resume-time trigger for the switch below.
+     * A resume with bytes and no journal never runs a segmented attempt,
+     * so the fallback that used to call [switchToResumableBackup] never
+     * fires — the row restarts from zero on a copy that ignores Range.
+     * Resolve the CURRENT copy once: a copy that resolves resumable
+     * stands (the single path will Range-continue from the same bytes),
+     * and one that cannot be resolved at all is left alone — the single
+     * path restarts honestly from zero instead of switching on a guess.
+     * Only a copy PROVEN non-resumable yields to a resumable runner-up.
+     * True when the row was switched; false when nothing changed.
+     */
+    internal suspend fun switchIfCurrentNotResumable(id: String): Boolean = withContext(Dispatchers.IO) {
+        val entry = load().firstOrNull { it.id == id } ?: return@withContext false
+        if (entry.backupHandles.isEmpty() || entry.bytesDownloaded <= 0L) return@withContext false
+        val current = runCatching { apiProvider.current().resolveStream(entry.handle, "0") }.getOrNull()
+        if (current == null || !current.success) return@withContext false
+        if (current.resumable == true) return@withContext false
+        switchToResumableBackup(id)
+    }
+
+    /**
      * 7 Dec 2026 (build 2817): a resume against a copy whose upstream
      * ignores Range restarts from zero — the probe says so, and the single
      * connection then gets a 200 to its own Range request. When the row
@@ -734,7 +765,7 @@ class DeviceDownloadsRepository @Inject constructor(
         val entry = load().firstOrNull { it.id == id } ?: return@withContext false
         if (entry.backupHandles.isEmpty()) return@withContext false
         val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return@withContext false
-        for ((index, backup) in entry.backupHandles.withIndex()) {
+        for ((index, backup) in entry.backupHandles.take(MAX_SWITCH_BACKUP_TRIES).withIndex()) {
             val meta = runCatching { apiProvider.current().resolveStream(backup, "0") }.getOrNull()
             if (meta == null || !meta.success || meta.streamId == null) continue
             val resolved = meta.resolvedStreamId

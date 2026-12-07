@@ -844,6 +844,52 @@ class TwoButtonDetailTest {
     }
 
     @Test
+    fun `verified options carry the rung runner-ups for their band`() {
+        // Lane 3 (7 Dec 2026): before this the options carried no backups
+        // at all, so the tap-time resumable preference never had a
+        // candidate — the 2820 device proof restarted every resume.
+        val options = verifiedDownloadOptions(
+            listOf(
+                VerifiedDownloadQuality("1080p", "Show 1080p.mkv", "tok1080", 2_000_000_000L),
+                VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L),
+            ),
+            backupsByBand = mapOf(
+                "720p" to listOf("run1", "run2", "run3"),
+                "1080p" to listOf("hi1"),
+            ),
+        )
+        assertEquals(listOf("hi1"), options[0].backupHandles)
+        assertEquals(listOf("run1", "run2", "run3"), options[1].backupHandles)
+    }
+
+    @Test
+    fun `verified options keep no backups for a band with no ladder entry`() {
+        val options = verifiedDownloadOptions(
+            listOf(VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L)),
+            backupsByBand = mapOf("1080p" to listOf("hi1")),
+        )
+        assertEquals(emptyList<String>(), options[0].backupHandles)
+    }
+
+    @Test
+    fun `a rung backup naming the option itself is not carried twice`() {
+        val options = verifiedDownloadOptions(
+            listOf(VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L)),
+            backupsByBand = mapOf("720p" to listOf("tok720", "run1")),
+        )
+        assertEquals(listOf("run1"), options[0].backupHandles)
+    }
+
+    @Test
+    fun `the verified ladder passes the rung backups through to its options`() {
+        val ladder = verifiedDownloadLadder(
+            listOf(VerifiedDownloadQuality("720p", "Show 720p.mkv", "tok720", 294_036_824L)),
+            backupsByBand = mapOf("720p" to listOf("run1", "run2")),
+        )
+        assertEquals(listOf("run1", "run2"), ladder.options[0].backupHandles)
+    }
+
+    @Test
     fun `entries without a quality or a handle are dropped from the picker`() {
         val options = verifiedDownloadOptions(
             listOf(

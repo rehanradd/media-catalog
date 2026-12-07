@@ -271,6 +271,24 @@ class DownloadService : Service() {
             }
             seedSingleFromJournal(id, current)
         }
+        if (!fellBack) {
+            // Lane 3 (7 Dec 2026): the resume the fallback never sees. A
+            // resume with bytes and no journal runs no segmented attempt,
+            // so fellBack stays false and the switch above never fires —
+            // the row restarts from zero on a copy that ignores Range
+            // (the 2820 device proof: 623 MB → 40 MB, 1.1 GB → 23 MB).
+            // Resolve the current copy once; a proven non-resumable one
+            // yields to a resumable runner-up, and the download re-runs
+            // on it. A resumable current copy falls through to the
+            // single path, which Range-continues from the same bytes.
+            val current = repo.entity(id) ?: entry
+            if (shouldAttemptResumeSwitch(fellBack, current.bytesDownloaded, current.backupHandles) &&
+                repo.switchIfCurrentNotResumable(id)
+            ) {
+                download(id)
+                return@withContext
+            }
+        }
         // Re-read: a seed above re-pointed the entry at the public file with
         // the prefix as its byte count, and downloadSingle resumes from that.
         downloadSingle(id, repo.entity(id) ?: entry)
@@ -1159,6 +1177,22 @@ class DownloadService : Service() {
                 onDisk >= 0 && onDisk != downloaded -> true
                 else -> false
             }
+
+        /**
+         * Lane 3 (7 Dec 2026): whether a resume may try the resumable
+         * switch. Only the resume the segmented fallback never sees: no
+         * fallback ran (a resume with bytes and no journal runs no
+         * segmented attempt, so `fellBack` stays false), bytes are
+         * already on disk, and runner-ups exist to switch to. A fresh
+         * download (zero bytes) has nothing to rescue, and a row with no
+         * backups has nowhere to go. Pure, so a unit test pins it.
+         */
+        internal fun shouldAttemptResumeSwitch(
+            fellBack: Boolean,
+            bytesDownloaded: Long,
+            backupHandles: List<String>,
+        ): Boolean =
+            !fellBack && bytesDownloaded > 0L && backupHandles.isNotEmpty()
 
         /** Null when the transfer provably completed as video; otherwise the failure reason. */
         internal fun completionDefect(downloaded: Long, total: Long, contentType: String, fileName: String = ""): String? =

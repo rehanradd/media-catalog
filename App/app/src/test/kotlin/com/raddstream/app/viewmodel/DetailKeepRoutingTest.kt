@@ -362,4 +362,31 @@ class DetailKeepRoutingTest {
         assertEquals(KeepTarget.DeviceFile, choice.target)
         assertEquals(listOf("4738", "4710"), choice.remainingBackups)
     }
+
+    @Test
+    fun `a resumable backup sixth in line still wins the download`() {
+        // Lane 3 (7 Dec 2026): the first resumable 720p runner-up for
+        // Toy Story 5 (print 4730) sits at backup index 5 of the rung —
+        // two non-resumable 4710 copies, then three dead 4733 links —
+        // so the decision must keep working six deep, not just three.
+        // (The resolve bound itself lives in resolveKeepChoice; the
+        // device re-proof verifies it end to end.)
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf(
+                "4710b" to fileMeta("4710b").copy(resumable = false),
+                "4710c" to fileMeta("4710c").copy(resumable = false),
+                "4733a" to null,
+                "4733b" to null,
+                "4733c" to null,
+                "4730" to fileMeta("4730", size = 890_890_071L).copy(resumable = true),
+                "4731" to fileMeta("4731").copy(resumable = true),
+            ),
+        )
+        assertEquals("4730", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+        assertTrue(choice.resumable)
+        assertEquals(listOf("4731", "4710"), choice.remainingBackups)
+    }
 }
