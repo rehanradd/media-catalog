@@ -34,9 +34,10 @@ internal val playerMatroskaExtractorFlags: Int =
     MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES
 
 /**
- * The extractors factory for the app player. One place, so the flag above
- * is the same object the player and the test both drive — [PlaybackService]
- * hands it to its media source factory at player build time.
+ * The flagged extractors factory for network playback. One place, so
+ * the flag above is the same object the player and the test both drive —
+ * [buildSchemeAwarePlayerExtractorsFactory] hands it (for network
+ * addresses) to the player's media source factory at build time.
  */
 @OptIn(UnstableApi::class)
 fun buildPlayerExtractorsFactory(): DefaultExtractorsFactory =
@@ -63,7 +64,7 @@ private val LOCAL_MEDIA_SCHEMES = setOf("content", "file")
  * named `.mp4` and its bytes are Matroska.
  */
 @OptIn(UnstableApi::class)
-internal class SchemeAwarePlayerExtractorsFactory : DefaultExtractorsFactory() {
+internal class SchemeAwarePlayerExtractorsFactory : ExtractorsFactory {
 
     private val networkFactory = buildPlayerExtractorsFactory()
     private val localFactory = DefaultExtractorsFactory()

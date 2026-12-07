@@ -8,6 +8,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
@@ -280,14 +281,14 @@ class PlayerExtractorsTest {
         return DriveOutcome(sniffed, outcome, input.seeks.toList(), output.samples)
     }
 
-    private fun matroskaFromFactory(factory: DefaultExtractorsFactory): Extractor {
+    private fun matroskaFromFactory(factory: ExtractorsFactory): Extractor {
         return matroskaFromFactoryFor(
             factory,
             Uri.parse("https://example.invalid/salaar.mkv"),
         )
     }
 
-    private fun matroskaFromFactoryFor(factory: DefaultExtractorsFactory, uri: Uri): Extractor {
+    private fun matroskaFromFactoryFor(factory: ExtractorsFactory, uri: Uri): Extractor {
         val extractors = factory.createExtractors(uri, emptyMap())
         return extractors.first { it is MatroskaExtractor }
     }
