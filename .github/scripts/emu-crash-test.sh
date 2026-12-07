@@ -897,8 +897,13 @@ if [ -n "$CRASH_LINES" ]; then
   fail "logcat shows crash lines for $APP_PKG since the relaunch: $(echo "$CRASH_LINES" | head -c 300 | tr '\n' ' ')"
 fi
 # The on-device crash recorder is the first thing to read if the app
-# ever crashes again — pull it if it exists.
-CRASH_FILES="$(adb shell run-as "$APP_PKG" ls files/crashes 2>/dev/null | tr -d '\r' || true)"
+# ever crashes again — pull it if it exists. Only crash-<timestamp>.txt
+# files are crash reports (CrashRecorder.kt CRASH_PREFIX "crash-").
+# breadcrumbs.txt is the recorder's running log, written on every launch —
+# its existence proves the app ran, not that it crashed (run 13 failed on
+# it: two "crash handlers installed" lines, zero crashes, logcat FATAL
+# EXCEPTION = 0).
+CRASH_FILES="$(adb shell run-as "$APP_PKG" ls files/crashes 2>/dev/null | tr -d '\r' | grep '^crash-' || true)"
 if [ -n "$CRASH_FILES" ]; then
   echo "Crash recorder files present: $CRASH_FILES" >&2
   for f in $CRASH_FILES; do
@@ -965,15 +970,16 @@ stop_video
 if [ -n "${LOG_PID:-}" ]; then kill "$LOG_PID" 2>/dev/null || true; sleep 1; fi
 grep -i -E 'AndroidRuntime|FATAL|crash' "$OUT/logcat.txt" | tail -100 > "$OUT/logcat-crashes.txt" || true
 # Final crash-recorder check (belt and braces — the run must not end
-# with a crash file the reopen check missed).
-CRASH_FILES_FINAL="$(adb shell run-as "$APP_PKG" ls files/crashes 2>/dev/null | tr -d '\r' || true)"
+# with a crash file the reopen check missed). Same filter as above:
+# crash-*.txt only, never breadcrumbs.txt (the launch log).
+CRASH_FILES_FINAL="$(adb shell run-as "$APP_PKG" ls files/crashes 2>/dev/null | tr -d '\r' | grep '^crash-' || true)"
 if [ -n "$CRASH_FILES_FINAL" ]; then
   for f in $CRASH_FILES_FINAL; do
     adb exec-out run-as "$APP_PKG" cat "files/crashes/$f" > "$OUT/crash-final-$f" 2>/dev/null || true
   done
   fail "crash recorder files exist at end of run: $CRASH_FILES_FINAL"
 fi
-verdict "CRASHES-EMPTY: filesDir/crashes/ is empty"
+verdict "CRASHES-EMPTY: no crash files in filesDir/crashes/ (breadcrumbs.txt is the launch log, not a crash)"
 verdict "PASS: download -> force-stop -> reopen clean -> downloaded file plays (APK 2701, '$TITLE' $BAND)"
 ls -la "$OUT"
 echo "CRASH TEST DONE: $(ls "$OUT"/*.png 2>/dev/null | wc -l) screenshots, $(ls "$OUT"/*.mp4 2>/dev/null | wc -l) videos, logcat $(wc -c < "$OUT/logcat.txt") bytes"
