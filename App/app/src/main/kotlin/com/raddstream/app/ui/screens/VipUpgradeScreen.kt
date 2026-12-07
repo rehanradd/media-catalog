@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -786,6 +787,43 @@ private fun PendingCard(
     currency: String,
     onCancel: () -> Unit,
 ) {
+    // ST-9 (Dec 2026): "Remove request" asks first — low stakes (the
+    // reference is local-only, never sent), but a tap should still mean
+    // it. Same confirm shape as the Cancel VIP Pass dialog above.
+    var showRemoveConfirm by remember { mutableStateOf(false) }
+    if (showRemoveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRemoveConfirm = false },
+            title = { Text("Remove this request?") },
+            text = {
+                Text(
+                    "This reference is held on this device only and was never " +
+                        "sent to the operator. Removing it deletes it here — " +
+                        "it does not cancel a transfer you already made.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RaddTokens.Shape.Pill,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        showRemoveConfirm = false
+                        onCancel()
+                    },
+                ) {
+                    Text("Yes, remove it")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRemoveConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Keep it")
+                }
+            },
+        )
+    }
     val plan = VipPlan.fromStorage(pending.plan)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -837,7 +875,7 @@ private fun PendingCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = onCancel) { Text("Remove request") }
+            TextButton(onClick = { showRemoveConfirm = true }) { Text("Remove request") }
         }
     }
 }

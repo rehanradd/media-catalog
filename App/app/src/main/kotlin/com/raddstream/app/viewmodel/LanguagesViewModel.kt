@@ -127,6 +127,9 @@ class LanguagesViewModel @Inject constructor(
      * The subtitle size, 50..200 % — the same number the player sheet's slider
      * writes. Only the size moves: the other four style fields ride along
      * untouched, read fresh from the store at the moment of the write.
+     *
+     * ST-8 (Dec 2026): the slider calls [previewSubtitleSize] on every drag
+     * tick and this one only on release — a drag used to persist every tick.
      */
     fun setSubtitleSize(percent: Int) {
         val safe = percent.coerceIn(50, 200)
@@ -135,5 +138,10 @@ class LanguagesViewModel @Inject constructor(
             val current = settingsRepository.subtitleStyle.first()
             settingsRepository.saveSubtitleStyle(current.copy(sizePercent = safe))
         }
+    }
+
+    /** ST-8 (Dec 2026): the drag preview — state only, no store write. */
+    fun previewSubtitleSize(percent: Int) {
+        _uiState.update { it.copy(subtitleSizePercent = percent.coerceIn(50, 200)) }
     }
 }

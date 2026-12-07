@@ -1036,6 +1036,7 @@ fun RaddStreamNavGraph(
                     },
                     showDiagnostics = DiagnosticsBus.isEnabled(),
                     scrollToContact = backStackEntry.arguments?.getString(Screen.Settings.ARG_SCROLL_TO) == Screen.Settings.SCROLL_TO_CONTACT,
+                    scrollToKidsLock = backStackEntry.arguments?.getString(Screen.Settings.ARG_SCROLL_TO) == Screen.Settings.SCROLL_TO_KIDS_LOCK,
                     )
                 }
             }
@@ -1166,8 +1167,9 @@ fun RaddStreamNavGraph(
                     onOpenHelp = { navController.navigate(Screen.Help.route) },
                     // Kids Lock lives in Settings (its card is in the
                     // Playback group); the hub row opens Settings, where
-                    // the PIN flow already is.
-                    onOpenKidsLock = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },
+                    // the PIN flow already is — and lands on the card
+                    // itself (ST-5), not the top of the screen.
+                    onOpenKidsLock = { navController.navigate(Screen.Settings.createRoute(Screen.Settings.SCROLL_TO_KIDS_LOCK)) },
                     // Audit Q13 (Dec 2026): the hub's Browse Titles row
                     // switches to the Home tab — the same block as the
                     // Downloads row, so the tab is selected and no second

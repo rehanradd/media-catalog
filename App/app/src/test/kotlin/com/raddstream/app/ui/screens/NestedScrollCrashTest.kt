@@ -877,7 +877,6 @@ class NestedScrollCrashTest {
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     AccountNavRow(
-                        paywallVisible = true,
                         onOpenDashboard = {},
                         onOpenProfile = {},
                     )

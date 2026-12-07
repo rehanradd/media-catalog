@@ -181,7 +181,7 @@ data class SettingsUiState(
     val planMonthlyPkr: Int = 0,
     val planYearlyPkr: Int = 0,
     /**
-     * The contact form's whole state. The message lives only until it is sent. */
+     * The contact dialog's whole state. The message lives only until it is sent. */
     val contact: ContactUiState = ContactUiState(),
     /**
      * The regional-dub choice the onboarding screen wrote, normalized. Seeded with
@@ -257,26 +257,19 @@ data class AccountUiState(
 }
 
 /**
- * The contact form's whole state. The category ids are the panel's own five
- * (`contact_messages.category`); the labels are what the chips show. The
- * email is optional — it is only how the operator replies — and the server
- * stores it masked, so this screen never shows a full address back.
+ * The contact dialog's whole state. The in-app form (category, subject,
+ * body, email, POST /api/v1/contact) is gone — removal candidate 7, Dec
+ * 2026: the dialog replaced it, so the form had no UI left and its submit
+ * path was dead code. What remains is what the dialog itself needs: whether
+ * it is open, and the one-line answer the card keeps. The endpoint stays
+ * in the API — Help's report and Detail's broken-stream report still
+ * POST to it.
  */
 data class ContactUiState(
     val showForm: Boolean = false,
-    val category: String = "other",
-    val subject: String = "",
-    val body: String = "",
-    val email: String = "",
-    val isSending: Boolean = false,
     val message: String? = null,
     val messageIsError: Boolean = false,
-) {
-    companion object {
-        val CATEGORY_IDS: List<String> = listOf("bug", "payment", "content", "takedown", "other")
-        val CATEGORY_LABELS: List<String> = listOf("Bug", "Payment", "Content", "Takedown", "Other")
-    }
-}
+)
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -736,22 +729,26 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.saveKeepTtlHours(value.hours) }
     }
 
-    fun setDynamicColor(value: Boolean) {
-        updatePrefs { it.copy(dynamicColor = value) }
-        viewModelScope.launch { settingsRepository.saveDynamicColorEnabled(value) }
-    }
-
     /**
      * The persisted audio level. Written straight through to the same store the player
      * reads, so a mix made here is the mix the next playback starts with — and the caption
      * the screen shows comes from [AudioBoostUi.honestSummary], which states the applied
      * total: the part above the player's 100% ceiling is applied by the enhancement
      * processor, so the applied value is the requested level.
+     *
+     * ST-8 (Dec 2026): the slider calls [previewAudioBoost] on every drag
+     * tick and this one only on release — a drag used to persist every
+     * tick. The preview moves the painted level; only this writes the store.
      */
     fun setAudioBoost(level: Float) {
         val safe = AudioBoostUi.offeredLevel(level)
         updatePrefs { it.copy(audioBoost = safe) }
         viewModelScope.launch { settingsRepository.saveAudioBoostLevel(safe) }
+    }
+
+    /** ST-8 (Dec 2026): the drag preview — state only, no store write. */
+    fun previewAudioBoost(level: Float) {
+        updatePrefs { it.copy(audioBoost = AudioBoostUi.offeredLevel(level)) }
     }
 
     /**
@@ -781,7 +778,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.saveDefaultQuality(band) }
     }
 
-    /** The subtitle size, 50..200 % — the same number the player sheet's slider writes. */
+    /**
+     * The subtitle size, 50..200 % — the same number the player sheet's slider writes.
+     *
+     * ST-8 (Dec 2026): the slider calls [previewSubtitleSize] on every drag
+     * tick and this one only on release — a drag used to persist every tick.
+     */
     fun setSubtitleSize(percent: Int) {
         val safe = percent.coerceIn(50, 200)
         updatePrefs { it.copy(subtitleSizePercent = safe) }
@@ -789,6 +791,11 @@ class SettingsViewModel @Inject constructor(
             val current = settingsRepository.subtitleStyle.first()
             settingsRepository.saveSubtitleStyle(current.copy(sizePercent = safe))
         }
+    }
+
+    /** ST-8 (Dec 2026): the drag preview — state only, no store write. */
+    fun previewSubtitleSize(percent: Int) {
+        updatePrefs { it.copy(subtitleSizePercent = percent.coerceIn(50, 200)) }
     }
 
     private fun updatePrefs(transform: (UserPreferences) -> UserPreferences) {
@@ -1056,83 +1063,6 @@ class SettingsViewModel @Inject constructor(
 
     fun closeContactForm() {
         _uiState.update { it.copy(contact = it.contact.copy(showForm = false)) }
-    }
-
-    fun onContactCategoryChanged(value: String) {
-        _uiState.update { it.copy(contact = it.contact.copy(category = value)) }
-    }
-
-    fun onContactSubjectChanged(value: String) {
-        _uiState.update { it.copy(contact = it.contact.copy(subject = value)) }
-    }
-
-    fun onContactBodyChanged(value: String) {
-        _uiState.update { it.copy(contact = it.contact.copy(body = value)) }
-    }
-
-    fun onContactEmailChanged(value: String) {
-        _uiState.update { it.copy(contact = it.contact.copy(email = value)) }
-    }
-
-    /**
-     * Send the form to the operator's inbox. The body is the only required
-     * field — a message with nothing in it is not a message. On success the
-     * form closes and its fields clear, and the card keeps the one-line
-     * answer; on failure the text stays exactly as typed, so a dropped
-     * connection costs a retry, not a rewrite.
-     */
-    fun submitContact() {
-        val contact = _uiState.value.contact
-        if (contact.isSending) return
-        if (contact.body.isBlank()) {
-            _uiState.update {
-                it.copy(contact = it.contact.copy(message = "Write your message first.", messageIsError = true))
-            }
-            return
-        }
-        // The card's own precondition, said in the dialog rather than in the
-        // card's message slot: a message is a row on a catalog, and with no
-        // address there is no catalog to write to.
-        if (_uiState.value.serverUrl.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    contact = it.contact.copy(
-                        message = refusalSentence(Refusal.NO_SERVER),
-                        messageIsError = true,
-                    ),
-                )
-            }
-            return
-        }
-        _uiState.update {
-            it.copy(contact = it.contact.copy(isSending = true, message = null, messageIsError = false))
-        }
-        viewModelScope.launch {
-            val sent = catalogRepository.submitContact(
-                category = contact.category,
-                subject = contact.subject.trim(),
-                body = contact.body.trim(),
-                accountHint = contact.email.trim().takeIf { it.isNotEmpty() },
-            )
-            _uiState.update {
-                if (sent) {
-                    it.copy(
-                        contact = ContactUiState(
-                            message = "Sent. If you left an email, we can reply to it.",
-                            messageIsError = false,
-                        ),
-                    )
-                } else {
-                    it.copy(
-                        contact = it.contact.copy(
-                            isSending = false,
-                            message = "Could not send. Check your connection and try again.",
-                            messageIsError = true,
-                        ),
-                    )
-                }
-            }
-        }
     }
 
     /**

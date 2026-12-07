@@ -85,7 +85,10 @@ fun LanguagesScreen(
             state = state,
             onAudioSelect = { viewModel.setAudioLanguage(it) },
             onSubtitleSelect = { viewModel.setSubtitleLanguage(it) },
-            onSizeChange = { viewModel.setSubtitleSize(it) },
+            // ST-8 (Dec 2026): a drag previews; the store is written once,
+            // when the thumb is released.
+            onSizeChange = { viewModel.previewSubtitleSize(it) },
+            onSizeChangeFinished = { viewModel.setSubtitleSize(state.subtitleSizePercent) },
             modifier = Modifier.padding(contentPadding),
         )
     }
@@ -101,6 +104,8 @@ internal fun LanguagesContent(
     onAudioSelect: (String) -> Unit,
     onSubtitleSelect: (String) -> Unit,
     onSizeChange: (Int) -> Unit,
+    /** ST-8 (Dec 2026): fires when the size thumb is released — the persist. */
+    onSizeChangeFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -158,6 +163,7 @@ internal fun LanguagesContent(
                     Slider(
                         value = state.subtitleSizePercent.toFloat(),
                         onValueChange = { onSizeChange(it.toInt()) },
+                        onValueChangeFinished = onSizeChangeFinished,
                         valueRange = 50f..200f,
                         modifier = Modifier.fillMaxWidth(),
                     )

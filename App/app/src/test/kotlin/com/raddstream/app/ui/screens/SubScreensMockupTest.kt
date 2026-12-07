@@ -379,10 +379,35 @@ class SubScreensMockupTest {
                 )
             }
         }
+        // ST-1 (Dec 2026): "Clear all" asks first — the tap alone clears
+        // nothing; only the dialog's confirm does.
         compose.onNodeWithText("Clear all").performClick()
+        assertTrue(!cleared)
+        compose.onNodeWithText("Clear all history?").assertIsDisplayed()
+        compose.onNodeWithText("Clear all history").performClick()
         assertTrue(cleared)
         compose.onNodeWithTag("history_remove").performClick()
         assertEquals("Suno Chanda", removed?.title)
+    }
+
+    @Test
+    fun historyClearAllCancelKeepsHistory() {
+        var cleared = false
+        compose.setContent {
+            RaddStreamTheme {
+                WatchHistoryContent(
+                    rows = listOf(historyRow()),
+                    onBackClick = {},
+                    onClearAll = { cleared = true },
+                    onRemove = {},
+                    onPostClick = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Clear all").performClick()
+        compose.onNodeWithText("Keep history").performClick()
+        assertTrue(!cleared)
+        compose.onNodeWithText("Clear all history?").assertDoesNotExist()
     }
 
     @Test

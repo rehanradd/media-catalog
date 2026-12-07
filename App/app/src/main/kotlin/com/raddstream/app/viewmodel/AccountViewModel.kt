@@ -42,6 +42,13 @@ data class AccountOverviewUiState(
     val createdAt: Double? = null,
     val lastSeenAt: Double? = null,
     /**
+     * ST-4 (Dec 2026): the account label, as typed in Settings. It is a
+     * device-local note ("shown on this device only… tell your own account
+     * apart") — Profile is where it is shown, so the field finally has a
+     * reader. Blank when no label was ever typed.
+     */
+    val accountLabel: String = "",
+    /**
      * Free launch: the VIP upsell renders only while the operator's
      * quality gate is ON. The gate flag is the free-launch switch — gate
      * OFF means every viewer is premium. Defaults true (gate on) so a
@@ -107,6 +114,13 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.qualityGateEnabled.collect { enabled ->
                 _uiState.update { it.copy(paywallVisible = enabled) }
+            }
+        }
+        // ST-4 (Dec 2026): the label rides the same store Settings writes
+        // — Profile is its reader, so the two can never disagree.
+        viewModelScope.launch {
+            settingsRepository.accountLabel.collect { label ->
+                _uiState.update { it.copy(accountLabel = label.orEmpty()) }
             }
         }
         // Screenshot pass 2, issue 10 (30 Nov 2026): the Dashboard's My
