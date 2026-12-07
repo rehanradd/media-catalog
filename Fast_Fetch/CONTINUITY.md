@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 325 session files (322 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 328 session files (325 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,7 +71,10 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Auto-grow build: dub_status migration) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-build.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Prepare [] on press-verified works) — verbatim in `checkpoints/20261206-continuity-rotation-prepare-empty-qualities.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Phase 0 gates G1.2-G1.4) — verbatim in `checkpoints/20261206-continuity-rotation-adult-g12-g14.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
@@ -82,8 +85,3 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged
-
-## 2026-12-07 - PL-14 server: a 429 is not a dead link (fix/prepare-server)
-- Root cause (session 53ec5e09): first Play spun ~19 s, then the "slow down" sheet (HTTP 429), then Retry played. A transient 429 was terminal server-side: `_stage2_probe` retried 403/transport once, never `rate_limited`; a 429 recorded `probe_failed`/`unwrap_failed` (12 h negative cache); HubCDN 429 stops the unwrap + 60 s blackout; circuit struck on 429; prepare never re-tried a 429 in 15 s.
-- Fix: probe retries `rate_limited` once after 2 s; 429s exempt from all six negative-cache recordings; 429 resolves answer `rate_limited: True` + `fail_cause` 429; circuit never strikes on 429; prepare retries 429 candidates once after 2 s inside deadline/cap, dead never.
-- Tests (7 new): test_database x4, test_resolved_cache x1, test_api_v2 x2. Local: test_database OK (skip 1), api_v2 156/156, test_resolved_cache 144/144, docs_invariants 22/22, +8 suites OK. Rotated Prepare-timeout entry (324->325).
