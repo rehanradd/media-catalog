@@ -5,7 +5,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -13,36 +12,28 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
 import com.raddstream.app.ui.theme.RaddStreamTheme
-import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * DT-5 + removals (Dec 2026): the utility row is two visible actions
- * with captions — Save · Share — plus a More overflow [Report,
- * Similar]. The captions are visible (Audit Q6 put them back), so
- * these tests pin what the page itself can pin: only the two are
- * visible with the menu closed, the overflow carries the rest and
- * fires each one, every target is 48dp, and the row holds at 200%
- * font scale — two actions + More cannot drop out the way the old
- * four-to-five did at 1.3x. The actions are found by their spoken
- * names (contentDescription). The utility Download is gone — it
- * mirrored the primary Download pill directly above it — the Rate
- * thumbs are gone (votes fed an invisible on-device ranker), and
- * the "Notify me" bell is gone (a daily check the viewer never
- * sees), so "Download" appears once on the page now: the hero pill.
- * The scroll to the "More Like This" rail behind Similar is the dead
- * end's bringIntoView, owned by DetailContent — this file pins the
- * tap reaches it (the menu closes), not the scroll itself.
+ * Spacious pass (Dec 2026): the utility row is GONE from Detail —
+ * Save + Share live in the top bar's corner cluster, Report +
+ * Similar in its More overflow (both owned by the outer Detail
+ * screen, not by [DetailContent]). These tests pin what the page
+ * itself can pin: no Save/Share/More node survives in the content,
+ * the overflow's actions are not on the page while the menu is
+ * closed — they were never in the content at all — and the hero
+ * pill is still the only Download on the page. The removed actions
+ * are gone from the content, not hidden: no Rate group, no utility
+ * Download mirror, no Follow bell anywhere.
  */
 @RunWith(RobolectricTestRunner::class)
 class DetailUtilityRowTest {
@@ -74,7 +65,6 @@ class DetailUtilityRowTest {
         postDetail: PostDetail = post,
         isSeries: Boolean = true,
         similarTitles: List<Post> = listOf(Post(id = 2, title = "Jawan 2")),
-        onReport: () -> Unit = {},
         downloadLabel: String = "Download · 720p · 1.3 GB",
         downloadEnabled: Boolean = true,
         onDownloadPrimary: () -> Unit = {},
@@ -106,7 +96,7 @@ class DetailUtilityRowTest {
                         isFavorite = false,
                         onToggleFavorite = {},
                         onShare = {},
-                        onReport = onReport,
+                        onReport = {},
                         contentPadding = PaddingValues(0.dp),
                     )
                 }
@@ -114,65 +104,26 @@ class DetailUtilityRowTest {
         }
     }
 
-    private fun openOverflow() {
-        compose.onNodeWithContentDescription("More actions")
-            .performScrollTo()
-            .performClick()
-    }
-
     @Test
-    fun twoVisibleActionsOnly() {
+    fun utilityRowIsGoneFromDetailContent() {
         content()
-        // Audit Q6 (Dec 2026): the captions are back — each action shows
-        // its short verb under the icon, and the spoken names still find
-        // them. "Download" appears once on the page now: the hero pill's
-        // short verb. The removed actions are gone, not hidden: no Rate
-        // group, no utility Download mirror, no Follow bell anywhere.
-        compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
+        // The row's actions live in the top bar now, not in the
+        // content — no Save/Share/More node, no visible caption.
+        compose.onNodeWithContentDescription("Save to My List").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Share").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More actions").assertDoesNotExist()
+        compose.onNodeWithText("Save").assertDoesNotExist()
+        compose.onNodeWithText("Share").assertDoesNotExist()
+        compose.onNodeWithText("More").assertDoesNotExist()
         compose.onAllNodesWithText("Download").assertCountEquals(1)
         compose.onNodeWithText("Rate").assertDoesNotExist()
         compose.onNodeWithContentDescription("Like this title").assertDoesNotExist()
         compose.onNodeWithContentDescription("Dislike this title").assertDoesNotExist()
-        // The overflow's actions are not on the page while the menu is
-        // closed — Report never at icon parity with Save, Similar never
-        // a visible icon at all, Follow never a sixth identical icon.
+        // Report and Similar are top-bar More menu items now — they
+        // are not in the content either, menu open or closed.
         compose.onNodeWithText("Report").assertDoesNotExist()
         compose.onNodeWithText("Similar").assertDoesNotExist()
         compose.onNodeWithText("Notify me").assertDoesNotExist()
-    }
-
-    @Test
-    fun overflowCarriesReportSimilar() {
-        content()
-        openOverflow()
-        compose.onNodeWithText("Report").assertIsDisplayed()
-        compose.onNodeWithText("Similar").assertIsDisplayed()
-        compose.onNodeWithText("Notify me").assertDoesNotExist()
-    }
-
-    @Test
-    fun overflowReportFires() {
-        var reported = false
-        content(onReport = { reported = true })
-        openOverflow()
-        compose.onNodeWithContentDescription("Report a broken stream").performClick()
-        assertEquals(true, reported)
-    }
-
-    @Test
-    fun overflowSimilarFiresAndClosesTheMenu() {
-        content()
-        openOverflow()
-        compose.onNodeWithContentDescription("Show similar titles").performClick()
-        // The tap reaches the scroll-to-rail action and the menu closes
-        // behind it — the rail scroll itself is DetailContent's
-        // bringIntoView, not this row's to prove.
-        compose.onNodeWithText("Report").assertDoesNotExist()
     }
 
     @Test
@@ -191,51 +142,29 @@ class DetailUtilityRowTest {
     }
 
     @Test
-    fun targetsAre48dp() {
-        content()
-        compose.onNodeWithContentDescription("Save to My List")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("Share")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("More actions")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-    }
-
-    @Test
-    fun iconsHoldAt200PercentFontScale() {
+    fun noUtilityRowAt200PercentFontScale() {
         // The round-6 clip: at 1.3x "Similar" silently dropped out of
-        // the old row. At 2.0x every visible action is still on the
-        // page, still 48dp — and the captions are still there too
-        // (Audit Q6: the short verbs under the icons). TalkBack still
-        // hears the full names. Two actions + More cannot drop out
-        // the way the old four-to-five did.
+        // the old row. The row is gone now, so at 2.0x there is
+        // nothing to clip — the pill is still on the page, and no
+        // utility action reappears at any scale.
         content(fontScale = 2f)
-        compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("More").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Save to My List")
+        compose.onNodeWithTag(PrimaryDownloadPillTag)
             .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithContentDescription("More actions")
-            .performScrollTo()
-            .assertHeightIsAtLeast(48.dp)
+            .assertIsDisplayed()
+        compose.onNodeWithContentDescription("Save to My List").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Share").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More actions").assertDoesNotExist()
     }
 
     @Test
-    fun movieRowIsTheSameAsSeriesRow() {
+    fun movieContentHasNoUtilityRowEither() {
         // A film has no next episode and no handle-dependent actions
-        // any more — the row is Save · Share + More on a movie exactly
-        // as on a series, with no Rate group anywhere.
+        // any more — the content carries no utility row on a movie
+        // exactly as on a series, with no Rate group anywhere.
         content(postDetail = moviePost, isSeries = false, similarTitles = emptyList())
-        compose.onNodeWithContentDescription("Save to My List").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Save to My List").assertDoesNotExist()
         compose.onNodeWithText("Rate").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Share").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("More actions").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Share").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More actions").assertDoesNotExist()
     }
 }

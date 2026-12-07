@@ -22,7 +22,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,26 +77,17 @@ fun QualityRungCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = scopeTitle?.let { "Quality · $it" } ?: "Quality",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
-        Text(
-            // Detail review (Nov 2026, P0): when no rung plays here there
-            // is no Auto to play — the card is a download list, so name the
-            // real state instead of promising Auto. `R.string` strings are
-            // resourced (the old line was a hardcoded literal).
-            text = if (ladder.options.any { it.playsHere }) {
-                stringResource(R.string.detail_quality_auto_plays)
-            } else {
-                stringResource(R.string.detail_quality_select_download)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // Spacious pass (Dec 2026): the explanatory line ("Auto plays
+        // the best copy…") left the card — the sheet that hosts it
+        // carries that sentence as its own subtitle now, so the card
+        // opens straight on the rungs.
         // D-1: the effective auto band, not the server pointer. The gate nulls
         // `autoBand` when it gates the server's auto rung out (Salaar, free
         // user: the server points at 2160p, the gate keeps 720p) — and with a
@@ -165,7 +155,7 @@ private fun RungRow(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -192,30 +182,11 @@ private fun RungRow(
                         contentDescription = "$tier tier, ${option.title}",
                     )
                 }
-                Text(
-                    text = option.detailLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (option.downloadOnly) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    // Robo run 3: every rung's subtext said bare "Plays here",
-                    // identical across rungs — so the line carries its rung.
-                    modifier = Modifier.semantics {
-                        contentDescription = "${option.title}: ${option.detailLine}"
-                    },
-                )
-                // The honest facts, each only when measured: the print's audio
-                // languages, the copy's stream shape, and what an hour of it
-                // costs in data. A rung whose copy was never probed shows no
-                // category rather than a guessed one, and a rung with no stored
-                // languages shows no audio.
-                // Audit #31: "Resumable" is dropped — it is a server word, and
-                // the detail screen's capability chips no longer carry it either.
-                // Audit #11: the data estimate surfaces Data Saver's promise
-                // here on the detail screen, in the same words the player
-                // quality picker already uses.
+                // Spacious pass (Dec 2026): the detail line and the
+                // facts are ONE labelSmall line now — "Plays here ·
+                // Hindi + English audio · ≈ 1.5 GB/hour" — instead of
+                // two stacked lines saying the same thing twice. The
+                // spoken line carries the rung, as before.
                 val facts = listOfNotNull(
                     audioBadgeText(dualAudio = false, languages = option.audioLanguages),
                     option.streamCategory?.label,
@@ -224,16 +195,23 @@ private fun RungRow(
                     // same line as its audio — "Hindi audio · your pick".
                     "your pick".takeIf { isPick },
                 ).joinToString(" · ")
-                if (facts.isNotEmpty()) {
+                val mergedLine = listOfNotNull(
+                    option.detailLine.takeIf { it.isNotBlank() },
+                    facts.takeIf { it.isNotEmpty() },
+                ).joinToString(" · ")
+                if (mergedLine.isNotEmpty()) {
                     Text(
-                        text = facts,
+                        text = mergedLine,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        // Robo run 7: every rung's facts line said the same
-                        // "Hindi + English audio" — the spoken line carries
-                        // its rung, the same pattern as the detail line above.
+                        color = if (option.downloadOnly) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        // Robo run 3: every rung's subtext said bare "Plays here",
+                        // identical across rungs — so the line carries its rung.
                         modifier = Modifier.semantics {
-                            contentDescription = "${option.title}: $facts"
+                            contentDescription = "${option.title}: $mergedLine"
                         },
                     )
                 }

@@ -25,7 +25,8 @@ import org.robolectric.RobolectricTestRunner
  * detail page itself.
  *
  * P1-6 (Nov 2026): the one exception the audit now mandates — a single
- * upgrade affordance ("4K — Upgrade") on the page, naming the top locked
+ * upgrade affordance (the trailing "🔒 4K" chip on the Video row,
+ * spacious pass Dec 2026) on the page, naming the top locked
  * band. It is the only upsell the page may carry: no "Go VIP" card, no
  * locked-message sentence, no chip per locked band (pinned by
  * DetailQualitySelectorTest).

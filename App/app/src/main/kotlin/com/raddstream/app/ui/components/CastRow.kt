@@ -32,7 +32,7 @@ import com.raddstream.app.ui.theme.brandSp
 
 /**
  * The cast row: one tappable person per actor, in the order the catalog
- * lists them. A horizontal [LazyRow] of circular photos (56dp, Coil via
+ * lists them. A horizontal [LazyRow] of circular photos (48dp, Coil via
  * [CatalogImage]) with the name below (2 lines max, 12sp). Tap opens the
  * Actor screen. A photo that is missing — no TMDb match, or no profile
  * photo — shows an initials circle, never a wrong photo: [photos] maps
@@ -49,7 +49,7 @@ fun CastRow(
     photos: Map<String, String?>,
     onActorClick: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = "Cast",
             style = MaterialTheme.typography.titleMedium,
@@ -57,7 +57,7 @@ fun CastRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(end = 16.dp),
         ) {
             items(cast, key = { it }) { actor ->
@@ -75,7 +75,7 @@ fun CastRow(
 private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
     Column(
         modifier = Modifier
-            .width(72.dp)
+            .width(64.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick, role = Role.Button)
             // The whole item is one button named for the actor; the
@@ -97,7 +97,7 @@ private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
                 url = photoUrl,
                 contentDescription = null,
                 fallbackLabel = null,
-                modifier = Modifier.size(56.dp).clip(CircleShape),
+                modifier = Modifier.size(48.dp).clip(CircleShape),
             )
         } else {
             // Audit Q10 (Dec 2026): a person's initials in the circle read as
@@ -109,7 +109,7 @@ private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
             // who it is, so the initials carry no semantics of their own.
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .clearAndSetSemantics { },

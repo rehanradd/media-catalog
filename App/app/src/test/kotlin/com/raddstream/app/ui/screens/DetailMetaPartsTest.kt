@@ -24,6 +24,7 @@ class DetailMetaPartsTest {
         year: Int? = null,
         language: String? = null,
         runtimeMinutes: Int? = null,
+        imdbRating: String? = null,
     ) = PostDetail(
         id = 1,
         title = "Jawan",
@@ -31,6 +32,7 @@ class DetailMetaPartsTest {
         runtimeMinutes = runtimeMinutes,
         contentType = contentType,
         language = language,
+        imdbRating = imdbRating,
     )
 
     @Test
@@ -108,6 +110,42 @@ class DetailMetaPartsTest {
                 post(contentType = "movie", year = 2023, language = "Hindi", runtimeMinutes = 169),
                 seasonCount = 0,
                 matchPercent = null,
+            ),
+        )
+    }
+
+    // ── Spacious pass (Dec 2026): the ★ rating folds into the meta line ──
+
+    @Test
+    fun ratingFoldsIntoTheMetaLineAsAStar() {
+        // "★7.4 · 2026 · 1h 42m" — the rating sits right after the
+        // Match % (when one exists) and before the year, so the title
+        // block keeps one row instead of two and the pill stands alone.
+        assertEquals(
+            listOf("★7.4", "2023", "2 h 49 m"),
+            detailMetaParts(
+                post(contentType = "movie", year = 2023, language = "Hindi", runtimeMinutes = 169, imdbRating = "7.4"),
+                seasonCount = 0,
+            ),
+        )
+        assertEquals(
+            listOf("97% Match", "★7.4", "2023", "2 h 49 m"),
+            detailMetaParts(
+                post(contentType = "movie", year = 2023, language = "Hindi", runtimeMinutes = 169, imdbRating = "7.4"),
+                seasonCount = 0,
+                matchPercent = 97,
+            ),
+        )
+    }
+
+    @Test
+    fun noRatingMeansNoStarInTheMetaLine() {
+        // An unrated title paints no star — never "★ 0.0".
+        assertEquals(
+            listOf("2023", "2 h 49 m"),
+            detailMetaParts(
+                post(contentType = "movie", year = 2023, runtimeMinutes = 169, imdbRating = "0.0"),
+                seasonCount = 0,
             ),
         )
     }

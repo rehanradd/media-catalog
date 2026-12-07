@@ -87,7 +87,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,7 +96,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -355,6 +353,12 @@ fun DetailScreen(
 
     var showReportDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    // Spacious pass (Dec 2026): the Similar scroll-to-rail used to live
+    // in the utility row's More overflow; the row is gone, so the top-bar
+    // More menu carries it now. The rail's bringIntoView requester still
+    // lives in [DetailContent] — this counter is the signal that asks it
+    // to scroll (0 = never asked).
+    var similarScrollSignal by remember { mutableStateOf(0) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -393,6 +397,48 @@ fun DetailScreen(
                 },
                 actions = {
                     if (!state.isLoading) {
+                        // Spacious pass (Dec 2026): Save + Share live in
+                        // the top-right corner now, as icon-only 48dp
+                        // scrim circles — the utility row under the
+                        // synopsis is gone, and nothing it carried is
+                        // lost: Save/Share are here, Report/Similar
+                        // stay in the More overflow below. Order:
+                        // Save, Share, Cast (when a receiver exists),
+                        // More — 8dp between circles. Saved is a
+                        // filled heart in JADE primary (never the
+                        // secondary tint — it reads coral/red);
+                        // unsaved is the outline heart in onSurface.
+                        // Only once a title is actually on screen — the
+                        // Kids-block refusal page shows no title
+                        // actions at all, and an error page has no
+                        // title to save or share.
+                        if (state.post != null && !state.kidsBlocked) {
+                            DetailTopBarTarget(onClick = viewModel::toggleFavorite) {
+                                Icon(
+                                    painterResource(
+                                        if (state.isFavorite) R.drawable.ic_action_favorite_filled
+                                        else R.drawable.ic_action_favorite_border,
+                                    ),
+                                    contentDescription = favoriteActionLabel(state.isFavorite),
+                                    tint = if (state.isFavorite) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            state.post?.let { post ->
+                                DetailTopBarTarget(onClick = { shareTitle(context, post) }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_action_share_filled),
+                                        contentDescription = "Share",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                        }
                         // Detail redesign (Nov 2026): Cast lives here now,
                         // not in the player — the player is for watching,
                         // this page is for choosing. The icon shows only
@@ -403,15 +449,16 @@ fun DetailScreen(
                         // and Play then hands the title to the TV.
                         if (state.castAvailable) {
                             DetailCastButton()
+                            Spacer(Modifier.width(8.dp))
                         }
                         // Detail redesign (Nov 2026): no competitor puts
                         // a report affordance in the top bar of a title
                         // page. The function stays — it lives in the More
                         // overflow now, one tap further from the title.
-                        // Detail review (Nov 2026, P1): Report stays in
-                        // the More menu AND in the utility row under the
-                        // synopsis — the bar for discoverability, the row
-                        // for thumb reach.
+                        // Spacious pass (Dec 2026): the utility row is
+                        // gone, so the More menu is the only home for
+                        // Report — and for Similar, which scrolls to
+                        // the "More Like This" rail below.
                         Box {
                             DetailTopBarTarget(onClick = { showMoreMenu = true }) {
                                 Icon(
@@ -446,6 +493,27 @@ fun DetailScreen(
                                         showReportDialog = true
                                     },
                                 )
+                                // Spacious pass (Dec 2026): Similar moved
+                                // here from the deleted utility row's
+                                // overflow — same depth (More → Similar),
+                                // same scroll to the "More Like This"
+                                // rail, only when the rail has titles.
+                                if (state.similarTitles.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Similar") },
+                                        leadingIcon = {
+                                            Icon(
+                                                painterResource(R.drawable.ic_action_star),
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            similarScrollSignal++
+                                        },
+                                        modifier = Modifier.semantics { contentDescription = "Show similar titles" },
+                                    )
+                                }
                             }
                         }
                     }
@@ -676,6 +744,7 @@ fun DetailScreen(
                     shareTitle(context, post)
                 },
                 onReport = { showReportDialog = true },
+                browseSimilarSignal = similarScrollSignal,
                 onOpenLanguages = onOpenLanguages,
                 // P1-6 (Nov 2026): the quality selector — the "Video:"
                 // row names the pick and opens the browse sheet; a locked
@@ -872,7 +941,7 @@ internal fun detailContentPadding(
     safeDrawingPadding: PaddingValues,
     layoutDirection: LayoutDirection,
     baseHorizontal: Dp = 16.dp,
-    bottomBreathing: Dp = 40.dp,
+    bottomBreathing: Dp = 24.dp,
 ): PaddingValues {
     // This Compose version (BOM 2024.06.00 / foundation-layout 1.7) has no
     // calculateStartPadding/calculateEndPadding on PaddingValues, so
@@ -1116,13 +1185,26 @@ internal fun DetailContent(
      */
     reloadError: String?,
     onRetryReload: () -> Unit,
+    /**
+     * Spacious pass (Dec 2026): kept for API compatibility — the
+     * actions themselves live in the top bar now (Save/Share corner
+     * cluster, Report in the More overflow), so [DetailContent] no
+     * longer reads these. Tests still pass them.
+     */
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     /** REA #2: the "97% Match" for this title, or null when no row scored it. */
     matchPercent: Int? = null,
     onShare: () -> Unit,
-    /** Open the broken-stream report — the utility row's Report action. */
+    /** Open the broken-stream report — the top-bar More menu's Report action. */
     onReport: () -> Unit = {},
+    /**
+     * Spacious pass (Dec 2026): the top-bar More menu's Similar action —
+     * a counter the top bar bumps once per tap; [DetailContent] scrolls
+     * the "More Like This" rail into view whenever it rises above 0.
+     * 0 is the never-asked state.
+     */
+    browseSimilarSignal: Int = 0,
     /** Open the Languages screen — the audio line's tap target. */
     onOpenLanguages: () -> Unit = {},
     contentPadding: PaddingValues,
@@ -1158,7 +1240,13 @@ internal fun DetailContent(
     // page, and the requester is what scrolls it into view from the
     // actions above. Owned here, so the button and the rail agree.
     val similarBringIntoView = remember { BringIntoViewRequester() }
-    val contentScope = rememberCoroutineScope()
+    // Spacious pass (Dec 2026): the top-bar More menu's Similar action
+    // asks for this scroll by bumping [browseSimilarSignal]; the
+    // requester itself stays owned here, so the button and the rail
+    // still agree. 0 is never-asked — no scroll on first composition.
+    LaunchedEffect(browseSimilarSignal) {
+        if (browseSimilarSignal > 0) similarBringIntoView.bringIntoView()
+    }
     // P2-12 (audit B-43): the sections' entered set — the My List pattern
     // (MyListScreen, round 6 §4), copied exactly: the set lives here,
     // above the LazyColumn, keyed on the section's fixed slot index, so a
@@ -1167,6 +1255,12 @@ internal fun DetailContent(
     // is one title's, so the set is session-scoped — a new title rebuilds
     // this content with a fresh set.
     var enteredSectionIndices by remember { mutableStateOf(setOf<Int>()) }
+    // Spacious pass (Dec 2026): the Details block is collapsible now,
+    // default EXPANDED — the genres, Languages row and Match %
+    // disclosure hide behind one tap on the header when the viewer
+    // wants them out of the way. Hoisted above the LazyColumn so the
+    // choice survives scrolling the section out and back.
+    var detailsExpanded by remember { mutableStateOf(true) }
 
     // Detail review (Nov 2026, P1): the hero bleeds full-width, so the
     // list itself carries no side padding — every item below pads itself
@@ -1183,7 +1277,7 @@ internal fun DetailContent(
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag(DetailContentListTag),
         contentPadding = listPadding,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         reloadError?.let { failure ->
             // InlineLoadFailure insets itself 16dp horizontally, so it
@@ -1324,33 +1418,10 @@ internal fun DetailContent(
             item { Box(pageSides) { ExpandableSynopsis(text = synopsis) } }
         }
 
-        // DT-5 + removals (Dec 2026): two visible actions with
-        // captions, rest in overflow — Save · Share, then More
-        // [Report, Similar]. Report never sits at icon parity with
-        // Save, and Similar is navigation to the "More Like This"
-        // rail below, not a utility. The Similar action keeps the
-        // scroll-to-rail behaviour the dead end's standalone link
-        // used to carry; that link is gone. The utility Download is
-        // gone — it mirrored the primary Download pill directly
-        // above it, same tap, same enabled state. The Rate thumbs
-        // are gone — votes fed an on-device ranker invisible to the
-        // viewer, no count shown. The "Notify me" bell is gone —
-        // its value depended on a daily check the viewer never
-        // sees. Two actions + More cannot drop out of the row at
-        // 1.3x font scale the way the old four-to-five did.
-        item {
-            DetailUtilityRow(
-                modifier = pageSides,
-                isFavorite = isFavorite,
-                onToggleFavorite = onToggleFavorite,
-                onShare = onShare,
-                hasSimilar = similarTitles.isNotEmpty(),
-                onBrowseSimilar = {
-                    contentScope.launch { similarBringIntoView.bringIntoView() }
-                },
-                onReport = onReport,
-            )
-        }
+        // Spacious pass (Dec 2026): the utility row is gone — Save +
+        // Share live in the top bar's corner cluster, Report + Similar
+        // in its More overflow. Nothing it carried is lost, and the
+        // page keeps no second copy of any of them.
 
         // P1-8 (Nov 2026): the languages line lived here — "Audio &
         // Subtitles", a name that matched neither its destination
@@ -1394,8 +1465,14 @@ internal fun DetailContent(
                 seasons.firstOrNull { it.number == episodeRowSeason } ?: seasons.firstOrNull()
             item(contentType = "seasons-header") {
                 Box(pageSides) {
+                    // Spacious pass (Dec 2026): the "Tick means
+                    // watched…" legend rides as this header's subtitle
+                    // now — one line, no extra LazyColumn item or gap
+                    // of its own. The gaps note stays its own item
+                    // below, only when holes exist.
                     SectionHeader(
                         title = "Seasons",
+                        subtitle = stringResource(R.string.detail_episode_legend),
                         modifier = Modifier.padding(horizontal = 0.dp),
                         action = {
                             // DT-2: the season sub-page's entry point —
@@ -1440,15 +1517,6 @@ internal fun DetailContent(
                     }
                 }
                 if (selectedSeason.episodes.isNotEmpty()) {
-                    item(contentType = "episode-legend") {
-                        Box(pageSides) {
-                            Text(
-                                text = stringResource(R.string.detail_episode_legend),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                     // Screenshot pass 2, issue 8 (30 Nov 2026): name the
                     // holes instead of leaving the jump unexplained — the
                     // rows come from the prints' ranges, so an episode no
@@ -1531,20 +1599,58 @@ internal fun DetailContent(
                 // (12dp between header and rows, as inside the block).
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(pageSides) {
-                        SectionHeader(title = "Details", modifier = Modifier.padding(horizontal = 0.dp))
-                    }
-                    DetailEntrance(
-                        index = 7,
-                        enteredIds = enteredSectionIndices,
-                        onEntered = { enteredSectionIndices = enteredSectionIndices + it },
-                    ) {
-                        Box(pageSides) {
-                            DetailsSection(
-                                genres = post.genreList,
-                                audioLine = detailsAudioLine,
-                                matchPercent = matchPercent,
-                                onOpenLanguages = onOpenLanguages,
+                        // Spacious pass (Dec 2026): the Details header
+                        // is the collapse toggle — one tap hides the
+                        // whole block, default expanded. The chevron
+                        // points up while open, down while closed. The
+                        // Match % disclosure inside stays collapsed by
+                        // default, as before.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(
+                                    onClick = { detailsExpanded = !detailsExpanded },
+                                    role = Role.Button,
+                                )
+                                .semantics {
+                                    contentDescription = if (detailsExpanded) {
+                                        "Details, expanded"
+                                    } else {
+                                        "Details, collapsed"
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionHeader(
+                                title = "Details",
+                                modifier = Modifier.weight(1f).padding(horizontal = 0.dp),
                             )
+                            Icon(
+                                painterResource(
+                                    if (detailsExpanded) R.drawable.ic_action_keyboard_arrow_up
+                                    else R.drawable.ic_action_keyboard_arrow_down,
+                                ),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = detailsExpanded) {
+                        DetailEntrance(
+                            index = 7,
+                            enteredIds = enteredSectionIndices,
+                            onEntered = { enteredSectionIndices = enteredSectionIndices + it },
+                        ) {
+                            Box(pageSides) {
+                                DetailsSection(
+                                    genres = post.genreList,
+                                    audioLine = detailsAudioLine,
+                                    matchPercent = matchPercent,
+                                    onOpenLanguages = onOpenLanguages,
+                                )
+                            }
                         }
                     }
                 }
@@ -1562,7 +1668,7 @@ internal fun DetailContent(
         // shows no rail at all, never a standing skeleton.
         if (similarLoading && similarTitles.isEmpty()) {
             item(contentType = "similar-loading") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SectionHeader(title = "More Like This", modifier = pageSides)
                     PosterRailSkeleton()
                 }
@@ -1622,7 +1728,7 @@ internal fun DetailContent(
                     modifier = Modifier
                         .bringIntoViewRequester(similarBringIntoView)
                         .then(pageSides),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     SectionHeader(title = "More Like This")
                     MediaRail(
@@ -1743,11 +1849,15 @@ private fun DetailHeroSection(
     // (title + meta + pill + rating + genres) and bottom-aligned in a
     // 16:9 hero, so on a narrow phone its top reached into the floating
     // top bar and the title ran under the back arrow (Kraven the
-    // Hunter). The hero keeps a minimum height of 296dp — status bar +
+    // Hunter). The hero keeps a minimum height of 272dp — status bar +
     // top bar (88dp) + a two-line title block (188dp) + bottom padding
-    // (16dp) + a margin — so the block's top can never enter the bar's
+    // (12dp) + a margin — so the block's top can never enter the bar's
     // zone, whatever the backdrop's aspect gives. The backdrop still
     // bleeds edge-to-edge at the top; only the box below it grows.
+    // Spacious pass (Dec 2026): 272dp, down from 296dp — the title
+    // block lost a row (the ★ rating folded into the meta line) and
+    // its bottom padding is 12dp, so the hero keeps the same clearance
+    // with less height.
     // Screenshot pass 3 (30 Nov 2026): the hero reads as a black void
     // with a spinner while the backdrop loads — not because the load
     // fails, but because the scrim below paints OVER the loading slot
@@ -1761,7 +1871,7 @@ private fun DetailHeroSection(
     // is Hero now (it was the Tile default — the comment in
     // CatalogImage already promised the hero gradient).
     var backdropLoaded by remember(backdropUrl) { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 296.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 272.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1817,7 +1927,7 @@ private fun DetailHeroSection(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .then(pageSides)
-                .padding(bottom = 16.dp),
+                .padding(bottom = 12.dp),
         )
     }
 }
@@ -1840,6 +1950,11 @@ internal fun detailMetaParts(post: PostDetail, seasonCount: Int, matchPercent: I
         // Null means no score: the line is exactly as before. What the
         // % means lives in the Details block ("How we compute Match %").
         matchPercent?.let { "$it% Match" },
+        // Spacious pass (Dec 2026): the ★ rating folds into this line —
+        // "★7.4 · 2026 · 1h 42m" — so the title block keeps one row
+        // instead of two and the pill stands alone below it. No rating
+        // recorded means no star, never "★ 0.0".
+        UserWords.displayRating(post.imdbRating)?.let { "★$it" },
         // M3 (home review, Nov 2026): the year comes from [Post.yearLabel],
         // the guarded choke point — the old inline `takeIf { it > 0 }`
         // let an impossible year straight onto the header.
@@ -1875,7 +1990,7 @@ private fun DetailTitleBlock(
     /** S2 (round 2): the picked quality band for the meta line ("1080p" / "Auto · up to 4K"), null when the title has no quality options. */
     quality: String? = null,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // Robo run 3: this title text is identical to the bar title above
         // it, so the big title carries its own spoken name.
         // Detail redesign (Nov 2026): the painted title is the cleaned
@@ -1920,40 +2035,30 @@ private fun DetailTitleBlock(
         if (meta.isNotEmpty()) {
             Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // Screenshot-fix D1 (2026-11-16): the VIP pill and the IMDb badge
-        // share one row now, not two stacked rows — the stacked pair was
-        // 36dp of the title block's height, and that height is what pushed
-        // the block's top into the floating top bar on a narrow phone.
-        // Either may be absent; the row only renders what exists.
-        val rating = UserWords.displayRating(post.imdbRating)?.let { "$it IMDb" }
-        if (includedPill != null || rating != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                includedPill?.let { pill ->
-                    // Detail review (Nov 2026, P1): the included line is a pill
-                    // now, not a sentence. VIP draws the eye in the rung pill's
-                    // own colours (primaryContainer); a free viewer reads the
-                    // cap. The ViewModel is the only producer — it emits "VIP"
-                    // or "Free · up to X" — so the VIP check is an exact match
-                    // on its own word.
-                    Pill(
-                        text = pill,
-                        backgroundColor = if (pill == "VIP") {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        contentColor = if (pill == "VIP") {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                rating?.let { RatingBadge(rating = it) }
-            }
+        // Spacious pass (Dec 2026): the VIP/Free pill stands alone on
+        // this row now — the ★ rating folded into the meta line above,
+        // so there is no second badge beside it. The row only renders
+        // when a pill exists at all.
+        includedPill?.let { pill ->
+            // Detail review (Nov 2026, P1): the included line is a pill
+            // now, not a sentence. VIP draws the eye in the rung pill's
+            // own colours (primaryContainer); a free viewer reads the
+            // cap. The ViewModel is the only producer — it emits "VIP"
+            // or "Free · up to X" — so the VIP check is an exact match
+            // on its own word.
+            Pill(
+                text = pill,
+                backgroundColor = if (pill == "VIP") {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                contentColor = if (pill == "VIP") {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
         }
         // P1-8 (Nov 2026): the genre chips are gone from the hero —
         // chips on a backdrop read as a filter affordance, and the
@@ -1981,7 +2086,7 @@ private fun PosterHeader(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         // The poster's own colour, sampled once it loads: a 1dp border in the
         // artwork accent frames the poster in its own palette. No bitmap yet
         // (still loading, gated, or failed) means no accent sample — but the
@@ -2009,12 +2114,12 @@ private fun PosterHeader(
             modifier = Modifier
                 .width(CardGeometry.DETAIL_POSTER_WIDTH_DP.dp)
                 .aspectRatio(CardGeometry.POSTER_ASPECT)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(
                     width = 1.dp,
                     color = if (posterBitmap != null) posterAccent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                 )
                 .then(posterSharedElement),
             contentAlignment = Alignment.Center,
@@ -2278,7 +2383,7 @@ private fun PrimaryActions(
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // UI-fix P1-X1: press scale + haptic on the primary action.
         val playSource = remember { MutableInteractionSource() }
@@ -2293,7 +2398,7 @@ private fun PrimaryActions(
             if (downloadLabel.startsWith("✓")) "Downloaded" else "Download"
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(
@@ -2303,7 +2408,12 @@ private fun PrimaryActions(
                 modifier = Modifier
                     .weight(1.75f)
                     .heightIn(min = 48.dp)
-                    .pressScale(playSource),
+                    .pressScale(playSource)
+                    // Spacious pass (Dec 2026): the label paints on one
+                    // line with an ellipsis now — the full label stays
+                    // the button's spoken name, so TalkBack still hears
+                    // the whole "Resume S1:E3 · 23 min left".
+                    .semantics { contentDescription = playLabel },
                 shape = CircleShape,
                 // D-29: a disabled Play keeps the same shape and language as the
                 // enabled one — a tonal fill, not a dead grey slab. The reason it
@@ -2333,11 +2443,11 @@ private fun PrimaryActions(
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    Icon(painterResource(R.drawable.ic_player_play_filled), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_player_play_filled), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = playLabel,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2447,7 +2557,7 @@ private fun PrimaryActions(
  * browse sheet the "Video:" row already opens. Only entitled bands are
  * ever shown here (as the pick, and as rows in that sheet); a locked
  * band appears only as ONE upgrade affordance naming the top locked band
- * ("4K — Upgrade"), which answers with the upsell the same way a locked
+ * (the trailing "🔒 4K" chip on the Video row), which answers with the upsell the same way a locked
  * sheet row does. Hidden entirely when the title has no playable
  * qualities. The row and the affordance are at least 48dp, like every
  * other tap target on this page.
@@ -2475,9 +2585,13 @@ internal fun DetailQualitySelector(
     // playable ones, best-first by the sheet's own band order. A locked
     // band that cannot play (dead, provider page) names nothing — it is
     // not an upgrade, it is a dead copy.
+    val bandRank: (String) -> Int = { band ->
+        SHEET_BAND_ORDER.indexOf(band.trim().lowercase()).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE
+    }
+    val bestBand = playable.minByOrNull { bandRank(it.band) }?.band
     val topLockedBand = playable
         .filter { it.band in lockedBands }
-        .minByOrNull { SHEET_BAND_ORDER.indexOf(it.band.trim().lowercase()).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
+        .minByOrNull { bandRank(it.band) }
         ?.band
     // Round-6 motion: the selector expands / collapses with an
     // AnimatedVisibility on the expressive spatial + effects specs —
@@ -2503,61 +2617,81 @@ internal fun DetailQualitySelector(
             animationSpec = RaddMotion.defaultSpatial(),
         ),
     ) {
-        Column(
-            modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(onClick = onOpenQualitySheet, role = Role.Button),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${stringResource(R.string.detail_video_quality)}: $selection",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    painterResource(R.drawable.ic_action_chevron_right),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        // Spacious pass (Dec 2026): ONE 48dp row now — the Video pick on
+        // the left, the "🔒 4K" upgrade chip trailing when a band is
+        // locked. The chip is its own tap target inside the row (the
+        // row opens the browse sheet, the chip answers with the upsell),
+        // so both stay one tap and the selector is 48dp tall instead of
+        // 96dp. Auto names its ceiling ("Video: Auto · up to 1080p");
+        // a picked band names itself, as before. The chevron only
+        // shows when there is no chip — the chip is the trailing
+        // element then.
+        val videoText = if (isAuto) {
+            val upTo = bestBand?.let(::upgradeBandShortName)
+            if (upTo != null) {
+                "${stringResource(R.string.detail_video_quality)}: $selection · up to $upTo"
+            } else {
+                "${stringResource(R.string.detail_video_quality)}: $selection"
             }
+        } else {
+            "${stringResource(R.string.detail_video_quality)}: $selection"
+        }
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onOpenQualitySheet, role = Role.Button),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = videoText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             topLockedBand?.let { band ->
                 // The single upsell on this page: a lock + the top
-                // locked band + "Upgrade", in the primary colour so it
-                // reads as an action, not a muted label. The tap answers
-                // with the upsell line; it never changes the pick.
-                Row(
+                // locked band, in the primary colour so it reads as an
+                // action, not a muted label. The tap answers with the
+                // upsell line; it never changes the pick. The full
+                // sentence is the spoken name, so TalkBack hears what
+                // the tap unlocks.
+                Surface(
+                    onClick = onLockedQualityBand,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier
-                        .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable(onClick = onLockedQualityBand, role = Role.Button)
-                        // The visible label is the short "4K — Upgrade";
-                        // the full sentence is the spoken name, so
-                        // TalkBack hears what the tap unlocks.
                         .semantics { contentDescription = "Upgrade to unlock ${upgradeBandShortName(band)}" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        painterResource(R.drawable.ic_action_lock),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "${upgradeBandShortName(band)} — Upgrade",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxHeight().padding(horizontal = 12.dp),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_action_lock),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            text = upgradeBandShortName(band),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                 }
-            }
+            } ?: Icon(
+                painterResource(R.drawable.ic_action_chevron_right),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -2738,7 +2872,7 @@ private fun DetailQualityRowView(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2772,41 +2906,29 @@ private fun DetailQualityRowView(
                         )
                     }
                 }
-                val details = listOfNotNull(row.sizeLine, row.dataPerHour)
-                    .takeIf { it.isNotEmpty() }?.joinToString(" · ")
+                // Spacious pass (Dec 2026): the four bodySmall lines
+                // (size/data, Best for, copies, download note) — plus
+                // the dead-row line when it applies — join into ONE
+                // " · " line, max 2 lines. Same words, one row.
+                val details = listOfNotNull(
+                    listOfNotNull(row.sizeLine, row.dataPerHour)
+                        .takeIf { it.isNotEmpty() }?.joinToString(" · "),
+                    row.bestFor,
+                    // The copies note carries its own leading "· " (it
+                    // used to be a line of its own) — strip it, or the
+                    // joined line reads "· · 2 more versions…".
+                    row.copiesNote?.trimStart()?.removePrefix("·")?.trimStart()
+                        ?.takeIf { it.isNotEmpty() },
+                    row.downloadNote,
+                    stringResource(R.string.detail_sheet_no_working_link).takeIf { row.isDead },
+                ).joinToString(" · ").takeIf { it.isNotEmpty() }
                 details?.let {
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                row.bestFor?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                row.copiesNote?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                row.downloadNote?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (row.isDead) {
-                    Text(
-                        text = stringResource(R.string.detail_sheet_no_working_link),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -2829,7 +2951,7 @@ private fun DetailQualitySeriesRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2871,7 +2993,7 @@ private fun DetailQualityBatchRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2902,161 +3024,6 @@ private fun DetailQualityBatchRow(
     }
 }
 
-/**
- * DT-5 + removals (Dec 2026): the compact borderless utility row,
- * directly under the synopsis — two visible actions with captions,
- * rest in overflow: Save · Share + More [Report, Similar]. The
- * captions are visible (Audit Q6, Dec 2026, put them back — the
- * P2-iconfirst label-less design left a sighted user unable to tell
- * the icons apart); every action keeps its full spoken name for
- * TalkBack. The old row carried four visible actions and "Similar"
- * silently dropped out of it at 1.3x font scale (detailLargeFont
- * golden, round 6) — a clip, not a fit; two actions + More cannot
- * drop out. Report is trust & safety, never a peer of Save; Similar
- * is navigation to the "More Like This" rail below, not a utility.
- * Every visible target is 48dp. The utility Download is gone — it
- * mirrored the primary Download pill directly above it. The Rate
- * thumbs are gone — votes fed an on-device ranker invisible to the
- * viewer. The "Notify me" bell is gone — its value depended on a
- * daily check the viewer never sees.
- */
-@Composable
-private fun DetailUtilityRow(
-    isFavorite: Boolean,
-    onToggleFavorite: () -> Unit,
-    onShare: () -> Unit,
-    hasSimilar: Boolean,
-    onBrowseSimilar: () -> Unit,
-    onReport: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var showOverflow by remember { mutableStateOf(false) }
-    Row(
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        UtilityAction(
-            icon = if (isFavorite) painterResource(R.drawable.ic_action_favorite_filled) else painterResource(R.drawable.ic_action_favorite_border),
-            label = if (isFavorite) "Saved" else "Save",
-            contentDescription = favoriteActionLabel(isFavorite),
-            tint = if (isFavorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-            onClick = onToggleFavorite,
-            modifier = Modifier.weight(1f),
-        )
-        UtilityAction(
-            icon = painterResource(R.drawable.ic_action_share),
-            label = "Share",
-            contentDescription = "Share",
-            onClick = onShare,
-            modifier = Modifier.weight(1f),
-        )
-        // The overflow: everything that is not one of the two. The Box
-        // anchors the menu; the action itself is a fixed 48dp target,
-        // never a squeezed weight.
-        Box(
-            modifier = Modifier.width(48.dp),
-        ) {
-            UtilityAction(
-                icon = painterResource(R.drawable.ic_player_more),
-                label = "More",
-                contentDescription = "More actions",
-                onClick = { showOverflow = true },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            DropdownMenu(
-                expanded = showOverflow,
-                onDismissRequest = { showOverflow = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Report") },
-                    leadingIcon = {
-                        Icon(
-                            painterResource(R.drawable.ic_action_flag),
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = {
-                        showOverflow = false
-                        onReport()
-                    },
-                    modifier = Modifier.semantics { contentDescription = "Report a broken stream" },
-                )
-                if (hasSimilar) {
-                    // Audit Detail #8: a recognisable related-content
-                    // glyph — the 2×2 grid read as "apps". AutoAwesome
-                    // is the same sparkle family as the audit's
-                    // auto_awesome_movies suggestion, and the member
-                    // this icons version proves.
-                    DropdownMenuItem(
-                        text = { Text("Similar") },
-                        leadingIcon = {
-                            Icon(
-                                painterResource(R.drawable.ic_action_star),
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            showOverflow = false
-                            onBrowseSimilar()
-                        },
-                        modifier = Modifier.semantics { contentDescription = "Show similar titles" },
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** One borderless action in the utility row: an icon with a small caption
- * under it. Audit Q6 (Dec 2026) put the captions back — the P2-iconfirst
- * label-less design left a sighted user unable to tell the icons apart,
- * so the short verb is visible now. The caption is the short verb (Save /
- * Share / More); the spoken name stays the full phrase: every call site
- * passes the full contentDescription ("Save to My List"), so TalkBack
- * hears exactly what the tap does. */
-@Composable
-private fun UtilityAction(
-    icon: Painter,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentDescription: String,
-    // Audit Detail #8: an explicit onSurfaceVariant tint — the old
-    // Color.Unspecified left the vectors' baked-in black in place, so
-    // the icons painted near-black on black while their labels read
-    // light. Selected states pass their own secondary tint instead.
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    enabled: Boolean = true,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .alpha(if (enabled) 1f else 0.38f)
-            .clickable(enabled = enabled, onClick = onClick, role = Role.Button)
-            // The caption is visible; the full phrase stays the spoken
-            // name, so TalkBack still hears what the tap does.
-            .semantics { this.contentDescription = contentDescription },
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint = tint,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            // The caption rides the action's tint — muted by default, the
-            // accent colour when the action is selected (Saved).
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-}
-
 /** Action label for the My List toggle button under Play. */
 internal fun favoriteActionLabel(isFavorite: Boolean): String =
     if (isFavorite) "Saved in My List" else "Save to My List"
@@ -3070,7 +3037,7 @@ private fun ExpandableSynopsis(text: String) {
             text = text,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            maxLines = if (expanded) Int.MAX_VALUE else 3,
             overflow = TextOverflow.Ellipsis,
             // D-31: the "Read more" affordance appears exactly when the text
             // is actually cut — a length gate hid it on short-but-tall text
@@ -3194,22 +3161,22 @@ internal fun SeasonDropdown(
                         Modifier
                     },
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Season ${selected.number}",
+                // Spacious pass (Dec 2026): the count rides inline
+                // after the name in ONE Text — "Season 1 · 2 episodes"
+                // — instead of a second Text that could wrap or drift
+                // apart from the name at large font scales.
+                text = "Season ${selected.number} · ${selected.episodeCountLabel}",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(
-                text = selected.episodeCountLabel,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (seasons.size > 1) {
                 Icon(
@@ -3257,8 +3224,8 @@ internal fun SeasonDropdown(
  * The whole row plays the episode; only the download icon downloads
  * it. The spoken name is the SeasonScreen wording ("Episode 3, next
  * to watch"), so a TalkBack user hears the same sentence on both
- * pages. The still is the Continue Watching thumb width (96dp):
- * big enough to read, small enough that the list stays a list.
+ * pages. The still is 80dp wide (spacious pass, Dec 2026, down from
+ * 96dp): big enough to read, small enough that the list stays a list.
  */
 /**
  * Frame-audit T6 (29 Nov 2026): one stable plain-words sub-line per
@@ -3330,13 +3297,13 @@ internal fun EpisodeListRow(
             .clickable(onClick = onPlay, role = Role.Button, interactionSource = episodeSource)
             .pressScale(episodeSource)
             .semantics { contentDescription = description }
-            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
-                .width(96.dp)
+                .width(80.dp)
                 .aspectRatio(CardGeometry.WIDE_ART_ASPECT),
             contentAlignment = Alignment.Center,
         ) {
@@ -3499,7 +3466,7 @@ private fun DetailsSection(
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .clickable(onClick = onOpenLanguages, role = Role.Button)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
