@@ -49,6 +49,7 @@ import com.raddstream.app.player.SleepTimerState
 import com.raddstream.app.ui.components.PosterCard
 import com.raddstream.app.ui.components.RaddChip
 import com.raddstream.app.ui.components.ScrollingChipRow
+import com.raddstream.app.ui.components.SectionHeader
 import com.raddstream.app.ui.components.raddFilterChipColors
 import com.raddstream.app.ui.screens.DetailContent
 import com.raddstream.app.ui.screens.EpisodeListRow
@@ -1011,11 +1012,13 @@ class PaparazziPreviewTest {
     // P1-8 (Nov 2026): the season dropdown + inline episode list's
     // golden. The section lives below the fold of the full detail page
     // (the LazyColumn only composes the viewport), so it is shot on
-    // its own, like the season tiles below: the "Season 1 · 2
-    // episodes" dropdown row, the legend line, E1 watched (tick) and
-    // E2 next (jade "Next" mark), each with its download icon. The
-    // dropdown is closed in the shot — the open menu is a Popup the
-    // record cannot pin.
+    // its own, like the season tiles below: the "Seasons" header with
+    // the legend as its subtitle (spacious pass, Dec 2026 — the
+    // legend is no longer a line of its own), the "Season 1 · 2
+    // episodes" dropdown row, E1 watched (tick) and E2 next (jade
+    // "Next" mark), each with its download icon. The dropdown is
+    // closed in the shot — the open menu is a Popup the record
+    // cannot pin.
     @Test
     fun detailSeasonEpisodes() {
         paparazzi.snapshot {
@@ -1024,15 +1027,14 @@ class PaparazziPreviewTest {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    SectionHeader(
+                        title = "Seasons",
+                        subtitle = stringResource(R.string.detail_episode_legend),
+                    )
                     SeasonDropdown(
                         seasons = seriesSeasons,
                         selectedSeason = 1,
                         onSelectSeason = {},
-                    )
-                    Text(
-                        text = stringResource(R.string.detail_episode_legend),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     seriesSeasons.first().episodes.forEach { episode ->
                         EpisodeListRow(

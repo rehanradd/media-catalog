@@ -25,7 +25,9 @@ class DetailContentPaddingTest {
         // Detail review (Nov 2026, P1): the page is edge-to-edge now —
         // the transparent top bar floats over the full-bleed hero, so the
         // content takes no top offset at all. 16 dp sides, Scaffold
-        // bottom + 40 dp breathing room, unchanged.
+        // bottom + 24 dp breathing room, unchanged.
+        // Spacious pass (Dec 2026): the breathing room is 24 dp, down
+        // from 40 dp.
         val padding = detailContentPadding(
             scaffoldPadding = PaddingValues(top = 64.dp, bottom = 24.dp),
             safeDrawingPadding = PaddingValues(0.dp),
@@ -34,7 +36,7 @@ class DetailContentPaddingTest {
         assertEquals(16.dp, padding.calculateLeftPadding(LayoutDirection.Ltr))
         assertEquals(16.dp, padding.calculateRightPadding(LayoutDirection.Ltr))
         assertEquals(0.dp, padding.calculateTopPadding())
-        assertEquals(64.dp, padding.calculateBottomPadding())
+        assertEquals(48.dp, padding.calculateBottomPadding())
     }
 
     @Test
@@ -48,7 +50,7 @@ class DetailContentPaddingTest {
         )
         assertEquals(28.dp, padding.calculateLeftPadding(LayoutDirection.Ltr))
         assertEquals(16.dp, padding.calculateRightPadding(LayoutDirection.Ltr))
-        assertEquals(60.dp, padding.calculateBottomPadding())
+        assertEquals(44.dp, padding.calculateBottomPadding())
     }
 
     @Test
@@ -67,7 +69,7 @@ class DetailContentPaddingTest {
     fun insetsAreNeverDoubleCounted() {
         // The Scaffold already asks for 48 dp at the bottom (navigation
         // bar) and safe drawing asks for the same 48 dp: the content gets
-        // 48 dp + 40 dp of breathing room, not 48 + 48 + 40. The top is
+        // 48 dp + 24 dp of breathing room, not 48 + 48 + 24. The top is
         // 0 regardless — the transparent bar floats over the hero.
         val padding = detailContentPadding(
             scaffoldPadding = PaddingValues(top = 24.dp, bottom = 48.dp),
@@ -75,7 +77,7 @@ class DetailContentPaddingTest {
             layoutDirection = LayoutDirection.Ltr,
         )
         assertEquals(0.dp, padding.calculateTopPadding())
-        assertEquals(88.dp, padding.calculateBottomPadding())
+        assertEquals(72.dp, padding.calculateBottomPadding())
     }
 
     @Test

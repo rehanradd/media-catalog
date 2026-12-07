@@ -283,7 +283,7 @@ fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 8.dp),
+            .padding(top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1288,7 +1288,9 @@ fun SeeAllButton(
         shape = RaddTokens.Shape.Pill,
         onClick = onClick,
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        // Spacious pass (Dec 2026): visual padding 8/2dp, down from
+        // 12/4dp — the 48dp hit area below is untouched.
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         // E-T5: the button was 40dp tall. 48dp is the touch-target floor.
         modifier = Modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
     ) {

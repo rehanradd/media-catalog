@@ -26,14 +26,17 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * P1-6 (Nov 2026): the quality selector is a "Video:" row plus ONE
- * upgrade affordance — the chip rail is gone. These tests pin what the
- * page itself can pin: no band ever renders as a chip, the Video row
- * still names the pick and opens the browse sheet, a locked band shows
- * exactly one "— Upgrade" affordance naming the top locked band, its tap
- * answers with the upsell (never a selection change), and a locked band
- * that cannot play names no upgrade. The browse sheet's row dispatch is
- * pinned by the two browse-sheet tests below, carried from the Detail
- * audit (their Video-row tests went with DetailVideoRow, subsumed by this
+ * upgrade affordance — the chip rail is gone. Spacious pass (Dec
+ * 2026): the two stacked rows merged into ONE 48dp row — the Video
+ * pick on the left ("Video: Auto · up to 1080p"), the upgrade as a
+ * trailing "🔒 4K" chip. These tests pin what the page itself can
+ * pin: no band ever renders as a chip, the Video row still names the
+ * pick and opens the browse sheet, a locked band shows exactly one
+ * upgrade chip naming the top locked band, its tap answers with the
+ * upsell (never a selection change), and a locked band that cannot
+ * play names no upgrade. The browse sheet's row dispatch is pinned
+ * by the two browse-sheet tests below, carried from the Detail audit
+ * (their Video-row tests went with DetailVideoRow, subsumed by this
  * selector's own Video row). The locked/dead rules themselves live in
  * the pure layer ([qualityChipsFor], pinned by TwoButtonDetailTest); the
  * ViewModel's answer to a locked tap (the upsell line, no selection
@@ -132,7 +135,7 @@ class DetailQualitySelectorTest {
         compose.onNodeWithText("1080p Full HD").assertDoesNotExist()
         compose.onNodeWithText("720p HD").assertDoesNotExist()
         compose.onNodeWithText("480p").assertDoesNotExist()
-        compose.onNodeWithText("Video: Auto").assertIsDisplayed()
+        compose.onNodeWithText("Video: Auto · up to 1080p").assertIsDisplayed()
     }
 
     @Test
@@ -149,7 +152,7 @@ class DetailQualitySelectorTest {
         )
         compose.onNodeWithText("SD").assertDoesNotExist()
         compose.onNodeWithText("4K Ultra HD").assertDoesNotExist()
-        compose.onNodeWithText("4K — Upgrade").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Upgrade to unlock 4K").assertDoesNotExist()
         compose.onNodeWithText("720p HD").assertDoesNotExist()
     }
 
@@ -157,9 +160,11 @@ class DetailQualitySelectorTest {
     fun lockedBandShowsOneUpgradeAffordanceNotAChip() {
         content(lockedQualityBands = setOf("1080p"))
         // The locked band is still on the page — as the one upgrade
-        // affordance, never as a greyed chip. The lock icon carries no
-        // text; the affordance's presence is what this test pins.
-        compose.onNodeWithText("1080p — Upgrade").assertIsDisplayed()
+        // chip, never as a greyed chip. The lock icon carries no
+        // text; the chip's spoken name is what this test pins, and
+        // the old "— Upgrade" label is gone.
+        compose.onNodeWithContentDescription("Upgrade to unlock 1080p").assertIsDisplayed()
+        compose.onNodeWithText("1080p — Upgrade").assertDoesNotExist()
         compose.onNodeWithText("1080p Full HD").assertDoesNotExist()
     }
 
@@ -169,10 +174,10 @@ class DetailQualitySelectorTest {
             qualityOptions = listOf(option("2160p"), option("1080p"), option("720p")),
             lockedQualityBands = setOf("1080p", "2160p"),
         )
-        // One affordance, naming the highest locked band — not one per
+        // One chip, naming the highest locked band — not one per
         // locked band.
-        compose.onNodeWithText("4K — Upgrade").assertIsDisplayed()
-        compose.onNodeWithText("1080p — Upgrade").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Upgrade to unlock 4K").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Upgrade to unlock 1080p").assertDoesNotExist()
     }
 
     @Test
@@ -214,21 +219,21 @@ class DetailQualitySelectorTest {
     @Test
     fun videoRowNamesAutoWhenNothingPicked() {
         content(selectedBand = null)
-        compose.onNodeWithText("Video: Auto").assertIsDisplayed()
+        compose.onNodeWithText("Video: Auto · up to 1080p").assertIsDisplayed()
     }
 
     @Test
     fun videoRowOpensTheBrowseSheet() {
         var opened = false
         content(onOpenQualitySheet = { opened = true })
-        compose.onNodeWithText("Video: Auto").performClick()
+        compose.onNodeWithText("Video: Auto · up to 1080p").performClick()
         assertEquals(true, opened)
     }
 
     @Test
     fun emptyOptionsHideTheSelectorEntirely() {
         content(qualityOptions = emptyList())
-        compose.onNodeWithText("Video: Auto").assertDoesNotExist()
+        compose.onNodeWithText("Video: Auto · up to 1080p").assertDoesNotExist()
         compose.onNodeWithText("720p HD").assertDoesNotExist()
     }
 

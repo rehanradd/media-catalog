@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -19,6 +18,7 @@ import com.raddstream.app.network.models.LinkState
 import com.raddstream.app.network.models.Playability
 import com.raddstream.app.network.models.PostDetail
 import com.raddstream.app.network.models.ReleaseLabelParsing
+import com.raddstream.app.ui.components.SectionHeader
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.EpisodeGroup
 import com.raddstream.app.viewmodel.EpisodeProgress
@@ -196,15 +196,17 @@ class DetailLargeFontPaparazziTest {
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Spacious pass (Dec 2026): the legend rides as
+                        // the Seasons header's subtitle now, not as a
+                        // line of its own — the shot mirrors the page.
+                        SectionHeader(
+                            title = "Seasons",
+                            subtitle = stringResource(R.string.detail_episode_legend),
+                        )
                         SeasonDropdown(
                             seasons = seriesSeasons,
                             selectedSeason = 1,
                             onSelectSeason = {},
-                        )
-                        Text(
-                            text = stringResource(R.string.detail_episode_legend),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         seriesSeasons.first().episodes.forEach { episode ->
                             EpisodeListRow(

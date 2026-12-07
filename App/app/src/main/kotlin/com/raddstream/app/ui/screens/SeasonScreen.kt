@@ -779,7 +779,7 @@ internal fun SeasonPackRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
@@ -789,7 +789,7 @@ internal fun SeasonPackRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = "This season is offered as one file — playing it starts the whole season.",
+            text = "One file — plays the whole season",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
