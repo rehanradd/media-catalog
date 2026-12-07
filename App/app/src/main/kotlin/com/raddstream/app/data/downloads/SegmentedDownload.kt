@@ -309,7 +309,7 @@ class SegmentedDownloader(
         // FAILED). A transient probe failure retries with the same budget
         // and backoff as a segment fetch; a dead source (404/410) and a
         // refused host (403) still end at once, exactly as before.
-        val probe: RangeProbe
+        var probe: RangeProbe
         var probeAttempt = 0
         while (true) {
             try {
