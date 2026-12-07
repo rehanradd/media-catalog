@@ -752,4 +752,146 @@ class PlayerControlSemanticsTest {
             refresh.contains("it.copy(keepRequested = false)"),
         )
     }
+
+    // PL-1 (7 Dec 2026, device): the centre transport is paused-only —
+    // the 72dp play/pause + ±10s skips covered the picture on every
+    // mid-play chrome reveal. The bottom row is the transport while playing.
+
+    @Test
+    fun `centre transport is paused-only`() {
+        val body = functionBody("internal fun CenterPlayPause(")
+        assertTrue(
+            "CenterPlayPause must return early while playing",
+            body.contains("if (state.isPlaying) return"),
+        )
+    }
+
+    // PL-2 (7 Dec 2026): Speed, Sleep, Tracks and Subtitle sheets close
+    // on selection like Quality/More, and pause playback while open.
+
+    @Test
+    fun `sheets close on selection and pause while open`() {
+        // Close-on-selection: every pick row hides its own sheet.
+        assertTrue(
+            "a speed pick must close the Speed sheet",
+            source.contains("vm.setSpeed(preset); vm.hideSpeedSheet()"),
+        )
+        assertTrue(
+            "the sleep Off row must close the Sleep sheet",
+            source.contains("vm.cancelSleep(); vm.hideSleepSheet()"),
+        )
+        assertTrue(
+            "a sleep preset must close the Sleep sheet",
+            source.contains("vm.startSleepCountdown(preset); vm.hideSleepSheet()"),
+        )
+        assertTrue(
+            "the sleep end-of-video row must close the Sleep sheet",
+            source.contains("vm.sleepAtVideoEnd(); vm.hideSleepSheet()"),
+        )
+        assertTrue(
+            "an audio pick must close the Tracks sheet",
+            source.contains("vm.selectAudioTrack(track); vm.hideTracksSheet()"),
+        )
+        assertTrue(
+            "an audio pick must close the Subtitle sheet",
+            source.contains("vm.selectAudioTrack(track); vm.hideSubtitleSheet()"),
+        )
+        assertTrue(
+            "a subtitle pick must close the Subtitle sheet",
+            source.contains("vm.selectSubtitleTrack(track); vm.hideSubtitleSheet()"),
+        )
+        // Pause-while-open: the four show/hide pairs pause on open and
+        // resume on close (the offset sheet shares the subtitle pause).
+        val vmSource = playerViewModel.readText()
+        listOf("Speed", "Sleep", "Tracks", "Subtitle").forEach { sheet ->
+            val showStart = vmSource.indexOf("fun show${sheet}Sheet()")
+            val hideStart = vmSource.indexOf("fun hide${sheet}Sheet()", showStart)
+            assertTrue("show${sheet}Sheet is missing", showStart >= 0 && hideStart > showStart)
+            assertTrue(
+                "show${sheet}Sheet must pause playback",
+                vmSource.substring(showStart, hideStart).contains("pauseForSheet()"),
+            )
+            val nextFun = vmSource.indexOf("\n    fun ", hideStart + 1)
+            assertTrue(
+                "hide${sheet}Sheet must resume after the sheet",
+                vmSource.substring(hideStart, nextFun).contains("resumeAfterSheet()"),
+            )
+        }
+    }
+
+    // PL-15 (7 Dec 2026, device): the audio pick reverted to Hindi and
+    // both tracks were checked at once. The sheet reads one checkmark
+    // source and one clean name; the VM remembers the pick and never
+    // lets a policy re-application write it back to Settings.
+
+    @Test
+    fun `audio rows show one checkmark and one clean name`() {
+        assertFalse(
+            "an audio row still ORs the Media3 flag into the checkmark",
+            source.contains("track.id == state.selectedAudioId || track.selected"),
+        )
+        assertTrue(
+            "audio rows must read the single selectedAudioId checkmark",
+            source.contains("selected = track.id == state.selectedAudioId"),
+        )
+        assertTrue(
+            "audio rows must print the clean language name",
+            source.contains("AudioTrackMatcher.displayAudioName(track.language, track.label)"),
+        )
+        val vmSource = playerViewModel.readText()
+        assertTrue(
+            "a manual audio pick must be remembered synchronously",
+            vmSource.contains("manualAudioLanguage"),
+        )
+        assertTrue(
+            "a policy re-application must not persist back to Settings",
+            vmSource.contains("selectAudioTrack(option, persist = false)"),
+        )
+    }
+
+    // PL-13 (7 Dec 2026, device): seeks never landed on a tail-cued MKV
+    // because Media3 reported it unseekable and the seek paths never asked.
+    // PL-16 (same day): a quality switch read 0 from every position source.
+
+    @Test
+    fun `seeks ask Media3 and switches keep the last played position`() {
+        val vmSource = playerViewModel.readText()
+        assertTrue(
+            "the ticker must publish Media3's own seekability",
+            vmSource.contains("mediaSeekable = c.isCurrentMediaItemSeekable"),
+        )
+        assertTrue(
+            "seekBy must gate on the controller's live seekability",
+            vmSource.contains("!c.isCurrentMediaItemSeekable"),
+        )
+        assertTrue(
+            "switchPositionMs must fall back to the last played position",
+            vmSource.contains("lastPlayingPositionMs.takeIf { it > 0 }"),
+        )
+        // The resume offer waits for the viewer — no auto-dismiss timer.
+        assertFalse(
+            "the resume offer still auto-resolves after 3 s",
+            source.contains("LaunchedEffect(state.resumeOfferMs)"),
+        )
+    }
+
+    // PL-14 (7 Dec 2026, device): a rate-limit refusal on first tap ended
+    // in a dead end. One automatic retry, 5 s later, per failed start.
+
+    @Test
+    fun `a rate-limit refusal earns one automatic retry`() {
+        val vmSource = playerViewModel.readText()
+        assertTrue(
+            "the give-up collector must arm a retry on RATE_LIMITED",
+            vmSource.contains("pair?.second == HandoffWhy.RATE_LIMITED"),
+        )
+        assertTrue(
+            "the automatic retry must wait before re-pressing",
+            vmSource.contains("delay(RATE_LIMIT_AUTO_RETRY_MS)"),
+        )
+        assertTrue(
+            "a manual Retry must cancel the pending automatic one",
+            vmSource.contains("rateLimitRetryJob?.cancel()"),
+        )
+    }
 }

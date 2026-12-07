@@ -281,6 +281,19 @@ data class PlayerUiState(
      * the duration.
      */
     val isLive: Boolean = false,
+    /**
+     * PL-13 (7 Dec 2026): Media3's own verdict on the current item
+     * (`isCurrentMediaItemSeekable`), published by the VM ticker. The
+     * optimistic default is true — a VOD is seekable until Media3 says
+     * otherwise — so the first frame's 200 ms ticker window behaves like
+     * before. False for a tail-cued MKV: the player runs
+     * FLAG_DISABLE_SEEK_FOR_CUES (PlayerExtractors, Salaar 2026-11-13),
+     * so the extractor never reads the tail Cues and reports the media
+     * unseekable — every seekTo is then a silent no-op, which is exactly
+     * what the Final Destination device session showed on all four seek
+     * paths at once (its Cues sit at byte 378,263,864 of 378,343,989).
+     */
+    val mediaSeekable: Boolean = true,
     val speed: Float = 1f,
     val boosting: Boolean = false,
     /** User's own volume; the sleep fade multiplies it (see [SleepTimer.volumeFactorFor]). */
@@ -474,7 +487,7 @@ data class PlayerUiState(
     val keepRequested: Boolean = false,
 ) {
     /** MX behaviour: the lock button also disables every seek path. A live stream has no seek path at all. */
-    val seekEnabled: Boolean get() = !locked && !isLive
+    val seekEnabled: Boolean get() = !locked && !isLive && mediaSeekable
 
     /**
      * Ghost mode. Every chrome decision in the screen asks this one question instead of

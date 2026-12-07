@@ -305,4 +305,32 @@ class AudioTrackMatcherTest {
         assertNull(AudioTrackMatcher.displayAudioName("und", "sub_0"))
         assertNull(AudioTrackMatcher.displayAudioName(null, null))
     }
+
+    // PL-15 (7 Dec 2026): a release group's site tag ("MoviezGuru.vip")
+    // is not a name either — the Final Destination tracks carried it as
+    // their label, and the sheet printed "MoviezGuru.vip · hi".
+
+    @Test
+    fun `a release group site tag is not a name`() {
+        assertTrue(AudioTrackMatcher.isSiteTagLabel("MoviezGuru.vip"))
+        assertTrue(AudioTrackMatcher.isSiteTagLabel("FilmyZilla.win"))
+        assertTrue(AudioTrackMatcher.isSiteTagLabel("MoviesFlix.co"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel("Hindi"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel("Hindi Dubbed"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel("Director's commentary"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel("v2.0"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel("Pt. 1"))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel(null))
+        assertFalse(AudioTrackMatcher.isSiteTagLabel(""))
+    }
+
+    @Test
+    fun `displayAudioName never prints a site tag`() {
+        // The device case: label "MoviezGuru.vip", language "hi" — the
+        // row reads Hindi, never the tag and never "Hindi · hi".
+        assertEquals("Hindi", AudioTrackMatcher.displayAudioName("hi", "MoviezGuru.vip"))
+        assertEquals("English", AudioTrackMatcher.displayAudioName("en", "MoviezGuru.vip"))
+        assertNull(AudioTrackMatcher.displayAudioName(null, "MoviezGuru.vip"))
+        assertEquals("English", AudioTrackMatcher.displayAudioName(null, "English"))
+    }
 }

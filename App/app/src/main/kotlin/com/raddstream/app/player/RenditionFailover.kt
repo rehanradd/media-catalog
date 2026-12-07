@@ -224,8 +224,27 @@ sealed class FailoverDecision {
  * ("link expired before load", "Reached max_ranks=…") and passes through untouched, so
  * this is idempotent. The raw code is still written to logcat by `PlaybackService`
  * before it calls `onFailure`, so diagnosis loses nothing.
+ *
+ * PL-17 (7 Dec 2026): the pass-through had a hole — a wire payload is not
+ * human text. The `/api/v2/play` 409 problem body
+ * (`{"success": false, "error": "no_playable_source", "message": "That copy
+ * didn't play. Try another quality."}`) reached the give-up card verbatim
+ * through this branch. A JSON-shaped payload is translated here instead:
+ * the embedded human `message` when it has one, the `error` code's
+ * sentence when it does not, and the generic sentence when it has neither.
+ * The same rule covers a bare error-code token. No raw JSON ever reaches
+ * a user-visible surface again; the funnel is the single place that
+ * decides, so `friendlyNetworkError` (the Throwable mapper) is not the
+ * route here — this funnel works on strings, and it now speaks both.
  */
 internal fun humanizeErrorSummary(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("{") || JSON_ERROR_BODY.matches(trimmed)) {
+        // A wire payload, not a sentence: translate it, never print it.
+        jsonErrorMessage(trimmed)?.let { return it }
+        jsonErrorCode(trimmed)?.let { return errorCodeSentence(it) }
+        return "Playback failed. Retry, or try another version."
+    }
     if (!raw.contains("ERROR_CODE_")) return raw
     return when {
         raw.contains("ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT") ->
@@ -259,6 +278,37 @@ internal fun humanizeErrorSummary(raw: String): String {
         else -> "Playback failed. Retry, or try another version."
     }
 }
+
+/** PL-17: the `message` field of a JSON error body, unescaped — null when it is not human. */
+private fun jsonErrorMessage(payload: String): String? {
+    val match = JSON_MESSAGE_FIELD.find(payload) ?: return null
+    val text = match.groupValues[1]
+        .replace("\\\"", "\"")
+        .replace("\\\\", "\\")
+        .trim()
+    // A message that is itself wire data (another object, a code) is not
+    // human copy — fall through to the code mapping instead of printing it.
+    if (text.isEmpty() || text.startsWith("{") || text.startsWith("\"")) return null
+    return text
+}
+
+/** PL-17: the `error` field of a JSON error body, or the payload itself when it is a bare code. */
+private fun jsonErrorCode(payload: String): String? =
+    JSON_ERROR_FIELD.find(payload)?.groupValues?.get(1)
+        ?: payload.trim().takeIf { JSON_ERROR_BODY.matches(it) }
+
+/** PL-17: the sentence for one API `error` code. Unknown codes fall through to the generic. */
+private fun errorCodeSentence(code: String): String = when (code) {
+    "no_playable_source" -> "That copy didn't play. Try another quality."
+    "rate_limited", "rate_limit" -> "The server asked us to slow down. Wait a moment, then retry."
+    "not_found" -> "This copy is no longer on the server."
+    "expired", "expired_link" -> "That link has expired — fetch a fresh one."
+    else -> "Playback failed. Retry, or try another version."
+}
+
+private val JSON_MESSAGE_FIELD = Regex("\"message\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+private val JSON_ERROR_FIELD = Regex("\"error\"\\s*:\\s*\"([^\"]+)\"")
+private val JSON_ERROR_BODY = Regex("""[a-z][a-z0-9_]*""")
 
 /**
  * H4 R7: the failure class for a mid-playback report, or null when nothing should be reported.

@@ -51,6 +51,7 @@ import com.raddstream.app.player.directVideoTitle
 import com.raddstream.app.player.EpisodeOffsets
 import com.raddstream.app.player.EpisodeProgression
 import com.raddstream.app.player.ExternalSubtitle
+import com.raddstream.app.player.HandoffWhy
 import com.raddstream.app.player.KeepResult
 import com.raddstream.app.player.KeepUiState
 import com.raddstream.app.player.LadderForScope
@@ -508,6 +509,11 @@ class PlayerViewModel @Inject constructor(
                     LanguageDefaults.effectiveSubtitleLanguage(subtitle, region),
                 )
             }.collect { (audio, fallback, subtitle) ->
+                // PL-15: the settings flow has caught up with the viewer's
+                // own pick — the stored value now IS the pick, so the
+                // in-memory guard can retire. Until then the guard is what
+                // keeps the stale stored value from re-applying over it.
+                if (manualAudioLanguage != null && audio == manualAudioLanguage) manualAudioLanguage = null
                 _ui.update {
                     it.copy(
                         preferredAudioLanguage = audio,
@@ -724,6 +730,13 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             updateBufferingFlag()
+            // PL-14: a frame landed — the start succeeded, so the next
+            // rate-limit refusal earns its own automatic retry. Gated on
+            // no give-up showing, so a READY during the 5 s wait cannot
+            // re-arm the flag and loop the retry.
+            if (playbackState == Player.STATE_READY && _ui.value.giveUp == null) {
+                rateLimitAutoRetryUsed = false
+            }
             if (playbackState == Player.STATE_ENDED) {
                 rememberResume()
                 handleSleepEndOfVideo()
@@ -743,10 +756,23 @@ class PlayerViewModel @Inject constructor(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            val audio = TrackMapper.options(tracks, C.TRACK_TYPE_AUDIO)
             _ui.update { state ->
+                // PL-15: one source for the checkmark. Media3's own
+                // selection is adopted only when the VM has none yet, or
+                // its id no longer exists (new file) — never over a live
+                // pick, whose override Media3 has not reported back yet.
+                // The sheet reads selectedAudioId alone, so the VM intent
+                // and the Media3 report can no longer check two rows.
+                val adoptedAudioId = when {
+                    state.selectedAudioId == null -> audio.firstOrNull { it.selected }?.id
+                    audio.none { it.id == state.selectedAudioId } -> audio.firstOrNull { it.selected }?.id
+                    else -> state.selectedAudioId
+                }
                 state.copy(
-                    audioTracks = TrackMapper.options(tracks, C.TRACK_TYPE_AUDIO),
+                    audioTracks = audio,
                     subtitleTracks = TrackMapper.options(tracks, C.TRACK_TYPE_TEXT),
+                    selectedAudioId = adoptedAudioId,
                     frameRate = TrackMapper.selectedVideoFrameRate(tracks) ?: state.frameRate,
                 )
             }
@@ -854,7 +880,30 @@ class PlayerViewModel @Inject constructor(
             store.settledBanner.collect { banner -> _ui.update { it.copy(settledBanner = banner) } }
         }
         viewModelScope.launch {
-            store.giveUp.collect { pair -> _ui.update { it.copy(giveUp = pair) } }
+            store.giveUp.collect { pair ->
+                _ui.update { it.copy(giveUp = pair) }
+                // PL-14 (7 Dec 2026): a rate-limit refusal on first tap
+                // must not end in a dead end. One automatic retry, 5 s
+                // later, per failed start — the card stays up with its
+                // manual Retry meanwhile, and a manual Retry, a dismiss,
+                // or a new load cancels the pending one (see
+                // [retryCurrentCandidates] and [dismissGiveUp]). The flag
+                // re-arms only when a frame lands (STATE_READY, below),
+                // so a retry that fails again cannot loop.
+                if (pair?.second == HandoffWhy.RATE_LIMITED) {
+                    if (!rateLimitAutoRetryUsed) {
+                        rateLimitAutoRetryUsed = true
+                        rateLimitRetryJob?.cancel()
+                        rateLimitRetryJob = viewModelScope.launch {
+                            delay(RATE_LIMIT_AUTO_RETRY_MS)
+                            retryCurrentCandidates()
+                        }
+                    }
+                } else {
+                    rateLimitRetryJob?.cancel()
+                    rateLimitRetryJob = null
+                }
+            }
         }
         viewModelScope.launch {
             store.nextEpisode.collect { action ->
@@ -870,6 +919,36 @@ class PlayerViewModel @Inject constructor(
 
     /** Which file the staged A-B segment belongs to (target + title); a new file clears it. */
     private var abRepeatScopeKey: String? = null
+
+    /**
+     * PL-16 (7 Dec 2026): the last position the ticker actually saw the
+     * playhead at (> 0 only — a stalled load's 0s never overwrite it).
+     * [switchPositionMs] falls back to it when the controller, the
+     * remembered resume point and the state all read 0, so a quality
+     * switch mid-scene keeps the position instead of restarting at
+     * 0:00. Reset only when the bundle scope changes (see [beginBundle]);
+     * a quality switch keeps the scope, so it keeps the position.
+     */
+    private var lastPlayingPositionMs: Long = 0L
+
+    /**
+     * PL-14 (7 Dec 2026): a rate-limit refusal gets one automatic retry
+     * per failed start — the first tap must never end in a dead end. The
+     * flag arms the retry and the job is the pending 5 s wait; both are
+     * cancelled by a manual Retry, a dismiss, or a new load, and the flag
+     * re-arms only when a frame lands (STATE_READY), so a retry that
+     * fails again cannot loop.
+     */
+    private var rateLimitAutoRetryUsed: Boolean = false
+    private var rateLimitRetryJob: Job? = null
+
+    /**
+     * PL-2 (7 Dec 2026): the sheets pause playback while open and resume
+     * on close — but only when the sheet caused the pause. A manual
+     * pause/play while a sheet is open takes over, so the close must not
+     * resume over the viewer's own choice.
+     */
+    private var sheetPausedPlayback: Boolean = false
 
     private fun startTicker() {
         tickerJob?.cancel()
@@ -888,8 +967,18 @@ class PlayerViewModel @Inject constructor(
                     // seek bar and the time row on isLive, and a stale VOD
                     // duration must not ride along if the flag flips.
                     val live = stagedLiveChannel || c.isCurrentMediaItemLive
+                    // PL-13 (7 Dec 2026): Media3's own seekability rides
+                    // the same tick. A tail-cued MKV reports unseekable
+                    // (FLAG_DISABLE_SEEK_FOR_CUES, PlayerExtractors) and
+                    // every seekTo on it is a silent no-op — so the seek
+                    // surfaces must dim instead of offering dead controls.
+                    // PL-16 (same day): the last played position is kept
+                    // here, never overwritten by the 0s a stalled load
+                    // reports — switchPositionMs falls back to it when the
+                    // controller, the resume point and the state all read 0.
+                    val position = c.currentPosition
+                    if (position > 0) lastPlayingPositionMs = position
                     _ui.update {
-                        val position = c.currentPosition
                         val duration = if (live) it.durationMs
                             else if (c.duration > 0) c.duration else it.durationMs
                         it.copy(
@@ -900,6 +989,7 @@ class PlayerViewModel @Inject constructor(
                             // as the position — a live window stays live for
                             // the whole stream, and a VOD never flips to it.
                             isLive = live,
+                            mediaSeekable = c.isCurrentMediaItemSeekable,
                             // P-3: the notice card's elapsed line counts from
                             // the request (Play press), so the resolve wait is
                             // counted too — published on every tick, whatever
@@ -1486,6 +1576,10 @@ class PlayerViewModel @Inject constructor(
      */
     private fun switchPositionMs(): Long {
         controller?.takeIf { it.isConnected }?.currentPosition?.takeIf { it > 0 }?.let { return it }
+        // PL-16 (7 Dec 2026): the ticker's last played position — the
+        // in-memory truth on a switch, where the remembered point is
+        // empty (its seed runs inside startStreamHandle, after this read).
+        lastPlayingPositionMs.takeIf { it > 0 }?.let { return it }
         activeResumeKey?.let { resumeByTarget[it] }?.takeIf { it > 0 }?.let { return it }
         return _ui.value.positionMs
     }
@@ -1625,6 +1719,9 @@ class PlayerViewModel @Inject constructor(
             _ui.update { it.copy(abRepeat = AbRepeat()) }
             lastAbLoopAtMs = null
             abRepeatScopeKey = scopeKey
+            // PL-16: a new file starts at 0 — the old file's last played
+            // position must not ride into a switch or a retry on it.
+            lastPlayingPositionMs = 0L
         }
         store.installBundle(bundle)
         activeResumeKey = resumeKey
@@ -1831,6 +1928,9 @@ class PlayerViewModel @Inject constructor(
 
     fun togglePlayPause() {
         val c = controller ?: return
+        // PL-2: a manual pause/play while a sheet is open takes over —
+        // the sheet's close must not resume over the viewer's own choice.
+        sheetPausedPlayback = false
         if (c.isPlaying) {
             rememberResume()
             c.pause()
@@ -1840,17 +1940,28 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun seekBy(deltaMs: Long) {
-        val c = controller ?: return
-        if (!_ui.value.seekEnabled) return
+    /**
+     * PL-13 (7 Dec 2026): the gate is Media3's own seekability, read
+     * fresh from the controller — not the 200 ms-stale state. A seek on
+     * unseekable media (tail-cued MKV, FLAG_DISABLE_SEEK_FOR_CUES) is a
+     * silent no-op in Media3, so the functions report whether the seek
+     * was actually applied and the gesture ripple only shows then.
+     * Returns false when there is no controller, the media is
+     * unseekable, or the lock is on.
+     */
+    fun seekBy(deltaMs: Long): Boolean {
+        val c = controller ?: return false
+        if (!_ui.value.seekEnabled || !c.isCurrentMediaItemSeekable) return false
         // Media3 1.3.1's Player has no seekBy(); an absolute relative-position seek is equivalent.
         c.seekTo((c.currentPosition + deltaMs).coerceAtLeast(0L))
+        return true
     }
 
-    fun seekTo(positionMs: Long) {
-        val c = controller ?: return
-        if (!_ui.value.seekEnabled) return
+    fun seekTo(positionMs: Long): Boolean {
+        val c = controller ?: return false
+        if (!_ui.value.seekEnabled || !c.isCurrentMediaItemSeekable) return false
         c.seekTo(positionMs.coerceAtLeast(0))
+        return true
     }
 
     /**
@@ -2060,6 +2171,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun retryCurrentCandidates() {
+        // PL-14: a manual Retry takes over from the pending automatic
+        // one — the two must never double-fire the same load.
+        rateLimitRetryJob?.cancel()
+        rateLimitRetryJob = null
         val title = _ui.value.activeRendition?.displayLabel() ?: Brand.name
         store.clearGaveUp()
         // Salaar (2026-11-13): same clock rule as [loadNow] — the retry's
@@ -2482,28 +2597,62 @@ class PlayerViewModel @Inject constructor(
 
     // ── Sheet visibility ─────────────────────────────────────────────────────────
 
+    /**
+     * PL-2 (7 Dec 2026): the Speed, Sleep, Tracks and Subtitle sheets
+     * pause playback while open — a viewer reading a sheet is not
+     * watching, and the picture should not run on without them. The
+     * pause is remembered in [sheetPausedPlayback] so the close resumes
+     * only what the sheet stopped (see [togglePlayPause], which takes
+     * over when the viewer pauses or plays by hand while a sheet is open).
+     */
+    private fun pauseForSheet() {
+        val c = controller ?: return
+        if (c.isPlaying) {
+            rememberResume()
+            c.pause()
+            sheetPausedPlayback = true
+        }
+    }
+
+    /** PL-2: resume only when a sheet caused the pause and no sheet is still open. */
+    private fun resumeAfterSheet() {
+        val state = _ui.value
+        if (!sheetPausedPlayback) return
+        if (state.speedSheetVisible || state.sleepSheetVisible || state.tracksSheetVisible ||
+            state.subtitleSheetVisible || state.subtitleOffsetSheetVisible
+        ) return
+        sheetPausedPlayback = false
+        controller?.takeIf { !it.isPlaying }?.play()
+    }
+
     fun showSpeedSheet() {
+        pauseForSheet()
         _ui.update { it.copy(speedSheetVisible = true) }
     }
 
     fun hideSpeedSheet() {
         _ui.update { it.copy(speedSheetVisible = false) }
+        resumeAfterSheet()
     }
 
     fun showTracksSheet() {
+        pauseForSheet()
         _ui.update { it.copy(tracksSheetVisible = true) }
     }
 
     fun hideTracksSheet() {
         _ui.update { it.copy(tracksSheetVisible = false) }
+        resumeAfterSheet()
     }
 
     fun showSubtitleSheet() {
+        pauseForSheet()
         _ui.update { it.copy(subtitleSheetVisible = true) }
     }
 
     fun hideSubtitleSheet() {
         _ui.update { it.copy(subtitleSheetVisible = false) }
+        resumeAfterSheet()
     }
 
     /** Opens the sync sheet alone: the subtitle list and the offset control never stack. */
@@ -2513,6 +2662,9 @@ class PlayerViewModel @Inject constructor(
 
     fun hideSubtitleOffsetSheet() {
         _ui.update { it.copy(subtitleOffsetSheetVisible = false) }
+        // PL-2: the offset sheet shares the subtitle sheet's pause — a
+        // close here is the last sheet closing, so playback resumes.
+        resumeAfterSheet()
     }
 
     /**
@@ -2629,11 +2781,13 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun showSleepSheet() {
+        pauseForSheet()
         _ui.update { it.copy(sleepSheetVisible = true) }
     }
 
     fun hideSleepSheet() {
         _ui.update { it.copy(sleepSheetVisible = false) }
+        resumeAfterSheet()
     }
 
     fun showPlayFromDialog() {
@@ -2763,10 +2917,25 @@ class PlayerViewModel @Inject constructor(
 
     // ── Tracks: audio & subtitle selection ───────────────────────────────────────
 
-    fun selectAudioTrack(option: TrackUiOption?) = selectTrack(C.TRACK_TYPE_AUDIO, option)
+    fun selectAudioTrack(option: TrackUiOption?, persist: Boolean = true) =
+        selectTrack(C.TRACK_TYPE_AUDIO, option, persist)
 
     /** null → subtitles off. */
-    fun selectSubtitleTrack(option: TrackUiOption?) = selectTrack(C.TRACK_TYPE_TEXT, option)
+    fun selectSubtitleTrack(option: TrackUiOption?, persist: Boolean = true) =
+        selectTrack(C.TRACK_TYPE_TEXT, option, persist)
+
+    /**
+     * PL-15 (7 Dec 2026): the language of the viewer's latest hand pick
+     * (sheet row, cycle, or the Settings row), set synchronously in
+     * [selectTrack] and cleared only when the settings flow has caught
+     * up with it. The settings write is async, and
+     * [applyPreferredAudioTrack] runs on every tracks report — without
+     * this guard it re-applies the STALE stored preference (Hindi) over
+     * the pick (English) before the save lands, and the revert then
+     * saves Hindi back over the pick, making it permanent. A manual
+     * pick is the effective preference from the tap, not from the save.
+     */
+    private var manualAudioLanguage: String? = null
 
     /**
      * Apply the user's audio language to the tracks the player just reported.
@@ -2777,10 +2946,17 @@ class PlayerViewModel @Inject constructor(
      * than second-guessed here. Media3's own locale heuristic is left in charge exactly when
      * neither the viewer nor their region expressed a preference (East Asian audio); a
      * viewer who never chose still gets their region's default, Hindi for Desi.
+     *
+     * PL-15: the preference applied here is the manual pick when one is
+     * pending ([manualAudioLanguage]), and the application never writes
+     * back to Settings — a policy re-application is not a choice, so it
+     * must not overwrite the stored preference (that is what baked the
+     * revert into the next episode).
      */
     private fun applyPreferredAudioTrack() {
         val state = _ui.value
-        val preferred = state.preferredAudioLanguage?.takeIf { it.isNotBlank() } ?: return
+        val preferred = (manualAudioLanguage ?: state.preferredAudioLanguage)
+            ?.takeIf { it.isNotBlank() } ?: return
         if (controller == null) return
         val picked = AudioTrackPolicy.pickPreferred(
             state.audioTrackRows(),
@@ -2789,7 +2965,7 @@ class PlayerViewModel @Inject constructor(
         ) ?: return
         if (picked == state.selectedAudioId) return
         val option = state.audioTracks.firstOrNull { it.id == picked } ?: return
-        selectAudioTrack(option)
+        selectAudioTrack(option, persist = false)
     }
 
     /**
@@ -2834,11 +3010,11 @@ class PlayerViewModel @Inject constructor(
         if (key == subtitleHonouredFor) return
         subtitleHonouredFor = key
         when (val decision = SubtitleTrackPolicy.decide(state.subtitleTrackRows(), state.preferredSubtitleLanguage)) {
-            SubtitleTrackDecision.TurnOff -> selectSubtitleTrack(null)
+            SubtitleTrackDecision.TurnOff -> selectSubtitleTrack(null, persist = false)
             SubtitleTrackDecision.LeaveAlone -> Unit
             is SubtitleTrackDecision.Select -> {
                 val option = state.subtitleTracks.firstOrNull { it.id == decision.id } ?: return
-                selectSubtitleTrack(option)
+                selectSubtitleTrack(option, persist = false)
             }
         }
     }
@@ -2919,7 +3095,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun selectTrack(trackType: Int, option: TrackUiOption?) {
+    private fun selectTrack(trackType: Int, option: TrackUiOption?, persist: Boolean = true) {
         val c = controller ?: return
         var builder = c.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(trackType)
@@ -2936,12 +3112,19 @@ class PlayerViewModel @Inject constructor(
             if (trackType == C.TRACK_TYPE_AUDIO) it.copy(selectedAudioId = option?.id)
             else it.copy(selectedSubtitleId = option?.id)
         }
+        // PL-15: a policy re-application (persist = false) must never
+        // write back to Settings — only the viewer's own pick may. And a
+        // hand pick is remembered synchronously here, so the next tracks
+        // report enforces the pick while its DataStore save is still in
+        // flight (see [manualAudioLanguage]).
+        if (!persist) return
+        val language = persistedLanguageFor(option)
+        if (trackType == C.TRACK_TYPE_AUDIO && language != null) manualAudioLanguage = language
         // Remember the pick: the next episode (and the next visit) auto-applies this
         // language, not the old Settings choice. The sync delay is deliberately never
         // saved — it belongs to this viewing. Turning subtitles off is a pick too: it
         // saves the literal "Off", because saving nothing would let the region default
         // (English) come back on the next episode and undo the viewer in front of us.
-        val language = persistedLanguageFor(option)
         if (language != null) {
             viewModelScope.launch {
                 if (trackType == C.TRACK_TYPE_AUDIO) settingsRepository.savePreferredAudioLanguage(language)
@@ -3639,6 +3822,10 @@ class PlayerViewModel @Inject constructor(
 
     /** User dismissed the giveUp card. */
     fun dismissGiveUp() {
+        // PL-14: a dismiss cancels the pending automatic retry too —
+        // the viewer said no, the app must not retry behind their back.
+        rateLimitRetryJob?.cancel()
+        rateLimitRetryJob = null
         store.clearGaveUp()
     }
 
@@ -3683,6 +3870,9 @@ class PlayerViewModel @Inject constructor(
 
         /** REA #3: a slider drag saves its sync offsets once, not once per frame. */
         const val SYNC_PREFS_SAVE_DEBOUNCE_MS = 500L
+
+        /** PL-14 (7 Dec 2026): the wait before the one automatic retry after a rate-limit refusal. */
+        const val RATE_LIMIT_AUTO_RETRY_MS = 5_000L
     }
 }
 
@@ -3748,7 +3938,7 @@ internal object TrackMapper {
                         // ("Urdu") before the numbered fallback, so no sheet
                         // or status line ever prints an internal id.
                         label = AudioTrackMatcher.displayableLanguageTag(format.label?.toString())
-                            ?.takeUnless { AudioTrackMatcher.isRawTrackId(it) }
+                            ?.takeUnless { AudioTrackMatcher.isRawTrackId(it) || AudioTrackMatcher.isSiteTagLabel(it) }
                             ?: AudioTrackMatcher.displayName(format.language)
                             ?: AudioTrackMatcher.displayableLanguageTag(format.language)
                             ?: fallback,

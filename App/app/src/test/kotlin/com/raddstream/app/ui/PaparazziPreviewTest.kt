@@ -1573,24 +1573,11 @@ class PaparazziPreviewTest {
         }
     }
 
-    // P2-3 (road to 100/100, audit B-20): the centre transport shows
-    // whenever the chrome is visible, playing as well as paused — so
-    // there IS a playing-centre shot now, the pause glyph flanked by the
-    // ±10s skips. playerCenterPaused below is the paused shot.
-    @Test
-    fun playerCenterPlaying() {
-        paparazzi.snapshot {
-            themed {
-                CenterPlayPause(
-                    state = playerBase(isPlaying = true),
-                    onTogglePlayPause = {},
-                    onPlayFromStart = {},
-                    onSeekBy = {},
-                )
-            }
-        }
-    }
-
+    // PL-1 (7 Dec 2026, device): the centre transport is paused-only
+    // again — while playing it renders nothing, so there is no
+    // playing-centre shot to snapshot. playerCenterPaused below is the
+    // paused shot; the paused-only gate itself is pinned by
+    // PlayerControlSemanticsTest (`centre transport is paused-only`).
     @Test
     fun playerCenterPaused() {
         paparazzi.snapshot {

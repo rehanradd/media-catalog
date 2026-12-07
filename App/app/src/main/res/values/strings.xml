@@ -261,7 +261,6 @@
     <string name="player_subtitle_previous_line">Previous subtitle line</string>
     <string name="player_subtitle_gesture_hint">On the subtitles: two-finger swipe re-times, pinch resizes, drag moves, flick jumps a line.</string>
     <string name="player_track_none">No track info for this version yet.</string>
-    <string name="player_track_with_language">%1$s · %2$s</string>
     <string name="player_cycle_audio">Cycle audio track</string>
     <string name="player_preferred_audio">Preferring %1$s — set on the Settings screen.</string>
     <string name="player_stereo_on">Stereo-only selection: ON</string>

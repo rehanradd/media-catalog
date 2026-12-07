@@ -382,16 +382,14 @@ private fun PlayerCastButton() {
  * (hate-audit H5/H13). The skips are VOD-only: a live channel has no
  * position to move, so on live the centre button stands alone.
  *
- * P2-3 (road to 100/100, audit B-20): the centre transport shows whenever
- * the chrome is visible — playing as well as paused. The 16 Nov reversal
- * (paused-only: "it duplicated the bottom row") is itself reversed:
- * Netflix/YouTube show centre transport whenever chrome is visible, and
- * hiding it while playing removed the largest pause target. While playing
- * the button is the pause glyph; while paused it is the play glyph. The
- * bottom row stays the transport too — two transports is the standard
- * pattern, not a duplication, and the centre button announces "Play
- * video"/"Pause video" (player_play_centre / player_pause_centre) so it
- * never collides with the bottom row's bare "Play"/"Pause" (Robo run 4).
+ * PL-1 (7 Dec 2026, device): the centre transport is paused-only again.
+ * Showing the 72dp play/pause + ±10s skips dead-centre for 3 s on every
+ * mid-play chrome reveal covered the picture the viewer was watching, and
+ * the bottom row already carries play/pause while playing. The P2-3
+ * reversal (show while playing) is itself reversed: the centre button's
+ * job is the big pause target when playback is stopped. An ended title
+ * still restarts from the beginning (isPlaying is false then, so the play
+ * glyph shows and onPlayFromStart runs, exactly as before).
  *
  * Never over a start card (the card narrates the wait) and never over the
  * buffering spinner (the two would stack). A tap here toggles play/pause
@@ -425,11 +423,9 @@ internal fun CenterPlayPause(
     onSeekBy: (Long) -> Unit,
 ) {
     if (state.startPhase != StartPhase.NONE || state.isBuffering) return
-    // P2-3 (audit B-20): no playing gate — the transport shows while
-    // playing as well as while paused, whenever the chrome is visible
-    // (PlayerScreen gates this composable on controlsVisible). The icon
-    // and the announcement follow the state: pause while playing, play
-    // while paused.
+    // PL-1: paused-only — while playing the bottom row is the transport
+    // and the picture stays clean.
+    if (state.isPlaying) return
     val label = if (state.isPlaying) {
         stringResource(R.string.player_pause_centre)
     } else {

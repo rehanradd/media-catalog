@@ -102,4 +102,23 @@ class PlayerStatusWordTest {
     fun anUnlockedVodCanSeek() {
         assertTrue(PlayerUiState(durationMs = 90_000).seekEnabled)
     }
+
+    // PL-13 (7 Dec 2026): Media3's own seekability is the third leg —
+    // a tail-cued MKV reports unseekable (FLAG_DISABLE_SEEK_FOR_CUES)
+    // and every seek on it is a silent no-op, so the surfaces dim.
+
+    @Test
+    fun anUnseekableVodCannotSeekEvenUnlocked() {
+        assertFalse(PlayerUiState(durationMs = 90_000, mediaSeekable = false).seekEnabled)
+    }
+
+    @Test
+    fun aLiveStreamCannotSeekEvenWhenMedia3CallsItSeekable() {
+        assertFalse(PlayerUiState(isLive = true, durationMs = 7_200_000, mediaSeekable = true).seekEnabled)
+    }
+
+    @Test
+    fun aSeekableVodCanSeek() {
+        assertTrue(PlayerUiState(durationMs = 90_000, mediaSeekable = true).seekEnabled)
+    }
 }
