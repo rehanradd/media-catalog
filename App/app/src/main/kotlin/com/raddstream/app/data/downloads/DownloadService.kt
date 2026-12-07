@@ -220,22 +220,110 @@ class DownloadService : Service() {
         // A single-connection resume offset (bytes already in the public
         // file, no journal) stays single: segmenting would throw the
         // head-start away and re-download from zero into a temp file.
-        val hasJournal = repo.loadSegmentJournal(id) != null
-        val segments = segmentCountFor(
-            ConnectivityProbe.current(this@DownloadService),
-            connectivityProbe.isMetered(),
-            entry.bytesTotal,
-        )
-        if (segments >= 2 && (entry.bytesDownloaded == 0L || hasJournal)) {
-            when (downloadSegmented(id, entry, segments)) {
-                SegmentedOutcome.FallbackToSingle -> {
-                    clearSegmentState(id)
-                    // Fall through to the single connection below.
-                }
+        //
+        // Resume rule (7 Dec 2026, build 2815 regression): a journal is
+        // resume proof. A download that was already segmented resumes
+        // segmented from the journal's own plan, whatever the network gate
+        // says now — re-evaluating the gate on resume threw 837 MB away
+        // when the network class flipped between the pause and the resume,
+        // because the single path then found no bytes in the (never-created)
+        // public file and restarted from zero. The gate is for NEW
+        // downloads, not for abandoning bytes already on disk.
+        val storedJournal = repo.loadSegmentJournal(id)
+        val journal = storedJournal
+            ?.takeIf { it.totalBytes == entry.bytesTotal && it.segments.isNotEmpty() }
+        if (journal != null) {
+            when (downloadSegmented(id, entry, journal.segments.size)) {
+                SegmentedOutcome.FallbackToSingle -> seedSingleFromJournal(id, entry)
                 else -> return@withContext
             }
+        } else {
+            // A journal for a different total describes bytes of a file that
+            // no longer exists — drop it so it can never seed a resume.
+            if (storedJournal != null) repo.clearSegmentJournal(id)
+            val segments = segmentCountFor(
+                ConnectivityProbe.current(this@DownloadService),
+                connectivityProbe.isMetered(),
+                entry.bytesTotal,
+            )
+            if (segments >= 2 && entry.bytesDownloaded == 0L) {
+                when (downloadSegmented(id, entry, segments)) {
+                    SegmentedOutcome.FallbackToSingle -> seedSingleFromJournal(id, entry)
+                    else -> return@withContext
+                }
+            }
         }
-        downloadSingle(id, entry)
+        // Re-read: a seed above re-pointed the entry at the public file with
+        // the prefix as its byte count, and downloadSingle resumes from that.
+        downloadSingle(id, repo.entity(id) ?: entry)
+    }
+
+    /**
+     * FallbackToSingle with a journal that already holds bytes: the temp
+     * file is the download's resume proof, and throwing it away re-downloads
+     * from zero (the 2815 resume regression). Seed the single connection
+     * from the journal's contiguous prefix instead — copy the proven prefix
+     * into the public output, point the entry at it, and let downloadSingle
+     * Range-resume from the prefix end (its resume gate passes because the
+     * public file's real length is now exactly the prefix). A zero prefix
+     * means nothing is provably on disk, so the single connection starts
+     * from zero exactly as before.
+     *
+     * The seed is best-effort and never fails the download: a copy that
+     * cannot be proven drops the half-written destination and the segment
+     * state and starts from zero, and a pause mid-copy keeps the journal
+     * and the temp file so the next resume seeds again.
+     */
+    private suspend fun seedSingleFromJournal(id: String, entry: DeviceDownloadEntity) {
+        val journal = repo.loadSegmentJournal(id)?.takeIf { it.totalBytes == entry.bytesTotal }
+        val tempFile = segmentTempFile(id)
+        val prefix = journal?.contiguousPrefixBytes() ?: 0L
+        if (prefix <= 0L || !tempFile.exists() || tempFile.length() < prefix) {
+            clearSegmentState(id)
+            return
+        }
+        var target: OutputTarget? = null
+        var seeded = false
+        try {
+            target = prepareOutput(entry)
+            openOutput(target.uri, false).use { out ->
+                tempFile.inputStream().use { input ->
+                    val buffer = ByteArray(CHUNK_BYTES)
+                    var remaining = prefix
+                    while (remaining > 0) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                    if (remaining > 0) throw IOException(
+                        "temp file ended at ${prefix - remaining} of $prefix bytes",
+                    )
+                }
+                out.flush()
+            }
+            seeded = true
+            repo.setOutputUri(id, target.uri.toString())
+            repo.markProgress(id, prefix, entry.bytesTotal)
+            repo.clearSegmentJournal(id)
+            deleteSegmentTemp(id)
+        } catch (failure: Throwable) {
+            // The half-written destination is unproven — drop it so the
+            // single path starts from a clean zero instead of a file that
+            // is part prefix, part nothing. A copy that already landed is
+            // never deleted: the entry already points at it.
+            if (!seeded) {
+                target?.let { t ->
+                    runCatching {
+                        if (t.isMediaStore) contentResolver.delete(t.uri, null, null)
+                        else File(requireNotNull(t.uri.path)).delete()
+                    }
+                }
+            }
+            if (failure is CancellationException) throw failure
+            clearSegmentState(id)
+        }
     }
 
     /**
@@ -304,7 +392,13 @@ class DownloadService : Service() {
                 repo.entity(id)?.let { notifyFailed(it, outcome.journal.bytesDownloaded(), total) }
                 outcome
             }
-            SegmentedOutcome.FallbackToSingle -> outcome
+            SegmentedOutcome.FallbackToSingle -> {
+                // The seed in download() reads the journal — save the
+                // engine's latest snapshot so the prefix it computes is
+                // current, not up to one persist interval stale.
+                repo.saveSegmentJournal(id, latestJournal)
+                outcome
+            }
         }
     }
 

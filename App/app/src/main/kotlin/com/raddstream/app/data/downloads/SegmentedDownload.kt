@@ -119,6 +119,31 @@ data class SegmentJournal(val totalBytes: Long, val segments: List<SegmentState>
 
     fun missingIndices(): List<Int> = segments.filter { !it.done }.map { it.range.index }
 
+    /**
+     * The bytes provably on disk from the start of the file: the leading run
+     * of complete segments plus the partial head of the first incomplete one.
+     * The segment fetcher writes each segment sequentially from its start,
+     * so the journal's per-segment counts are a lower bound on the temp
+     * file's real prefix (the journal lags the file by up to one persist
+     * interval) — never an over-claim, so seeding a single connection from
+     * it can only re-fetch a few hundred ms of bytes, never duplicate or
+     * gap. A range that does not start where the prefix ends is a corrupt
+     * journal, and the prefix stops there instead of trusting it.
+     */
+    fun contiguousPrefixBytes(): Long {
+        var prefix = 0L
+        for (segment in segments.sortedBy { it.range.index }) {
+            if (segment.range.start != prefix) break
+            if (segment.done) {
+                prefix = segment.range.endExclusive
+                continue
+            }
+            prefix += segment.downloadedBytes.coerceIn(0L, segment.range.length)
+            break
+        }
+        return prefix
+    }
+
     fun encode(): String = buildString {
         append(totalBytes)
         append('|')

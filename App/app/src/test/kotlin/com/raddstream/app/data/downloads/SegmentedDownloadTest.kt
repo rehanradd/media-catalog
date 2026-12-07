@@ -128,6 +128,74 @@ class SegmentedDownloadTest {
         assertTrue(done.missingIndices().isEmpty())
     }
 
+    // ── contiguous prefix (the single-connection seed) ───────────────────────
+    //
+    // 7 Dec 2026 (build 2815 resume regression): when the segmented path
+    // falls back to the single connection, the seed copies the journal's
+    // contiguous prefix instead of discarding the temp file — so these
+    // pins are the resume proof, not just arithmetic. The total is exactly
+    // four minimum segments (4 × 256 KB), so planSegments splits it four ways.
+
+    private val prefixTotal = 4L * 256 * 1024
+    private val prefixSegment = 256L * 1024
+
+    @Test
+    fun `contiguous prefix is the whole file when every segment is done`() {
+        val journal = SegmentJournal.fresh(prefixTotal, planSegments(prefixTotal, 4))
+        val done = journal.copy(
+            segments = journal.segments.map { it.copy(downloadedBytes = it.range.length, done = true) },
+        )
+        assertEquals(prefixTotal, done.contiguousPrefixBytes())
+    }
+
+    @Test
+    fun `contiguous prefix is zero when the first segment never started`() {
+        val journal = SegmentJournal.fresh(prefixTotal, planSegments(prefixTotal, 4))
+        assertEquals(0L, journal.contiguousPrefixBytes())
+    }
+
+    @Test
+    fun `contiguous prefix counts the partial head of the first unfinished segment`() {
+        val journal = SegmentJournal.fresh(prefixTotal, planSegments(prefixTotal, 4))
+        val partial = journal.copy(
+            segments = journal.segments.mapIndexed { index, state ->
+                when (index) {
+                    0 -> state.copy(downloadedBytes = state.range.length, done = true)
+                    1 -> state.copy(downloadedBytes = 100L, done = false)
+                    else -> state
+                }
+            },
+        )
+        assertEquals(prefixSegment + 100L, partial.contiguousPrefixBytes())
+    }
+
+    @Test
+    fun `contiguous prefix stops at the first gap even when later segments are done`() {
+        val journal = SegmentJournal.fresh(prefixTotal, planSegments(prefixTotal, 4))
+        val gapped = journal.copy(
+            segments = journal.segments.mapIndexed { index, state ->
+                when (index) {
+                    0 -> state.copy(downloadedBytes = state.range.length, done = true)
+                    1 -> state.copy(downloadedBytes = 0L, done = false)
+                    2 -> state.copy(downloadedBytes = state.range.length, done = true)
+                    else -> state
+                }
+            },
+        )
+        assertEquals(prefixSegment, gapped.contiguousPrefixBytes())
+    }
+
+    @Test
+    fun `contiguous prefix never trusts a count past the segment end`() {
+        val journal = SegmentJournal.fresh(prefixTotal, planSegments(prefixTotal, 4))
+        val lying = journal.copy(
+            segments = journal.segments.mapIndexed { index, state ->
+                if (index == 0) state.copy(downloadedBytes = 999_999L, done = false) else state
+            },
+        )
+        assertEquals(prefixSegment, lying.contiguousPrefixBytes())
+    }
+
     // ── engine with a fake fetcher ───────────────────────────────────────────
 
     /** In-memory fetcher: serves [bytes] per Range, with scripted failures per segment. */
