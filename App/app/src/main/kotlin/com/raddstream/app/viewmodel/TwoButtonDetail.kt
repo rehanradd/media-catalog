@@ -376,6 +376,46 @@ fun downloadButtonState(
 }
 
 /**
+ * Detail-load follow-up (7 Dec 2026): what a Download tap does when the
+ * prepare verdict is not Ready. Pure, so the branches pin in tests and
+ * the ViewModel only applies them.
+ *
+ * The case it exists for: a detail reload that fails resets the verdict
+ * to NotStarted (a stale Ready must never enable the button for a title
+ * its own prepare never answered) while the page keeps the last good
+ * post and layout — so the button stays enabled under the legacy rules
+ * and the tap used to die in openDownloadSheet with no feedback at all
+ * (three dead taps on the build-2826 device proof, on a page showing
+ * "Showing saved details"). A tap never silently dies now: a failed
+ * load retries the load, a missing verdict re-fires the prepare, and a
+ * no-copy verdict says so. Ready always opens the sheet, even when a
+ * stale error is set — the verdict is valid for the kept layout.
+ */
+enum class DownloadTapAction {
+    /** The prepare verdict is Ready — open the sheet. */
+    OPEN_SHEET,
+    /** The page's load failed — retry the load first. */
+    RETRY_LOAD,
+    /** The prepare answered with no verified copy — say so. */
+    SHOW_NO_COPY,
+    /** No verdict yet — re-fire the prepare and say so. */
+    REPREPARE,
+}
+
+/** Plain-words messages for the non-sheet [DownloadTapAction]s. */
+const val DOWNLOAD_TAP_RETRY_LOAD_MESSAGE = "Couldn't load this title — trying again."
+const val DOWNLOAD_TAP_NO_COPY_MESSAGE = "No verified copy to save right now."
+const val DOWNLOAD_TAP_REPREPARE_MESSAGE = "Still checking this download — try again in a moment."
+
+fun downloadTapAction(prepare: DownloadPrepareState, hasLoadError: Boolean): DownloadTapAction =
+    when {
+        prepare is DownloadPrepareState.Ready -> DownloadTapAction.OPEN_SHEET
+        hasLoadError -> DownloadTapAction.RETRY_LOAD
+        prepare is DownloadPrepareState.None -> DownloadTapAction.SHOW_NO_COPY
+        else -> DownloadTapAction.REPREPARE
+    }
+
+/**
  * Verified-only downloads (Dec 2026): the prepare answer as picker rows,
  * in the server's best-first order. An entry without a quality or without
  * a handle is dropped — a row with no handle cannot download, and a row

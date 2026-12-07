@@ -223,6 +223,58 @@ class TwoButtonDetailTest {
         assertNull(downloadRecommendedBand(LadderForScope.EMPTY, "480p", premiumAccess = false, freeQualityCap = "720p"))
     }
 
+    // ── Detail-load follow-up (7 Dec 2026): a Download tap never silently
+    // dies ──
+    //
+    // The build-2826 device proof tapped Download three times on a page
+    // whose reload had failed ("Showing saved details") and nothing
+    // happened: the reload reset the verdict to NotStarted while the kept
+    // layout left the button enabled, and openDownloadSheet returned bare
+    // on a non-Ready verdict. The tap now retries the failed load, re-fires
+    // a missing prepare, or says there is no verified copy.
+
+    private fun readyPrepare() = DownloadPrepareState.Ready(
+        listOf(VerifiedDownloadQuality(quality = "720p", streamId = "h-720p")),
+    )
+
+    @Test
+    fun downloadTapOpensSheetWhenReadyEvenWithAStaleError() {
+        // The verdict is valid for the kept layout — a stale error must
+        // not block the sheet.
+        assertEquals(DownloadTapAction.OPEN_SHEET, downloadTapAction(readyPrepare(), hasLoadError = true))
+        assertEquals(DownloadTapAction.OPEN_SHEET, downloadTapAction(readyPrepare(), hasLoadError = false))
+    }
+
+    @Test
+    fun downloadTapRetriesTheLoadWhenThePageFailedToLoad() {
+        // The failed-reload state itself: NotStarted + error.
+        assertEquals(DownloadTapAction.RETRY_LOAD, downloadTapAction(DownloadPrepareState.NotStarted, hasLoadError = true))
+        // A prepare still running when the load failed retries too — the
+        // verdict it would have answered for is gone with the load.
+        assertEquals(DownloadTapAction.RETRY_LOAD, downloadTapAction(DownloadPrepareState.Loading, hasLoadError = true))
+        // Even a no-copy verdict bows to the failed load: the verdict
+        // belongs to the load that failed, so the load is retried first.
+        assertEquals(DownloadTapAction.RETRY_LOAD, downloadTapAction(DownloadPrepareState.None, hasLoadError = true))
+    }
+
+    @Test
+    fun downloadTapRefiresPrepareWhenNoVerdictAndNoError() {
+        assertEquals(DownloadTapAction.REPREPARE, downloadTapAction(DownloadPrepareState.NotStarted, hasLoadError = false))
+        assertEquals(DownloadTapAction.REPREPARE, downloadTapAction(DownloadPrepareState.Loading, hasLoadError = false))
+    }
+
+    @Test
+    fun downloadTapSaysNoCopyWhenPrepareAnsweredEmpty() {
+        assertEquals(DownloadTapAction.SHOW_NO_COPY, downloadTapAction(DownloadPrepareState.None, hasLoadError = false))
+    }
+
+    @Test
+    fun downloadTapMessagesArePlainWords() {
+        assertEquals("Couldn't load this title — trying again.", DOWNLOAD_TAP_RETRY_LOAD_MESSAGE)
+        assertEquals("No verified copy to save right now.", DOWNLOAD_TAP_NO_COPY_MESSAGE)
+        assertEquals("Still checking this download — try again in a moment.", DOWNLOAD_TAP_REPREPARE_MESSAGE)
+    }
+
     // ── P1: the per-episode ladder ──
 
     private fun episodeGroup(season: String, episode: String, band: String) = OptionGroup(
