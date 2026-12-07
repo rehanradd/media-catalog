@@ -96,6 +96,31 @@ class DetailCrashGuardTest {
     }
 
     @Test
+    fun `the download banner fields are declared before init so a non-empty first emit cannot read a null set`() {
+        // Device-proof crash (7 Dec 2026, Revyl build 2811): opening a
+        // detail page for a title with a finished download crashed the app
+        // twice ("Radd keeps stopping") — the same textual-order hazard as
+        // the 2026-11-28 NPE, one field further down. observeDownloads'
+        // first StateFlow emit lands synchronously during init, and
+        // updateDownloadBanner runs rows.filter { it.handle in
+        // bannerHandles }. bannerHandles was declared BELOW init, still
+        // JVM-default null — and the filter predicate only runs when rows
+        // is non-empty, so a clean open (no downloads) never touched it
+        // and the crash waited for the first finished download.
+        val detail = source(
+            "App/app/src/main/kotlin/com/raddstream/app/viewmodel/DetailViewModel.kt",
+        )
+        val initAt = detail.indexOf("\n    init {")
+        assertTrue("DetailViewModel must have an init block", initAt >= 0)
+        val handlesAt = detail.indexOf("private val bannerHandles")
+        assertTrue("bannerHandles must be declared in DetailViewModel", handlesAt >= 0)
+        assertTrue("bannerHandles must be declared before init {", handlesAt < initAt)
+        val jobAt = detail.indexOf("private var bannerClearJob")
+        assertTrue("bannerClearJob must be declared in DetailViewModel", jobAt >= 0)
+        assertTrue("bannerClearJob must be declared before init {", jobAt < initAt)
+    }
+
+    @Test
     fun `the crash trace is readable from the debug Diagnostics screen`() {
         val telemetry = source(
             "App/app/src/main/kotlin/com/raddstream/app/data/Telemetry.kt",
