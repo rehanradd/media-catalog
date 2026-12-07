@@ -389,9 +389,10 @@ internal fun BoostBadge() {
  * open-ended credits window — through the ViewModel's [skipActiveSegment].
  * PL-3 (player polish): the X dismisses the pill WITHOUT seeking — the
  * old pill could only be dismissed by tapping it, which sought. The seat
- * is 152 dp, not 116: the subtitle seat slider runs to 30% of the video
- * height, which puts two lines of subtitles right where the old 116 dp
- * pill sat. Internal (not private) so PlayerMockupTest can compose it
+ * is 120 dp, not 152: the subtitle seat slider runs to 30% of the video
+ * height, which puts two lines of subtitles right where the old 152 dp
+ * pill sat; the spacious pass moves the pill down to 120 dp, still clear
+ * of the bottom bar. Internal (not private) so PlayerMockupTest can compose it
  * directly.
  */
 @Composable
@@ -404,9 +405,9 @@ internal fun SkipSegmentButton(
         Surface(
             color = RaddCurrent500,
             shape = MaterialTheme.shapes.small,
-            // PL-3: 152 dp clears even the highest subtitle seat (30% of a
-            // 360 dp landscape frame is 108 dp, plus two lines of text).
-            modifier = Modifier.padding(end = 16.dp, bottom = 152.dp),
+            // PL-3: 120 dp clears the subtitle zone and the slimmer bottom
+            // bar (see the seat note above).
+            modifier = Modifier.padding(end = 16.dp, bottom = 120.dp),
         ) {
             Row(
                 Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
@@ -433,9 +434,12 @@ internal fun SkipSegmentButton(
                 Spacer(Modifier.width(4.dp))
                 // PL-3: the dismiss X — a refusal, not a seek. The label
                 // keeps its own clickable so the X never seeks by accident.
+                // Spacious pass: the X is a full 48dp target now (the
+                // glyph stays 14dp); the old 28dp button was under the
+                // 48dp floor.
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_action_close),
@@ -451,11 +455,11 @@ internal fun SkipSegmentButton(
 
 /**
  * REA #1: the in-playback Next Episode pill — the same bottom-right seat
- * as [SkipSegmentButton] (152 dp above the controls), dark instead of
+ * as [SkipSegmentButton] (120 dp above the controls), dark instead of
  * jade so the two never read as the same action. Shown only in the last
  * 30 s with a prepared successor (see [showInPlaybackNext]); the tap is
- * the same path as the end card's Next button. [bottomPadding] is 188 dp
- * when the Skip button is showing (152 + ~28 pill + 8 gap) and 152 dp
+ * the same path as the end card's Next button. [bottomPadding] is 156 dp
+ * when the Skip button is showing (120 + ~28 pill + 8 gap) and 120 dp
  * when it is not, so the pill never covers the Skip button. PL-3 (player
  * polish): the X dismisses the pill WITHOUT advancing — the old pill
  * could only be dismissed by tapping it, which changed episode.
@@ -487,9 +491,12 @@ internal fun NextEpisodePill(
                 Spacer(Modifier.width(4.dp))
                 // PL-3: the dismiss X — a refusal, not an advance. The label
                 // keeps its own clickable so the X never advances by accident.
+                // Spacious pass: the X is a full 48dp target now (the
+                // glyph stays 14dp); the old 28dp button was under the
+                // 48dp floor.
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_action_close),

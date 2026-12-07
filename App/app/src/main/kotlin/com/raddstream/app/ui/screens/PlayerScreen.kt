@@ -646,7 +646,7 @@ private fun PlayerScreenContent(
         // in the chrome: the chrome auto-hides mid-intro, and a button that
         // hides with it would take two taps (one to reveal chrome, one to
         // skip). It sits bottom-right above the controls, clear of the
-        // subtitle zone (152 dp seat), and only while a segment is active —
+        // subtitle zone (120 dp seat), and only while a segment is active —
         // the ViewModel only ever sets one when a jump target is known.
         // PL-3 (player polish): the pill's X dismisses it without seeking.
         // Locked or ended: no transport jumps from either state.
@@ -662,8 +662,8 @@ private fun PlayerScreenContent(
 
         // REA #1: the in-playback Next Episode pill — the last 30 s of an
         // episode whose successor is already prepared. It takes the same
-        // bottom-right seat as the Skip button (152 dp), sitting above it
-        // when both show (188 dp = 152 + ~28 pill + 8 gap), so the two
+        // bottom-right seat as the Skip button (120 dp), sitting above it
+        // when both show (156 dp = 120 + ~28 pill + 8 gap), so the two
         // never overlap and neither hides with the chrome. PL-3 (player
         // polish): the pill's X dismisses it without advancing; the
         // dismissal clears when the window closes, so seeking back into
@@ -672,7 +672,7 @@ private fun PlayerScreenContent(
             !state.nextEpisodePillDismissed
         ) {
             NextEpisodePill(
-                bottomPadding = if (state.activeSkipSegment != null) 188.dp else 152.dp,
+                bottomPadding = if (state.activeSkipSegment != null) 156.dp else 120.dp,
                 onClick = { vm.requestNextEpisode() },
                 onDismiss = { vm.dismissNextEpisodePill() },
             )
@@ -724,7 +724,7 @@ private fun PlayerScreenContent(
                     enter = chromeEnter,
                     exit = chromeExit,
                 ) {
-                    TopBar(state = state, onBack = onBackClick, onLock = { vm.setLocked(true) })
+                    TopBar(state = state, onBack = onBackClick, onLock = { vm.setLocked(true) }, onShowSleepSheet = { vm.showSleepSheet() })
                 }
                 // P10 (round 2): the zoom-reset chip — a visible way back
                 // to Fit while zoomed. PL-4 (player polish): it stays

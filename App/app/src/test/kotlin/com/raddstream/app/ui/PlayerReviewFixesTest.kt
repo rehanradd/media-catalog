@@ -178,8 +178,8 @@ class PlayerReviewFixesTest {
     // ── the shared rail, pure ───────────────────────────────────────────────
 
     @Test
-    fun `the safe rail is 48dp, or the cutout plus 16dp when wider`() {
-        assertEquals(48.dp, playerSafeRailDp(0.dp, 0.dp))
+    fun `the safe rail is 16dp, or the cutout plus 16dp when wider`() {
+        assertEquals(16.dp, playerSafeRailDp(0.dp, 0.dp))
         assertEquals(48.dp, playerSafeRailDp(32.dp, 0.dp))
         assertEquals(56.dp, playerSafeRailDp(40.dp, 0.dp))
         assertEquals(56.dp, playerSafeRailDp(0.dp, 40.dp))
