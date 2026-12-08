@@ -2412,6 +2412,43 @@ class TestUnwrapBfdl(unittest.TestCase):
         self.assertAlmostEqual(
             verdict["expires_in"], 1796789095 - int(time.time()), delta=5)
 
+    def test_relative_go_hrefs_on_the_live_page_shape_resolve(self):
+        # The live Gunmaaster G9 page (re-fetched 2026-12-09) prints the
+        # tokens as root-relative href="/go/<token>" anchors — the absolute
+        # bfdl.link/go/ form appears nowhere on it. The old regex found
+        # zero tokens on that page ("download page carries no server
+        # link"); the relative form must resolve the same chain.
+        page = (
+            '<html><body><h1>Gunmaaster G9 (2026) Hindi - 720p.mkv</h1>'
+            f'<a href="/go/{BFDL_TOKEN_1}" target="_blank" '
+            'rel="noopener noreferrer nofollow">Download</a>'
+            f'<a href="/go/{BFDL_TOKEN_2}" target="_blank" '
+            'rel="noopener noreferrer nofollow">Download</a>'
+            '</body></html>')
+        fetch = self.scripted(**{"bfdl.link/download/": (200, page, {})})
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_1)
+        self.assertEqual(verdict["size_bytes"], 1186193011)
+
+    def test_duplicate_tokens_across_forms_are_followed_once(self):
+        # The live page carries each token twice (static HTML + embedded
+        # payload), once absolute and once relative. The unwrap dedupes by
+        # token, in page order — server 1 is followed exactly once.
+        page = (
+            '<html><body>'
+            f'<a data-go="bfdl.link/go/{BFDL_TOKEN_1}">Download</a>'
+            f'<a href="/go/{BFDL_TOKEN_2}">Download</a>'
+            f'<a href="/go/{BFDL_TOKEN_1}">Download</a>'
+            '</body></html>')
+        fetch = self.scripted(**{"bfdl.link/download/": (200, page, {})})
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_1)
+        token1_calls = [u for u, _h, _m in fetch.calls
+                        if BFDL_TOKEN_1 in u]
+        self.assertEqual(len(token1_calls), 1, token1_calls)
+
     def test_a_go_link_skips_the_page_fetch(self):
         fetch = self.scripted()
         verdict = hr.unwrap_bfdl(BFDL_GO_1, fetch=fetch)

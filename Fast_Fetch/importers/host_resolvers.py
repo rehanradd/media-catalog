@@ -5509,8 +5509,15 @@ def unwrap_mediafire(url: str, fetch=None, verify: bool = True,
 # ---------------------------------------------------------------------------
 
 #: A signed redirect token on a bfdl.link download page or /go/ link:
-#: base64("<slug>:<server>:<n>") + "." + signature.
-BFDL_GO_RE = re.compile(r"""bfdl\.link/go/([A-Za-z0-9+/=_.-]+)""")
+#: base64("<slug>:<server>:<n>") + "." + signature. The live download
+#: page prints the tokens as ROOT-RELATIVE anchors (``href="/go/<token>"``,
+#: measured live 2026-12-09 on the Gunmaaster G9 page — the absolute
+#: ``bfdl.link/go/`` form the first version matched appears nowhere on
+#: it), so the host part is optional; the absolute form still matches.
+#: The match runs only on a bfdl.link page (``is_bfdl_url`` gates the
+#: unwrap), and a token that does not redirect is skipped, so a stray
+#: ``/go/`` path elsewhere on the page buys nothing.
+BFDL_GO_RE = re.compile(r"""(?:https?://bfdl\.link)?/go/([A-Za-z0-9+/=_.-]+)""")
 #: Redirect hops followed for one /go/ token; the live chain is two
 #: (bfdl -> go.moviesdl.site -> dl1.moviesdl.site).
 BFDL_MAX_HOPS = 5
