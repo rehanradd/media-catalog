@@ -228,7 +228,13 @@ internal fun rungWarmHandles(
                 !it.isProviderPage &&
                 it.streamId.isNotBlank() &&
                 VipQualityGate.allowsBand(it.band, premiumAccess, freeQualityCap) &&
-                !VipQualityGate.isPremiumLabel(it.title, freeQualityCap)
+                // The label is the fallback for a rung with no canonical
+                // band — and a bare "1080p" title IS a premium hint, so the
+                // check must not run for a premium viewer, or their own
+                // 1080p rung would be excluded from its own warm. Same
+                // shape as [autoOptionFor]: premium keeps the rung, free
+                // loses it to the label.
+                (premiumAccess || !VipQualityGate.isPremiumLabel(it.title, freeQualityCap))
         }
         .map { it.streamId }
         .distinct()
