@@ -24,11 +24,14 @@ each batch holds the lock for less time. That side is pinned by
 below by source check.
 
 G3 (plan §3.1) retargets the sibling-bank half: ``_bank_hubcloud_siblings``
-no longer UPDATEs the ledger inline at all — the press submits a
+no longer UPDATEs the ledger inline at all — the press used to submit a
 ``bank_final_url`` spool job per sibling (cache half still banks
 synchronously into the ops file via ``_record_sibling_cache``) and the
-daemon applies the UPDATE. ``SiblingBankTests`` pins that split
-contract; the retry helper still guards the read.
+daemon applied the UPDATE. The daemon was stopped 2026-12-08, so the
+press submits nothing any more: the cache + expiry halves are the whole
+bank now, and the sibling's ledger ``final_url`` / ``status`` are never
+updated. ``SiblingBankTests`` pins that contract; the retry helper still
+guards the read.
 
 Run from the repo root (the gate) or from Fast_Fetch/:
     python3 -S Fast_Fetch/test_press_bank_busy.py
@@ -202,13 +205,12 @@ class SiblingBankTests(unittest.TestCase):
         # writer's lock. Fails on the old code: attempt 1 raises and
         # the function returns 0 with nothing banked.
         #
-        # G3 (plan §3.1): the ledger half is no longer a synchronous
-        # UPDATE — the press submits a ``bank_final_url`` job per
-        # sibling and the daemon applies it. So this test now asserts
-        # the split contract: the press banks 2 jobs under contention,
-        # the ledger rows are NOT yet updated when it returns, and the
-        # daemon drain lands the exact values (pressed + non-sibling
-        # rows untouched).
+        # G3 (plan §3.1), as amended 2026-12-08: the ledger half is
+        # gone — the daemon was stopped, so the press submits no
+        # ``bank_final_url`` job at all. This test asserts the new
+        # contract: the press banks 2 siblings under contention (cache
+        # + expiry halves), submits 0 spool jobs, and the ledger rows
+        # are never updated (pressed + non-sibling rows untouched).
         import radd_scheduler
 
         locked = threading.Event()
@@ -261,27 +263,18 @@ class SiblingBankTests(unittest.TestCase):
         self.assertIsNone(rows[3][0],
                           "press must not UPDATE the ledger synchronously")
         jobs = radd_scheduler.list_pending(spool_dir)
-        self.assertEqual(len(jobs), 2, "two bank_final_url jobs spooled")
-        self.assertEqual(
-            {(j["job_type"], j["target_id"],
-              j["payload"]["final_url"]) for j in jobs},
-            {("bank_final_url", "2", "https://example.invalid/fsl"),
-             ("bank_final_url", "3", "https://example.invalid/pixel")})
-        # The daemon drain applies the spooled UPDATEs.
-        daemon = radd_scheduler.Daemon(ledger_path=self.db,
-                                       spool_dir=spool_dir)
-        drained = daemon.run_once()
-        self.assertEqual(drained["jobs_completed"], 2,
-                         "daemon must apply both spooled jobs")
+        self.assertEqual(len(jobs), 0,
+                         "no bank_final_url jobs — the daemon is gone, "
+                         "the press submits nothing")
+        # No daemon exists to apply a bank, so the ledger rows stay
+        # exactly as ingested (final_url None, asserted above) — and
+        # the pressed + non-sibling rows are untouched too.
         conn = sqlite3.connect(self.db)
         try:
             rows = {r[0]: (r[1], r[2]) for r in conn.execute(
                 "SELECT id, final_url, status FROM download_sources")}
         finally:
             conn.close()
-        self.assertEqual(rows[2], ("https://example.invalid/fsl", "active"))
-        self.assertEqual(rows[3],
-                         ("https://example.invalid/pixel", "active"))
         self.assertIsNone(rows[4][0], "non-sibling rows must not be banked")
         self.assertIsNone(rows[1][0], "the pressed row must not be banked")
 

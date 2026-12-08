@@ -331,7 +331,8 @@ class HubcloudOneroundTests(unittest.TestCase):
 
     def test_one_gamerxyt_fetch_banks_all_siblings(self):
         """Pressing the FSL row banks the PixelDrain sibling from the
-        SAME gamerxyt fetch — one gamerxyt GET, two rows fresh — and
+        SAME gamerxyt fetch — one gamerxyt GET, the sibling fresh in
+        cache (its ledger row keeps the seeded URL — no daemon) — and
         the drive row is untouched. The 10Gbps button on the same page
         is NOT banked (dropped 2026-11-24): its anchor is dead by
         construction, so the 10Gbps row keeps its stale URL."""
@@ -348,9 +349,9 @@ class HubcloudOneroundTests(unittest.TestCase):
         gx_calls = [c for c in fetch.calls if "gamerxyt.com" in c[0]]
         self.assertEqual(len(gx_calls), 1, fetch.calls)
         self.assertEqual(len(fetch.calls), 3, fetch.calls)  # drive + gx + probe
-        # G3: the sibling ledger bank is a daemon job — drain the spool
-        # before asserting the ledger rows carry the fresh URLs.
-        self._drain_spool()
+        # No daemon drain any more: the sibling ledger bank is gone
+        # (2026-12-08) — the pressed row below is banked inline by the
+        # press path, while siblings keep their seeded ledger rows.
         # Pressed row: fresh R2 URL + true expiry banked.
         pressed = self._row("fsl_r2")
         self.assertEqual(pressed["final_url"], FSLV2_URL)
@@ -358,13 +359,18 @@ class HubcloudOneroundTests(unittest.TestCase):
         self.assertEqual(pressed["ttl_source"], "signed_params")
         self.assertAlmostEqual(pressed["expires_at"],
                                time.time() + 18000, delta=120)
-        # Siblings: fresh URLs from the same page, no re-resolve.
+        # Siblings: the ledger rows keep their seeded values — the
+        # sibling bank is cache + expiry only now, no daemon applies a
+        # ledger UPDATE. (The cache half is pinned by
+        # test_sibling_bank_records_resolved_cache.)
         ten_g = self._row("hubcloud_10g")
         self.assertEqual(ten_g["final_url"], self.rows["hubcloud_10g"]["final_url"])
         self.assertIsNone(ten_g["expires_at"])
         pixel = self._row("pixeldrain")
-        self.assertEqual(pixel["final_url"], PIXEL_URL)
-        self.assertEqual(pixel["status"], "active")
+        self.assertEqual(pixel["final_url"],
+                         self.rows["pixeldrain"]["final_url"])
+        self.assertEqual(pixel["status"],
+                         self.rows["pixeldrain"]["status"])
         self.assertIsNone(pixel["expires_at"])
         # The drive row is not a sibling: its final_url IS the drive page.
         drive = self._row("hubcloud")
@@ -388,21 +394,9 @@ class HubcloudOneroundTests(unittest.TestCase):
             return [dict(r) for r in conn.execute(
                 "SELECT * FROM resolved_cache")]
 
-    def _drain_spool(self):
-        """Run the daemon over the test spool (G3: the ledger half of
-        a sibling bank is a ``bank_final_url`` daemon job, not a
-        synchronous UPDATE — the ledger rows only carry the fresh
-        URLs after this drain)."""
-        import radd_scheduler
-
-        daemon = radd_scheduler.Daemon(
-            ledger_path=self.db_path,
-            spool_dir=Path(self.temp_dir.name) / "spool")
-        return daemon.run_once()
-
     def test_sibling_bank_records_resolved_cache(self):
         """Item 13 (a): a banked sibling is recorded in resolved_cache
-        exactly like a direct resolve — same URL as the ledger bank,
+        exactly like a direct resolve — same URL the press resolved,
         source 'jit', fail_count 0 — so its next press serves warm
         instead of cold-resolving the same drive. The pressed row gets
         no cache row here: resolve_live_source never banks the pressed
@@ -410,16 +404,16 @@ class HubcloudOneroundTests(unittest.TestCase):
         fetch = hubcloud_fetch()
         res, _, _ = self._resolve_with(fetch, self.rows["fsl_r2"]["id"])
         self.assertTrue(res["success"], res)
-        # G3: the sibling ledger bank is a daemon job — drain the spool
-        # so the ledger row carries the same URL the cache row has.
-        self._drain_spool()
+        # No daemon drain any more: the sibling bank is cache + expiry
+        # only (2026-12-08). The cache row carries the fresh URL while
+        # the ledger row keeps its seeded value.
         pixel_id = self.rows["pixeldrain"]["id"]
         rows = {r["link_id"]: r for r in self._cache_rows()}
         self.assertIn(pixel_id, rows)
         pixel_cache = rows[pixel_id]
         self.assertEqual(pixel_cache["url"], PIXEL_URL)
-        self.assertEqual(pixel_cache["url"],
-                         self._row("pixeldrain")["final_url"])
+        self.assertEqual(self._row("pixeldrain")["final_url"],
+                         self.rows["pixeldrain"]["final_url"])
         self.assertEqual(pixel_cache["source"], "jit")
         self.assertEqual(pixel_cache["fail_count"], 0)
         self.assertIsNone(pixel_cache["expires_at"])
@@ -429,20 +423,21 @@ class HubcloudOneroundTests(unittest.TestCase):
         """Item 13 (a), refusal half: a sibling URL that fails the
         bank-time media probe writes NO cache row — the next press
         cold-resolves instead of serving a possibly-HTML banked URL
-        warm. The ledger bank stands (its contract is pinned by
-        test_press_bank_busy): the refusal is cache-only — the
-        ``bank_final_url`` job is still submitted and still lands on
-        the daemon drain."""
+        warm. The ledger bank is gone (no daemon since 2026-12-08):
+        the refusal is cache-only and the ledger row is untouched —
+        the sibling's ledger ``final_url`` / ``status`` are never
+        updated now."""
         fetch = hubcloud_fetch()
         with patch.object(resolved_cache, "_media_probe",
                           return_value=(False, None)):
             res, _, _ = self._resolve_with(
                 fetch, self.rows["fsl_r2"]["id"])
         self.assertTrue(res["success"], res)
-        self._drain_spool()
         pixel = self._row("pixeldrain")
-        self.assertEqual(pixel["final_url"], PIXEL_URL)
-        self.assertEqual(pixel["status"], "active")
+        self.assertEqual(pixel["final_url"],
+                         self.rows["pixeldrain"]["final_url"])
+        self.assertEqual(pixel["status"],
+                         self.rows["pixeldrain"]["status"])
         self.assertEqual(self._cache_rows(), [])
 
     def test_pressing_10gbps_row_banks_fsl_sibling_with_winner(self):
@@ -454,14 +449,18 @@ class HubcloudOneroundTests(unittest.TestCase):
             fetch, self.rows["hubcloud_10g"]["id"])
         self.assertTrue(res["success"], res)
         self.assertEqual(res["url"], FSLV2_URL, res)
-        # G3: the sibling ledger bank is a daemon job — drain the spool
-        # before asserting the sibling rows carry the fresh URLs.
-        self._drain_spool()
-        self.assertEqual(self._row("fsl_r2")["final_url"], FSLV2_URL)
-        self.assertEqual(self._row("fsl_r2")["status"], "active")
+        # No daemon drain any more: the sibling bank is cache + expiry
+        # only (2026-12-08). The ledger rows keep their seeded
+        # final_url / status; the expiry half still runs inline, so
+        # the fsl_r2 row's expires_at is still the fresh signed window.
+        self.assertEqual(self._row("fsl_r2")["final_url"],
+                         self.rows["fsl_r2"]["final_url"])
+        self.assertEqual(self._row("fsl_r2")["status"],
+                         self.rows["fsl_r2"]["status"])
         self.assertAlmostEqual(self._row("fsl_r2")["expires_at"],
                                time.time() + 18000, delta=120)
-        self.assertEqual(self._row("pixeldrain")["final_url"], PIXEL_URL)
+        self.assertEqual(self._row("pixeldrain")["final_url"],
+                         self.rows["pixeldrain"]["final_url"])
         self.assertEqual(ttl_calls, [])
 
     def test_zipdisk_button_is_not_banked(self):

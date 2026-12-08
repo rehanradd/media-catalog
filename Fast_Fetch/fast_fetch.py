@@ -11128,12 +11128,12 @@ def _record_sibling_cache(link_id: int, cand: dict):
     bank-time media probe, which refuses a non-media sibling URL (the
     unwrapper Range-probes candidates only until the first win, so a
     non-winner sibling may never have been probed). A refused bank
-    writes no cache row, exactly as for a direct resolve; the spooled
-    ledger job (``bank_final_url``) is untouched (its contract is pinned
-    by ``test_press_bank_busy``). Best-effort and never raising: a cache
-    write must not fail the press that already resolved. Returns the
-    stored row summary, False on a refused bank, or None when the cache
-    is unavailable.
+    writes no cache row, exactly as for a direct resolve; there is no
+    ledger job any more — the daemon that applied the ``bank_final_url``
+    spool job was stopped 2026-12-08, so this cache row is the whole
+    bank. Best-effort and never raising: a cache write must not fail
+    the press that already resolved. Returns the stored row summary,
+    False on a refused bank, or None when the cache is unavailable.
 
     G3 (plan §3.1): the cache lives in the ops file, not the ledger.
     The cache conn comes from ``ops_db.ops_write`` under the ops flock
@@ -11210,60 +11210,28 @@ def _spool_dir_for_conn(conn):
     return ops_db.default_spool_dir()
 
 
-def _submit_bank_final_url(spool_dir, link_id, cand):
-    """Queue the ledger half of one sibling bank for the daemon.
-
-    G3 (plan §3.1): the daemon is the only ledger writer, so the press
-    never runs the ``UPDATE download_sources SET final_url ...`` inline
-    any more — it submits a ``bank_final_url`` job (P1) and the daemon
-    applies it. Payload is exactly ``{link_id, final_url}``: the rest
-    of the old UPDATE is constants (``status='active'``, timestamps,
-    cleared failure fields) and ``is_temporary`` needs no payload —
-    ingest already wrote the per-service constant (``fsl_r2`` 1,
-    ``pixeldrain`` 0) onto the row, and the candidate re-asserts that
-    same value. Returns the execution id, or None when the spool dir
-    is unknown, the URL is missing, or the scheduler module is
-    unavailable. Raises ``SpoolFull`` / ``UnknownJobType`` to the
-    caller — the caller guards the submit (best-effort).
-    """
-    if spool_dir is None:
-        return None
-    if not cand.get("final_url"):
-        return None
-    try:
-        import radd_scheduler
-    except Exception:  # noqa: BLE001 — package-style import fallback
-        try:
-            from Fast_Fetch import radd_scheduler
-        except Exception:  # noqa: BLE001 — no scheduler: skip silently
-            return None
-    return radd_scheduler.submit_job(
-        spool_dir, "bank_final_url", str(int(link_id)),
-        payload={"link_id": int(link_id),
-                 "final_url": cand["final_url"]})
-
-
 def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
     """Bank one gamerxyt page's links onto every sibling row at once.
 
     The page already published every button, so each sibling row of
     this release (same ``release_id``, service in
-    ``_HUBCLOUD_SIBLING_SERVICES``, not the pressed row) gets its fresh
-    URL, its temporary flag, ``status='active'`` and its true signed
-    expiry — no per-button re-resolve. Each banked sibling is ALSO
-    recorded in ``resolved_cache`` via :func:`_record_sibling_cache`,
-    exactly like a direct resolve (item 13) — the ledger bank alone
-    left siblings cache-less, so their next press cold-resolved.
+    ``_HUBCLOUD_SIBLING_SERVICES``, not the pressed row) gets its true
+    signed expiry and a ``resolved_cache`` row — no per-button
+    re-resolve. Each banked sibling is recorded in ``resolved_cache``
+    via :func:`_record_sibling_cache`, exactly like a direct resolve
+    (item 13), so its next press serves warm instead of cold-resolving
+    the same drive.
 
-    G3 (plan §3.1): the two halves split. The CACHE half
-    (``resolved_cache``) goes to the ops file synchronously via
-    :func:`_record_sibling_cache`, so the sibling's next press still
-    serves warm. The LEDGER half (``UPDATE download_sources SET
-    final_url ...``) is a ``bank_final_url`` spool job for the daemon
-    — this press never takes the ledger write lock at all, which is
-    what the old ``_bank_with_locked_retry`` wrapper was papering
-    over. Returns how many siblings were banked (jobs submitted; the
-    ledger rows themselves update when the daemon drains the spool).
+    The LEDGER half is gone. G3 (plan §3.1) used to split the bank:
+    the cache half went to the ops file synchronously and the ledger
+    half (``UPDATE download_sources SET final_url ...``) travelled as
+    a ``bank_final_url`` spool job for the daemon. The daemon was
+    stopped 2026-12-08 (it was the only writer of a ledger nothing
+    reads for serving), so the press submits nothing any more — a job
+    would only pile up in a spool no daemon drains. The sibling's
+    ledger ``final_url`` / ``status`` are therefore no longer updated
+    here; the cache row + expiry are the whole bank, and they are what
+    make the next press warm. Returns how many siblings were banked.
     Never raises: a sibling write must not fail the press
     that already resolved. Only UPDATEs rows the ingest created; a
     service with no row is skipped, never inserted.
@@ -11271,14 +11239,14 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
     if not candidates or release_id is None:
         return 0
     by_service = {c["service"]: c for c in candidates}
-    banked = []
 
     def _do_select():
         # Read-only: which sibling rows exist for this release. A read
         # under WAL never blocks on the sweep writer; the retry wrapper
         # stays for the rollback-journal case (a mid-commit EXCLUSIVE
-        # lock can still fail a read). The UPDATE itself is no longer
-        # here — it is a daemon job (``bank_final_url``).
+        # lock can still fail a read). No ledger UPDATE happens here
+        # any more — the daemon that applied the bank is gone, so the
+        # press banks cache + expiry only (see the docstring).
         placeholders = ",".join("?" for _ in _HUBCLOUD_SIBLING_SERVICES)
         with get_db() as conn:
             rows = conn.execute(
@@ -11287,24 +11255,14 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
                 + placeholders + ")",
                 (release_id, pressed_id,
                  *_HUBCLOUD_SIBLING_SERVICES)).fetchall()
-            spool_dir = _spool_dir_for_conn(conn)
-            return ([(row["id"], by_service[row["service"]])
-                     for row in rows
-                     if row["service"] in by_service], spool_dir)
+            return [(row["id"], by_service[row["service"]])
+                    for row in rows
+                    if row["service"] in by_service]
 
     try:
-        matched, spool_dir = _bank_with_locked_retry(_do_select)
+        banked = list(_bank_with_locked_retry(_do_select))
     except Exception:
         return 0
-    for sid, cand in matched:
-        # Ledger half: queue the UPDATE for the daemon. Best-effort —
-        # a full spool must not fail the press; the cache + expiry
-        # halves below still run for the sibling.
-        try:
-            _submit_bank_final_url(spool_dir, sid, cand)
-        except Exception:
-            pass
-        banked.append((sid, cand))
     for sid, cand in banked:
         try:
             if cand["expires_at"] is not None:
@@ -11334,7 +11292,8 @@ def _bank_hubcloud_siblings(*, release_id, pressed_id, candidates):
         # exactly like a direct resolve — same URL, same expiry, same
         # reverify horizon — so its next press serves warm instead of
         # cold-resolving the same drive. A refused bank (non-media
-        # URL) writes no cache row; the ledger bank above stands.
+        # URL) writes no cache row; there is no ledger bank any more —
+        # the cache row is the whole bank.
         try:
             _record_sibling_cache(sid, cand)
         except Exception:
