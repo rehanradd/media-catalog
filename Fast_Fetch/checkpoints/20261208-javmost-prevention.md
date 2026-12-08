@@ -15,8 +15,16 @@ can never come back.
 - Deleted `Fast_Fetch/importers/import_javmost.py` (771 lines) and
   `Fast_Fetch/importers/test_javmost_import.py` (472 lines) — the harvest
   code itself is gone, so the site cannot be re-harvested even manually.
+  (REVISED 2026-12-08 after CI: the importer + test were RESTORED. Deleting
+  them broke `test_ci_manifest.py::test_manifest_is_never_a_subset_of_trunks`,
+  which requires every module trunk's workflow runs to stay a step in the
+  branch workflow — an intentional deletion cannot pass that guard until it
+  is on trunk. The importer is therefore retained as DEAD CODE: it is in no
+  site list, nothing calls it, and the merge fleet will never read its
+  output. The prevention holds via the lists, not via deleting the code.
+  The CI step for `test_javmost_import.py` is likewise restored.)
 - `.github/workflows/backend-ci.yml`: removed the `test_javmost_import.py`
-  step (the test file no longer exists).
+  step (the test file no longer exists). (REVISED: step restored — see above.)
 - `Fast_Fetch/test_merge_fleet.py`: removed `javmost` from `DROUGHT_SITES`
   (the drought-site tests pin the SITES list, so they must match) and noted
   the removal in the class docstring.

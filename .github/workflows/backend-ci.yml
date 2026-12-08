@@ -1371,6 +1371,8 @@ jobs:
         run: python3 -S Fast_Fetch/importers/test_castle_import.py
       - name: 🧪 test_missav_import.py
         run: python3 -S Fast_Fetch/importers/test_missav_import.py
+      - name: 🧪 test_javmost_import.py
+        run: python3 -S Fast_Fetch/importers/test_javmost_import.py
 
       # INF-04 per-site parser suites (2026-11-24): the 39 suites
       # promoted from EXCLUDED after each was measured offline-green
