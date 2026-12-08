@@ -1,11 +1,18 @@
 package com.raddstream.app.viewmodel
 
+import android.content.ComponentName
 import android.content.Context
 import android.os.StatFs
 import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.UserRegion
 import com.raddstream.app.data.cache.CacheCoordinator
@@ -48,6 +55,7 @@ import com.raddstream.app.player.KeepResult
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.LadderRung
 import com.raddstream.app.player.PlaybackInfo
+import com.raddstream.app.player.PlaybackService
 import com.raddstream.app.player.PlayerSessionStore
 import com.raddstream.app.player.PreviewRequest
 import com.raddstream.app.player.QualityLadder
@@ -1424,6 +1432,10 @@ class DetailViewModel @Inject constructor(
             // landed can advance the next episode past the one prepare
             // verified at load — re-verify for the new target when it did.
             maybeReprepareDownload()
+            // S-11: the same landing can advance the next episode past
+            // the one the load-time rung pass covered — pre-resolve the
+            // new target's print when it moved.
+            maybePreresolveNextEpisode()
         }
     }
 
@@ -2980,6 +2992,14 @@ class DetailViewModel @Inject constructor(
                     // is still reading the page, so Play does not pay the
                     // `playV2` round trip first.
                     preresolveTopLink()
+                    // S-11 (8 Dec 2026): warm the player now, while the
+                    // viewer is still reading the page — the service bind
+                    // and ExoPlayer build happen here, not after the Play
+                    // tap — and pre-resolve every other ladder rung, so a
+                    // rung tap reuses its bundle instead of paying a
+                    // fresh `playV2` plus buffering.
+                    prewarmPlayer()
+                    preresolveOtherRungs()
                     // Verified-only downloads (Dec 2026): pre-verify the
                     // download link in the background on the same load, so
                     // the Download button is gated on a verdict, never on
@@ -3771,6 +3791,34 @@ class DetailViewModel @Inject constructor(
     private var preresolvedResult: V2PlayResult? = null
     private var preresolvedAtMs: Long? = null
     private var preresolveJob: Job? = null
+    /**
+     * S-11 (8 Dec 2026) — the pre-resolved bundles for the OTHER rungs: one
+     * `playV2` result per print release id, same freshness rule as the top
+     * link ([isPreresolveFresh]). The top link keeps its own three fields
+     * above — its path is untouched — and [freshPreresolved] reads the top
+     * slot first, then this map, so a Play reuses whichever bundle is fresh
+     * for the print it presses. Cleared with the top slot on every reload,
+     * so a new title never serves the old title's bundles.
+     */
+    private data class PreresolvedRung(val result: V2PlayResult, val atMs: Long)
+    private val preresolvedRungs = mutableMapOf<Int, PreresolvedRung>()
+    private var preresolveRungsJob: Job? = null
+    private var preresolveRefreshCount: Int = 0
+    private val preresolvingReleaseIds = mutableSetOf<Int>()
+    private val warmedRungHandles = mutableSetOf<String>()
+    /**
+     * S-11 — the pre-warmed player: the MediaController this detail holds
+     * so the PlaybackService (and its ExoPlayer) is built while the viewer
+     * reads the page, not after they tap Play. The controller never plays
+     * anything — it only holds the service binding — and it is released in
+     * [onCleared]. No `startService`: the Detail destination stays on the
+     * back stack under Player, so this binding alone keeps the warm
+     * service alive across the navigation, and it dies with the last
+     * controller exactly as it does today — no started service to leak.
+     */
+    private var prewarmController: MediaController? = null
+    private var prewarmStarted: Boolean = false
+    private var prewarmReleased: Boolean = false
     private var liveFillJob: Job? = null
     /** Verified-only downloads (Dec 2026): the in-flight prepare call, if any. */
     private var downloadPrepareJob: Job? = null
@@ -3847,14 +3895,46 @@ class DetailViewModel @Inject constructor(
      */
     override fun onCleared() {
         preresolveJob?.cancel()
+        preresolveRungsJob?.cancel()
         downloadPrepareJob?.cancel()
         previewSeedGate.cancel()
+        // S-11: the pre-warm controller is this screen's — release it, and
+        // remember the release so a bind landing after the clear frees its
+        // controller at once instead of holding the service for a dead
+        // screen. The Player's own controller is unaffected: it binds the
+        // same session separately.
+        prewarmReleased = true
+        prewarmController?.release()
+        prewarmController = null
         seededPreviewKey?.let { key ->
             seededPreviewKey = null
             CacheEngineHolder.engine?.cancelPreview(key)
         }
         super.onCleared()
     }
+
+    /**
+     * S-11 — the one `playV2` call every pre-resolve path shares: the top
+     * link, the other rungs, the next episode, the refresh. Same ceiling
+     * ([PRERESOLVE_TIMEOUT_MS]), same quality preference, same universe as
+     * the Play-press call — extracted, not changed — so the three paths
+     * can never drift apart on what they ask the server for. Null (never a
+     * throw) on any failure: a warm-up that fails is silent.
+     */
+    private suspend fun fetchPlayV2Bundle(print: RankedPrint): V2PlayResult? =
+        runCatching {
+            withTimeout(PRERESOLVE_TIMEOUT_MS) {
+                catalogRepository.playV2(
+                    print.releaseId,
+                    prefer = DataSaver.playPrefer(dataSaver, onWifi),
+                    // Salaar (2026-11-12): a v2 detail's best print is a
+                    // cat id — warming the wrong title's bundle would
+                    // cache it for Play to reuse, so the universe rides
+                    // along here exactly as it does at Play-press time.
+                    legacyReleaseId = workId < 0,
+                )
+            }
+        }.getOrNull()
 
     /**
      * Gap A2: resolve the best print's `playV2` bundle while the viewer is
@@ -3883,19 +3963,7 @@ class DetailViewModel @Inject constructor(
         // passes through unchanged.
         val warm = playStartPrint(_uiState.value.layout, best, premiumAccess, freeQualityCap) ?: return
         preresolveJob = viewModelScope.launch {
-            val result = runCatching {
-                withTimeout(PRERESOLVE_TIMEOUT_MS) {
-                    catalogRepository.playV2(
-                        warm.releaseId,
-                        prefer = DataSaver.playPrefer(dataSaver, onWifi),
-                        // Salaar (2026-11-12): a v2 detail's best print is a
-                        // cat id — warming the wrong title's bundle would
-                        // cache it for Play to reuse, so the universe rides
-                        // along here exactly as it does at Play-press time.
-                        legacyReleaseId = workId < 0,
-                    )
-                }
-            }.getOrNull() ?: return@launch
+            val result = fetchPlayV2Bundle(warm) ?: return@launch
             if (result.bundle.renditions.isEmpty()) return@launch
             preresolvedReleaseId = warm.releaseId
             preresolvedResult = result
@@ -3920,6 +3988,191 @@ class DetailViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * S-11 — bind the player while the viewer is still on the detail page.
+     * Building a [MediaController] starts the [PlaybackService] and builds
+     * its ExoPlayer in `onCreate`, so the Play tap no longer pays the cold
+     * service-bind + player-build wait (~0.3–0.8 s). Same token and builder
+     * [PlayerViewModel.connectController] uses; this controller never plays
+     * anything, never attaches a listener, and never touches playback
+     * state — it only holds the binding until [onCleared] releases it, so
+     * the Player's own controller takes over a service that is already
+     * warm. Once per ViewModel: a reload of the same title reuses the
+     * binding it already holds. Silent on any failure — a warm-up that
+     * fails leaves Play exactly as it was.
+     */
+    @OptIn(UnstableApi::class)
+    private fun prewarmPlayer() {
+        if (prewarmStarted || prewarmReleased) return
+        prewarmStarted = true
+        runCatching {
+            val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            future.addListener({
+                try {
+                    val controller = future.get()
+                    if (prewarmReleased) {
+                        controller.release()
+                    } else {
+                        prewarmController = controller
+                    }
+                } catch (t: Throwable) {
+                    Log.e("DetailViewModel", "Player pre-warm bind failed", t)
+                }
+            }, ContextCompat.getMainExecutor(appContext))
+        }
+    }
+
+    /**
+     * S-11 — the fresh pre-resolved bundle for this print, top slot first
+     * then the rung map: the one lookup [playPrint] makes, so a tap on any
+     * pre-resolved print reuses its bundle. The freshness rule is the
+     * top link's own ([isPreresolveFresh]) in both slots — a rung bundle
+     * is never reused past its window, it just falls back to a fresh call.
+     */
+    private fun freshPreresolved(releaseId: Int, nowMs: Long = System.currentTimeMillis()): V2PlayResult? {
+        preresolvedResult.takeIf {
+            isPreresolveFresh(preresolvedReleaseId, preresolvedAtMs, releaseId, nowMs)
+        }?.let { return it }
+        return preresolvedRungs[releaseId]
+            ?.takeIf { isPreresolveFresh(releaseId, it.atMs, releaseId, nowMs) }
+            ?.result
+    }
+
+    /**
+     * S-11 — pre-resolve every ladder rung besides the top one, plus the
+     * next episode's ladder, and keep the 120 s window fresh while the
+     * page is open. One sequential job, so the server never sees a burst:
+     * each print's bundle lands in the map as it arrives, and a Play tap
+     * mid-pass already reuses the rungs that landed. A reload cancels the
+     * old pass and clears the map — a new title never serves the old
+     * title's bundles. Silent throughout: any failure just leaves that
+     * rung to resolve at Play time, exactly as today.
+     */
+    private fun preresolveOtherRungs() {
+        preresolveRungsJob?.cancel()
+        preresolvedRungs.clear()
+        warmedRungHandles.clear()
+        preresolveRefreshCount = 0
+        preresolveRungsJob = viewModelScope.launch {
+            preresolveRungPass()
+            // The window refresh: re-run the pass while the page is open,
+            // at most [PRERESOLVE_MAX_REFRESHES] times. A pass only
+            // re-resolves a print whose bundle aged past the refresh
+            // point — a fresh one is skipped, never re-asked.
+            repeat(PRERESOLVE_MAX_REFRESHES) {
+                delay(PRERESOLVE_REFRESH_AFTER_MS)
+                if (!preresolveNeedsRefresh()) return@repeat
+                preresolveRefreshCount++
+                refreshTopPreresolve()
+                preresolveRungPass()
+            }
+        }
+    }
+
+    /** S-11 — the refresh fires when any bundle this page holds aged out. */
+    private fun preresolveNeedsRefresh(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (shouldRefreshPreresolve(preresolvedAtMs, nowMs)) return true
+        return preresolvedRungs.values.any { shouldRefreshPreresolve(it.atMs, nowMs) }
+    }
+
+    /**
+     * S-11 — one rung pass: the other bands' prints, the next episode's
+     * print when it is known, and the ladder handles the rung taps
+     * themselves navigate on. Sequential and skipping anything already
+     * fresh — a refresh pass re-asks only what aged out.
+     */
+    private suspend fun preresolveRungPass() {
+        val layout = _uiState.value.layout ?: return
+        val topId = preresolvedReleaseId
+            ?: bestPlayablePrintOf(layout, premiumAccess, freeQualityCap)?.releaseId
+        for (print in rungPrintsToPreresolve(layout, premiumAccess, freeQualityCap, excludeReleaseId = topId)) {
+            preresolveRungPrint(print)
+        }
+        nextEpisodePrintToPreresolve(layout, _uiState.value.nextEpisode, premiumAccess, freeQualityCap)?.let {
+            preresolveRungPrint(it)
+        }
+        for (handle in rungWarmHandles(videoScopeLadder(), premiumAccess, freeQualityCap)) {
+            warmRungHandle(handle)
+        }
+    }
+
+    /**
+     * S-11 — pre-resolve one rung print: same call and ceiling as the top
+     * link, stored in the rung map only on a non-empty answer, so a failed
+     * or empty resolve leaves nothing stale behind. The winner's handle is
+     * warmed too — the player's redirector then 302s from the banked
+     * answer instead of live-resolving at load. A print already fresh (or
+     * already in flight from a concurrent pass) is skipped, never re-asked.
+     */
+    private suspend fun preresolveRungPrint(print: RankedPrint): Boolean {
+        if (!preresolvingReleaseIds.add(print.releaseId)) return false
+        try {
+            if (freshPreresolved(print.releaseId) != null) return true
+            val result = fetchPlayV2Bundle(print) ?: return false
+            if (result.bundle.renditions.isEmpty()) return false
+            preresolvedRungs[print.releaseId] = PreresolvedRung(result, System.currentTimeMillis())
+            result.bundle.renditions.firstOrNull()?.streamId
+                ?.takeIf { it.isNotBlank() }
+                ?.let { warmRungHandle(it) }
+            return true
+        } finally {
+            preresolvingReleaseIds.remove(print.releaseId)
+        }
+    }
+
+    /**
+     * S-11 — renew the top link's bundle without touching its byte seed:
+     * the load-time seed already ran for this print, so a refresh only
+     * rewrites the three top-slot fields Play reads. A still-fresh top
+     * bundle is left alone; a failed refresh leaves the old bundle in
+     * place until it ages out, exactly as a failed first resolve does.
+     */
+    private suspend fun refreshTopPreresolve() {
+        val layout = _uiState.value.layout ?: return
+        val warm = bestPlayablePrintOf(layout, premiumAccess, freeQualityCap)
+            ?.let { playStartPrint(layout, it, premiumAccess, freeQualityCap) } ?: return
+        if (freshPreresolved(warm.releaseId) != null) return
+        val result = fetchPlayV2Bundle(warm) ?: return
+        if (result.bundle.renditions.isEmpty()) return
+        preresolvedReleaseId = warm.releaseId
+        preresolvedResult = result
+        preresolvedAtMs = System.currentTimeMillis()
+    }
+
+    /**
+     * S-11 — warm one redirector handle the way the Live TV and Downloads
+     * warms do: a metadata-only `resolveStream` that makes the server
+     * live-resolve and bank the answer, so the player's 302 comes from
+     * cache. Deduped and capped ([PRERESOLVE_MAX_WARM_HANDLES]); a failed
+     * warm marks nothing, so the refresh may retry it. Silent — Play
+     * still works, it just waits on the first bytes again.
+     */
+    private suspend fun warmRungHandle(handle: String) {
+        if (handle.isBlank()) return
+        if (handle in warmedRungHandles) return
+        if (warmedRungHandles.size >= PRERESOLVE_MAX_WARM_HANDLES) return
+        val warmed = runCatching {
+            withTimeout(PRERESOLVE_HANDLE_WARM_TIMEOUT_MS) { catalogRepository.resolveStream(handle) }
+        }.isSuccess
+        if (warmed) warmedRungHandles += handle
+    }
+
+    /**
+     * S-11 — pre-resolve the next episode's print once it is known. The
+     * load-time rung pass runs before resume lands, so the next episode is
+     * usually still unknown then; resume landing is the moment it becomes
+     * known, and this is the same hook the download re-prepare uses. A
+     * target that did not move, or is already fresh, costs no call.
+     */
+    private fun maybePreresolveNextEpisode() {
+        val layout = _uiState.value.layout ?: return
+        val print = nextEpisodePrintToPreresolve(layout, _uiState.value.nextEpisode, premiumAccess, freeQualityCap)
+            ?: return
+        if (freshPreresolved(print.releaseId) != null) return
+        viewModelScope.launch { preresolveRungPrint(print) }
     }
 
     /**
@@ -4276,9 +4529,9 @@ class DetailViewModel @Inject constructor(
             // Gap A2: the detail-open pre-resolve, when it is fresh and for
             // this very print — Play then starts on the bundle that is
             // already here instead of paying for the same call again.
-            val cached = preresolvedResult.takeIf {
-                isPreresolveFresh(preresolvedReleaseId, preresolvedAtMs, print.releaseId, System.currentTimeMillis())
-            }
+            // S-11: the lookup now covers every pre-resolved rung, not
+            // just the top link — the freshness rule is unchanged.
+            val cached = freshPreresolved(print.releaseId)
             if (cached != null && playV2Bundle(cached, print, external)) return@launch
             // DT-1: the bundle call is the one slow stage — publish it
             // before the call starts, never after; the cached path above

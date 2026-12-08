@@ -132,6 +132,121 @@ internal fun isPreresolveFresh(
 }
 
 /**
+ * S-11 (8 Dec 2026) — pre-resolve ALL ladder rungs, not just the best print.
+ *
+ * The detail-open pre-resolve covers only the best print, so any other rung
+ * tap re-pays `playV2` (up to 2 s) plus buffering — and the player itself
+ * stays cold until Player opens. The rung pass is the same `playV2` the top
+ * link already pays, run once per distinct resolution band and VIP-gated
+ * the same way ([bestPrintOfBand] never names a locked tier for a free
+ * viewer), so a rung Play reuses its bundle instead of calling again.
+ *
+ *  - [PRERESOLVE_MAX_EXTRA_PRINTS]: at most four prints besides the top
+ *    one — a title rarely carries more bands than that, and each extra is
+ *    a server round trip spent in the background.
+ *  - [PRERESOLVE_REFRESH_AFTER_MS] / [PRERESOLVE_MAX_REFRESHES]: the 120 s
+ *    window is refreshed while the page is open — a bundle older than 90 s
+ *    is re-resolved, at most twice (~5 min of cover). A viewer who stays
+ *    longer pays one fresh call at Play time, exactly as today.
+ *  - [PRERESOLVE_MAX_WARM_HANDLES]: the `resolveStream` handle warms are
+ *    capped too — the rung taps themselves navigate on ladder handles, not
+ *    on print bundles, so warming the handles is what makes the player's
+ *    redirector 302 from the banked answer instead of live-resolving.
+ */
+internal const val PRERESOLVE_MAX_EXTRA_PRINTS: Int = 4
+internal const val PRERESOLVE_REFRESH_AFTER_MS: Long = 90_000L
+internal const val PRERESOLVE_MAX_REFRESHES: Int = 2
+internal const val PRERESOLVE_MAX_WARM_HANDLES: Int = 8
+/** S-11 — the ceiling on one `resolveStream` handle warm, same as the Live TV warm. */
+internal const val PRERESOLVE_HANDLE_WARM_TIMEOUT_MS: Long = 30_000L
+
+/**
+ * S-11 — the other prints worth a `playV2` while the viewer reads the
+ * page: one best playable print per distinct resolution band ([bestPrintOfBand]
+ * already VIP-gates each), never the top print itself, best-first, capped.
+ * A band with no print (or no free one for a free caller) contributes
+ * nothing — the caller falls back, never strands the button.
+ */
+internal fun rungPrintsToPreresolve(
+    layout: ReleaseLayout?,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+    excludeReleaseId: Int?,
+    max: Int = PRERESOLVE_MAX_EXTRA_PRINTS,
+): List<RankedPrint> {
+    val all = layout?.let {
+        it.workPrints +
+            it.seasons.flatMap { season -> season.episodes.flatMap { e -> e.prints } } +
+            it.seasons.flatMap { season -> season.packedPrints }
+    }.orEmpty()
+    return all.map { it.resolution }
+        .filter { it != Resolution.UNKNOWN }
+        .distinct()
+        .mapNotNull { band -> bestPrintOfBand(layout, band, premiumAccess, freeQualityCap) }
+        .filter { it.releaseId != excludeReleaseId }
+        .distinctBy { it.releaseId }
+        .sortedByDescending { it.rankKey }
+        .take(max)
+}
+
+/**
+ * S-11 — the next episode's own print, for a series: the episode the viewer
+ * will play next, resolved the same way its tile would ([episodePlayPrint]
+ * stepped down through [playStartPrint], so a locked episode print never
+ * warms for a free viewer). Null when the title is not a series, the next
+ * episode is unknown, or it has nothing playable — the caller then warms
+ * nothing instead of pressing another episode's print.
+ */
+internal fun nextEpisodePrintToPreresolve(
+    layout: ReleaseLayout?,
+    nextEpisode: Pair<Int, Int>?,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+): RankedPrint? {
+    val (season, episode) = nextEpisode ?: return null
+    val print = episodePlayPrint(layout, season, episode) ?: return null
+    val start = playStartPrint(layout, print, premiumAccess, freeQualityCap) ?: return null
+    return start.takeIf { it.links.any { link -> link.playableHere } }
+}
+
+/**
+ * S-11 — the ladder handles a rung tap actually navigates on: every
+ * playable, VIP-allowed rung of this scope's ladder, provider pages and
+ * blank handles excluded, capped. The print bundles cover the Play-button
+ * path; these handles cover the quality-sheet path, whose player load
+ * follows the redirector — a warmed handle 302s from the banked answer.
+ */
+internal fun rungWarmHandles(
+    ladder: LadderForScope,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+    max: Int = PRERESOLVE_MAX_WARM_HANDLES,
+): List<String> =
+    ladder.options
+        .filter {
+            it.playsHere &&
+                !it.isProviderPage &&
+                it.streamId.isNotBlank() &&
+                VipQualityGate.allowsBand(it.band, premiumAccess, freeQualityCap) &&
+                !VipQualityGate.isPremiumLabel(it.title, freeQualityCap)
+        }
+        .map { it.streamId }
+        .distinct()
+        .take(max)
+
+/**
+ * S-11 — the refresh rule: a bundle older than [PRERESOLVE_REFRESH_AFTER_MS]
+ * is re-resolved while the page is open; a missing bundle (never landed)
+ * counts as stale, so the refresh also retries a failed first pass. A
+ * bundle from the future (clock skew) is never stale.
+ */
+internal fun shouldRefreshPreresolve(cachedAtMs: Long?, nowMs: Long): Boolean {
+    val atMs = cachedAtMs ?: return true
+    if (nowMs < atMs) return false
+    return nowMs - atMs > PRERESOLVE_REFRESH_AFTER_MS
+}
+
+/**
  * Salaar (2026-11-12) — step down from a premium print the server would not
  * bundle. The mint refuses a gated print for a free caller, and the print's
  * own link 402s at press time, so pressing it anyway burns the player's

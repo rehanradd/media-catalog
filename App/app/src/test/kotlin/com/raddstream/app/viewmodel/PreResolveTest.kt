@@ -825,4 +825,105 @@ class PreResolveTest {
             )?.releaseId,
         )
     }
+
+    // ── S-11 (8 Dec 2026): pre-resolve ALL ladder rungs ────────────────
+    //
+    // The detail-open pre-resolve covered only the best print, so any other
+    // rung tap re-paid playV2 plus buffering. The rung pass resolves one
+    // best print per band (VIP-gated), the next episode's print, and warms
+    // the ladder handles the rung taps navigate on — and the 120 s window
+    // refreshes while the page is open.
+
+    @Test
+    fun `rung prints are one best print per band minus the top print`() {
+        val layout = threeBandMovieLayout()
+        // A free viewer: the 1080p band has no free print, so only 480p
+        // survives beside the 720p top print.
+        assertEquals(
+            listOf(11),
+            rungPrintsToPreresolve(layout, premiumAccess = false, freeQualityCap = "720p", excludeReleaseId = 33)
+                .map { it.releaseId },
+        )
+        // A premium viewer: both other bands survive, whatever the order.
+        assertEquals(
+            setOf(33, 11),
+            rungPrintsToPreresolve(layout, premiumAccess = true, freeQualityCap = "720p", excludeReleaseId = 22)
+                .map { it.releaseId }.toSet(),
+        )
+    }
+
+    @Test
+    fun `rung prints are capped and empty without a layout`() {
+        val layout = threeBandMovieLayout()
+        assertEquals(
+            1,
+            rungPrintsToPreresolve(layout, premiumAccess = true, freeQualityCap = "720p", excludeReleaseId = 22, max = 1).size,
+        )
+        assertTrue(
+            rungPrintsToPreresolve(null, premiumAccess = true, freeQualityCap = "720p", excludeReleaseId = null).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `next episode print is the episode's own best print`() {
+        val layout = seriesLayout(listOf(episodePrint(31, "720p"), episodePrint(32, "1080p")))
+        assertEquals(
+            32,
+            nextEpisodePrintToPreresolve(layout, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p")?.releaseId,
+        )
+        assertEquals(
+            31,
+            nextEpisodePrintToPreresolve(layout, nextEpisode = 1 to 2, premiumAccess = false, freeQualityCap = "720p")?.releaseId,
+        )
+    }
+
+    @Test
+    fun `next episode print is null without an episode or a playable copy`() {
+        val layout = seriesLayout(listOf(episodePrint(31, "720p"), episodePrint(32, "1080p")))
+        assertNull(nextEpisodePrintToPreresolve(layout, nextEpisode = null, premiumAccess = true, freeQualityCap = "720p"))
+        assertNull(nextEpisodePrintToPreresolve(layout, nextEpisode = 1 to 9, premiumAccess = true, freeQualityCap = "720p"))
+        // A page-only episode has nothing to resolve: warming it would
+        // spend a playV2 on a print Play can never start.
+        val pageOnly = seriesLayout(listOf(episodePrint(31, "720p").copy(links = listOf(pageLink("hp")))))
+        assertNull(nextEpisodePrintToPreresolve(pageOnly, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p"))
+    }
+
+    @Test
+    fun `rung warm handles are the playable VIP-allowed rungs only`() {
+        val ladder = LadderForScope(
+            options = listOf(
+                rung("1080p", "h1080", true),
+                rung("720p", "h720", true),
+                rung("480p", "h480", true),
+                pageRung("720p", "h720page"),
+                rung("2160p", "h2160", false),
+            ),
+            autoBand = "720p",
+            downloadOnlyBands = listOf("2160p"),
+        )
+        // A free viewer never warms the locked 1080p rung or the page.
+        assertEquals(
+            listOf("h720", "h480"),
+            rungWarmHandles(ladder, premiumAccess = false, freeQualityCap = "720p"),
+        )
+        assertEquals(
+            listOf("h1080", "h720", "h480"),
+            rungWarmHandles(ladder, premiumAccess = true, freeQualityCap = "720p"),
+        )
+        assertTrue(rungWarmHandles(LadderForScope.EMPTY, premiumAccess = true, freeQualityCap = "720p").isEmpty())
+        assertEquals(1, rungWarmHandles(ladder, premiumAccess = true, freeQualityCap = "720p", max = 1).size)
+    }
+
+    @Test
+    fun `the refresh fires after ninety seconds and never for a future bundle`() {
+        assertEquals(90_000L, PRERESOLVE_REFRESH_AFTER_MS)
+        assertEquals(2, PRERESOLVE_MAX_REFRESHES)
+        assertEquals(4, PRERESOLVE_MAX_EXTRA_PRINTS)
+        assertEquals(8, PRERESOLVE_MAX_WARM_HANDLES)
+        assertEquals(30_000L, PRERESOLVE_HANDLE_WARM_TIMEOUT_MS)
+        assertTrue(shouldRefreshPreresolve(cachedAtMs = null, nowMs = 2_000L))
+        assertFalse(shouldRefreshPreresolve(cachedAtMs = 1_000L, nowMs = 1_000L + PRERESOLVE_REFRESH_AFTER_MS))
+        assertTrue(shouldRefreshPreresolve(cachedAtMs = 1_000L, nowMs = 1_000L + PRERESOLVE_REFRESH_AFTER_MS + 1L))
+        assertFalse(shouldRefreshPreresolve(cachedAtMs = 5_000L, nowMs = 1_000L))
+    }
 }
