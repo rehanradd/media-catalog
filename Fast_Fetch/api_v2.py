@@ -3729,8 +3729,15 @@ _PREPARE_TIMEOUT_SECONDS = 15.0
 
 #: Bound on live resolves per call: the deadline is what stops the walk,
 #: but a fast-failing ladder of cold copies must not burn the whole
-#: budget on retries either.
-_PREPARE_MAX_LIVE_RESOLVES = 6
+#: budget on retries either. Twelve covers the tier links of three
+#: qualities at four prints each (FD 480p, 2026-12-08: the 480p slot
+#: carries three tier links and the cap of eight cut the band's last
+#: working copy off — the slow fastdl/gdrive copies never got a turn,
+#: because the 1080p and 720p slots' tier links consumed all eight
+#: resolves before the 480p gdrive was submitted). The deadline still
+#: bounds the whole call; the cap only stops a slot being starved
+#: before its tier links are even submitted.
+_PREPARE_MAX_LIVE_RESOLVES = 12
 
 #: Live resolves verified at once, so one slow slot cannot starve the
 #: others of the shared 15 s budget. Live 2026-12-06 (release 329620):
@@ -3750,10 +3757,13 @@ _PREPARE_MAX_BACKUPS_PER_QUALITY = 2
 #: Fallback prints tried per quality band, beyond the best print, when
 #: the best print's copies all fail to resolve (Inception, 2026-12-08:
 #: the best ssrmovies prints are dead while lower-ranked prints in the
-#: same band hold live hubcloud/vcloud links). Two fallbacks keep the
+#: same band hold live hubcloud/vcloud links). Three fallbacks keep the
 #: per-quality candidate list bounded while giving the band a real
-#: second and third chance inside the shared resolve cap.
-_PREPARE_MAX_FALLBACK_PRINTS = 2
+#: second, third and fourth chance inside the shared resolve cap
+#: (FD 480p, 2026-12-08: the top three 480p prints are a slow fastdl,
+#: a dead kmhd and a slow gdrive — the fourth print is the band's
+#: next chance at a working copy).
+_PREPARE_MAX_FALLBACK_PRINTS = 3
 
 #: Prints fetched for the work path's per-quality candidate selection.
 #: The old top-N-by-score list is the first N of these rows; the rest

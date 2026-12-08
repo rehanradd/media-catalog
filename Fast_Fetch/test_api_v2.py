@@ -2306,6 +2306,49 @@ class V2DownloadPrepareTests(V2WireFixture):
              self._print_ledger_id(sibling)},
             "the slot must carry both prints' tier links")
 
+    def test_quality_slots_carry_four_print_tier_links(self):
+        # FD 480p (2026-12-08): the top three 480p prints are a slow
+        # fastdl, a dead kmhd and a slow gdrive — the band's fourth
+        # print is its next chance at a working copy. The slot must
+        # carry the best print plus THREE fallbacks (four tier links),
+        # so the fourth print is reachable inside the shared
+        # live-resolve cap. FAILS on two fallbacks (the slot carries
+        # only three tier links and the fourth print is never tried).
+        self.assertEqual(api_v2._PREPARE_MAX_FALLBACK_PRINTS, 3,
+                         "the band carries best + three fallbacks")
+        self.assertEqual(api_v2._PREPARE_MAX_LIVE_RESOLVES, 12,
+                         "the cap covers the tier links of three "
+                         "qualities at four prints each")
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/four-print-2024/",
+                      clean_title="Four Print", year=2024, releases=[
+                          {"release_title":
+                           "Four Print (2024) 1080p WEB-DL",
+                           "sources": [cdn("FP-1")]},
+                          {"release_title":
+                           "Four Print (2024) 1080p HDTV",
+                           "sources": [cdn("FP-2")]},
+                          {"release_title":
+                           "Four Print (2024) 1080p BluRay",
+                           "sources": [cdn("FP-3")]},
+                          {"release_title":
+                           "Four Print (2024) 1080p REMUX",
+                           "sources": [cdn("FP-4")]}])
+        self.project(rev=2)
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Four Print'")
+        print_ids = api_v2._prepare_candidate_prints(
+            self.conn, release_id=None, work_id=work_id, operator=False)
+        self.assertEqual(len(print_ids), 4, "four prints in the band")
+        slots = api_v2._prepare_quality_slots(
+            self.conn, print_ids, operator=False, is_vip=False,
+            secret=self.secret)
+        self.assertEqual([q for q, _b, _c, _t in slots], ["1080p"])
+        self.assertEqual(slots[0][3], 4,
+                         "all four candidates are tier links, not backups")
+        self.assertEqual(len(slots[0][2]), 4,
+                         "the slot must carry all four prints' tier links")
+
     def test_page_only_print_is_excluded_without_a_resolve(self):
         self.add_post("vegamovies",
                       "https://new1.vegamovies.lease/page-only-2024/",
