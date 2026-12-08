@@ -8,6 +8,8 @@ import com.raddstream.app.network.RaddStreamApi
 import com.raddstream.app.network.buildRaddGson
 import com.raddstream.app.network.models.PostDetailResponse
 import com.raddstream.app.network.models.PostsResponse
+import com.raddstream.app.network.models.WireDetailWork
+import com.raddstream.app.network.models.WireV2SeasonArtwork
 import com.raddstream.app.network.models.WireWorkDetailResponse
 import java.io.IOException
 import java.lang.reflect.Proxy
@@ -17,6 +19,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -50,6 +53,7 @@ class V2DetailRepositoryTest {
         private val baseUrlFailure: IOException? = null,
     ) : ApiProvider(settingsRepository) {
         var bridgePostsCalled = false
+        var bridgePostDetailCalled = false
 
         override suspend fun currentBaseUrl(): String =
             baseUrlFailure?.let { throw it } ?: super.currentBaseUrl()
@@ -67,7 +71,10 @@ class V2DetailRepositoryTest {
                         bridgePostsCalled = true
                         continuation.resume(PostsResponse(results = emptyList()))
                     }
-                    "getPostDetail" -> continuation.resume(PostDetailResponse(success = false, data = null))
+                    "getPostDetail" -> {
+                        bridgePostDetailCalled = true
+                        continuation.resume(PostDetailResponse(success = false, data = null))
+                    }
                     else -> continuation.resumeWithException(
                         UnsupportedOperationException("unused in this test: ${method.name}"),
                     )
@@ -106,6 +113,42 @@ class V2DetailRepositoryTest {
         assertEquals("The Penguin", detail!!.title)
         assertEquals(126, detail.releases.size)
         assertTrue(provider.bridgePostsCalled)
+    }
+
+    @Test
+    fun `an embedded v1 bridge skips both bridge calls`() = runBlocking {
+        // Fix 7 (Dec 2026): the v2 detail embeds v1_post_id / cast_names /
+        // season_artwork, so the detail open is one call instead of three —
+        // neither GET /api/v1/posts?work_ref=… nor GET /api/v1/posts/{id}
+        // may run when the server sent them. The mapped detail still keys
+        // on the real v1 post id and still shows cast + season art.
+        val embedded = WireWorkDetailResponse(
+            ok = true,
+            work = WireDetailWork(id = 7681, title = "Embedded Title"),
+            v1PostId = 123,
+            castNames = "Actor One, Actor Two",
+            seasonArtwork = listOf(
+                WireV2SeasonArtwork(
+                    kind = "season_poster",
+                    season = 1,
+                    episode = 0,
+                    src = "https://image.tmdb.org/t/p/w500/x.jpg",
+                ),
+            ),
+        )
+        val (repository, provider) = repositoryFor(embedded)
+        val detail = repository.getWorkDetailV2(7681)
+        assertNotNull(detail)
+        assertEquals(123, detail!!.id)
+        assertEquals("Embedded Title", detail.title)
+        assertEquals("Actor One, Actor Two", detail.castNames)
+        assertEquals(1, detail.seasonArtwork.size)
+        assertEquals(
+            "https://image.tmdb.org/t/p/w500/x.jpg",
+            detail.seasonArtwork[0].url,
+        )
+        assertFalse(provider.bridgePostsCalled)
+        assertFalse(provider.bridgePostDetailCalled)
     }
 
     @Test

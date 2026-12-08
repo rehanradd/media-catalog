@@ -210,10 +210,12 @@ interface RaddStreamApi {
     /**
      * GET /api/v2/works/{id} — one work, whole (Phase 7, M1): identity,
      * seasons with enumerated episodes, every print with its links, and the
-     * availability block. `id` is the `cat_works` id (or a work key). The
-     * projection carries no cast and no season artwork — the caller merges
-     * those from the v1 detail through the `work_ref` bridge, or the detail
-     * screen loses its cast section to the migration.
+     * availability block. `id` is the `cat_works` id (or a work key). Fix 7
+     * (Dec 2026): the response also embeds the v1 bridge (`v1_post_id`,
+     * `cast_names`, `season_artwork`), so the caller reads cast + season
+     * art from this one call; the `work_ref` bridge stays as the fallback
+     * for old servers, or the detail screen loses its cast section to the
+     * migration.
      */
     @GET("api/v2/works/{id}")
     suspend fun getWorkDetail(

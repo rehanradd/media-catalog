@@ -756,14 +756,17 @@ class CatalogRepository @Inject constructor(
      * [PostDetail] the detail screen already reads. Null on any failure, so the
      * caller falls back to the v1 detail it already has.
      *
-     * The v2 projection carries no cast and no season artwork, so those ride in
-     * through the `work_ref` bridge: one `GET /api/v1/posts?work_ref=…` names
-     * the work's v1 post, and one `GET /api/v1/posts/{id}` reads the cast off
-     * it. The bridge also resolves the real v1 post id, which is what Room
-     * favorites/history and the adult ledger key on — the mapped detail's `id`
-     * is that post id, or 0 when the bridge did not resolve, never the work id.
-     * A bridge failure never fails the detail: the cast section simply hides,
-     * exactly as it does on a v1 row with no cast data.
+     * Fix 7 (Dec 2026): the v2 detail now embeds the cast, the season
+     * artwork and the real v1 post id (`v1_post_id`, `cast_names`,
+     * `season_artwork`), so a detail open is one call instead of three.
+     * The `work_ref` bridge below — one `GET /api/v1/posts?work_ref=…` to
+     * name the work's v1 post, then one `GET /api/v1/posts/{id}` to read
+     * the cast off it — stays as the fallback for old servers and works
+     * with no folded post. Either way the mapped detail's `id` is the real
+     * v1 post id, or 0 when neither resolved, never the work id: Room
+     * favorites/history and the adult ledger key on it. A bridge failure
+     * never fails the detail: the cast section simply hides, exactly as it
+     * does on a v1 row with no cast data.
      */
     suspend fun getWorkDetailV2(workId: Long, audio: String? = null): PostDetail? =
         (fetchWorkDetailV2(workId, audio) as? V2DetailResult.Found)?.detail
@@ -952,27 +955,45 @@ class CatalogRepository @Inject constructor(
         var v1PostId = 0
         var castNames: String? = null
         var seasonArtwork: List<SeasonArtwork> = emptyList()
-        val workRef = response.work?.workRef
-        if (!workRef.isNullOrBlank()) {
-            runCatching {
-                val post = apiProvider.current().getPosts(workRef = workRef, page = 1, limit = 1)
-                    .results.firstOrNull()
-                if (post != null && post.id > 0) {
-                    v1PostId = post.id
-                    // Warm the auto tier too: a v2 title's Play press pays
-                    // the same live resolve, and this is the only v1 detail
-                    // call on this path. Audio rides along now (Gap A2
-                    // follow-up): without it the warmed auto tier could be a
-                    // different audio than the ladder Play presses. The tiers
-                    // from this call are never shown, only cast + season art.
-                    val detail = apiProvider.current().getPostDetail(
-                        post.id,
-                        warm = "1",
-                        audio = audioKey,
-                    )
-                    if (detail.success && detail.data != null) {
-                        castNames = detail.data.castNames
-                        seasonArtwork = detail.data.seasonArtwork
+        // Fix 7 (detail v2, 3 calls -> 1, Dec 2026): the v2 detail now
+        // embeds the v1 bridge (`v1_post_id`, `cast_names`,
+        // `season_artwork`) — one call instead of three. Use it when the
+        // server sent it; the `work_ref` bridge below stays as the
+        // fallback for old servers and works with no folded post.
+        // NOTE: skipping the bridge also skips the `warm=1` multi-band
+        // warm the v1 detail call used to trigger. The top-link playV2
+        // pre-resolve in DetailViewModel still warms the link that
+        // matters for autoplay on every detail open; a first press on a
+        // non-auto band may pay a cold resolve, exactly as it does today
+        // when the bridge fails.
+        val embeddedPostId = response.v1PostId?.takeIf { it > 0 } ?: 0
+        if (embeddedPostId > 0) {
+            v1PostId = embeddedPostId
+            castNames = response.castNames
+            seasonArtwork = response.seasonArtwork.map { it.toSeasonArtwork() }
+        } else {
+            val workRef = response.work?.workRef
+            if (!workRef.isNullOrBlank()) {
+                runCatching {
+                    val post = apiProvider.current().getPosts(workRef = workRef, page = 1, limit = 1)
+                        .results.firstOrNull()
+                    if (post != null && post.id > 0) {
+                        v1PostId = post.id
+                        // Warm the auto tier too: a v2 title's Play press pays
+                        // the same live resolve, and this is the only v1 detail
+                        // call on this path. Audio rides along now (Gap A2
+                        // follow-up): without it the warmed auto tier could be a
+                        // different audio than the ladder Play presses. The tiers
+                        // from this call are never shown, only cast + season art.
+                        val detail = apiProvider.current().getPostDetail(
+                            post.id,
+                            warm = "1",
+                            audio = audioKey,
+                        )
+                        if (detail.success && detail.data != null) {
+                            castNames = detail.data.castNames
+                            seasonArtwork = detail.data.seasonArtwork
+                        }
                     }
                 }
             }

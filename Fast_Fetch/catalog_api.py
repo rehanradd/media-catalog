@@ -2848,10 +2848,114 @@ def merged_ladders_by_scope(conn, prints, *, mega_decrypt: bool = False,
     return groups
 
 
+def _season_artwork_for_post(conn, post_id: int) -> list:
+    """Season posters and episode stills for one v1 post, as the app consumes them.
+
+    The same rows `viewer._season_artwork` serves on the v1 detail, read the
+    same way: only URLs that already sit on a third-party art CDN are
+    emitted (`redact.public_image_value` — these rows are never routed
+    through `/api/v1/art`, so a scraped-site image URL is dropped rather
+    than leaked). A missing table is an honest empty list. Kept separate
+    from the viewer copy because this module cannot import it (`viewer`
+    imports this module).
+
+    One shape difference from the v1 rows: the image rides under `src`,
+    not `url` — `url` is in `redact.PROVENANCE`, so the `@public_edge`
+    net on `work_detail` would strip it from the answer before it left
+    the box. `src` is the v2 image vocabulary already (`_images` serves
+    `{src, kind, index}`), so the app reads it the same way.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT kind, season_number, episode_number, url FROM post_artwork "
+            "WHERE post_id = ? "
+            "ORDER BY season_number, CASE kind WHEN 'season_poster' THEN 0 ELSE 1 END, "
+            "episode_number",
+            (post_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    out = []
+    for row in rows:
+        url = redact.public_image_value(row["url"])
+        if url is None:
+            continue
+        out.append({
+            "kind": row["kind"],
+            "season": int(row["season_number"] or 0),
+            "episode": int(row["episode_number"] or 0),
+            "src": url,
+        })
+    return out
+
+
+def _v1_bridge_for_work(conn, work: dict, *, include_adult: bool = False) -> dict:
+    """The v1 post behind one work: its id, cast list and season artwork.
+
+    Fix 7 (detail v2, 3 calls -> 1, Dec 2026): the app used to pay two
+    extra round-trips per v2 detail open — `GET /api/v1/posts?work_ref=…`
+    to name the work's v1 post, then `GET /api/v1/posts/{id}` to read the
+    cast + season artwork off it — because the v2 projection carries
+    neither. Both answers are already on this connection (the v2 route
+    serves the same database the v1 routes read), so the detail embeds
+    them and the app skips the bridge when they are present.
+
+    `v1_post_id` mirrors the bridge's pick (`viewer._resolve_work_ref`:
+    the highest-id post the work key names), with one cheap substitution:
+    the family-key branch (`movie|series:title:year`) would need a
+    normalized-title UDF scan of `posts` (~1.4 s on a 225k catalog), so
+    it reads the folded posts from `cat_work_sites` instead — the highest
+    post id folded into this work. The `imdb:` / `tmdb:` branches are the
+    bridge's own indexed lookups, with the same public-visibility clause
+    the bridge applies (an operator call passes `include_adult=True` and
+    skips it, exactly as the v2 detail's own adult gate does). A work
+    with no post behind it — or a database without the tables — answers
+    nulls, and the app falls back to the bridge: this never fails the
+    detail. `cast_names` is `posts.cast_names` verbatim, the same string
+    the v1 detail serves.
+    """
+    post_id = None
+    cast_names = None
+    season_artwork: list = []
+    try:
+        key = str(work.get("work_key") or "")
+        if key.startswith("imdb:") or key.startswith("tmdb:"):
+            column = "imdb_id" if key.startswith("imdb:") else "tmdb_id"
+            value = key.split(":", 1)[1]
+            if value:
+                if include_adult:
+                    row = conn.execute(
+                        f"SELECT id FROM posts WHERE {column} = ?"
+                        " ORDER BY id DESC LIMIT 1",
+                        (value,)).fetchone()
+                else:
+                    vis = redact.post_visibility_clause(conn, "p")
+                    row = conn.execute(
+                        f"SELECT p.id FROM posts p WHERE {vis}"
+                        f" AND p.{column} = ? ORDER BY p.id DESC LIMIT 1",
+                        (value,)).fetchone()
+                post_id = int(row[0]) if row is not None else None
+        elif _has_table(conn, "cat_work_sites"):
+            row = conn.execute(
+                "SELECT MAX(post_id) FROM cat_work_sites WHERE work_id = ?",
+                (int(work["id"]),)).fetchone()
+            post_id = int(row[0]) if row is not None and row[0] is not None else None
+        if post_id:
+            row = conn.execute(
+                "SELECT cast_names FROM posts WHERE id = ?", (post_id,)).fetchone()
+            cast_names = row[0] if row is not None else None
+            season_artwork = _season_artwork_for_post(conn, post_id)
+    except sqlite3.Error:
+        return {"v1_post_id": None, "cast_names": None, "season_artwork": []}
+    return {"v1_post_id": post_id, "cast_names": cast_names,
+            "season_artwork": season_artwork}
+
+
 @public_edge
 def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
                 include_adult=False, fields=None, include_provenance=False,
-                max_prints: int | None = None, gated_bands=()) -> dict:
+                max_prints: int | None = None, gated_bands=(),
+                include_v1_bridge: bool = True) -> dict:
     """The full nested catalog answer for one work.
 
     Shape: identity (imdb/tmdb/tvdb + aliases), seasons -> episodes
@@ -3041,6 +3145,16 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
     all_links = [link for p in prints for link in p["links"]]
     dead_only = bool(all_links) and all(link["dead"] for link in all_links)
 
+    # Fix 7 (detail v2, 3 calls -> 1): the v1 bridge, embedded — the v1 post
+    # id (what Room favorites/history and the adult ledger key on), the
+    # cast list and the season artwork the app used to fetch with two extra
+    # calls. Fail-open: nulls here only cost the app its old bridge calls.
+    # `season_detail` reuses this builder and drops the bridge, so it opts
+    # out rather than paying the two lookups for keys it never serves.
+    v1_bridge = (_v1_bridge_for_work(conn, work, include_adult=include_adult)
+                 if include_v1_bridge else
+                 {"v1_post_id": None, "cast_names": None, "season_artwork": []})
+
     payload = {
         "ok": True,
         "work": {
@@ -3117,6 +3231,14 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
         "entitlements": [_entitlement_view(row) for row in entitlements],
         "flags": _detail_flags(work, prints, reviews, dead_only),
         "identity_suspect": bool(work.get("identity_suspect")),
+        # Fix 7 (detail v2, 3 calls -> 1): the v1 bridge, embedded — the
+        # app reads these instead of `GET /api/v1/posts?work_ref=…` +
+        # `GET /api/v1/posts/{id}`. Purely additive: old clients ignore
+        # unknown keys, and a `fields=` projection that does not name
+        # them simply drops them (the app then falls back to the bridge).
+        "v1_post_id": v1_bridge["v1_post_id"],
+        "cast_names": v1_bridge["cast_names"],
+        "season_artwork": v1_bridge["season_artwork"],
         "review_queue": [{"id": row["id"], "kind": row["kind"], "release_id": row["release_id"],
                           "detail": _text(row["detail"]), "raised_at": row["raised_at"]}
                          for row in reviews],
@@ -3272,7 +3394,8 @@ def _project_fields(payload: dict, fields) -> dict:
 @public_edge
 def season_detail(conn, *, work_id, season_number, include_adult=False) -> dict:
     """One season plus its episodes with the per-episode best print."""
-    detail = work_detail(conn, work_id=work_id, include_adult=include_adult)
+    detail = work_detail(conn, work_id=work_id, include_adult=include_adult,
+                         include_v1_bridge=False)
     if not detail.get("ok"):
         return detail
     for season in detail["seasons"]:

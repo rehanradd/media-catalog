@@ -512,6 +512,29 @@ data class WireResolveResponse(
 )
 
 /**
+ * One embedded `season_artwork` row of GET /api/v2/works/{id} (Fix 7, Dec
+ * 2026): the v1 bridge's season posters / episode stills, embedded so the
+ * detail open skips the v1 calls. Same rows as the v1 detail's
+ * [SeasonArtwork], except the image rides under `src` — the v2 image
+ * vocabulary (`_images` serves `{src, kind, index}`) — because `url` is a
+ * provenance key the server strips from v2 answers. Only CDN-hosted art
+ * is ever emitted; a scraped-site image is dropped server-side.
+ */
+data class WireV2SeasonArtwork(
+    val kind: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val src: String? = null,
+) {
+    fun toSeasonArtwork(): SeasonArtwork = SeasonArtwork(
+        kind = kind,
+        season = season ?: 0,
+        episode = episode ?: 0,
+        url = src,
+    )
+}
+
+/**
  * GET /api/v2/works/{id}. Only the keys the mapper reads are modelled; Gson
  * ignores the rest (`parts`, `print_groups`, `review_queue`,
  * `scope_unresolved_prints`, `provenance`), so an additive server change can
@@ -520,6 +543,18 @@ data class WireResolveResponse(
 data class WireWorkDetailResponse(
     val ok: Boolean = false,
     val work: WireDetailWork? = null,
+    /**
+     * Fix 7 (Dec 2026): the embedded v1 bridge — the real v1 post id, the
+     * cast list and the season artwork, served by the v2 detail itself so
+     * the repository skips the `work_ref` bridge calls. Absent on old
+     * servers (null/empty), which is exactly the bridge-fallback case.
+     */
+    @SerializedName("v1_post_id")
+    val v1PostId: Int? = null,
+    @SerializedName("cast_names")
+    val castNames: String? = null,
+    @SerializedName("season_artwork")
+    val seasonArtwork: List<WireV2SeasonArtwork> = emptyList(),
     val identity: WireDetailIdentity? = null,
     val seasons: List<WireDetailSeason> = emptyList(),
     /**
@@ -552,12 +587,13 @@ data class WireWorkDetailResponse(
      * A v1-shaped [PostDetail]: the detail screen, the player and the download
      * card all read that model, so a v2 work must speak it.
      *
-     * `v1PostId` is the post id the `work_ref` bridge resolved (0 when it did
-     * not resolve): Room favorites/history and the adult ledger key on it, so
+     * `v1PostId` is the post id the `work_ref` bridge resolved — or, since
+     * Fix 7 (Dec 2026), the id the v2 detail itself embedded (0 when neither
+     * resolved): Room favorites/history and the adult ledger key on it, so
      * it must be a real post id or 0, never the work id. `castNames` and
-     * `seasonArtwork` ride in from the v1 detail for the same reason — the v2
-     * projection carries neither, and a detail that dropped the cast section
-     * would be worse than the v1 page it replaces.
+     * `seasonArtwork` ride embedded the same way, with the v1 detail as
+     * the fallback — and a detail that dropped the cast section would be
+     * worse than the v1 page it replaces.
      *
      * `optionGroups` is built here, client-side, from the prints: the v2
      * detail serves `print_groups`, not the server-collapsed ladder, and the

@@ -1613,6 +1613,87 @@ class V2PlayMergedTiersTests(V2WireFixture):
                             instance="/api/v2/play")
 
 
+# ── 1c. detail v2 embeds the v1 bridge: 3 calls -> 1 (Fix 7) ─────────────
+
+class V2DetailEmbeddedBridgeTests(V2WireFixture):
+    """Fix 7 (Dec 2026): GET /api/v2/works/{id} embeds the v1 bridge — the
+    v1 post id, the cast list and the season artwork the app used to fetch
+    with `GET /api/v1/posts?work_ref=…` + `GET /api/v1/posts/{id}` — so a
+    detail open is one call instead of three sequential ones. The embedded
+    values must match what the bridge itself would have answered."""
+
+    def _dune_post_id(self):
+        return self._one(
+            "SELECT id FROM posts WHERE clean_title = 'Dune Protocol'")
+
+    def test_detail_embeds_v1_post_id_cast_and_season_artwork(self):
+        post_id = self._dune_post_id()
+        self.conn.execute(
+            "UPDATE posts SET cast_names = 'Actor One, Actor Two'"
+            " WHERE id = ?", (post_id,))
+        self.conn.execute(
+            "INSERT INTO post_artwork (post_id, kind, season_number,"
+            " episode_number, url) VALUES (?, 'season_poster', 1, 0,"
+            " 'https://image.tmdb.org/t/p/w500/dune-s1.jpg')", (post_id,))
+        # A scraped-site image is dropped, never leaked, exactly as the
+        # v1 detail's `_season_artwork` drops it.
+        self.conn.execute(
+            "INSERT INTO post_artwork (post_id, kind, season_number,"
+            " episode_number, url) VALUES (?, 'episode_still', 1, 1,"
+            " 'https://example.com/dune-still.jpg')", (post_id,))
+        self.conn.commit()
+        reply = self.get(f"/api/v2/works/{self.public_work_id}")
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["v1_post_id"], post_id)
+        self.assertEqual(reply.json["cast_names"], "Actor One, Actor Two")
+        # The image rides under `src`, not `url`: `url` is in
+        # `redact.PROVENANCE`, so the `@public_edge` net on the detail
+        # would strip it before it left the box.
+        self.assertEqual(reply.json["season_artwork"], [
+            {"kind": "season_poster", "season": 1, "episode": 0,
+             "src": "https://image.tmdb.org/t/p/w500/dune-s1.jpg"}])
+        # The embedded id is the post the bridge itself names for this
+        # work — favorites/history keep keying on the same post as before.
+        bridge_id = viewer._resolve_work_ref(
+            self.conn, reply.json["work"]["work_ref"])
+        self.assertEqual(reply.json["v1_post_id"], bridge_id)
+
+    def test_detail_embeds_null_bridge_when_work_has_no_folded_post(self):
+        # A work with no `cat_work_sites` rows (nothing folded into it
+        # yet) answers nulls instead of failing the detail — the app
+        # falls back to the bridge, exactly as on an old server.
+        self.conn.execute(
+            "DELETE FROM cat_work_sites WHERE work_id = ?",
+            (self.public_work_id,))
+        self.conn.commit()
+        reply = self.get(f"/api/v2/works/{self.public_work_id}")
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertIsNone(reply.json["v1_post_id"])
+        self.assertIsNone(reply.json["cast_names"])
+        self.assertEqual(reply.json["season_artwork"], [])
+
+    def test_v1_bridge_imdb_branch_matches_the_bridge_and_respects_visibility(self):
+        # The `imdb:` branch is the bridge's own indexed lookup, with the
+        # same public-visibility clause: a flagged post is invisible to a
+        # public caller and visible to an operator call.
+        post_id = self._dune_post_id()
+        self.conn.execute(
+            "UPDATE posts SET imdb_id = 'tt1234567' WHERE id = ?",
+            (post_id,))
+        self.conn.commit()
+        work = {"id": self.public_work_id, "work_key": "imdb:tt1234567"}
+        bridge = catalog_api._v1_bridge_for_work(self.conn, work)
+        self.assertEqual(bridge["v1_post_id"], post_id)
+        self.conn.execute(
+            "UPDATE posts SET is_18_plus = 1 WHERE id = ?", (post_id,))
+        self.conn.commit()
+        self.assertIsNone(
+            catalog_api._v1_bridge_for_work(self.conn, work)["v1_post_id"])
+        self.assertEqual(
+            catalog_api._v1_bridge_for_work(
+                self.conn, work, include_adult=True)["v1_post_id"], post_id)
+
+
 # ── 1d. release_id play fallback: same coverage only ─────────────────────
 
 class V2PlayReleasePrintFallbackTests(V2WireFixture):
