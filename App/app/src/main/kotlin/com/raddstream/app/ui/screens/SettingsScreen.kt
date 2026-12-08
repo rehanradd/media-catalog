@@ -134,6 +134,7 @@ import com.raddstream.app.data.downloads.DOWNLOADS_FOR_YOU_CAP_OPTIONS_GB
 import com.raddstream.app.network.models.DEFAULT_DISCLAIMER_EMAIL
 import com.raddstream.app.player.AudioBoost
 import com.raddstream.app.player.AudioBoostUi
+import com.raddstream.app.player.QualityOption
 import com.raddstream.app.share.LanShareStatus
 import com.raddstream.app.ui.components.PinPadDialog
 import com.raddstream.app.ui.components.RaddDialogTitle
@@ -1165,6 +1166,17 @@ internal fun SettingsContent(
                         )
                         Text(
                             "On mobile data, titles start at 480p. You can still switch up in the player.",
+                            style = settingsHelperStyle(),
+                        )
+                        // Data Saver mode (Dec 2026): the "Data used" readout
+                        // — this session and all time, watched vs downloaded.
+                        // A fresh install reads "0 B" everywhere, never blank.
+                        Text(
+                            "Data used this session: ${QualityOption.formatBytes(state.dataUsage.sessionStreamedBytes)} watched · ${QualityOption.formatBytes(state.dataUsage.sessionDownloadedBytes)} downloaded",
+                            style = settingsHelperStyle(),
+                        )
+                        Text(
+                            "All time: ${QualityOption.formatBytes(state.dataUsage.totalStreamedBytes)} watched · ${QualityOption.formatBytes(state.dataUsage.totalDownloadedBytes)} downloaded",
                             style = settingsHelperStyle(),
                         )
 

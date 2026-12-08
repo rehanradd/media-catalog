@@ -38,6 +38,7 @@ import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.diagnostics.PostHealthOutcome
 import com.raddstream.app.player.audio.DelayAudioProcessor
 import com.raddstream.app.player.audio.EnhancementAudioProcessor
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -347,6 +348,18 @@ class PlaybackService : MediaSessionService() {
         // go through DefaultDataSource — it opens local schemes directly (no
         // network, no connectivity check) and delegates http(s) to the factory
         // above. This is what makes a saved file play in airplane mode.
+        // Data Saver mode (Dec 2026): count the bytes the network actually
+        // delivers while a title plays. The listener only counts network
+        // transfers — a segment served from the playback cache cost no
+        // internet — and the tracker is the app-wide singleton, so a rebuild
+        // (a new listener per build) never double-counts. If the tracker
+        // cannot be reached, playback proceeds exactly as before, uncounted.
+        val dataUsageListener = runCatching {
+            EntryPointAccessors.fromApplication(
+                applicationContext,
+                DataUsageEntryPoint::class.java,
+            ).dataUsageTracker().let { DataUsageTransferListener(it) }
+        }.getOrNull()
         // R3/R5: the http(s) leg runs through the shared Media3 cache
         // (read-only — playback never writes to the download store), so a
         // completed HLS keep plays offline from the same bytes its download
@@ -355,6 +368,7 @@ class PlaybackService : MediaSessionService() {
             this,
             MediaDownloadCache.playbackFactory(this, httpFactory),
         )
+        dataUsageListener?.let { dataFactory.setTransferListener(it) }
 
         // TextRenderer is the one renderer we replace: it is final and knows no
         // subtitle offset, so its decoder gets a wrapper that holds each cue block back by

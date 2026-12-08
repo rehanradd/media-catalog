@@ -19,6 +19,7 @@ import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
 import com.raddstream.app.data.downloads.DeviceResumeOutcome
+import com.raddstream.app.data.downloads.DownloadService
 import com.raddstream.app.data.downloads.DownloadSpeed
 import com.raddstream.app.data.downloads.SmartDownloadsRunner
 import com.raddstream.app.data.downloads.isUnknownQualityLabel
@@ -243,6 +244,12 @@ data class DownloadsUiState(
     val storage: StorageInfo? = null,
     val isLoading: Boolean = true,
     val statusMessage: String? = null,
+    /**
+     * Data Saver mode (Dec 2026): the ids deferred to Wi-Fi — a download
+     * the viewer asked for on mobile data while Wi-Fi-only is on. The row
+     * says "Waiting for Wi-Fi" and offers "Download now" (tap-to-override).
+     */
+    val deferredDownloadIds: Set<String> = emptySet(),
     /** The notice names a sweep deletion that can still be undone (re-downloaded). */
     val canUndoSweep: Boolean = false,
     /** D13: true while a pull-to-refresh re-read is in flight — the spinner. */
@@ -377,6 +384,13 @@ class DownloadsViewModel @Inject constructor(
                 prunePendingRemoved(pendingRemovedDeviceIds, rows.map { it.id }.toSet())
                 _uiState.update { it.copy(deviceDownloads = visible, isLoading = false) }
                 noteReady()
+            }
+        }
+        // Data Saver mode (Dec 2026): the deferred-to-Wi-Fi set, so a
+        // waiting row can say "Waiting for Wi-Fi" and offer "Download now".
+        viewModelScope.launch {
+            settingsRepository.deferredDownloads.collect { ids ->
+                _uiState.update { it.copy(deferredDownloadIds = ids) }
             }
         }
     }
@@ -757,6 +771,24 @@ class DownloadsViewModel @Inject constructor(
                 DeviceResumeOutcome.Started, DeviceResumeOutcome.NotResumable -> Unit
             }
         }
+    }
+
+    /**
+     * Data Saver mode (Dec 2026): tap-to-override for a download deferred
+     * to Wi-Fi. The service clears the deferral itself (ACTION_START_NOW)
+     * so the in-memory mirror updates before the pump reads it — a
+     * ViewModel-side clear would race the pump and the tap would look
+     * dead. On mobile data this is the viewer's explicit choice to spend
+     * data now, so no Wi-Fi check here.
+     */
+    fun downloadNow(item: DeviceDownload) {
+        if (ConnectivityProbe.current(context) == NetworkClass.NONE) {
+            _uiState.update { s ->
+                s.copy(statusMessage = "No connection — check Wi-Fi/mobile data and retry.")
+            }
+            return
+        }
+        DownloadService.startNow(context, item.id)
     }
 
     fun removeDownload(item: DeviceDownload) {

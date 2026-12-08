@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.raddstream.app.brand.Brand
 import com.raddstream.app.network.models.AccountEntitlement
@@ -947,6 +948,59 @@ class ServerSettingsRepository @Inject constructor(
     }
 
     /**
+     * Data Saver mode — the all-time data totals (Dec 2026). The session
+     * counters live in [DataUsageTracker]; these are the persisted totals
+     * the Settings "Data used" row reads. Flushed in 1 MB steps by the
+     * tracker, so a hot path never writes per segment.
+     */
+    val dataUsageStreamedBytes: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[DATA_USAGE_STREAMED_BYTES_KEY] ?: 0L
+    }
+
+    val dataUsageDownloadedBytes: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[DATA_USAGE_DOWNLOADED_BYTES_KEY] ?: 0L
+    }
+
+    /** Add freshly counted bytes to the all-time totals, in one edit. */
+    suspend fun addDataUsage(streamedBytes: Long, downloadedBytes: Long) {
+        if (streamedBytes <= 0L && downloadedBytes <= 0L) return
+        dataStore.edit { preferences ->
+            if (streamedBytes > 0L) {
+                preferences[DATA_USAGE_STREAMED_BYTES_KEY] =
+                    (preferences[DATA_USAGE_STREAMED_BYTES_KEY] ?: 0L) + streamedBytes
+            }
+            if (downloadedBytes > 0L) {
+                preferences[DATA_USAGE_DOWNLOADED_BYTES_KEY] =
+                    (preferences[DATA_USAGE_DOWNLOADED_BYTES_KEY] ?: 0L) + downloadedBytes
+            }
+        }
+    }
+
+    /**
+     * Data Saver mode — downloads deferred to Wi-Fi (Dec 2026). A download
+     * the viewer asked for on mobile data while Wi-Fi-only is on is not
+     * refused; it waits here until Wi-Fi arrives (or the viewer taps
+     * "Download now"). The ids are the download rows' ids.
+     */
+    val deferredDownloads: Flow<Set<String>> = dataStore.data.map { preferences ->
+        preferences[DEFERRED_DOWNLOADS_KEY] ?: emptySet()
+    }
+
+    suspend fun deferDownload(id: String) {
+        dataStore.edit { preferences ->
+            val current = preferences[DEFERRED_DOWNLOADS_KEY] ?: emptySet()
+            preferences[DEFERRED_DOWNLOADS_KEY] = current + id
+        }
+    }
+
+    suspend fun clearDownloadDeferral(id: String) {
+        dataStore.edit { preferences ->
+            val current = preferences[DEFERRED_DOWNLOADS_KEY] ?: emptySet()
+            preferences[DEFERRED_DOWNLOADS_KEY] = current - id
+        }
+    }
+
+    /**
      * Delete a finished movie's download on its own, to free the space. Off
      * by default (user decision 04:42 PKT 20 Nov — auto-deleting files a
      * viewer downloaded is the kind of surprise that loses trust); the
@@ -1337,6 +1391,9 @@ class ServerSettingsRepository @Inject constructor(
         private val MOBILE_DATA_KEY = booleanPreferencesKey("mobile_data_allowed")
         private val DATA_SAVER_KEY = booleanPreferencesKey("data_saver")
         private val WIFI_ONLY_DOWNLOADS_KEY = booleanPreferencesKey("wifi_only_downloads")
+        private val DATA_USAGE_STREAMED_BYTES_KEY = longPreferencesKey("data_usage_streamed_bytes")
+        private val DATA_USAGE_DOWNLOADED_BYTES_KEY = longPreferencesKey("data_usage_downloaded_bytes")
+        private val DEFERRED_DOWNLOADS_KEY = stringSetPreferencesKey("deferred_downloads")
         private val AUTO_DELETE_WATCHED_KEY = booleanPreferencesKey("auto_delete_watched")
         private val SMART_DOWNLOADS_KEY = booleanPreferencesKey("smart_downloads")
         /** REA #5: the Downloads For You budget in whole gigabytes (default 2). */

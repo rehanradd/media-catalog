@@ -2300,12 +2300,14 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "Downloads are locked in Kids Mode.") }
             return
         }
-        if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            _uiState.update {
-                it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
-            }
-            return
-        }
+        // Data Saver mode (Dec 2026): Wi-Fi preference — the batch no
+        // longer refuses outright. The target (HLS engine vs device file)
+        // is only known per episode, after the metadata ask, and the two
+        // targets differ: an HLS episode still refuses on mobile data
+        // (the engine has no deferral), while a device-file episode is
+        // enqueued and the download service defers it to Wi-Fi. The
+        // per-episode gate lives in the loop below, after routing.
+        val deferring = DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)
         viewModelScope.launch {
             var started = 0
             var refused = 0
@@ -2327,6 +2329,12 @@ class DetailViewModel @Inject constructor(
                 // MediaStore instead of the keep engine.
                 val choice = resolveKeepChoice(option.streamId, option.backupHandles)
                 if (choice.target == KeepTarget.EngineHls) {
+                    // Data Saver mode (Dec 2026): an HLS episode still
+                    // refuses on mobile data — the engine has no deferral.
+                    if (deferring) {
+                        refused++
+                        continue
+                    }
                     if (keepViaEngine(choice.handle, option.title, title, choice.sizeBytes, choice.resumable, quiet = true)) {
                         started++
                     } else {
@@ -2364,7 +2372,16 @@ class DetailViewModel @Inject constructor(
                 started > 0 -> {
                     _uiState.update {
                         it.copy(
-                            actionMessage = if (refused > 0) {
+                            actionMessage = if (deferring) {
+                                // Data Saver mode (Dec 2026): the queued
+                                // episodes wait for Wi-Fi — they are queued,
+                                // not downloading yet.
+                                if (refused > 0) {
+                                    "$started of ${targets.size} episodes queued — will download on Wi-Fi."
+                                } else {
+                                    "${targets.size} episodes queued — will download on Wi-Fi."
+                                }
+                            } else if (refused > 0) {
                                 "$started of ${targets.size} episodes started downloading."
                             } else {
                                 "${targets.size} episodes started downloading."
@@ -3162,12 +3179,13 @@ class DetailViewModel @Inject constructor(
         // `keepPrint` already honours. The dialog must not offer a download
         // the switch forbids, and the viewer must hear why now, not after
         // confirming a size for a file that will never start.
-        if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            _uiState.update {
-                it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
-            }
-            return
-        }
+        // Data Saver mode (Dec 2026): Wi-Fi preference — this gate no
+        // longer refuses here. The target (HLS engine vs device file) is
+        // only known after the metadata ask below, and the two targets
+        // differ: a device-file keep proceeds and the download service
+        // defers it to Wi-Fi, while an HLS keep still refuses. So the
+        // gate lives in startKeep, target-aware, and this tap proceeds
+        // to the ask.
         val workTitle = downloadWorkTitle(_uiState.value.post)
         viewModelScope.launch {
             // One metadata ask decides which download system owns this copy. A failed
@@ -3285,11 +3303,22 @@ class DetailViewModel @Inject constructor(
         // Session 123: the gate again, at start time — the Wi-Fi state can
         // change while the metadata ask is in flight, and the start is the
         // moment the bytes would actually begin.
+        // Data Saver mode (Dec 2026): Wi-Fi preference — the gate is now
+        // target-aware. An HLS keep (engine) still refuses on mobile data
+        // (the engine has no deferral — it would fetch the bytes now). A
+        // device-file keep proceeds: the download service defers it to
+        // Wi-Fi, so the viewer hears "will download on Wi-Fi" and the
+        // row waits in Downloads instead of refusing.
         if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            _uiState.update {
-                it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
+            if (pending.target == KeepTarget.EngineHls) {
+                _uiState.update {
+                    it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
+                }
+                return
             }
-            return
+            _uiState.update {
+                it.copy(actionMessage = "Will download when you're on Wi-Fi. Tap it in Downloads to download now.")
+            }
         }
         viewModelScope.launch {
             if (pending.target == KeepTarget.EngineHls) {
@@ -3429,12 +3458,14 @@ class DetailViewModel @Inject constructor(
      * "See downloads" instead of navigating away.
      */
     fun startSeasonDownload(plan: SeasonKeepPlan, seasonNumber: Int) {
-        if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            _uiState.update {
-                it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
-            }
-            return
-        }
+        // Data Saver mode (Dec 2026): Wi-Fi preference — the season no
+        // longer refuses outright. The target (HLS engine vs device file)
+        // is only known per episode, after the metadata ask, and the two
+        // targets differ: an HLS episode still refuses on mobile data
+        // (the engine has no deferral), while a device-file episode is
+        // enqueued and the download service defers it to Wi-Fi. The
+        // per-episode gate lives in the loop below, after routing.
+        val deferring = DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)
         viewModelScope.launch {
             var started = 0
             var refused = 0
@@ -3448,6 +3479,12 @@ class DetailViewModel @Inject constructor(
                 val meta = runCatching { catalogRepository.resolveStream(item.handle) }.getOrNull()
                 val target = if (meta != null && meta.success) keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes) else KeepTarget.DeviceFile
                 if (target == KeepTarget.EngineHls) {
+                    // Data Saver mode (Dec 2026): an HLS episode still
+                    // refuses on mobile data — the engine has no deferral.
+                    if (deferring) {
+                        refused++
+                        continue
+                    }
                     if (keepViaEngine(item.handle, item.printLabel, item.title, item.sizeBytes, meta?.resumable ?: false, quiet = true)) {
                         started++
                     } else {
@@ -3485,7 +3522,16 @@ class DetailViewModel @Inject constructor(
                 started > 0 -> {
                     _uiState.update {
                         it.copy(
-                            actionMessage = if (refused > 0) {
+                            actionMessage = if (deferring) {
+                                // Data Saver mode (Dec 2026): the queued
+                                // episodes wait for Wi-Fi — they are queued,
+                                // not downloading yet.
+                                if (refused > 0) {
+                                    "Season $seasonNumber: $started of ${plan.items.size} episodes queued — will download on Wi-Fi."
+                                } else {
+                                    "Season $seasonNumber queued — will download on Wi-Fi."
+                                }
+                            } else if (refused > 0) {
                                 "Season $seasonNumber: $started of ${plan.items.size} episodes started downloading."
                             } else {
                                 "Season $seasonNumber started downloading."
@@ -4445,12 +4491,13 @@ class DetailViewModel @Inject constructor(
         // download on mobile data by accident is the expensive mistake it exists
         // to prevent. The message says where the switch lives, so the viewer is
         // never left guessing why the tap did nothing.
-        if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            _uiState.update {
-                it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
-            }
-            return
-        }
+        // Data Saver mode (Dec 2026): Wi-Fi preference — this gate no
+        // longer refuses here. The target (HLS engine vs device file) is
+        // only known after the metadata ask in keep(), and the two targets
+        // differ: a device-file keep proceeds and the download service
+        // defers it to Wi-Fi, while an HLS keep still refuses. So the
+        // gate lives in startKeep, target-aware, and this tap proceeds
+        // to keep().
         val link = print.links.firstOrNull { !it.streamId.isBlank() && !it.isPageLink }
         if (link == null) {
             _uiState.update {

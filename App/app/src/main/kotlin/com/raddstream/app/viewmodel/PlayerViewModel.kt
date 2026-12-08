@@ -3815,7 +3815,12 @@ class PlayerViewModel @Inject constructor(
                 // off, the episode ends on the Next Episode button instead of advancing.
                 // The action is already consumed above, so the button re-derives the next
                 // episode through requestNextEpisode — nothing here fires twice.
-                if (!shouldAutoAdvance(autoplayNext, action)) {
+                // Data Saver mode (Dec 2026): the next episode is a video the
+                // viewer never asked for — on mobile data with Data Saver on
+                // it does not start itself. The viewer can still tap Next
+                // Episode; only the automatic advance is held back.
+                val onWifi = connectivityProbe.current() == NetworkClass.WIFI
+                if (!shouldAutoAdvance(DataSaver.autoplayAllowed(autoplayNext, dataSaver, onWifi), action)) {
                     _ui.update { it.copy(endedHasNextEpisode = true) }
                     return@launch
                 }

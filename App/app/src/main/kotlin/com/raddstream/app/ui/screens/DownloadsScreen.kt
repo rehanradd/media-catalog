@@ -337,9 +337,11 @@ fun DownloadsScreen(
                         is DownloadRow.Device -> DeviceDownloadRow(
                             item = row.download,
                             queuePosition = queuedDevicePositions[row.download.id],
+                            isDeferred = row.download.id in state.deferredDownloadIds,
                             onPlay = { row.download.localUri?.let { onPlayLocal(it, row.download.title) } },
                             onPause = { viewModel.pauseDownload(row.download) },
                             onResume = { viewModel.resumeDownload(row.download) },
+                            onDownloadNow = { viewModel.downloadNow(row.download) },
                             onRemove = { viewModel.removeDownload(row.download) },
                         )
                         is DownloadRow.Keep -> KeptItemRow(
@@ -618,9 +620,13 @@ internal fun StorageCard(
 internal fun DeviceDownloadRow(
     item: DeviceDownload,
     queuePosition: Int? = null,
+    /** Data Saver mode (Dec 2026): true while this download waits for Wi-Fi. */
+    isDeferred: Boolean = false,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    /** Data Saver mode (Dec 2026): tap-to-override — start a deferred download now. */
+    onDownloadNow: () -> Unit = {},
     onRemove: () -> Unit,
 ) {
     // Frame-audit D3 (29 Nov 2026): a stored title that is only the
@@ -646,6 +652,7 @@ internal fun DeviceDownloadRow(
     val playSource = remember { MutableInteractionSource() }
     val pauseSource = remember { MutableInteractionSource() }
     val resumeSource = remember { MutableInteractionSource() }
+    val downloadNowSource = remember { MutableInteractionSource() }
     val removeSource = remember { MutableInteractionSource() }
     // Spacious pass (7 Dec 2026): the meta line drops the total whenever a
     // bytes/saved line already carries it — downloading (the bytes line),
@@ -824,8 +831,12 @@ internal fun DeviceDownloadRow(
                         // Phase 4 (Downloads #7): a queued download is waiting,
                         // not downloading at 0% — no determinate bar, and the
                         // line names its place in line when it is not next.
+                        // Data Saver mode (Dec 2026): a deferred row waits
+                        // for Wi-Fi, not for its turn — it says so.
                         Text(
-                            if (queuePosition != null && queuePosition > 1) {
+                            if (isDeferred) {
+                                "Waiting for Wi-Fi"
+                            } else if (queuePosition != null && queuePosition > 1) {
                                 "Queued · #$queuePosition in queue"
                             } else {
                                 "Queued"
@@ -921,7 +932,11 @@ internal fun DeviceDownloadRow(
             // never up. A moving or queued row has no pill — the bare 48dp
             // spacer keeps the corner × clear of the title above, without
             // growing the row the way the padded column would.
-            if (item.playing || item.canResume) {
+            // Data Saver mode (Dec 2026): a deferred row DOES have a pill —
+            // "Download now", the tap-to-override that starts it on mobile
+            // data. A plain queued row still has none.
+            val showDownloadNow = isDeferred && item.state == DeviceDownloadState.QUEUED
+            if (item.playing || item.canResume || showDownloadNow) {
                 Row(
                     modifier = Modifier.padding(top = 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(RaddTokens.Space.Xs),
@@ -962,6 +977,18 @@ internal fun DeviceDownloadRow(
                                 .semantics { contentDescription = "$resumeLabel $cleanTitle" },
                         ) { Text(resumeLabel) }
                     }
+                    if (showDownloadNow) {
+                        // Data Saver mode (Dec 2026): tap-to-override — the
+                        // viewer chose to spend mobile data on this one now.
+                        OutlinedButton(
+                            onClick = onDownloadNow,
+                            interactionSource = downloadNowSource,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .pressScale(downloadNowSource)
+                                .semantics { contentDescription = "Download $cleanTitle now" },
+                        ) { Text("Download now") }
+                    }
                 }
             } else {
                 Spacer(Modifier.size(48.dp))
@@ -969,6 +996,7 @@ internal fun DeviceDownloadRow(
             PressHaptics(playSource)
             PressHaptics(pauseSource)
             PressHaptics(resumeSource)
+            PressHaptics(downloadNowSource)
             PressHaptics(removeSource)
         }
     // Spacious pass (7 Dec 2026): delete/cancel × docked to the card's

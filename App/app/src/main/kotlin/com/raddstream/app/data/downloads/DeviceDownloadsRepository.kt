@@ -1071,6 +1071,14 @@ class DeviceDownloadsRepository @Inject constructor(
     internal fun nextQueued(): DeviceDownloadEntity? =
         load().firstOrNull { it.state == DeviceDownloadState.QUEUED }
 
+    /**
+     * Data Saver mode (Dec 2026): the next QUEUED row outside [excluded] —
+     * the queue pump's way of skipping downloads deferred to Wi-Fi while
+     * the phone is on mobile data, without looping on the deferred row.
+     */
+    internal fun nextQueuedExcluding(excluded: Set<String>): DeviceDownloadEntity? =
+        load().firstOrNull { it.state == DeviceDownloadState.QUEUED && it.id !in excluded }
+
     internal fun removeEntry(id: String) {
         val remaining = load().filterNot { it.id == id }
         persistedAt.remove(id)

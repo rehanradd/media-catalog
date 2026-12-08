@@ -58,4 +58,24 @@ class ImageSizingPolicyTest {
         assertTrue(ImageSizingPolicy.shouldLoad(imagesAllowedOnMobileData = true, metered = true))
         assertTrue(ImageSizingPolicy.shouldLoad(imagesAllowedOnMobileData = true, metered = false))
     }
+
+    @Test
+    fun `data saver drops posters to the low width on a metered connection`() {
+        // Metered + Data Saver on -> the LOW width, whatever the quality row asked for.
+        assertEquals(240, ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = true, metered = true, dataSaver = true).widthPx)
+        assertEquals(240, ImageSizingPolicy.decide(400, imagesAllowedOnMobileData = true, metered = true, dataSaver = true).widthPx)
+        // Wi-Fi -> the quality row's width stands, even with Data Saver on.
+        assertEquals(640, ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = true, metered = false, dataSaver = true).widthPx)
+        // Data Saver off -> the quality row's width stands, even on a metered connection.
+        assertEquals(640, ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = true, metered = true, dataSaver = false).widthPx)
+    }
+
+    @Test
+    fun `data saver shrinks posters but never blocks them`() {
+        // The load gate is the mobile-data switch's job, not Data Saver's: a
+        // metered connection with Data Saver on still loads when the viewer opted in...
+        assertTrue(ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = true, metered = true, dataSaver = true).shouldLoad)
+        // ...and still skips when the viewer never opted in.
+        assertFalse(ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = false, metered = true, dataSaver = true).shouldLoad)
+    }
 }

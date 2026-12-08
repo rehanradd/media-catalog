@@ -2,6 +2,7 @@ package com.raddstream.app.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.raddstream.app.data.DataUsageTracker
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.Telemetry
 import com.raddstream.app.data.UserRegion
@@ -128,6 +129,23 @@ data class UserPreferences(
     }
 }
 
+/**
+ * Data Saver mode (Dec 2026): the "Data used" readout under the Data Saver
+ * row — what this session has used so far, and the all-time totals, split
+ * into streamed (watching) and downloaded (saved files). The totals are the
+ * persisted DataStore counters; the session numbers are this process's
+ * counters, reset on launch. A zero total prints as "0 B", never a blank.
+ */
+data class DataUsageUi(
+    val sessionStreamedBytes: Long = 0L,
+    val sessionDownloadedBytes: Long = 0L,
+    val totalStreamedBytes: Long = 0L,
+    val totalDownloadedBytes: Long = 0L,
+) {
+    val sessionTotalBytes: Long get() = sessionStreamedBytes + sessionDownloadedBytes
+    val totalBytes: Long get() = totalStreamedBytes + totalDownloadedBytes
+}
+
 data class SettingsUiState(
     val serverUrl: String = "",
     /**
@@ -148,6 +166,8 @@ data class SettingsUiState(
      */
     val loadError: String? = null,
     val statusMessage: String? = null,
+    /** Data Saver mode (Dec 2026): the "Data used" readout — see [DataUsageUi]. */
+    val dataUsage: DataUsageUi = DataUsageUi(),
     /** The persisted LAN-share opt-in — the same value [com.raddstream.app.share.LanShareRunner] obeys. */
     val lanShareEnabled: Boolean = false,
     /** The socket's real state, read from the runner so the row never claims more than is true. */
@@ -277,6 +297,7 @@ class SettingsViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val lanShareRunner: LanShareRunner,
     private val syncAccountRepository: SyncAccountRepository,
+    private val dataUsageTracker: DataUsageTracker,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -494,6 +515,26 @@ class SettingsViewModel @Inject constructor(
                     launch {
                         settingsRepository.wifiOnlyDownloads.collect { enabled ->
                             _uiState.update { it.copy(prefs = it.prefs.copy(wifiOnlyDownloads = enabled)) }
+                        }
+                    }
+                    // Data Saver mode (Dec 2026): the "Data used" readout —
+                    // the persisted all-time totals plus this session's
+                    // counters, streamed and downloaded separately.
+                    launch {
+                        combine(
+                            settingsRepository.dataUsageStreamedBytes,
+                            settingsRepository.dataUsageDownloadedBytes,
+                            dataUsageTracker.sessionStreamedBytes,
+                            dataUsageTracker.sessionDownloadedBytes,
+                        ) { totalStreamed, totalDownloaded, sessionStreamed, sessionDownloaded ->
+                            DataUsageUi(
+                                sessionStreamedBytes = sessionStreamed,
+                                sessionDownloadedBytes = sessionDownloaded,
+                                totalStreamedBytes = totalStreamed,
+                                totalDownloadedBytes = totalDownloaded,
+                            )
+                        }.collect { usage ->
+                            _uiState.update { it.copy(dataUsage = usage) }
                         }
                     }
                     launch {

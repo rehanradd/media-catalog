@@ -44,4 +44,14 @@ object DataSaver {
 
     /** Whether a download may start on this network while Wi-Fi-only is on. */
     fun wifiOnlyBlocks(wifiOnly: Boolean, onWifi: Boolean): Boolean = wifiOnly && !onWifi
+
+    /**
+     * Whether an automatic play may start on this network (Dec 2026): the
+     * Home hero and the next episode are videos the viewer never asked for,
+     * so on mobile data with Data Saver on they do not start themselves.
+     * The viewer can still tap to play; only the automatic start is held
+     * back. On Wi-Fi, or with Data Saver off, the switch's own value stands.
+     */
+    fun autoplayAllowed(autoplayOn: Boolean, dataSaver: Boolean, onWifi: Boolean): Boolean =
+        autoplayOn && !(dataSaver && !onWifi)
 }

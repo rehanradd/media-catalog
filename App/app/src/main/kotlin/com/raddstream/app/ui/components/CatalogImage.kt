@@ -279,6 +279,10 @@ fun CatalogImage(
                 false,
             ),
             imagesAllowedOnMobileData = false,
+            // Data Saver mode (Dec 2026): the fallback seeds ON, matching
+            // the stored default — a preview without a holder still pulls
+            // the small posters on mobile data.
+            dataSaver = true,
         )
     }
     val metered = holder?.isMetered() ?: false
@@ -305,6 +309,7 @@ fun CatalogImage(
             widthPx = sizing.posterMaxWidthPx,
             imagesAllowedOnMobileData = sizing.imagesAllowedOnMobileData,
             metered = metered,
+            dataSaver = sizing.dataSaver,
         )
         // B2 (home review, 2026-11-15): a TMDB /original/ poster is a
         // full-size file Coil downloads whole and downsamples locally —

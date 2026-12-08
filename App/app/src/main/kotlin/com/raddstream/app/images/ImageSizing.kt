@@ -16,6 +16,8 @@ import com.raddstream.app.viewmodel.UserPreferences
 data class ImageSizing(
     val posterMaxWidthPx: Int,
     val imagesAllowedOnMobileData: Boolean,
+    /** Data Saver mode (Dec 2026): whether Data Saver is on — on a metered connection it drops posters to the LOW width. */
+    val dataSaver: Boolean = false,
 )
 
 /** The answer a Coil call site acts on: the width to request, and whether to bother at all. */
@@ -51,6 +53,22 @@ object ImageSizingPolicy {
         !metered || imagesAllowedOnMobileData
 
     /** The single decision a call site turns into a request. Width is carried through, not recomputed. */
-    fun decide(widthPx: Int, imagesAllowedOnMobileData: Boolean, metered: Boolean): ImageRequestDecision =
-        ImageRequestDecision(widthPx, shouldLoad(imagesAllowedOnMobileData, metered))
+    fun decide(
+        widthPx: Int,
+        imagesAllowedOnMobileData: Boolean,
+        metered: Boolean,
+        dataSaver: Boolean = false,
+    ): ImageRequestDecision {
+        // Data Saver mode (Dec 2026): on a metered connection with Data
+        // Saver on, posters drop to the LOW width — the smallest the
+        // Settings row promises — instead of the quality row's width.
+        // The load gate is unchanged: Data Saver shrinks posters, it never
+        // blocks them (that is the mobile-data switch's job).
+        val effectiveWidth = if (dataSaver && metered) {
+            widthPxFor(ImageQuality.LOW.name, imagesAllowedOnMobileData)
+        } else {
+            widthPx
+        }
+        return ImageRequestDecision(effectiveWidth, shouldLoad(imagesAllowedOnMobileData, metered))
+    }
 }

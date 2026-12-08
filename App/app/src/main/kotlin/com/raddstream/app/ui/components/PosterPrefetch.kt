@@ -73,19 +73,31 @@ internal suspend fun prefetchPosterArt(
     runCatching {
         val holder = imageSizingHolder(context)
         val sizing = holder.sizing.value
-        if (!ImageSizingPolicy.shouldLoad(sizing.imagesAllowedOnMobileData, holder.isMetered())) return
+        // Data Saver mode (Dec 2026): the prefetch takes the same single
+        // decision the tile itself takes — width and load gate together —
+        // so a prefetched poster is the size the tile will ask for, never
+        // a second, larger copy. On a metered connection with Data Saver
+        // on, that width is the LOW 240px.
+        val decision = ImageSizingPolicy.decide(
+            widthPx = sizing.posterMaxWidthPx,
+            imagesAllowedOnMobileData = sizing.imagesAllowedOnMobileData,
+            metered = holder.isMetered(),
+            dataSaver = sizing.dataSaver,
+        )
+        if (!decision.shouldLoad) return
+        val widthPx = decision.widthPx
         val serverHost = ArtUrlPolicy.hostOf(serverSettingsRepository(context).serverUrl.first())
         val loader = context.imageLoader
         clean.forEach { url ->
             // Bundled seed art is already on disk: prefetching it warms
             // nothing and only burns a Coil enqueue.
             if (ArtUrlPolicy.isBundledAsset(url)) return@forEach
-            val sized = PosterUrlPolicy.displayUrl(url, sizing.posterMaxWidthPx, bypassProxy = bypassResizeProxy)
+            val sized = PosterUrlPolicy.displayUrl(url, widthPx, bypassProxy = bypassResizeProxy)
             if (!ArtUrlPolicy.isAllowed(sized, serverHost)) return@forEach
             loader.enqueue(
                 ImageRequest.Builder(context)
                     .data(sized)
-                    .size(sizing.posterMaxWidthPx, sizing.posterMaxWidthPx)
+                    .size(widthPx, widthPx)
                     .build(),
             )
         }

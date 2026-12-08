@@ -39,8 +39,11 @@ import com.raddstream.app.data.RemoteConfigWatcher
 import com.raddstream.app.data.RemoteFeatures
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.Telemetry
+import com.raddstream.app.data.cache.ConnectivityProbe
+import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.network.models.PanelDisclaimer
 import com.raddstream.app.network.models.PanelTheme
+import com.raddstream.app.player.DataSaver
 import com.raddstream.app.ui.navigation.DeepLink
 import com.raddstream.app.ui.navigation.DeepLinks
 import com.raddstream.app.ui.navigation.LocalVideoOpen
@@ -204,6 +207,22 @@ class MainActivity : ComponentActivity() {
                 serverSettingsRepository.autoplayPreviews.catch { emit(true) }
             }
             val autoplayPreviews by autoplayPreviewsPreference.collectAsState(initial = true)
+
+            // Data Saver mode (Dec 2026): the hero's autoplay is also gated
+            // by Data Saver — on mobile data with Data Saver on, the hero
+            // stays still (a moving hero is a video the viewer never asked
+            // for, burning the data they are trying to save). The network
+            // is read live at composition time, so a Wi-Fi join or a
+            // Data Saver toggle re-evaluates the gate on the next frame.
+            val dataSaverPreference: Flow<Boolean> = remember(serverSettingsRepository) {
+                serverSettingsRepository.dataSaver.catch { emit(true) }
+            }
+            val dataSaver by dataSaverPreference.collectAsState(initial = true)
+            val autoplayPreviewsEffective = DataSaver.autoplayAllowed(
+                autoplayOn = autoplayPreviews,
+                dataSaver = dataSaver,
+                onWifi = ConnectivityProbe.current(this@MainActivity) == NetworkClass.WIFI,
+            )
 
             // MX #7 — Kids Lock: whether Kids Mode is on. Seeded off, so a
             // cold start paints the app it always painted; a store that
@@ -395,7 +414,7 @@ class MainActivity : ComponentActivity() {
                             startDestination = destination,
                             features = operatorFeatures,
                             theme = operatorTheme,
-                            autoplayPreviews = autoplayPreviews,
+                            autoplayPreviews = autoplayPreviewsEffective,
                             kidsMode = kidsModeActive,
                             // First-run (video audit #11): leaving Home
                             // closes the onboarding window, so the Pick 3

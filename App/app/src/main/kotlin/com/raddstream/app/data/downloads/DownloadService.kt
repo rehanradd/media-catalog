@@ -21,9 +21,12 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.raddstream.app.MainActivity
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.DataUsageTracker
+import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.KeepIdentity
+import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.cache.ReuseDecision
 import com.raddstream.app.data.cache.SmartDownloadAdoption
 import com.raddstream.app.diagnostics.DiagnosticsBus
@@ -45,6 +48,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -134,11 +138,22 @@ class DownloadService : Service() {
     /** Smart downloader (8 Dec 2026): decides whether a download reuses watched bytes. */
     @Inject lateinit var adoption: SmartDownloadAdoption
 
+    // Data Saver mode (Dec 2026): the app-wide usage tracker (counts
+    // downloaded bytes) and the settings store (the deferred-to-Wi-Fi set).
+    @Inject lateinit var dataUsageTracker: DataUsageTracker
+
+    @Inject lateinit var serverSettingsRepository: ServerSettingsRepository
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = ArrayDeque<String>()
     private var activeId: String? = null
     private var job: Job? = null
     private var foreground = false
+
+    // Data Saver mode (Dec 2026): the ids deferred to Wi-Fi, mirrored in
+    // memory so the synchronous queue pump can check them without a
+    // DataStore read on the hot path. Replaced atomically; never mutated.
+    @Volatile private var deferredIds: Set<String> = emptySet()
 
     /**
      * The in-flight OkHttp calls per download (3 Dec 2026, Doraemon):
@@ -182,6 +197,13 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Data Saver mode (Dec 2026): keep the deferred-to-Wi-Fi set in
+        // memory so pump() can check it synchronously. A Wi-Fi arrival
+        // wakes the queue through the Application trigger (see
+        // RaddStreamApplication), which re-starts this service.
+        scope.launch {
+            serverSettingsRepository.deferredDownloads.collect { deferredIds = it }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
@@ -199,6 +221,19 @@ class DownloadService : Service() {
         val id = intent?.getStringExtra(EXTRA_ID).orEmpty()
         when (intent?.action) {
             ACTION_START -> if (id.isNotBlank()) {
+                if (activeId != id && !queue.contains(id)) queue.addLast(id)
+                ensureForeground(id)
+                pump()
+            }
+
+            // Data Saver mode (Dec 2026): tap-to-override — the viewer
+            // chose to spend mobile data on this download now. Clear the
+            // deferral in-memory FIRST, so pump() sees it at once (a
+            // DataStore-only clear would race the pump and the tap would
+            // look dead), then persist the clear and start it.
+            ACTION_START_NOW -> if (id.isNotBlank()) {
+                deferredIds = deferredIds - id
+                scope.launch { serverSettingsRepository.clearDownloadDeferral(id) }
                 if (activeId != id && !queue.contains(id)) queue.addLast(id)
                 ensureForeground(id)
                 pump()
@@ -231,6 +266,10 @@ class DownloadService : Service() {
                 repo.entity(id)?.let { repo.deleteOutput(it) }
                 deleteSegmentTemp(id)
                 repo.removeEntry(id)
+                // Data Saver mode (Dec 2026): a cancelled download stops
+                // being deferred — a stale id would wake the service for
+                // nothing on the next Wi-Fi arrival.
+                scope.launch { serverSettingsRepository.clearDownloadDeferral(id) }
                 finishIfIdle()
             }
 
@@ -251,13 +290,50 @@ class DownloadService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * Data Saver mode (Dec 2026): a download deferred to Wi-Fi waits while
+     * the phone is not on Wi-Fi. On Wi-Fi it starts like any other — the
+     * deferral only holds it back on mobile data. A tap-to-override clears
+     * the deferral, so it starts at once.
+     */
+    private fun isDeferredToWifi(id: String): Boolean =
+        deferredIds.contains(id) && connectivityProbe.current() != NetworkClass.WIFI
+
+    /**
+     * The next QUEUED row that may start now. On Wi-Fi a deferred download
+     * is startable; on mobile data it is skipped, so a queue of only
+     * deferred downloads goes idle instead of looping pump → finishIfIdle.
+     */
+    private fun nextStartableQueued(): DeviceDownloadEntity? =
+        if (connectivityProbe.current() == NetworkClass.WIFI) {
+            repo.nextQueued()
+        } else {
+            repo.nextQueuedExcluding(deferredIds)
+        }
+
+    /**
+     * Data Saver mode (Dec 2026): whether this download must wait for
+     * Wi-Fi. Wi-Fi-only on + not on Wi-Fi + nothing downloaded yet (a NEW
+     * download). A resume (bytes already on disk) is never deferred.
+     * Fails closed (defers) when the stored switch cannot be read.
+     */
+    private suspend fun shouldDeferToWifi(entry: DeviceDownloadEntity): Boolean {
+        if (entry.bytesDownloaded > 0L) return false
+        val wifiOnly = runCatching {
+            serverSettingsRepository.wifiOnlyDownloads.first()
+        }.getOrDefault(true)
+        if (!wifiOnly) return false
+        return connectivityProbe.current() != NetworkClass.WIFI
+    }
+
     private fun pump() {
         if (activeId != null) return
-        val next = queue.firstOrNull { repo.entity(it)?.state == DeviceDownloadState.QUEUED }
-            ?: run {
-                finishIfIdle()
-                return
-            }
+        val next = queue.firstOrNull {
+            repo.entity(it)?.state == DeviceDownloadState.QUEUED && !isDeferredToWifi(it)
+        } ?: run {
+            finishIfIdle()
+            return
+        }
         queue.remove(next)
         activeId = next
         job = scope.launch {
@@ -289,6 +365,23 @@ class DownloadService : Service() {
         // resumes from that (the segmented branch stays shut because the
         // count is no longer zero).
         val entry = repo.entity(id) ?: first
+
+        // Data Saver mode (Dec 2026): Wi-Fi preference — a NEW download the
+        // viewer asked for on mobile data while Wi-Fi-only is on does not
+        // start; it waits in the deferred set until Wi-Fi arrives (or the
+        // viewer taps "Download now"). The check lives here, at the moment
+        // bytes would actually begin, so a network flip between the tap
+        // and the start is honoured either way. A resume is never
+        // deferred: bytes already on disk are not re-fetched, and the
+        // 7 Dec 2026 resume rule says the gate is for new downloads.
+        if (shouldDeferToWifi(entry)) {
+            // Update the in-memory mirror at once — the DataStore
+            // collector confirms it a moment later, but pump() must see
+            // the deferral NOW or it re-picks this entry and loops.
+            deferredIds = deferredIds + id
+            serverSettingsRepository.deferDownload(id)
+            return@withContext
+        }
 
         // R3: a file big enough to split, on unmetered Wi-Fi, goes segmented —
         // parallel Range segments with a per-segment resume journal. A host
@@ -519,6 +612,10 @@ class DownloadService : Service() {
             }
         var downloaded = latestJournal.bytesDownloaded()
         var lastPersist = 0L
+        // Data Saver mode (Dec 2026): count only the bytes this run
+        // actually fetches. lastRecorded starts at the journal's
+        // already-downloaded bytes, so a resume never counts old bytes twice.
+        var lastRecorded = latestJournal.bytesDownloaded()
         repo.markRunning(id, downloaded, total)
         notifyProgress(id, entry, downloaded, total)
         val engine = SegmentedDownloader(
@@ -527,6 +624,11 @@ class DownloadService : Service() {
         val outcome = try {
             engine.download(entry.url, tempFile, latestJournal) { done, snapshot ->
                 downloaded = done
+                val delta = done - lastRecorded
+                if (delta > 0L) {
+                    dataUsageTracker.recordDownloaded(delta)
+                    lastRecorded = done
+                }
                 latestJournal = snapshot
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastPersist >= NOTIFY_INTERVAL_MS) {
@@ -548,6 +650,8 @@ class DownloadService : Service() {
             is SegmentedOutcome.Complete -> {
                 repo.saveSegmentJournal(id, outcome.journal)
                 mergeSegmented(id, entry, tempFile, total, outcome.contentType)
+                dataUsageTracker.flush()
+                serverSettingsRepository.clearDownloadDeferral(id)
                 outcome
             }
             is SegmentedOutcome.Partial -> {
@@ -792,6 +896,12 @@ class DownloadService : Service() {
                             if (read < 0) break
                             stream.write(buffer, 0, read)
                             downloaded += read
+                            // Data Saver mode (Dec 2026): count only newly
+                            // fetched bytes. On a resume `downloaded`
+                            // starts at the already-saved offset and `read`
+                            // is only the new bytes, so a resume never
+                            // counts old bytes twice.
+                            dataUsageTracker.recordDownloaded(read.toLong())
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastNotify >= NOTIFY_INTERVAL_MS) {
                                 lastNotify = now
@@ -844,6 +954,8 @@ class DownloadService : Service() {
                     cacheCoordinator.cancelTaskForSourceKey(KeepIdentity.sourceKeyFor(entry.handle))
                 }
             }
+            dataUsageTracker.flush()
+            serverSettingsRepository.clearDownloadDeferral(id)
             notifyCompleted(entry.title)
         } catch (cancelled: CancellationException) {
             closeQuietly(output)
@@ -1180,7 +1292,7 @@ class DownloadService : Service() {
 
     private fun finishIfIdle() {
         if (activeId != null) return
-        val pending = repo.nextQueued()
+        val pending = nextStartableQueued()
         if (pending != null) {
             queue.addLast(pending.id)
             pump()
@@ -1303,6 +1415,8 @@ class DownloadService : Service() {
         private const val COMPLETE_NOTIFICATION_ID = 7102
         private const val EXTRA_ID = "download_id"
         private const val ACTION_START = "com.raddstream.app.downloads.START"
+        /** Data Saver mode (Dec 2026): tap-to-override — start a deferred download now. */
+        private const val ACTION_START_NOW = "com.raddstream.app.downloads.START_NOW"
         private const val ACTION_PAUSE = "com.raddstream.app.downloads.PAUSE"
         private const val ACTION_CANCEL = "com.raddstream.app.downloads.CANCEL"
         private const val SUBDIR = "RaddStream"
@@ -1488,6 +1602,14 @@ class DownloadService : Service() {
         fun start(context: Context, id: String) {
             val intent = Intent(context, DownloadService::class.java)
                 .setAction(ACTION_START)
+                .putExtra(EXTRA_ID, id)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Data Saver mode (Dec 2026): tap-to-override — start a deferred download now. */
+        fun startNow(context: Context, id: String) {
+            val intent = Intent(context, DownloadService::class.java)
+                .setAction(ACTION_START_NOW)
                 .putExtra(EXTRA_ID, id)
             ContextCompat.startForegroundService(context, intent)
         }

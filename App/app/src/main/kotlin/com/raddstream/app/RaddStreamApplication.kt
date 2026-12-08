@@ -1,6 +1,11 @@
 package com.raddstream.app
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -20,6 +25,7 @@ import com.raddstream.app.data.Telemetry
 import com.raddstream.app.data.cache.CacheEngineRunner
 import com.raddstream.app.data.cache.CacheSweepWorker
 import com.raddstream.app.data.cache.KeepTtlHolder
+import com.raddstream.app.data.downloads.DownloadService
 import com.raddstream.app.data.follow.FollowSeriesWorker
 import com.raddstream.app.work.CatalogIndexSyncWorker
 import com.raddstream.app.work.CatalogWarmWorker
@@ -36,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -292,6 +299,46 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
             delay(DEFERRED_STARTUP_FALLBACK_DELAY_MILLIS)
             startDeferredComponents()
         }
+        // Data Saver mode (Dec 2026): the Wi-Fi trigger for deferred
+        // downloads. A download the viewer asked for on mobile data while
+        // Wi-Fi-only is on waits in the deferred set; when Wi-Fi arrives,
+        // this wakes the download service for each waiting id, and the
+        // service's pump starts them (it only ever starts QUEUED rows, so
+        // a stale id — completed or cancelled — is a harmless no-op).
+        // Skipped in a unit-test JVM: Robolectric tests use this real
+        // Application, and a live NetworkCallback would register against a
+        // shadow ConnectivityManager for no benefit.
+        if (!isUnitTest()) registerDeferredDownloadWifiTrigger()
+    }
+
+    /**
+     * Data Saver mode (Dec 2026): watch for Wi-Fi and wake any download
+     * deferred to it. `onAvailable` fires on a binder thread, so the
+     * DataStore read and the service starts run on the application scope.
+     * A Wi-Fi flap re-fires, but the service dedupes by id (an id already
+     * queued or active is not added twice), so a flap is a no-op.
+     */
+    private fun registerDeferredDownloadWifiTrigger() {
+        val connectivityManager =
+            getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val wifiRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        connectivityManager.registerNetworkCallback(
+            wifiRequest,
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    applicationScope.launch {
+                        val deferred = runCatching {
+                            settingsRepository.deferredDownloads.first()
+                        }.getOrDefault(emptySet())
+                        deferred.forEach { id ->
+                            runCatching { DownloadService.start(this@RaddStreamApplication, id) }
+                        }
+                    }
+                }
+            },
+        )
     }
 
     companion object {

@@ -48,4 +48,17 @@ class DataSaverTest {
         assertFalse(DataSaver.wifiOnlyBlocks(wifiOnly = true, onWifi = true))
         assertFalse(DataSaver.wifiOnlyBlocks(wifiOnly = false, onWifi = false))
     }
+
+    @Test
+    fun `data saver holds automatic play back on mobile data, never on wi-fi`() {
+        // Mobile data + Data Saver on -> no automatic play, even with the switch on.
+        assertFalse(DataSaver.autoplayAllowed(autoplayOn = true, dataSaver = true, onWifi = false))
+        // Wi-Fi -> the switch's own value stands.
+        assertTrue(DataSaver.autoplayAllowed(autoplayOn = true, dataSaver = true, onWifi = true))
+        // Data Saver off -> the switch's own value stands, even on mobile data.
+        assertTrue(DataSaver.autoplayAllowed(autoplayOn = true, dataSaver = false, onWifi = false))
+        // The switch off -> no automatic play on any network.
+        assertFalse(DataSaver.autoplayAllowed(autoplayOn = false, dataSaver = true, onWifi = true))
+        assertFalse(DataSaver.autoplayAllowed(autoplayOn = false, dataSaver = false, onWifi = false))
+    }
 }

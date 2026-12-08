@@ -50,10 +50,13 @@ class ImageSizingHolder @Inject constructor(
 
     // The seed is the documented storage default, so an install that never opens Settings, and a
     // first frame before the DataStore answers, both behave exactly as the app did before this class.
+    // Data Saver seeds ON, matching its stored default — a cold start on mobile data already
+    // pulls the small posters.
     private val _sizing = MutableStateFlow(
         ImageSizing(
             posterMaxWidthPx = ImageSizingPolicy.widthPxFor(ServerSettingsRepository.DEFAULT_IMAGE_QUALITY, false),
             imagesAllowedOnMobileData = false,
+            dataSaver = true,
         ),
     )
 
@@ -64,8 +67,8 @@ class ImageSizingHolder @Inject constructor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         scope.launch {
-            combine(settings.imageQualityChoice, settings.mobileDataAllowed) { name, allowed ->
-                ImageSizing(ImageSizingPolicy.widthPxFor(name, allowed), allowed)
+            combine(settings.imageQualityChoice, settings.mobileDataAllowed, settings.dataSaver) { name, allowed, saver ->
+                ImageSizing(ImageSizingPolicy.widthPxFor(name, allowed), allowed, saver)
             }.collect { _sizing.value = it }
         }
     }
