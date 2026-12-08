@@ -122,6 +122,72 @@ class PlayerDefaultsTest {
         assertEquals("720p" to false, resolveStartBand(null, true, "720p", rungs, defaultBandSet = false))
     }
 
+    // ── Auto default (8 Dec 2026): phone 720p, tablet 1080p, slow 480p ──
+
+    @Test
+    fun `the auto default outranks the server's best rung when no viewer default is set`() {
+        // The staged band on an Auto play is the server's best rung, not a
+        // viewer choice — the auto default replaces it as the start.
+        assertEquals(
+            "720p" to true,
+            resolveStartBand("1080p", true, "auto", rungs, defaultBandSet = false, autoDefaultBand = "720p"),
+        )
+        assertEquals(
+            "1080p" to true,
+            resolveStartBand("1080p", true, "auto", rungs, defaultBandSet = false, autoDefaultBand = "1080p"),
+        )
+    }
+
+    @Test
+    fun `the viewer default wins over the auto default in every case`() {
+        assertEquals(
+            "720p" to false,
+            resolveStartBand("1080p", true, "720p", rungs, defaultBandSet = false, autoDefaultBand = "1080p"),
+        )
+        assertEquals(
+            "720p" to false,
+            resolveStartBand(null, true, "720p", rungs, defaultBandSet = true, autoDefaultBand = "1080p"),
+        )
+        // A viewer who picked "Auto" in Settings chose Auto, not a band:
+        // the auto default is what Auto means now.
+        assertEquals(
+            "720p" to true,
+            resolveStartBand("1080p", true, "auto", rungs, defaultBandSet = true, autoDefaultBand = "720p"),
+        )
+    }
+
+    @Test
+    fun `an explicit tap still outranks the auto default`() {
+        assertEquals(
+            "1080p" to false,
+            resolveStartBand("1080p", false, "auto", rungs, defaultBandSet = false, autoDefaultBand = "720p"),
+        )
+        assertEquals(
+            "720p" to false,
+            resolveStartBand("720p", false, "auto", rungs, defaultBandSet = false, autoDefaultBand = "1080p"),
+        )
+    }
+
+    @Test
+    fun `an auto default missing from this ladder is ignored, not guessed at`() {
+        assertEquals(
+            "720p" to true,
+            resolveStartBand("720p", true, "auto", listOf("720p", "480p"), defaultBandSet = false, autoDefaultBand = "1080p"),
+        )
+        assertEquals(
+            "480p" to true,
+            resolveStartBand(null, true, "auto", rungs, defaultBandSet = false, autoDefaultBand = "2160p"),
+        )
+    }
+
+    @Test
+    fun `a slow link auto default of 480p is the start, with Auto on`() {
+        assertEquals(
+            "480p" to true,
+            resolveStartBand("1080p", true, "auto", rungs, defaultBandSet = false, autoDefaultBand = "480p"),
+        )
+    }
+
     // ── Session 153: the player waits out the slow resolve ───────────────
 
     @Test

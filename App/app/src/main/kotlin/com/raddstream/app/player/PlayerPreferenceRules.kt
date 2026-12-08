@@ -15,9 +15,14 @@ package com.raddstream.app.player
  *    switch on the SAME title keeps the choice. The override parameter
  *    exists so the day a per-title override store lands, this rule already
  *    says what it must do, and the test already pins it.
- *  - The global default quality is 480p ([DEFAULT_START_BAND], owner order
- *    07:01 PKT 16 Nov; pinned by PlayerDefaultsTest). Auto stays on, so the
- *    switcher may climb from 480p once the network proves it can.
+ *  - The global default quality is device/network-aware (8 Dec 2026, auto
+ *    default): a phone starts at 720p, a tablet at 1080p, a slow link at
+ *    480p ([AutoDefaultQuality]); 480p ([DEFAULT_START_BAND], owner order
+ *    07:01 PKT 16 Nov; pinned by PlayerDefaultsTest) survives as the
+ *    slow-network arm and as the fallback when no device/network answer was
+ *    computed. Auto stays on, so the switcher may climb from the start band
+ *    once the network proves it can. The viewer's own saved default, when
+ *    set, still outranks all of it.
  *  - Subtitle, audio and quality persist per title; speed does not. A
  *    viewer who picked a subtitle track or a rung on a title gets it back
  *    on that title; a viewer who picked 1.5x does not get 1.5x on the next
@@ -79,7 +84,11 @@ object PlayerPreferenceRules {
     fun speedResetsOnTitleChange(perTitleOverride: Float?): Boolean =
         perTitleOverride == null
 
-    /** The global default quality band: 480p, with Auto on. */
+    /**
+     * The fallback start band when no device/network-aware default was
+     * computed for this ladder: 480p, with Auto on — the slow-network arm of
+     * the auto default ([AutoDefaultQuality.SLOW_NETWORK_DEFAULT_BAND]).
+     */
     fun defaultStartBand(): String = DEFAULT_START_BAND
 
     /**
