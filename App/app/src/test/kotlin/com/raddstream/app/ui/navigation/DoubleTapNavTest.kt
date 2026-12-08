@@ -129,5 +129,12 @@ class DoubleTapNavTest {
                 "not the raw onClick",
             posterSource.contains("onClick = debouncedOnClick"),
         )
+        assertTrue(
+            "The first tile tap must always fire: the last-tap stamp " +
+                "starts as null, never 0 — Robolectric freezes " +
+                "SystemClock at 0, so a 0L start swallows the first tap " +
+                "in unit tests (CI run 48080822975, 6 failures)",
+            posterSource.contains("mutableStateOf<Long?>(null)"),
+        )
     }
 }

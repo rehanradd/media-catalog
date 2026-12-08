@@ -312,11 +312,16 @@ fun PosterCard(
     // drops a repeat within POSTER_TAP_DEBOUNCE_MS of the last accepted
     // one. The long-press is untouched, and the play button / heart keep
     // their own handlers (their routes already carry launchSingleTop).
-    var lastTileTapMs by remember { mutableStateOf(0L) }
+    // Null means "never tapped": the first tap always fires, even where
+    // the clock reads 0 (Robolectric freezes SystemClock at 0, so a 0L
+    // start swallowed the first tap in unit tests — 6 failures, CI run
+    // 48080822975).
+    var lastTileTapMs by remember { mutableStateOf<Long?>(null) }
     val debouncedOnClick: (() -> Unit)? = onClick?.let { click ->
         {
             val now = SystemClock.uptimeMillis()
-            if (now - lastTileTapMs >= POSTER_TAP_DEBOUNCE_MS) {
+            val last = lastTileTapMs
+            if (last == null || now - last >= POSTER_TAP_DEBOUNCE_MS) {
                 lastTileTapMs = now
                 click()
             }
