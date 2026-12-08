@@ -139,7 +139,8 @@ def _yield_conn(conn):
 
 def _fake_resolve_factory(calls):
     """A resolver that always succeeds with a direct file, recording calls."""
-    def _resolve(source_id, v2=True, background=False, allow_pow_solve=False):
+    def _resolve(source_id, v2=True, background=False, allow_pow_solve=False,
+                 want="either"):
         calls.append((source_id, v2, allow_pow_solve))
         return {"success": True, "id": source_id,
                 "url": "https://pixeldrain.com/api/file/TEST100",
