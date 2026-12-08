@@ -800,6 +800,15 @@ internal fun DeviceDownloadRow(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        // Smart downloader (8 Dec 2026): the row names the
+                        // bytes it reused from what was watched.
+                        reusedLine(item.reusedBytes)?.let { reused ->
+                            Text(
+                                reused,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         // Screenshot pass 2 (30 Nov 2026): the speed rides its
                         // own line — the one-string form wrapped mid-unit
                         // ("174 KB/ s"). The speed token never splits now.
@@ -888,6 +897,15 @@ internal fun DeviceDownloadRow(
                                 deviceStatusLine(item),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        // Smart downloader (8 Dec 2026): the finished row
+                        // still names what it reused from watched bytes.
+                        reusedLine(item.reusedBytes)?.let { reused ->
+                            Text(
+                                reused,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -1033,6 +1051,15 @@ internal fun bytesSavedLine(bytesDownloaded: Long, bytesTotal: Long, percent: In
     }
     return if (percent != null) "$bytes · $percent%" else bytes
 }
+
+/**
+ * Smart downloader (8 Dec 2026): the row names the bytes it reused from
+ * what the viewer already watched — "Reused 400 MB from what you watched".
+ * Null when nothing was reused (every old row, and every download that
+ * started from zero).
+ */
+internal fun reusedLine(reusedBytes: Long): String? =
+    if (reusedBytes > 0L) "Reused ${formatMiB(reusedBytes)} from what you watched" else null
 
 /**
  * The downloading lines: real percent + real bytes on one line, real speed

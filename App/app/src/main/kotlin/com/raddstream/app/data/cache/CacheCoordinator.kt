@@ -465,6 +465,33 @@ class CacheCoordinator(
     }
 
     /**
+     * Smart downloader (8 Dec 2026): pin a task's bytes for a download
+     * without driving the cache task to full. Same promotion as [keepNow]
+     * (task + file origin -> USER_KEEP, so TtlPolicy rule 1 and
+     * EvictionCandidate.isProtected refuse the bytes) but deliberately
+     * does NOT call launchTask — the cache engine must not also download
+     * the whole file into the private cache; that would waste the data
+     * this feature exists to save. The pin survives until the download
+     * succeeds (when the caller deletes the task) or the viewer cancels
+     * the keep, so a failed download's retry still reuses the bytes.
+     */
+    suspend fun pinForDownload(sourceKey: String) {
+        val task = taskDao.getBySourceKey(sourceKey) ?: return
+        taskDao.promoteToUserKeep(task.id)
+        fileDao.promoteOriginForTask(task.id)
+    }
+
+    /**
+     * Smart downloader: drop the private cache copy once its bytes live in
+     * the public download (success path only — the caller checks the
+     * download actually reused bytes). No-op when the task is already gone.
+     */
+    suspend fun cancelTaskForSourceKey(sourceKey: String) {
+        val task = taskDao.getBySourceKey(sourceKey) ?: return
+        cancelTask(task.id)
+    }
+
+    /**
      * The Downloads-screen enqueue entry point: start (or resume) driving an EXISTING task without
      * changing its retention origin. A keep tapped from the detail screen is already enqueued by
      * [com.raddstream.app.repository.CacheRepository] with user priority and an auto-preview

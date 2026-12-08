@@ -12,6 +12,8 @@ import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.KeepIdentity
 import com.raddstream.app.data.cache.NetworkClass
+import com.raddstream.app.data.cache.ReuseDecision
+import com.raddstream.app.data.cache.SmartDownloadAdoption
 import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadResult
 import com.raddstream.app.data.downloads.DeviceDownloadState
@@ -741,6 +743,8 @@ class DetailViewModel @Inject constructor(
     private val watchHistoryDao: WatchHistoryDao,
     private val syncedProgressDao: SyncedProgressDao,
     private val connectivityProbe: ConnectivityProbe,
+    /** Smart downloader (8 Dec 2026): only for the honest reuse message — the service adopts. */
+    private val adoption: SmartDownloadAdoption,
 ) : ViewModel() {
 
     private val postId: Int = (savedStateHandle[Screen.Detail.ARG_POST_ID] as? String)?.toIntOrNull()
@@ -3306,6 +3310,14 @@ class DetailViewModel @Inject constructor(
                 }
                 is FreeSpaceVerdict.Ok -> Unit
             }
+            // Smart downloader (8 Dec 2026): say honestly what this download
+            // will reuse — the service adopts the bytes itself, this query
+            // is only for the message. A mismatch is not a refusal: the
+            // download still runs, from zero, and the viewer hears why.
+            // A failed ask says nothing (the download proceeds as before).
+            val reuseDecision = runCatching {
+                adoption.decide(pending.handle, pending.printLabel)
+            }.getOrNull()
             // D10: the pending keep carries the detail post's poster, so
             // the device-file row paints real art. The runner-ups ride
             // along too (1-21): a retry after a transport stall fails over
@@ -3327,6 +3339,29 @@ class DetailViewModel @Inject constructor(
             )) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
+                    when (val decision = reuseDecision) {
+                        is ReuseDecision.Reuse -> {
+                            val total = decision.totalBytes
+                            if (total > 0) {
+                                val percent = ((decision.prefixBytes * 100) / total).toInt().coerceIn(0, 100)
+                                _uiState.update {
+                                    it.copy(
+                                        actionMessage = "$percent% already saved on this phone — " +
+                                            "the download will only fetch the remaining ${100 - percent}%.",
+                                    )
+                                }
+                            }
+                        }
+                        is ReuseDecision.QualityMismatch -> {
+                            _uiState.update {
+                                it.copy(
+                                    actionMessage = "You watched this in ${decision.watchedPrintLabel} — " +
+                                        "downloading in ${pending.printLabel} fetches the full file.",
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
                     // Frame-audit D1: the live banner owns the progress
                     // now — no static snackbar, no stale size.
                     armDownloadBanner(pending.handle, pending.printLabel)

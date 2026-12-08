@@ -19,6 +19,7 @@ import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.cache.RangeByteFetcher
 import com.raddstream.app.data.cache.RedirectorSourceResolver
 import com.raddstream.app.data.cache.SchedulerPolicy
+import com.raddstream.app.data.cache.SmartDownloadAdoption
 import com.raddstream.app.data.cache.SourceResolver
 import com.raddstream.app.data.cache.StorageGate
 import com.raddstream.app.data.cache.TtlHours
@@ -175,6 +176,14 @@ object CacheModule {
     @Provides
     @Singleton
     fun provideKeepSourceFactory(resolver: RedirectorSourceResolver): KeepSourceFactory = resolver
+
+    @Provides
+    @Singleton
+    fun provideSmartDownloadAdoption(
+        taskDao: CacheTaskDao,
+        manifestDao: ByteRangeManifestDao,
+        fileDao: CacheFileDao,
+    ): SmartDownloadAdoption = SmartDownloadAdoption(taskDao, manifestDao, fileDao)
 
     @Provides
     @Singleton

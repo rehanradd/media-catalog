@@ -21,7 +21,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.raddstream.app.MainActivity
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.cache.CacheCoordinator
 import com.raddstream.app.data.cache.ConnectivityProbe
+import com.raddstream.app.data.cache.KeepIdentity
+import com.raddstream.app.data.cache.ReuseDecision
+import com.raddstream.app.data.cache.SmartDownloadAdoption
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.network.diagnosticsTimingInterceptor
@@ -29,6 +33,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import javax.inject.Inject
 import kotlin.coroutines.coroutineContext
@@ -122,6 +127,12 @@ class DownloadService : Service() {
     @Inject lateinit var repo: DeviceDownloadsRepository
 
     @Inject lateinit var connectivityProbe: ConnectivityProbe
+
+    /** Smart downloader (8 Dec 2026): pins watched bytes and drops the adopted cache task. */
+    @Inject lateinit var cacheCoordinator: CacheCoordinator
+
+    /** Smart downloader (8 Dec 2026): decides whether a download reuses watched bytes. */
+    @Inject lateinit var adoption: SmartDownloadAdoption
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = ArrayDeque<String>()
@@ -261,8 +272,23 @@ class DownloadService : Service() {
     }
 
     private suspend fun download(id: String): Unit = withContext(Dispatchers.IO) {
-        val entry = repo.entity(id) ?: return@withContext
-        if (entry.state != DeviceDownloadState.QUEUED) return@withContext
+        val first = repo.entity(id) ?: return@withContext
+        if (first.state != DeviceDownloadState.QUEUED) return@withContext
+
+        // Smart downloader (8 Dec 2026): adopt bytes the viewer already
+        // watched before any network fetch — a fresh download reuses the
+        // cache prefix and only Range-fetches the rest. Only when nothing
+        // is already on disk and no segment journal owns this id: a
+        // journal's ranges describe bytes the segmented path already owns,
+        // and adopting under it would orphan the seeded file.
+        if (first.bytesDownloaded == 0L && repo.loadSegmentJournal(id) == null) {
+            adoptWatchedBytes(id, first)
+        }
+        // Re-read: the adoption above re-pointed the entry at the public
+        // file with the prefix as its byte count, and the flow below
+        // resumes from that (the segmented branch stays shut because the
+        // count is no longer zero).
+        val entry = repo.entity(id) ?: first
 
         // R3: a file big enough to split, on unmetered Wi-Fi, goes segmented —
         // parallel Range segments with a per-segment resume journal. A host
@@ -409,6 +435,66 @@ class DownloadService : Service() {
             }
             if (failure is CancellationException) throw failure
             clearSegmentState(id)
+        }
+    }
+
+    /**
+     * Smart downloader (8 Dec 2026): adopt the watched prefix for a fresh
+     * download. Best-effort and never fails the download: a decision that
+     * cannot be proven, a pin that cannot land, or a copy that cannot be
+     * proven all fall through to the normal download from zero. The pin
+     * stays on a failed copy so a retry still reuses the bytes.
+     */
+    private suspend fun adoptWatchedBytes(id: String, entry: DeviceDownloadEntity) {
+        val decision = runCatching { adoption.decide(entry.handle, entry.printLabel) }.getOrNull()
+            ?: return
+        val reuse = decision as? ReuseDecision.Reuse ?: return
+        runCatching { cacheCoordinator.pinForDownload(KeepIdentity.sourceKeyFor(entry.handle)) }
+        seedCachePrefix(id, entry, reuse)
+    }
+
+    /**
+     * Smart downloader: copy the verified cache prefix [0, prefix) into the
+     * public destination and point the entry at it, so the single connection
+     * Range-resumes from the prefix end. Mirrors [seedSingleFromJournal]:
+     * the copy is best-effort — a copy that cannot be proven drops the
+     * half-written destination and the download starts from zero — and a
+     * pause mid-copy keeps the pin so the next run adopts again. Only the
+     * contiguous prefix is ever copied, never the pre-allocated zero tail.
+     */
+    private suspend fun seedCachePrefix(id: String, entry: DeviceDownloadEntity, reuse: ReuseDecision.Reuse) {
+        val prefix = reuse.prefixBytes
+        if (prefix <= 0L || !reuse.cacheFile.exists() || reuse.cacheFile.length() < prefix) return
+        var target: OutputTarget? = null
+        var seeded = false
+        try {
+            target = prepareOutput(entry)
+            openOutput(target.uri, false).use { out ->
+                reuse.cacheFile.inputStream().use { input ->
+                    copyPrefixBytes(input, out, prefix)
+                }
+                out.flush()
+            }
+            seeded = true
+            repo.setOutputUri(id, target.uri.toString())
+            repo.markReused(id, prefix)
+            repo.markProgress(id, prefix, entry.bytesTotal)
+        } catch (failure: Throwable) {
+            // The half-written destination is unproven — drop it so the
+            // single path starts from a clean zero instead of a file that
+            // is part prefix, part nothing. A copy that already landed is
+            // never deleted: the entry already points at it.
+            if (!seeded) {
+                target?.let { t ->
+                    runCatching {
+                        if (t.isMediaStore) contentResolver.delete(t.uri, null, null)
+                        else File(requireNotNull(t.uri.path)).delete()
+                    }
+                }
+            }
+            if (failure is CancellationException) throw failure
+            // Any other failure: the download proceeds from zero below; the
+            // pin stays so a retry still reuses the bytes.
         }
     }
 
@@ -749,6 +835,15 @@ class DownloadService : Service() {
                 return@withContext
             }
             repo.markReady(id, downloaded, total, target.uri.toString())
+            // Smart downloader: the watched bytes now live in the public
+            // download, so the private cache copy must not duplicate the
+            // storage. Failure/cancel keeps the pin (and the task) so a
+            // retry still reuses the bytes.
+            if (entry.reusedBytes > 0) {
+                runCatching {
+                    cacheCoordinator.cancelTaskForSourceKey(KeepIdentity.sourceKeyFor(entry.handle))
+                }
+            }
             notifyCompleted(entry.title)
         } catch (cancelled: CancellationException) {
             closeQuietly(output)
@@ -1181,6 +1276,29 @@ class DownloadService : Service() {
             }
             return "Downloading $percent$bytes · $speed"
         }
+
+        /**
+         * Smart downloader (8 Dec 2026): copy exactly [prefixBytes] from
+         * [input] to [out] — the verified prefix [0, prefix), never more.
+         * Cancellable: a pause mid-copy aborts at the next chunk. Pure
+         * I/O, so a unit test pins it with byte-array streams (see
+         * SmartDownloadCopyTest). An input that ends early throws: a
+         * short copy must never pose as a proven prefix.
+         */
+        internal suspend fun copyPrefixBytes(input: InputStream, out: OutputStream, prefixBytes: Long) {
+            val buffer = ByteArray(CHUNK_BYTES)
+            var remaining = prefixBytes
+            while (remaining > 0) {
+                coroutineContext.ensureActive()
+                val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (read < 0) {
+                    throw IOException("cache file ended at ${prefixBytes - remaining} of $prefixBytes bytes")
+                }
+                out.write(buffer, 0, read)
+                remaining -= read
+            }
+        }
+
         private const val NOTIFICATION_ID = 7101
         private const val COMPLETE_NOTIFICATION_ID = 7102
         private const val EXTRA_ID = "download_id"

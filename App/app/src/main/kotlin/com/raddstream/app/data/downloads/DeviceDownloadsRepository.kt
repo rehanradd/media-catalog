@@ -171,6 +171,13 @@ data class DeviceDownload(
      * substitution for it.
      */
     val band: String? = null,
+    /**
+     * Smart downloader (8 Dec 2026): how many bytes of this row came from
+     * the cache prefix the viewer already watched, instead of the network.
+     * 0 when nothing was reused. The row paints "Reused X MB from what
+     * you watched" from this.
+     */
+    val reusedBytes: Long = 0L,
 ) {
     val progress: Float
         get() = if (bytesTotal > 0) {
@@ -342,6 +349,14 @@ data class DeviceDownloadEntity(
      * persisted rows (null): those rows keep the generic pause line.
      */
     val pauseKind: String? = null,
+    /**
+     * Smart downloader (8 Dec 2026): how many bytes of this row came from
+     * the cache prefix the viewer already watched, instead of the network.
+     * 0 for every old row and every download that started from zero. Gson
+     * tolerates the missing field on old persisted rows (0). Cleared by
+     * [resetResume]: a restart from zero discards the reused bytes.
+     */
+    val reusedBytes: Long = 0L,
     /**
      * The rung's other copies for this quality (3 Dec 2026, Doraemon):
      * the same-band runner-ups the quality sheet promises ("N more
@@ -1034,6 +1049,11 @@ class DeviceDownloadsRepository @Inject constructor(
         persistedAt.remove(id)
     }
 
+    /** Smart downloader: record how many bytes of this row came from watched cache bytes. */
+    internal fun markReused(id: String, reusedBytes: Long) {
+        update(id) { it.copy(reusedBytes = reusedBytes) }
+    }
+
     internal fun setOutputUri(id: String, uri: String) {
         update(id) { it.copy(localUri = uri) }
     }
@@ -1043,7 +1063,9 @@ class DeviceDownloadsRepository @Inject constructor(
         // A restart from zero invalidates the segment journal too: its ranges
         // describe bytes of a download that no longer exists.
         clearSegmentJournal(id)
-        update(id) { it.copy(bytesDownloaded = 0L) }
+        // Smart downloader: a restart from zero discards the reused bytes
+        // as well — they are no longer in the file.
+        update(id) { it.copy(bytesDownloaded = 0L, reusedBytes = 0L) }
     }
 
     internal fun nextQueued(): DeviceDownloadEntity? =
@@ -1181,6 +1203,8 @@ class DeviceDownloadsRepository @Inject constructor(
         pauseKind = pauseKind,
         // Defect C (8 Dec 2026): the band the row was enqueued for.
         band = band,
+        // Smart downloader (8 Dec 2026): bytes reused from watched cache.
+        reusedBytes = reusedBytes,
     )
 
     /** Live (speed, ETA) per download, for the foreground notification. */
