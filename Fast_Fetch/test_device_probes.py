@@ -573,6 +573,45 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
         self.assertEqual(len(self._issue(0)), 1)
         self.assertEqual(len(self._issue(None)), 50)
 
+    def test_a_reported_but_unfolded_link_is_not_reassigned(self):
+        # The report/fold race (live blitz: 85% duplicate checks —
+        # 2,050 reports for 303 distinct links, worst link 24 times):
+        # a report releases its lease at once, but the evidence only
+        # reaches `last_evidence_at` when the fold runs, up to 2 min
+        # later. In that window the link is unleased AND still looks
+        # stale, so the next assign re-picks it. Excluding links with
+        # an unfolded report closes the window.
+        first = self._issue(2)
+        self.assertEqual({item["link_id"] for item in first}, {2, 3})
+        # Simulate the report landing: lease -> 'reported', row folded=0.
+        self.ops_conn.execute(
+            "UPDATE probe_assignments SET status = 'reported'"
+            " WHERE link_id = 2")
+        self.ops_conn.execute(
+            "INSERT INTO device_probe_reports (link_id,"
+            " ledger_link_id, device_token_hash, ok, http_status,"
+            " protocol, content_type, size_bytes, latency_ms,"
+            " speed_mbps, accepts_ranges, resumable, cors_open,"
+            " streamable, downloadable, error, checked_at,"
+            " app_version, device_form, source, folded, created_at)"
+            " VALUES (2, 2, 'frankfurt', 1, 206, 'progressive',"
+            " 'video/mp4', 1500000, 120, 42.0, 1, 1, 0, 1, 1, '', ?,"
+            " '2.0.0-test', 'phone', 'frankfurt', 0, ?)",
+            (self.now, self.now))
+        self.ops_conn.commit()
+        second = self._issue(3)
+        self.assertNotIn(2, {item["link_id"] for item in second})
+        # Link 3 is still leased, so the batch moves on to 4, 5, 6.
+        self.assertEqual({item["link_id"] for item in second}, {4, 5, 6})
+        # Once the fold marks it folded, the link is assignable again.
+        # (Links 4, 5, 6 were leased by the second batch, so the third
+        # batch is 2, 7, 8.)
+        self.ops_conn.execute(
+            "UPDATE device_probe_reports SET folded = 1 WHERE link_id = 2")
+        self.ops_conn.commit()
+        third = self._issue(3)
+        self.assertEqual({item["link_id"] for item in third}, {2, 7, 8})
+
     def test_a_link_without_a_ledger_id_is_never_assigned(self):
         self.conn.execute(
             "DELETE FROM cat_links WHERE ledger_link_id IS NOT NULL")

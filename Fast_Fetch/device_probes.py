@@ -498,6 +498,32 @@ def live_leased_link_ids(ops_conn, *, now: float | None = None) -> set[int]:
     return {int(row[0]) for row in rows if row[0] is not None}
 
 
+def unfolded_report_link_ids(ops_conn) -> set[int]:
+    """Link ids with a report whose evidence has not been folded yet.
+
+    A report releases its lease the moment it lands (`status =
+    'reported'`), but the evidence only reaches `cat_links`
+    (`last_evidence_at`, `rank_score`) when the fold runs — up to 2
+    min later on the blitz timer. In that window the link is
+    unleased AND still looks stale, so the next assign re-picks it
+    and Frankfurt re-checks a link it just checked. On the live blitz
+    that was 85% of all checks (2,050 reports for 303 distinct
+    links; the worst link checked 24 times). Excluding unfolded
+    links from the assign closes the window: once the fold marks a
+    row folded, the link's fresh `last_evidence_at` sorts it last on
+    its own. (A link whose report sits unfolded for a long time —
+    fold broken — stays excluded; that is the safe side, and the
+    fold timer + ops journal are the alarm for it.)
+    """
+    try:
+        rows = ops_conn.execute(
+            "SELECT DISTINCT link_id FROM device_probe_reports"
+            " WHERE folded = 0").fetchall()
+    except sqlite3.Error:
+        return set()
+    return {int(row[0]) for row in rows if row[0] is not None}
+
+
 def device_last_assignment_at(ops_conn, token_hash: str) -> float | None:
     """Newest `acquired_at` this device was ever assigned work, or None."""
     try:
@@ -822,6 +848,7 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
         wanted = 50
     wanted = max(1, min(wanted, 50))
     leased = live_leased_link_ids(ops_conn, now=moment)
+    pending = unfolded_report_link_ids(ops_conn)
     pool = pick_frankfurt_candidates(
         ledger_conn, config=config, now=moment,
         limit=PROBE_CANDIDATE_POOL)
@@ -830,6 +857,8 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
         if len(chosen) >= wanted:
             break
         if row["link_id"] in leased:
+            continue
+        if row["link_id"] in pending:
             continue
         if row["ledger_link_id"] is None:
             continue
