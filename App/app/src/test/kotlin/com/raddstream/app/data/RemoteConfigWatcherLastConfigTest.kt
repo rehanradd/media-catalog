@@ -146,10 +146,15 @@ class RemoteConfigWatcherLastConfigTest {
             }
             assertEquals(first, fixture.watcher.lastConfig.value)
             // The same watcher, fed a new body, publishes the new one.
+            // Retry refreshNow: the first poll may still be finishing
+            // its flag saves, and refreshNow coalesces while a refresh
+            // is in flight — a single call then would be swallowed.
             fixture.provider.config = second
-            fixture.watcher.refreshNow()
             withTimeout(10_000) {
-                while (fixture.watcher.lastConfig.value != second) delay(25)
+                while (fixture.watcher.lastConfig.value != second) {
+                    fixture.watcher.refreshNow()
+                    delay(100)
+                }
             }
             assertEquals(second, fixture.watcher.lastConfig.value)
         } finally {
