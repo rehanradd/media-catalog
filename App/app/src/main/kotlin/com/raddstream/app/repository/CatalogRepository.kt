@@ -520,11 +520,11 @@ class CatalogRepository @Inject constructor(
         // exactly like serving from memory would.
         val roomKey = detailRoomKey(cacheKey)
         if (!warm) {
-            apiResponseCache.getFresh<PostDetail>(roomKey, DETAIL_MEMORY_CACHE_TTL_MS)?.let { detail ->
+            apiResponseCache.getFresh(roomKey, DETAIL_MEMORY_CACHE_TTL_MS, PostDetail::class.java)?.let { detail ->
                 detailMemoryCache.put(cacheKey, detail)
                 return detail
             }
-            apiResponseCache.getStale<PostDetail>(roomKey)?.let { stale ->
+            apiResponseCache.getStale(roomKey, PostDetail::class.java)?.let { stale ->
                 detailMemoryCache.put(cacheKey, stale)
                 launchBackgroundRefresh(roomKey) {
                     val fresh = try {
@@ -837,11 +837,11 @@ class CatalogRepository @Inject constructor(
         // transient failure or an unavailable title leaves the cache
         // alone, exactly like the memory layer.
         val roomKey = detailRoomKey(cacheKey)
-        apiResponseCache.getFresh<PostDetail>(roomKey, DETAIL_MEMORY_CACHE_TTL_MS)?.let { detail ->
+        apiResponseCache.getFresh(roomKey, DETAIL_MEMORY_CACHE_TTL_MS, PostDetail::class.java)?.let { detail ->
             detailMemoryCache.put(cacheKey, detail)
             return V2DetailResult.Found(detail)
         }
-        apiResponseCache.getStale<PostDetail>(roomKey)?.let { stale ->
+        apiResponseCache.getStale(roomKey, PostDetail::class.java)?.let { stale ->
             detailMemoryCache.put(cacheKey, stale)
             launchBackgroundRefresh(roomKey) {
                 val result = try {

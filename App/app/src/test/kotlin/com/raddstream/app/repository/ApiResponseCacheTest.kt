@@ -64,7 +64,7 @@ class ApiResponseCacheTest {
     fun `a fresh put answers from memory without a disk read`() = runBlocking {
         val cache = cache()
         cache.put("search:v2|server|jawan", page("Jawan"))
-        val fresh = cache.getFresh<PostsResponse>("search:v2|server|jawan", SEARCH_TTL_MS)
+        val fresh = cache.getFresh("search:v2|server|jawan", SEARCH_TTL_MS, PostsResponse::class.java)
         assertEquals(listOf("Jawan"), fresh?.results?.map { it.title })
         assertEquals(1, cache.memorySize())
     }
@@ -74,12 +74,12 @@ class ApiResponseCacheTest {
         val cache = cache()
         cache.put("search:v2|server|jawan", page("Jawan"))
         nowMs += SEARCH_TTL_MS + 1
-        assertNull(cache.getFresh<PostsResponse>("search:v2|server|jawan", SEARCH_TTL_MS))
+        assertNull(cache.getFresh("search:v2|server|jawan", SEARCH_TTL_MS, PostsResponse::class.java))
         // The stale read dropped the memory entry, so this one comes
         // back from the Room row — the disk half outlives the TTL.
         assertEquals(
             listOf("Jawan"),
-            cache.getStale<PostsResponse>("search:v2|server|jawan")?.results?.map { it.title },
+            cache.getStale("search:v2|server|jawan", PostsResponse::class.java)?.results?.map { it.title },
         )
     }
 
@@ -90,7 +90,7 @@ class ApiResponseCacheTest {
         // process death leaves behind — and still answers from Room.
         val restarted = cache()
         assertEquals(0, restarted.memorySize())
-        val fresh = restarted.getFresh<PostsResponse>("browse:v2|server|movie", BROWSE_TTL_MS)
+        val fresh = restarted.getFresh("browse:v2|server|movie", BROWSE_TTL_MS, PostsResponse::class.java)
         assertEquals(listOf("Jawan", "Dune"), fresh?.results?.map { it.title })
         // The Room hit promoted the parsed page into memory, so the
         // next read is the fast one.
@@ -102,10 +102,10 @@ class ApiResponseCacheTest {
         cache().put("search:v2|server|jawan", page("Jawan"))
         nowMs += SEARCH_TTL_MS + 1
         val restarted = cache()
-        assertNull(restarted.getFresh<PostsResponse>("search:v2|server|jawan", SEARCH_TTL_MS))
+        assertNull(restarted.getFresh("search:v2|server|jawan", SEARCH_TTL_MS, PostsResponse::class.java))
         assertEquals(
             listOf("Jawan"),
-            restarted.getStale<PostsResponse>("search:v2|server|jawan")?.results?.map { it.title },
+            restarted.getStale("search:v2|server|jawan", PostsResponse::class.java)?.results?.map { it.title },
         )
     }
 
@@ -113,8 +113,8 @@ class ApiResponseCacheTest {
     fun `a corrupt row reads as a miss, never a crash`() = runBlocking {
         dao.upsert(ApiResponseCacheEntity("search:v2|server|jawan", "{not json", nowMs))
         val cache = cache()
-        assertNull(cache.getFresh<PostsResponse>("search:v2|server|jawan", SEARCH_TTL_MS))
-        assertNull(cache.getStale<PostsResponse>("search:v2|server|jawan"))
+        assertNull(cache.getFresh("search:v2|server|jawan", SEARCH_TTL_MS, PostsResponse::class.java))
+        assertNull(cache.getStale("search:v2|server|jawan", PostsResponse::class.java))
     }
 
     @Test
@@ -128,7 +128,7 @@ class ApiResponseCacheTest {
         // Room row is still there, so it still answers (from disk).
         assertEquals(
             listOf("One"),
-            cache.getFresh<PostsResponse>("k1", BROWSE_TTL_MS)?.results?.map { it.title },
+            cache.getFresh("k1", BROWSE_TTL_MS, PostsResponse::class.java)?.results?.map { it.title },
         )
     }
 
@@ -153,7 +153,7 @@ class ApiResponseCacheTest {
         memoryOnly.put("search:v2|server|jawan", page("Jawan"))
         assertEquals(
             listOf("Jawan"),
-            memoryOnly.getFresh<PostsResponse>("search:v2|server|jawan", SEARCH_TTL_MS)
+            memoryOnly.getFresh("search:v2|server|jawan", SEARCH_TTL_MS, PostsResponse::class.java)
                 ?.results?.map { it.title },
         )
     }
