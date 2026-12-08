@@ -48,6 +48,17 @@ Retrieval is not neutral: the theme's player.js says it outright — *"hlscdn.vi
 needs our Referer (403 without it), imostatic answers 204 with it"* — so the
 per-host referer rule lives in NEEDS_REFERER_HOSTS and is what decides a probe's
 verdict, rather than being rediscovered as a wave of false "dead" links.
+
+Measured 2026-12-09 (exhaustive site trace, lane I): that player.js claim about
+imostatic is stale. Stored `chat.imostatic.com` URLs answer **404 on 3/3** and
+**0 imostatic URLs occur in any live post page** — the host is gone and the
+stored bridges are stale. `is_dead_video_host()` drops them before they become
+a source row or a bridge URL, so they are never served; the blob parser still
+reads them (a dead server group is still a group), only the serving layer
+refuses them. The live page carries the same blob inline (see
+`extract_player_blob`), and its verified hosts are `hugh.cdn.rumble.cloud`
+(Range 206, no Referer) and `hlscdn.vip` (Range 206 with `Referer:
+https://kisskh.asia/`), ranked in that order by `rank_video_servers()`.
 """
 
 from __future__ import annotations
@@ -141,6 +152,19 @@ IMAGE_EXT_RE = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:[?#]|$)", re.I)
 # Hosts that answer 403 unless the request carries an on-site Referer, and
 # answer 204 when it does. The site's own default list, from player.js.
 NEEDS_REFERER_HOSTS = ("hlscdn.vip",)
+
+# Video hosts measured dead on 2026-12-09 (exhaustive site trace, lane I):
+# `chat.imostatic.com` 404 on 3/3 stored URLs and 0 occurrences in any live
+# post page. Their URLs are dropped by `is_dead_video_host()` before they can
+# become a source row, a bridge URL, or an unwrap result — never served, never
+# probed. The host is named by suffix, not by one stored URL, so a new
+# subdomain of the same dead family is refused the same way.
+DEAD_VIDEO_HOSTS = ("imostatic.com",)
+
+# Preferred video hosts, in serving order (measured 2026-12-09): rumble.cloud
+# answers a bare Range probe, hlscdn.vip needs the on-site Referer. Any other
+# live video host ranks after both; the rank is a preference, never a filter.
+PREFERRED_VIDEO_HOSTS = ("hugh.cdn.rumble.cloud", "hlscdn.vip")
 
 # Signed / object-store paths that stop working when the issuer rotates them.
 # Every URL tested here has already passed the host rules below, so naming the
@@ -394,6 +418,45 @@ def needs_referrer(url: str, hosts=NEEDS_REFERER_HOSTS) -> bool:
     """True when this host answers 403 without an on-site Referer."""
     host = _host_of(url)
     return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def is_dead_video_host(url: str) -> bool:
+    """True when the URL's host is a measured-dead video host (see DEAD_VIDEO_HOSTS).
+
+    A dead host is refused before storage, not after a probe: the 2026-12-09
+    trace proved imostatic 404 on every stored URL, so probing it again would
+    spend a request to re-learn a verdict. Subtitle and poster hosts are never
+    matched here — this is a video-host rule only.
+    """
+    host = _host_of(url)
+    return any(host == h or host.endswith("." + h) for h in DEAD_VIDEO_HOSTS)
+
+
+def _video_host_rank(url: str) -> int:
+    """Serving preference for one video URL: rumble first, hlscdn second, rest after."""
+    host = _host_of(url)
+    for rank, preferred in enumerate(PREFERRED_VIDEO_HOSTS):
+        if host == preferred or host.endswith("." + preferred):
+            return rank
+    return len(PREFERRED_VIDEO_HOSTS)
+
+
+def rank_video_servers(servers: list) -> list:
+    """Live video servers for one episode, best first, dead hosts dropped.
+
+    The blob's server order is the site's print order, not a quality order:
+    a drama whose first group is a dead imostatic copy and whose second is
+    rumble must serve rumble, not the dead copy. Hidden/scheduled flags ride
+    along untouched — ranking changes which copy is served, never whether the
+    slot is aired. Embed-kind servers (on-site pages) are kept in place after
+    the video ones: they are a fallback page, not a file.
+    """
+    live = [s for s in (servers or []) if not is_dead_video_host(s.get("url") or "")]
+    videos = [s for s in live if s.get("kind") != "embed"]
+    embeds = [s for s in live if s.get("kind") == "embed"]
+    videos.sort(key=lambda s: (_video_host_rank(s.get("url") or ""),
+                               s.get("server_index") or 0))
+    return videos + embeds
 
 
 def _name_list(names) -> str | None:
@@ -779,7 +842,7 @@ def releases_for(wp_post: dict, episodes: dict, media_type: str = "series") -> l
     """
     releases: list[dict] = []
     for number, row in episodes.items():
-        servers = row["servers"]
+        servers = rank_video_servers(row["servers"])
         if not servers:
             continue
         solo = media_type == "movie" and len(episodes) == 1
@@ -796,9 +859,15 @@ def releases_for(wp_post: dict, episodes: dict, media_type: str = "series") -> l
 
 
 def sources_for(row: dict) -> list[dict]:
-    """Video sources first (honest status per server), then one row per subtitle track."""
+    """Video sources first (honest status per server), then one row per subtitle track.
+
+    Dead video hosts never become a row (see `is_dead_video_host`): a stored
+    imostatic URL is a 404 the trace already proved, and serving it would hand
+    a client a file that does not exist. The surviving servers are ranked
+    best-first, so the first video row is the copy a player should try first.
+    """
     out: list[dict] = []
-    for server in row["servers"]:
+    for server in rank_video_servers(row["servers"]):
         url = server["url"]
         kind = _media_kind(url)
         if kind not in ("video", "bridge", "embed"):
@@ -892,6 +961,157 @@ def resolve_links(post: dict, probe: bool = False, deep: bool = False) -> dict:
                 src["final_url"] = _normalize_http_url(verdict["location"], base=url)
     post["resolved"] = {"probe": bool(probe), "deep": bool(deep)}
     return post
+
+
+# ---------------------------------------------------------------------------
+# Play-time resolver: post page -> per-episode mp4 + subtitles
+# ---------------------------------------------------------------------------
+
+PLAYLIST_SCRIPT_RE = re.compile(
+    r"""<script\b[^>]*\bcooldrama-playlist-data\b[^>]*>(.*?)</script>""",
+    re.I | re.S)
+PLAYER_ENDPOINT_RE = re.compile(
+    r"""data-player-data-endpoint=["']([^"']+)["']""", re.I)
+
+
+def extract_player_blob(page_html: str) -> tuple[str | None, str | None]:
+    """(blob, player-data endpoint URL) off one post page, or (None, None).
+
+    The live page carries the media twice: inline, as a JSON
+    `<script class="cooldrama-playlist-data">` whose `playerData.html` is the
+    same blogger blob the REST endpoint returns, and as a
+    `data-player-data-endpoint` attribute naming that endpoint (with the WP
+    post id). The inline script is tried first — one request already spent —
+    and the endpoint is the fallback when the page ships no script. A page
+    with neither is a title the site has published but not sourced yet, not
+    a parse failure: the caller reports it as sourceless.
+    """
+    html_text = page_html or ""
+    m = PLAYLIST_SCRIPT_RE.search(html_text)
+    if m:
+        try:
+            payload = json.loads(m.group(1))
+        except (json.JSONDecodeError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            player = payload.get("playerData") or {}
+            blob = (player.get("html") or "").strip() if isinstance(player, dict) else ""
+            if blob:
+                return blob, None
+    end_m = PLAYER_ENDPOINT_RE.search(html_text)
+    if end_m:
+        return None, html_mod.unescape(end_m.group(1))
+    return None, None
+
+
+def _fetch_text(fetch, url: str) -> tuple[int, str]:
+    """One fetch through an injectable seam: (status, body).
+
+    The seam accepts the module's own `http_get` shape (status, final_url,
+    body) and the two-tuple shape (status, body) the other importers use, so
+    a test fake written for either convention works here unchanged.
+    """
+    if fetch is None:
+        status, _final, body = http_get(url)
+        return status, body
+    result = fetch(url)
+    if isinstance(result, tuple) and len(result) == 3:
+        return result[0], result[2]
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[0], result[1]
+    return 0, ""
+
+
+def unwrap_kisskh(post_url: str, fetch=None, probe=None) -> dict:
+    """Post URL -> {status, episodes:[{episode, video_url, referer, status,
+    subtitles:{language: .vtt URL}, subtitle_languages, hidden, scheduled}]}.
+
+    The resolver re-harvests from the live page on every call: stored bridges
+    go stale (imostatic died that way), so a minted answer is never banked.
+    Per episode the preferred video is the best-ranked live server — rumble
+    first, hlscdn second — and a dead host is never returned. The subtitle
+    map is the Cloudinary `.vtt` set the blob publishes per episode (eleven
+    languages, Hindi and English included); the track URLs are stable
+    object-store URLs, not signed, so they are returned as-is.
+
+    `fetch` is (status, body) or (status, final_url, body); `probe` is
+    `probe(url, referer=None) -> {"status": ...}` in the `probe_source`
+    verdict vocabulary. Without a probe every video is `unverified` — the
+    resolver has asked nothing — and with one, each episode's preferred video
+    carries the probe's answer. A page that answers 404/410 is `dead`; a page
+    with no blob at all is `unknown` with a note, because the title may
+    simply not have aired yet (the site's own player says episodes appear
+    "once a playable source is published").
+    """
+    notes: list[str] = []
+    episodes: list[dict] = []
+    status = "unknown"
+    if not post_url or not _is_site_url(post_url):
+        return {"site": SITE, "url": post_url, "status": "unknown",
+                "episodes": [], "notes": ["not a kisskh.asia post URL"]}
+    page_status, page = _fetch_text(fetch, post_url)
+    if page_status != 200:
+        status = ("dead" if page_status in (404, 410)
+                  else "blocked" if page_status in (401, 403, 429) else "unknown")
+        notes.append(f"post page HTTP {page_status}")
+        return {"site": SITE, "url": post_url, "status": status,
+                "episodes": [], "notes": notes}
+    blob, endpoint = extract_player_blob(page)
+    if not blob and endpoint:
+        ep_status, ep_body = _fetch_text(fetch, endpoint)
+        if ep_status == 200:
+            try:
+                payload = json.loads(ep_body)
+            except (json.JSONDecodeError, TypeError):
+                payload = None
+            if isinstance(payload, dict):
+                blob = (payload.get("html") or "").strip()
+        if not blob:
+            notes.append(f"player-data endpoint HTTP {ep_status} with no blob")
+    if not blob:
+        notes.append("post page carries no playable source blob yet")
+        return {"site": SITE, "url": post_url, "status": "unknown",
+                "episodes": [], "notes": notes}
+    merged = merge_episode_groups(split_server_groups(blob))
+    for number, row in merged.items():
+        live = rank_video_servers(row["servers"])
+        video = live[0]["url"] if live else ""
+        referer = (BASE_URL + "/" if video and needs_referrer(video) else None)
+        ep_status = "unverified"
+        if video and probe is not None:
+            try:
+                verdict = probe(video, referer)
+            except Exception:
+                verdict = {"status": "unknown"}
+            ep_status = (verdict or {}).get("status") or "unknown"
+        elif not video:
+            ep_status = "blocked" if row.get("hidden") else "unknown"
+        episodes.append({
+            "episode": number,
+            "video_url": video,
+            "referer": referer,
+            "status": ep_status,
+            "subtitles": dict(row.get("subtitles") or {}),
+            "subtitle_languages": list(row.get("subtitle_languages") or []),
+            "hidden": bool(row.get("hidden")),
+            "scheduled": row.get("scheduled"),
+        })
+    if episodes:
+        if not any(e["video_url"] for e in episodes):
+            status = "unknown"
+            notes.append("blob parsed but holds no episode with a live video server")
+        elif probe is None:
+            status = "unverified"
+        elif any(e["status"] == "active" for e in episodes):
+            status = "active"
+        elif all(e["status"] in ("dead", "blocked") for e in episodes):
+            status = "dead"
+        else:
+            status = "unverified"
+    else:
+        notes.append("blob parsed but holds no episode with a live video server")
+    return {"site": SITE, "url": post_url, "status": status,
+            "episodes": episodes, "notes": notes}
 
 
 # ---------------------------------------------------------------------------

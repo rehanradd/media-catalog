@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 359 session files (356 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 360 session files (357 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** KissKH resolver + subtitle ingest — `checkpoints/20261209-kisskh-resolver-subs.md`.
 - **2026-12-09:** HubCDN l.php routes + club/wiki inventoryidea chain — `checkpoints/20261209-hubcdn-lphp-routes.md`.
 - **2026-12-09:** moviesdl gap — bfdl.link relative /go/ tokens — `checkpoints/20261209-moviesdl-gap.md`.
 - **2026-12-09:** Server half — mid-play / mid-download re-mint — `checkpoints/20261209-server-remint-redirector.md`.
@@ -86,9 +87,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** MediaFire resolver — `checkpoints/20261209-mediafire-resolver.md`.
 - **2026-12-09:** bfdl.link resolver — `checkpoints/20261209-bfdl-resolver.md`.
 - **2026-12-09:** vCloud pixeldrain.dev fix — `checkpoints/20261209-vcloud-pixeldrain-dev.md`.
-- **2026-12-09:** Doodstream wf/ws mirrors — `checkpoints/20261209-doodstream-hosts-wf-ws.md`.
-- **2026-12-08:** Phase 3 prepare — `checkpoints/20261208-prepare-phase3.md`.
-- **2026-12-08:** Uploadever unwrapper + ParkLogic + domain re-discovery — `checkpoints/20261208-uploadever-unwrapper-parklogic.md`.
+- **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
 - **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.

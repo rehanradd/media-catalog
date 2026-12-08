@@ -61,3 +61,15 @@ back under its 12,000-byte budget.
 - **2026-12-07 — rotated out:** the oldest session entry (Auto-grow build: dub_status migration) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-build.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the KissKH resolver + subtitle ingest session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Doodstream wf/ws mirrors — `checkpoints/20261209-doodstream-hosts-wf-ws.md`.
+- **2026-12-08:** Phase 3 prepare — `checkpoints/20261208-prepare-phase3.md`.
+- **2026-12-08:** Uploadever unwrapper + ParkLogic + domain re-discovery — `checkpoints/20261208-uploadever-unwrapper-parklogic.md`.

@@ -495,9 +495,46 @@ class TestSourcesAndReleases(unittest.TestCase):
         self.assertEqual(sources[2][0]["playback_type"], "stream")
         # The form the site really publishes for an unairable slot: a bare host.
         bare = kk.merge_episode_groups([{"type": "jw", "body": slot("3", marker="*",
-                                                                   video="https://bigf.imostatic.com")}])
+                                                                   video="https://hlscdn.vip")}])
         self.assertEqual(kk.sources_for(bare[3])[0]["playback_type"], "iframe")
         self.assertEqual(kk.sources_for(bare[3])[0]["status"], "blocked")
+
+    def test_a_dead_video_host_never_becomes_a_source(self):
+        # Measured 2026-12-09: imostatic 404 on every stored URL and 0 in live
+        # pages, so its rows are dropped before storage, never served.
+        row = {"servers": [{"server_index": 1, "kind": "jw",
+                            "url": "https://chat.imostatic.com/asia_live/V4s1/a.mp4",
+                            "hidden": False, "scheduled": None}],
+               "subtitles": {"English": track("1", "en")}}
+        self.assertEqual([s for s in kk.sources_for(row)
+                          if s["playback_type"] == "stream"], [])
+        self.assertTrue(kk.is_dead_video_host("https://bigf.imostatic.com/x.mp4"))
+        self.assertTrue(kk.is_dead_video_host("https://chat.imostatic.com/asia_live/a.mp4"))
+        self.assertFalse(kk.is_dead_video_host("https://hugh.cdn.rumble.cloud/video/a.mp4"))
+        self.assertFalse(kk.is_dead_video_host("https://res.cloudinary.com/x/1.en.vtt"))
+
+    def test_rumble_is_preferred_over_hlscdn_and_dead_hosts_are_dropped(self):
+        servers = [
+            {"server_index": 1, "kind": "jw",
+             "url": "https://chat.imostatic.com/asia_live/a.mp4",
+             "hidden": False, "scheduled": None},
+            {"server_index": 2, "kind": "jw", "url": "https://hlscdn.vip/media/a.mp4",
+             "hidden": False, "scheduled": None},
+            {"server_index": 3, "kind": "jw",
+             "url": "https://hugh.cdn.rumble.cloud/video/a.mp4",
+             "hidden": False, "scheduled": None},
+        ]
+        ranked = kk.rank_video_servers(servers)
+        self.assertEqual([s["server_index"] for s in ranked], [3, 2])
+        post = kk.build_post(wp_record(), {"html": ";".join(
+            [slot("1", video="https://chat.imostatic.com/asia_live/a.mp4"),
+             slot("1", video="https://hugh.cdn.rumble.cloud/video/a.mp4")])})
+        self.assertEqual(post["releases"][0]["bridge_url"],
+                         "https://hugh.cdn.rumble.cloud/video/a.mp4")
+        video_rows = [s for s in post["releases"][0]["sources"]
+                      if s["playback_type"] == "stream"]
+        self.assertEqual(len(video_rows), 1)
+        self.assertEqual(video_rows[0]["service"], "hugh.cdn.rumble.cloud")
 
     def test_a_page_source_is_recorded_as_needing_the_page(self):
         row = {"servers": [{"server_index": 1, "kind": "embed", "url": "https://x.sooplive.com/live/a",
@@ -563,7 +600,7 @@ class TestResolveLinks(unittest.TestCase):
 
     def test_a_source_needing_no_referer_is_probed_without_one(self):
         post = kk.build_post(wp_record(), {"html": blob(eps=("1",)).replace(
-            "https://hlscdn.vip/media/file1.mp4", "https://chat.imostatic.com/asia_live/V4s1/x.mp4")})
+            "https://hlscdn.vip/media/file1.mp4", "https://hugh.cdn.rumble.cloud/video/a.mp4")})
         seen = {}
 
         def fake_once(url, referer=None, timeout=25):
@@ -582,6 +619,104 @@ class TestResolveLinks(unittest.TestCase):
             with self.subTest(code=code), mock.patch.object(kk, "http_get_once",
                                                             return_value=(code, None, "")):
                 self.assertEqual(kk.probe_source("https://x/a.mp4")["status"], verdict)
+
+
+class TestUnwrapKisskh(unittest.TestCase):
+    """Play-time resolver: live post page -> per-episode mp4 + .vtt subtitles.
+
+    Fixtures are shaped from the live 2026-12-09 page for Love Between Lines:
+    the post HTML carries a `<script class="cooldrama-playlist-data">` whose
+    `playerData.html` is the blogger blob, plus a `data-player-data-endpoint`
+    naming the REST player-data route.
+    """
+
+    def page_html(self, blob_text, with_script=True):
+        payload = json.dumps({"playerData": {"source": "blogger", "html": blob_text}})
+        script = (f'<script type="application/json" class="cooldrama-playlist-data">'
+                  f'{payload}</script>') if with_script else ""
+        return (f'<html><body><div data-player-data-endpoint='
+                f'"https://kisskh.asia/wp-json/cooldrama/v1/player-data?post=2316">'
+                f'</div>{script}</body></html>')
+
+    def two_episode_blob(self):
+        return ";".join([
+            slot("1", video="https://hugh.cdn.rumble.cloud/video/fwe2/06/s8/2/S/9/J/Q/S9JQz.aaa.mp4"),
+            slot("2", video="https://hlscdn.vip/media/file2.mp4"),
+        ])
+
+    def test_the_inline_playlist_script_becomes_episodes_with_subtitles(self):
+        result = kk.unwrap_kisskh(
+            "https://kisskh.asia/love-between-lines/",
+            fetch=lambda url: (200, self.page_html(self.two_episode_blob())))
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(len(result["episodes"]), 2)
+        ep1, ep2 = result["episodes"]
+        self.assertEqual(ep1["video_url"],
+                         "https://hugh.cdn.rumble.cloud/video/fwe2/06/s8/2/S/9/J/Q/S9JQz.aaa.mp4")
+        self.assertIsNone(ep1["referer"])
+        self.assertEqual(len(ep1["subtitles"]), 11)
+        self.assertEqual(ep1["subtitles"]["Hindi"], track("1", "hi"))
+        self.assertEqual(ep1["subtitles"]["English"], track("1", "en"))
+        self.assertEqual(ep2["video_url"], "https://hlscdn.vip/media/file2.mp4")
+        self.assertEqual(ep2["referer"], "https://kisskh.asia/")
+        self.assertEqual(ep2["status"], "unverified")
+
+    def test_a_probe_marks_each_episode_with_its_own_verdict(self):
+        def probe(url, referer=None):
+            return {"status": "active" if "rumble" in url else "dead"}
+
+        result = kk.unwrap_kisskh(
+            "https://kisskh.asia/love-between-lines/",
+            fetch=lambda url: (200, self.page_html(self.two_episode_blob())),
+            probe=probe)
+        self.assertEqual(result["status"], "active")
+        self.assertEqual([e["status"] for e in result["episodes"]],
+                         ["active", "dead"])
+
+    def test_a_three_tuple_fetch_is_accepted_like_the_module_http_get(self):
+        result = kk.unwrap_kisskh(
+            "https://kisskh.asia/love-between-lines/",
+            fetch=lambda url: (200, url, self.page_html(self.two_episode_blob())))
+        self.assertEqual(len(result["episodes"]), 2)
+
+    def test_without_the_inline_script_the_player_data_endpoint_is_used(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            if "player-data" in url:
+                return (200, json.dumps({"html": self.two_episode_blob()}))
+            return (200, self.page_html(self.two_episode_blob(), with_script=False))
+
+        result = kk.unwrap_kisskh("https://kisskh.asia/love-between-lines/", fetch=fetch)
+        self.assertEqual(len(result["episodes"]), 2)
+        self.assertTrue(any("player-data?post=2316" in u for u in calls))
+
+    def test_a_dead_host_in_the_blob_is_never_returned(self):
+        blob_text = slot("1", video="https://chat.imostatic.com/asia_live/V4s1/a.mp4")
+        result = kk.unwrap_kisskh(
+            "https://kisskh.asia/test-drama/",
+            fetch=lambda url: (200, self.page_html(blob_text)))
+        self.assertEqual(result["episodes"][0]["video_url"], "")
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("no episode with a live video server", result["notes"][0])
+
+    def test_a_gone_post_is_dead_and_a_sourceless_one_is_unknown(self):
+        gone = kk.unwrap_kisskh("https://kisskh.asia/gone/",
+                                fetch=lambda url: (404, ""))
+        self.assertEqual(gone["status"], "dead")
+        self.assertEqual(gone["episodes"], [])
+        bare = kk.unwrap_kisskh("https://kisskh.asia/in-my-prime/",
+                                fetch=lambda url: (200, "<html><body>no blob here</body></html>"))
+        self.assertEqual(bare["status"], "unknown")
+        self.assertIn("no playable source blob", bare["notes"][0])
+
+    def test_a_url_off_the_site_is_refused_without_a_request(self):
+        seen = []
+        result = kk.unwrap_kisskh("https://kisskh-copy.example.com/x/",
+                                  fetch=lambda url: seen.append(url) or (200, ""))
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(seen, [])
 
 
 class TestStagingDatabase(unittest.TestCase):
