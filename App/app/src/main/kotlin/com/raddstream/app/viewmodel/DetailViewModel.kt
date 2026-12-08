@@ -47,6 +47,7 @@ import com.raddstream.app.player.DataSaver
 import com.raddstream.app.player.KeepResult
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.LadderRung
+import com.raddstream.app.player.PlaybackInfo
 import com.raddstream.app.player.PlayerSessionStore
 import com.raddstream.app.player.PreviewRequest
 import com.raddstream.app.player.QualityLadder
@@ -434,6 +435,15 @@ data class PendingKeep(
      * substitution check reads it. Null when the keep never named one.
      */
     val band: String? = null,
+    /**
+     * Reuse-proven-play-link (Dec 2026): the resolved descriptor of
+     * this keep's handle — fetched by the keep's own metadata ask, or
+     * built from the player's own values for the handle it streams
+     * now. The enqueue reuses it instead of asking again: one tap
+     * costs one ask. Null when no descriptor was fetched, which keeps
+     * the old ask inside the enqueue.
+     */
+    val meta: StreamResponse? = null,
 )
 
 /**
@@ -2355,7 +2365,10 @@ class DetailViewModel @Inject constructor(
                 // runner-ups ride along too (3 Dec 2026): a retry after a
                 // transport stall fails over to the next copy for this
                 // quality instead of re-trying the same stalled one.
-                when (deviceDownloads.enqueue(choice.handle, title, option.title, _uiState.value.post?.posterUrl, choice.remainingBackups)) {
+                // Reuse-proven-play-link (Dec 2026): the descriptor the
+                // resolve above already fetched rides along, so the tap
+                // costs one metadata ask instead of two.
+                when (deviceDownloads.enqueue(choice.handle, title, option.title, _uiState.value.post?.posterUrl, choice.remainingBackups, resolvedMeta = choice.meta)) {
                     is DeviceDownloadResult.Enqueued -> {
                         started++
                         if (firstStarted == null) firstStarted = choice.handle to option.title
@@ -3105,6 +3118,13 @@ class DetailViewModel @Inject constructor(
             // band — a same-quality failover substitution is acceptable
             // against it.
             band = option.band,
+            // Reuse-proven-play-link (Dec 2026): the rung's known facts
+            // from prepare, so a tap on the rung the viewer is already
+            // streaming skips both metadata asks.
+            playingFacts = PlayingRungFacts(
+                sizeBytes = option.sizeBytes,
+                decrypt = option.decrypt,
+            ),
         )
     }
 
@@ -3164,6 +3184,11 @@ class DetailViewModel @Inject constructor(
         // (season/series keeps, the last-download retry): the strict
         // 1-2 rule stands there.
         band: String? = null,
+        // Reuse-proven-play-link (Dec 2026): the rung's known facts
+        // from prepare (size + decrypt). Only a caller that knows them
+        // may take the playing-handle fast path below; every other
+        // caller passes null and pays the metadata ask as before.
+        playingFacts: PlayingRungFacts? = null,
     ) {
         lastDownload = handle to printLabel
         if (!downloadsEnabled) {
@@ -3195,6 +3220,36 @@ class DetailViewModel @Inject constructor(
             // there is no second dialog, so the download starts here.
             // 1-21: a failed ask is never silent — the viewer hears it now, even if
             // the device-file path's own refusal is lost on the way.
+            // Reuse-proven-play-link (Dec 2026): the viewer is already
+            // streaming this rung — the player IS the proof. Zero
+            // metadata asks: the choice rides the player's own
+            // descriptor into startKeep, and the server still verifies
+            // at download-press time, so verified-only holds. A null
+            // choice falls through to the resolve below, as before.
+            val playingChoice = playingKeepChoice(
+                handle,
+                PlayerSessionStore.Instance.activeRendition()?.playback,
+                playingFacts,
+                backupHandles,
+            )
+            if (playingChoice != null) {
+                startKeep(
+                    PendingKeep(
+                        handle = playingChoice.handle,
+                        printLabel = printLabel,
+                        title = workTitle,
+                        sizeBytes = playingChoice.sizeBytes,
+                        resumable = playingChoice.resumable,
+                        target = playingChoice.target,
+                        posterUrl = _uiState.value.post?.posterUrl,
+                        backupHandles = playingChoice.remainingBackups,
+                        fileName = fileName,
+                        band = band,
+                        meta = playingChoice.meta,
+                    ),
+                )
+                return@launch
+            }
             val choice = resolveKeepChoice(handle, backupHandles, band = band)
             if (choice.primaryResolveFailed) {
                 _uiState.update { it.copy(actionMessage = "Couldn't reach the server just now — try again.") }
@@ -3223,6 +3278,11 @@ class DetailViewModel @Inject constructor(
                     // primary's name — it falls back to the derived one.
                     fileName = if (choice.handle == handle) fileName else null,
                     band = band,
+                    // Reuse-proven-play-link (Dec 2026): the descriptor
+                    // the resolve above already fetched rides into the
+                    // enqueue, so the tap costs one metadata ask total
+                    // instead of two.
+                    meta = choice.meta,
                 ),
             )
         }
@@ -3365,6 +3425,11 @@ class DetailViewModel @Inject constructor(
                 // picked band — a same-quality failover substitution is
                 // acceptable against it.
                 band = pending.band,
+                // Reuse-proven-play-link (Dec 2026): the descriptor the
+                // keep already fetched (or the player's own, for the
+                // handle it streams now) — the enqueue reuses it instead
+                // of asking again.
+                resolvedMeta = pending.meta,
             )) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
@@ -3504,8 +3569,11 @@ class DetailViewModel @Inject constructor(
                 // device-file row paints real art. Defect C (8 Dec 2026):
                 // the rung's backups and band ride along too, so the
                 // episode fails over and switches to a resumable copy
-                // like a single download does.
-                when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl, item.backupHandles, band = item.band)) {
+                // like a single download does. Reuse-proven-play-link
+                // (Dec 2026): the descriptor the resolve above already
+                // fetched rides along, so the episode costs one metadata
+                // ask instead of two.
+                when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl, item.backupHandles, band = item.band, resolvedMeta = meta)) {
                     is DeviceDownloadResult.Enqueued -> {
                         started++
                         if (firstStarted == null) firstStarted = item.handle to item.printLabel
@@ -4609,6 +4677,17 @@ internal data class KeepDownloadChoice(
     val resumable: Boolean,
     val remainingBackups: List<String>,
     val primaryResolveFailed: Boolean,
+    /**
+     * Reuse-proven-play-link (Dec 2026): the resolved descriptor of the
+     * handle this choice names — the primary's, or the winning
+     * runner-up's — so the download path reuses the metadata ask
+     * already paid instead of asking again. Null when the choice was
+     * made without a descriptor (a failed primary ask). The pairing is
+     * the caller's contract: the descriptor names the chosen handle,
+     * never another copy's (the server mints fresh handles per resolve,
+     * so the descriptor carries no field that names the asked handle).
+     */
+    val meta: StreamResponse? = null,
 )
 
 /**
@@ -4662,6 +4741,7 @@ internal fun chooseKeepDownload(
                     resumable = true,
                     remainingBackups = backups.drop(index + 1).map { it.first } + primaryHandle,
                     primaryResolveFailed = primaryFailed,
+                    meta = backupMeta,
                 )
             }
         }
@@ -4672,6 +4752,7 @@ internal fun chooseKeepDownload(
             resumable = primaryMeta?.resumable ?: false,
             remainingBackups = backups.map { it.first },
             primaryResolveFailed = primaryFailed,
+            meta = primaryMeta,
         )
     }
     for ((index, backup) in backups.withIndex()) {
@@ -4686,6 +4767,7 @@ internal fun chooseKeepDownload(
             resumable = backupMeta.resumable ?: false,
             remainingBackups = backups.drop(index + 1).map { it.first },
             primaryResolveFailed = primaryFailed,
+            meta = backupMeta,
         )
     }
     return KeepDownloadChoice(
@@ -4695,11 +4777,81 @@ internal fun chooseKeepDownload(
         resumable = primaryMeta?.resumable ?: false,
         remainingBackups = emptyList(),
         primaryResolveFailed = primaryFailed,
+        meta = primaryMeta,
     )
 }
 
 /** Which download system owns a copy. */
 enum class KeepTarget { DeviceFile, EngineHls }
+
+/**
+ * Reuse-proven-play-link (Dec 2026): the rung facts a Download tap
+ * already knows from the prepare answer — the rung's size, and whether
+ * its bytes are ciphertext. A tap that cannot say whether its copy is
+ * ciphertext must not skip the resolve that would have said so, so a
+ * caller without these facts passes null and the fast path stands down.
+ */
+internal data class PlayingRungFacts(
+    /** The rung's known total from prepare. Null when prepare named none. */
+    val sizeBytes: Long?,
+    /** The rung's decrypt scheme ("aes-ctr") when its bytes are ciphertext. Null = plain bytes. */
+    val decrypt: String?,
+)
+
+/**
+ * Reuse-proven-play-link (Dec 2026): the Download tap for the rung the
+ * viewer is already streaming. The player IS the proof — its handle,
+ * kind, mime, protocol and resumable flag are the descriptor a resolve
+ * would have fetched — so the tap costs zero metadata asks: the choice
+ * carries a descriptor built from the player's own values into the
+ * download path, and the server still verifies at download-press time,
+ * so verified-only holds.
+ *
+ * Null when the tap is not on the playing handle (no playback, a
+ * different handle), when the caller cannot name the rung's facts, or
+ * when the copy is ciphertext: a ciphertext download needs the decrypt
+ * node + key the resolve answer carries, and the player never holds
+ * them, so the fast path stands down and the normal resolve fetches
+ * them. Pure, so a unit test pins every branch without a ViewModel.
+ */
+internal fun playingKeepChoice(
+    handle: String,
+    playback: PlaybackInfo?,
+    facts: PlayingRungFacts?,
+    backupHandles: List<String> = emptyList(),
+): KeepDownloadChoice? {
+    val playing = playback ?: return null
+    // The caller must know the rung's facts: a tap that cannot say
+    // whether its copy is ciphertext must not skip the resolve that
+    // would have said so.
+    val known = facts ?: return null
+    if (playing.streamId != handle) return null
+    // A ciphertext copy's download needs the decrypt node + key the
+    // resolve answer carries — the player never holds them — so the
+    // fast path stands down and the normal resolve fetches them.
+    if (!known.decrypt.isNullOrBlank()) return null
+    val target = when (playing.protocol?.lowercase()) {
+        "hls", "dash" -> KeepTarget.EngineHls
+        else -> keepTargetFor(playing.mimeType, playing.kind, known.sizeBytes)
+    }
+    val meta = StreamResponse(
+        success = true,
+        streamHandle = handle,
+        kind = playing.kind,
+        mimeType = playing.mimeType,
+        fileSizeBytes = known.sizeBytes?.takeIf { it > 0 },
+        resumable = playing.resumable,
+    )
+    return KeepDownloadChoice(
+        handle = handle,
+        target = target,
+        sizeBytes = known.sizeBytes?.takeIf { it > 0 },
+        resumable = playing.resumable,
+        remainingBackups = if (target == KeepTarget.EngineHls) emptyList() else backupHandles,
+        primaryResolveFailed = false,
+        meta = meta,
+    )
+}
 
 /**
  * Which download system owns a copy, from its resolved descriptor — not its mime alone.

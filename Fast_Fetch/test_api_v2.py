@@ -1857,7 +1857,8 @@ class V2DownloadPrepareTests(V2WireFixture):
     dead-only print).
     """
 
-    def _bank(self, ledger_id, *, mime="video/mp4", size=None, age_seconds=60):
+    def _bank(self, ledger_id, *, mime="video/mp4", size=None, age_seconds=60,
+              ip_bound=None, minted_ip=None):
         """Bank one servable file row for a ledger link, as a resolve would."""
         now = time.time()
         data = {"url": "https://video-downloads.googleusercontent.com/BANK-%s"
@@ -1867,6 +1868,13 @@ class V2DownloadPrepareTests(V2WireFixture):
                 "resolved_at": now - age_seconds}
         if size is not None:
             data["file_size_bytes"] = size
+        # Reuse-proven-play-link (Dec 2026): an explicit ip_bound in the
+        # answer wins at bank time, and the minting IP is stored only on
+        # ip_bound=1 rows — a play press's bound row, as the client saw it.
+        if ip_bound is not None:
+            data["ip_bound"] = ip_bound
+        if minted_ip is not None:
+            data["minted_ip"] = minted_ip
         # G3 (§3.1): the cache lives in the ops file — bank there, so the
         # prepare route (which reads ops) sees the row.
         self._bank_cache(ledger_id, data, now=now)
@@ -1957,6 +1965,73 @@ class V2DownloadPrepareTests(V2WireFixture):
             redact.parse_token(payload["qualities"][0]["stream_id"],
                                self.secret),
             self._ledger_id("DUNE-CDN"))
+
+    # ── Reuse-proven-play-link (Dec 2026): prepare Phase 1 and the IP-bound bank ──
+    #
+    # A play press banks a file row for the pressing client; when that
+    # row is IP-bound, prepare Phase 1 was blind to it (no client IP
+    # rode along), so the same link paid a second live resolve on the
+    # download tap. Phase 1 now threads the pressing client's IP.
+
+    def test_ip_bound_banked_file_serves_only_the_minting_ip(self):
+        # The minting client: its Phase-1 hit lists the quality with no
+        # live resolve at all — the stub would fail the test if called.
+        self._bank(self._ledger_id("DUNE-CDN"), size=294036824,
+                   ip_bound=1, minted_ip="203.0.113.7")
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id},
+                              headers={"X-Real-IP": "203.0.113.7"})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(
+            [(q["quality"], q["size_bytes"])
+             for q in reply.json["qualities"]],
+            [("1080p", 294036824)])
+
+    def test_ip_bound_banked_file_is_a_miss_for_another_ip(self):
+        # Any other client reads the bound row as a miss and falls
+        # through to the live resolver — which fails here, so nothing
+        # verifies. The bound token is never replayed to a stranger.
+        self._bank(self._ledger_id("DUNE-CDN"), size=294036824,
+                   ip_bound=1, minted_ip="203.0.113.7")
+
+        def _fails(source_id, **kwargs):
+            return {"success": False, "code": "no_playable_source",
+                    "reason": "re_resolve_failed"}
+
+        with unittest.mock.patch.object(fast_fetch, "resolve_live_source",
+                                        side_effect=_fails):
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id},
+                              headers={"X-Real-IP": "198.51.100.9"})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertTrue(reply.json["ok"])
+        self.assertEqual(reply.json["qualities"], [])
+
+    def test_prepare_cache_hit_serves_a_banked_file_row(self):
+        # The Phase-1 function itself: a file row a stream press banked
+        # is a hit for the download prepare, with no live resolve — the
+        # reuse the download tap depends on.
+        self._bank(self._ledger_id("DUNE-CDN"), size=294036824)
+        hit = api_v2._prepare_cache_hit(self.conn, self._ledger_id("DUNE-CDN"))
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.get("kind"), "file")
+        self.assertEqual(hit.get("file_size_bytes"), 294036824)
+
+    def test_playlist_banked_row_is_refused_by_prepare(self):
+        # HLS plays can never yield a file URL: the resolver returns
+        # exactly one url + one kind, and no file_url field exists — so
+        # a playlist row banked by a play must never list a download
+        # quality. With the never-resolve stub, a Phase-1 hit would
+        # list it and a miss would raise: [] proves the refusal.
+        self._bank(self._ledger_id("DUNE-CDN"),
+                   mime="application/vnd.apple.mpegurl", size=1157)
+        with self._never_resolve():
+            reply = self.post("/api/v2/download/prepare",
+                              {"release_id": self.public_release_id})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertTrue(reply.json["ok"])
+        self.assertEqual(reply.json["qualities"], [])
 
     def test_work_id_lists_verified_qualities_best_first(self):
         best, sibling = self._twin_prints("Gated Twins")

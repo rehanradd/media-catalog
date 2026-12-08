@@ -3857,7 +3857,7 @@ def _prepare_is_page_mime(mime_type) -> bool:
     return mime in _PREPARE_PAGE_MIMES
 
 
-def _prepare_cache_hit(conn, ledger_id):
+def _prepare_cache_hit(conn, ledger_id, *, client_ip=None):
     """A banked file for this ledger row, or None.
 
     `lookup_cache(want="download")` is the shared law: kind must be
@@ -3866,6 +3866,25 @@ def _prepare_cache_hit(conn, ledger_id):
     negative-cache record — exactly what the download route serves.
     A hit whose mime names a page is refused here too: a banked row
     from before the shape law must not outvote the mime.
+
+    Reuse-proven-play-link (Dec 2026): the caller is the pressing
+    client, so its IP rides along (`client_ip`, the same address
+    `redact.client_ip` keys the rate limiter by) and
+    `allow_ip_bound=True` — an IP-bound file row a play press just
+    banked for this client is a Phase-1 hit for the same client's
+    download prepare, instead of an invisible row that forced a
+    second live resolve. A bound row for another IP still reads as
+    a miss: `lookup_cache` compares the minting IP itself, and
+    `allow_ip_bound` alone never serves one. No law is weakened.
+
+    HLS plays can never yield a file URL here, and no change below
+    tries: `resolve_live_source` returns exactly one url + one kind,
+    `want="watch"` accepts playlist-or-file while `want="download"`
+    accepts file-only, and no `file_url` field exists — the resolver
+    never knows a file URL for an HLS play. A playlist row stays
+    refused by the kind law above; the download press's
+    `want="download"` live resolve (and the app's keep-via-engine
+    segment path) remain the correct fallbacks for HLS.
     """
     try:
         import ops_db
@@ -3877,6 +3896,8 @@ def _prepare_cache_hit(conn, ledger_id):
         with ops_db.ops_read(ledger_conn=conn) as ops_conn:
             hit = resolved_cache.lookup_cache(ops_conn, int(ledger_id),
                                               want="download",
+                                              allow_ip_bound=True,
+                                              client_ip=client_ip,
                                               ledger_conn=conn)
     except Exception:  # noqa: BLE001 — a cache fault is "unknown"
         return None
@@ -4332,12 +4353,17 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     verified = {}
     # Phase 1 — the bank: instant, no network. Every slot's candidates
     # are checked before any live resolve starts, so a warm 720p is
-    # never starved by a cold 1080p eating the budget.
+    # never starved by a cold 1080p eating the budget. The caller is
+    # the pressing client: its IP rides along, so an IP-bound file row
+    # a play press just banked for this client is a hit here (see
+    # `_prepare_cache_hit`) instead of an invisible row that forced a
+    # second live resolve for the same link.
+    client_ip = redact.client_ip(handler)
     for quality, _band, candidates, _tier_count in slots:
         for ledger_id, kind in candidates:
             if str(kind or "").lower() in _PREPARE_PAGE_KINDS:
                 continue
-            hit = _prepare_cache_hit(conn, ledger_id)
+            hit = _prepare_cache_hit(conn, ledger_id, client_ip=client_ip)
             if hit is not None:
                 verified[quality] = (ledger_id, hit.get("file_size_bytes"),
                                      hit.get("mime_type"), hit.get("url"))

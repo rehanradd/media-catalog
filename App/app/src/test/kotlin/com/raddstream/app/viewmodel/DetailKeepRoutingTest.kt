@@ -3,8 +3,10 @@ package com.raddstream.app.viewmodel
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
 import com.raddstream.app.network.models.StreamResponse
+import com.raddstream.app.player.PlaybackInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -466,5 +468,197 @@ class DetailKeepRoutingTest {
         assertEquals(KeepTarget.DeviceFile, choice.target)
         assertTrue(choice.resumable)
         assertEquals(listOf("4731", "4710"), choice.remainingBackups)
+    }
+
+    // ── Reuse-proven-play-link (Dec 2026): the choice carries its descriptor ──
+    //
+    // The download path reuses the metadata ask already paid: the choice
+    // carries the descriptor of the handle it names, so the enqueue
+    // skips its own ask and one tap costs one ask instead of two.
+
+    @Test
+    fun `a file primary choice carries the primary descriptor`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = true),
+            backups = listOf("4737" to fileMeta("4737").copy(resumable = true)),
+        )
+        assertEquals("4710", choice.handle)
+        assertEquals(fileMeta("4710").copy(resumable = true), choice.meta)
+    }
+
+    @Test
+    fun `a resumable runner-up win carries the runner-up descriptor`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "4710",
+            primaryMeta = fileMeta("4710").copy(resumable = false),
+            backups = listOf("4737" to fileMeta("4737", size = 890_890_071L).copy(resumable = true)),
+        )
+        assertEquals("4737", choice.handle)
+        assertEquals(
+            fileMeta("4737", size = 890_890_071L).copy(resumable = true),
+            choice.meta,
+        )
+    }
+
+    @Test
+    fun `a playlist substitution win carries the backup descriptor`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = playlistMeta("8012672"),
+            backups = listOf("8012674" to fileMeta("8012674")),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(fileMeta("8012674"), choice.meta)
+    }
+
+    @Test
+    fun `a failed primary ask carries no descriptor`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = null,
+            backups = emptyList(),
+        )
+        assertEquals("8012672", choice.handle)
+        assertNull(choice.meta)
+    }
+
+    // ── Reuse-proven-play-link (Dec 2026): the playing-handle fast path ──
+    //
+    // A Download tap on the rung the viewer is already streaming costs
+    // zero metadata asks: the player IS the proof, and the choice is
+    // built from the player's own values. An HLS playing handle routes
+    // to the keep engine — never to a device file — so the watched
+    // prefix is adopted, not re-fetched.
+
+    private fun playingFilePlayback(handle: String) = PlaybackInfo(
+        streamId = handle,
+        protocol = "progressive",
+        mimeType = "video/mp4",
+        kind = "direct",
+        resumable = true,
+    )
+
+    private fun playingHlsPlayback(handle: String) = PlaybackInfo(
+        streamId = handle,
+        protocol = "hls",
+        mimeType = "application/vnd.apple.mpegurl",
+        kind = "hls_manifest",
+        resumable = true,
+    )
+
+    private val rungFacts = PlayingRungFacts(
+        sizeBytes = 1_045_590_762L,
+        decrypt = null,
+    )
+
+    @Test
+    fun `a tap on the playing file handle needs no resolve`() {
+        // The choice is complete from the player's own values — handle,
+        // target, size, resumable flag, and a descriptor naming the
+        // handle — so the tap issues zero resolveStream calls.
+        val choice = playingKeepChoice(
+            handle = "4710",
+            playback = playingFilePlayback("4710"),
+            facts = rungFacts,
+            backupHandles = listOf("4737"),
+        )
+        assertEquals("4710", choice?.handle)
+        assertEquals(KeepTarget.DeviceFile, choice?.target)
+        assertEquals(1_045_590_762L, choice?.sizeBytes)
+        assertTrue(choice?.resumable == true)
+        assertEquals(listOf("4737"), choice?.remainingBackups)
+        assertFalse(choice?.primaryResolveFailed == true)
+        val meta = choice?.meta
+        assertEquals("4710", meta?.streamId)
+        assertEquals("direct", meta?.kind)
+        assertEquals("video/mp4", meta?.mimeType)
+        assertEquals(1_045_590_762L, meta?.fileSizeBytes)
+        assertTrue(meta?.resumable == true)
+    }
+
+    @Test
+    fun `a tap on another handle is not the fast path`() {
+        assertNull(
+            playingKeepChoice(
+                handle = "4737",
+                playback = playingFilePlayback("4710"),
+                facts = rungFacts,
+            ),
+        )
+    }
+
+    @Test
+    fun `no playback is not the fast path`() {
+        assertNull(
+            playingKeepChoice(handle = "4710", playback = null, facts = rungFacts),
+        )
+    }
+
+    @Test
+    fun `unknown rung facts stand the fast path down`() {
+        // A tap that cannot say whether its copy is ciphertext must not
+        // skip the resolve that would have said so.
+        assertNull(
+            playingKeepChoice(
+                handle = "4710",
+                playback = playingFilePlayback("4710"),
+                facts = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `a ciphertext rung stands the fast path down`() {
+        // The download needs the decrypt node + key the resolve answer
+        // carries, and the player never holds them.
+        assertNull(
+            playingKeepChoice(
+                handle = "4710",
+                playback = playingFilePlayback("4710"),
+                facts = rungFacts.copy(decrypt = "aes-ctr"),
+            ),
+        )
+    }
+
+    @Test
+    fun `a playing hls handle routes to the keep engine`() {
+        val choice = playingKeepChoice(
+            handle = "8012672",
+            playback = playingHlsPlayback("8012672"),
+            facts = rungFacts,
+        )
+        assertEquals("8012672", choice?.handle)
+        assertEquals(KeepTarget.EngineHls, choice?.target)
+        // The engine has no retry failover: no backup rides along.
+        assertEquals(emptyList<String>(), choice?.remainingBackups)
+    }
+
+    @Test
+    fun `a playing dash handle routes to the keep engine`() {
+        val choice = playingKeepChoice(
+            handle = "8012672",
+            playback = playingHlsPlayback("8012672").copy(protocol = "dash"),
+            facts = rungFacts,
+        )
+        assertEquals(KeepTarget.EngineHls, choice?.target)
+    }
+
+    @Test
+    fun `a playing playlist kind with no protocol still routes to the keep engine`() {
+        // The protocol is the primary signal, but the descriptor's own
+        // kind + mime must route an HLS play even when it is absent.
+        val choice = playingKeepChoice(
+            handle = "8012672",
+            playback = PlaybackInfo(
+                streamId = "8012672",
+                protocol = null,
+                mimeType = "application/vnd.apple.mpegurl",
+                kind = "playlist",
+                resumable = true,
+            ),
+            facts = PlayingRungFacts(sizeBytes = 1_157L, decrypt = null),
+        )
+        assertEquals(KeepTarget.EngineHls, choice?.target)
     }
 }

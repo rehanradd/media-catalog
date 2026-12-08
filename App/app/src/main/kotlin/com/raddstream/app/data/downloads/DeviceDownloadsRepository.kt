@@ -16,6 +16,7 @@ import com.raddstream.app.data.cache.RetryPolicy
 import com.raddstream.app.network.ApiProvider
 import com.raddstream.app.network.buildRaddGson
 import com.raddstream.app.network.downloadRedirectUrl
+import com.raddstream.app.network.models.StreamResponse
 import com.raddstream.app.network.withVipPass
 import com.raddstream.app.sync.SyncAccountRepository
 import com.raddstream.app.viewmodel.deviceFailureReasonFor
@@ -514,6 +515,19 @@ class DeviceDownloadsRepository @Inject constructor(
         // and season keeps and Smart Downloads name it (their plan's
         // best print's resolution), so their rows fail over the same way.
         band: String? = null,
+        // Reuse-proven-play-link (Dec 2026): a descriptor the caller
+        // already fetched for this handle — the detail keep's resolve,
+        // or the player's own descriptor for the handle it is streaming
+        // now. When given, the metadata ask below is skipped: one tap
+        // costs one ask instead of two. Null for every caller that
+        // never asked, which keeps the old ask. The pairing is the
+        // caller's contract: the descriptor must name this handle (the
+        // server mints fresh handles per resolve, so the descriptor
+        // carries no field that names the asked handle, and a
+        // mismatched descriptor would download the wrong file). The
+        // substitution check below is the backstop for server-named
+        // substitutions only.
+        resolvedMeta: StreamResponse? = null,
     ): DeviceDownloadResult = withContext(Dispatchers.IO) {
         if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
             "This copy has no address to download.",
@@ -536,7 +550,12 @@ class DeviceDownloadsRepository @Inject constructor(
             ?: return@withContext DeviceDownloadResult.Refused(
                 "Connect to a catalog server before downloading.",
             )
-        val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
+        // Reuse-proven-play-link (Dec 2026): a descriptor the caller
+        // already fetched for this handle stands in for the ask below —
+        // one tap, one ask. A caller that never asked passes null and
+        // the ask runs as before.
+        val meta = resolvedMeta
+            ?: runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
         if (meta == null || !meta.success || meta.streamId == null) {
             return@withContext DeviceDownloadResult.Refused(
                 "The server could not verify this copy just now. Try another version.",
