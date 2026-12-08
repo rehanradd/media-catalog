@@ -219,12 +219,13 @@ sealed class Screen(val route: String) {
      * A finished public download addressed by its own local content/file URI. It is not a
      * stream handle and must not be routed through the redirector: the bytes are already here.
      */
-    object PlayerLocal : Screen("player_local/{uri}/{title}") {
+    object PlayerLocal : Screen("player_local/{uri}/{title}?startMs={startMs}") {
         const val ARG_URI = "uri"
         const val ARG_TITLE = "title"
+        const val ARG_START_MS = "startMs"
 
-        fun createRoute(uri: String, title: String): String =
-            "player_local/${encodeRouteArg(uri)}/${encodeRouteArg(title)}"
+        fun createRoute(uri: String, title: String, startMs: Long = 0L): String =
+            "player_local/${encodeRouteArg(uri)}/${encodeRouteArg(title)}?startMs=$startMs"
 
         fun decode(encoded: String): String = decodeRouteArg(encoded)
     }

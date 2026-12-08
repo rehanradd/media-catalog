@@ -198,7 +198,7 @@ fun DetailScreen(
     onOpenProviderPage: (streamId: String, title: String) -> Unit = { _, _ -> },
     onOpenDownloads: () -> Unit = {},
     /** 2-button detail (Nov 2026): play a file already on this device ("✓ Downloaded"). */
-    onPlayLocal: (uri: String, title: String) -> Unit = { _, _ -> },
+    onPlayLocal: (uri: String, title: String, startMs: Long) -> Unit = { _, _, _ -> },
     /**
      * DT-2 (Dec 2026): the season sub-page's entry point, restored —
      * the Detail season header's "See all" opens [SeasonScreen] for
@@ -327,7 +327,7 @@ fun DetailScreen(
                     onOpenProviderPage(event.streamId, event.title)
                 }
                 is DetailNavigationEvent.OpenExternal -> openInExternalPlayer(context, event.playUrl)
-                is DetailNavigationEvent.PlayLocal -> onPlayLocal(event.uri, event.title)
+                is DetailNavigationEvent.PlayLocal -> onPlayLocal(event.uri, event.title, event.startMs)
                 is DetailNavigationEvent.OpenDownloads -> onOpenDownloads()
                 is DetailNavigationEvent.DownloadNeedsPermission ->
                     downloadWithStoragePermission { viewModel.retryLastDownload() }

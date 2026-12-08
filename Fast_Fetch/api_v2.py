@@ -2993,7 +2993,7 @@ def _release_has_unfailed_candidate(conn, release_id, mega_decrypt: bool = False
     return False
 
 
-def _release_has_verified_candidate(conn, release_id) -> bool:
+def _release_has_verified_candidate(conn, release_id, client_ip=None) -> bool:
     """Player Fix v2: does this print hold a playable copy with a FRESH
     banked resolution (resolved within ``VERIFIED_FRESHNESS_S``)?
 
@@ -3007,6 +3007,14 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
     reads + one cache lookup per link, no resolve, no probe — `/play`
     keeps its 2 s budget, and the live verification already happened at
     detail time (warm) or at serve time (detail ladder).
+
+    Reverse reuse (2026-12-08): ``client_ip`` is the pressing client's
+    address. A banked row the download press minted for this IP is
+    servable to the play walk only when the walk can prove the same IP
+    — without it an IP-bound row reads as no row, exactly as the stream
+    route sees a foreign IP. ``client_ip=None`` keeps the old behaviour
+    (bound rows invisible); the walk and the press then agree, because
+    the press also refuses a bound row it cannot prove.
     """
     import ops_db
     import resolved_cache
@@ -3043,7 +3051,8 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
             try:
                 hit = resolved_cache.lookup_cache(
                     ops_conn, int(row["ledger_link_id"]), want="watch",
-                    ledger_conn=conn)
+                    allow_ip_bound=client_ip is not None,
+                    client_ip=client_ip, ledger_conn=conn)
             except Exception:      # noqa: BLE001 — a cache fault is "unknown"
                 continue
             if not hit:
@@ -3057,7 +3066,7 @@ def _release_has_verified_candidate(conn, release_id) -> bool:
     return False
 
 
-def _release_has_servable_banked_candidate(conn, release_id) -> bool:
+def _release_has_servable_banked_candidate(conn, release_id, client_ip=None) -> bool:
     """Player Fix v2 follow-up (2026-11-23): does this print hold a copy
     with a SERVABLE banked resolution — a `resolved_cache` row
     `lookup_cache` accepts right now?
@@ -3075,6 +3084,11 @@ def _release_has_servable_banked_candidate(conn, release_id) -> bool:
     sees it — `lookup_cache` is the shared law, so the two cannot
     disagree. The display rung (`catalog_api._annotate_print_verification`)
     keeps the fresh rule; this is preference only, never a refusal.
+
+    Reverse reuse (2026-12-08): ``client_ip`` is the pressing client's
+    address — see `_release_has_verified_candidate`. An IP-bound row the
+    download press banked is visible to the walk only for the IP it was
+    minted for; any other caller reads it as no row.
     """
     import ops_db
     import resolved_cache
@@ -3107,7 +3121,8 @@ def _release_has_servable_banked_candidate(conn, release_id) -> bool:
             try:
                 hit = resolved_cache.lookup_cache(
                     ops_conn, int(row["ledger_link_id"]), want="watch",
-                    ledger_conn=conn)
+                    allow_ip_bound=client_ip is not None,
+                    client_ip=client_ip, ledger_conn=conn)
             except Exception:      # noqa: BLE001 — a cache fault is "unknown"
                 continue
             if hit:
@@ -3368,7 +3383,8 @@ def _band_order(conn, release_ids):
 
 
 def _play_first_playable(conn, release_ids, *, episode_id, include_adult,
-                         is_vip=False, operator=False, mega_decrypt: bool = False):
+                         is_vip=False, operator=False, mega_decrypt: bool = False,
+                         client_ip=None):
     """Session 109: walk a work/episode's prints, best first, cat ids only.
 
     Returns the first bundle with a playable candidate. When no print
@@ -3430,11 +3446,12 @@ def _play_first_playable(conn, release_ids, *, episode_id, include_adult,
                                          operator=operator)):
             if first_acceptable is None:
                 first_acceptable = bundle
-            if _release_has_verified_candidate(conn, int(release_id)):
+            if _release_has_verified_candidate(conn, int(release_id),
+                                              client_ip=client_ip):
                 return bundle
             if (first_banked is None
                     and _release_has_servable_banked_candidate(
-                        conn, int(release_id))):
+                        conn, int(release_id), client_ip=client_ip)):
                 first_banked = bundle
     if first_banked is not None:
         return first_banked
@@ -3677,7 +3694,8 @@ def _merged_play_ladder(conn, release_ids, *, episode_id, include_adult,
     return merged if merged["tiers"] else None
 
 
-def _press_has_live_tier(conn, bundle, *, mega_decrypt: bool = False) -> bool:
+def _press_has_live_tier(conn, bundle, *, mega_decrypt: bool = False,
+                         client_ip=None) -> bool:
     """Press-honest-409 (2026-12-03): can any tier in the final ladder play?
 
     The tiers' `playable` flags are a STATIC classification — a copy
@@ -3730,7 +3748,8 @@ def _press_has_live_tier(conn, bundle, *, mega_decrypt: bool = False) -> bool:
             if _release_has_unfailed_candidate(conn, rid,
                                                mega_decrypt=mega_decrypt):
                 return True
-            if _release_has_servable_banked_candidate(conn, rid):
+            if _release_has_servable_banked_candidate(conn, rid,
+                                                      client_ip=client_ip):
                 return True
         except Exception:  # noqa: BLE001 — an unreadable ledger means "unknown"
             return True
@@ -4797,6 +4816,12 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
     # The caller's VIP capability, read once: the gate below is the same
     # question at three points, and it must not change mid-route.
     is_vip = _request_is_vip(handler.headers, query or {}, secret=secret)
+    # Reverse reuse (2026-12-08): the pressing client's address, read
+    # once like the VIP flag. The walk's banked preference can only see
+    # an IP-bound row for the IP it was minted for, so the address rides
+    # into the walk — a caller with no provable address reads bound rows
+    # as no row, exactly as the stream route sees them.
+    client_ip = redact.client_ip(handler)
     # The caller's MEGA capability, read once like the VIP flag: only an
     # explicit JSON `true` counts — a client that cannot decrypt on-device
     # must never be served a mega winner, whatever it sends.
@@ -4868,7 +4893,8 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
                                       episode_id=episode_id,
                                       include_adult=bool(operator),
                                       is_vip=is_vip, operator=operator,
-                                      mega_decrypt=mega_decrypt)
+                                      mega_decrypt=mega_decrypt,
+                                      client_ip=client_ip)
     else:
         # Session 110: a bare release_id names one print — build its bundle
         # first (legacy translation applies to the NAMED print only) and
@@ -4936,12 +4962,13 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
                                 operator=operator)):
                         if acceptable is None:
                             acceptable = sibling_bundle
-                        if _release_has_verified_candidate(conn, sibling_id):
+                        if _release_has_verified_candidate(conn, sibling_id,
+                                                          client_ip=client_ip):
                             verified = sibling_bundle
                             break
                         if (banked is None
                                 and _release_has_servable_banked_candidate(
-                                    conn, sibling_id)):
+                                    conn, sibling_id, client_ip=client_ip)):
                             banked = sibling_bundle
                 if verified is not None:
                     bundle = verified
@@ -5067,7 +5094,8 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
                 extra={"tried": bundle.get("tried") or [],
                        "candidate_count": bundle.get("candidate_count")})
         return
-    if not _press_has_live_tier(conn, bundle, mega_decrypt=mega_decrypt):
+    if not _press_has_live_tier(conn, bundle, mega_decrypt=mega_decrypt,
+                                client_ip=client_ip):
         # Press-honest-409 (2026-12-03): the bundle is `playable` by
         # static classification, but every playable tier's copies carry
         # a fresh negative-cache failure and no banked row exists to

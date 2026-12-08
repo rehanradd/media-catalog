@@ -141,7 +141,7 @@ fun SeasonScreen(
     onOpenProviderPage: (streamId: String, title: String) -> Unit = { _, _ -> },
     onOpenDownloads: () -> Unit = {},
     /** 2-button detail (Nov 2026): play a file already on this device ("✓ Downloaded"). */
-    onPlayLocal: (uri: String, title: String) -> Unit = { _, _ -> },
+    onPlayLocal: (uri: String, title: String, startMs: Long) -> Unit = { _, _, _ -> },
     /** 2-button detail (Nov 2026): jump to another season of this title, when it has more than one. */
     onOpenSeason: (Int) -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(),
@@ -211,7 +211,7 @@ fun SeasonScreen(
                     onOpenProviderPage(event.streamId, event.title)
                 }
                 is DetailNavigationEvent.OpenExternal -> openInExternalPlayer(context, event.playUrl)
-                is DetailNavigationEvent.PlayLocal -> onPlayLocal(event.uri, event.title)
+                is DetailNavigationEvent.PlayLocal -> onPlayLocal(event.uri, event.title, event.startMs)
                 is DetailNavigationEvent.OpenDownloads -> onOpenDownloads()
                 is DetailNavigationEvent.DownloadNeedsPermission ->
                     downloadWithStoragePermission { viewModel.retryLastDownload() }

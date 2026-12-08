@@ -711,8 +711,12 @@ sealed class DetailNavigationEvent {
      * 2-button detail (Nov 2026): play a file already on this device
      * ("✓ Downloaded" on the Download button). The local Uri travels
      * the route — it is our own file, never an upstream address.
+     * Reverse reuse (8 Dec 2026): [startMs] is the position a Play tap
+     * must resume from — the work-scoped resume the stream path would
+     * have honoured. 0 means "start at the beginning"; the player still
+     * seeds from the file's own stored position when one exists.
      */
-    data class PlayLocal(val uri: String, val title: String) : DetailNavigationEvent()
+    data class PlayLocal(val uri: String, val title: String, val startMs: Long = 0L) : DetailNavigationEvent()
 
     /**
      * 2-button detail (Nov 2026): open the Downloads screen from a
@@ -2146,11 +2150,21 @@ class DetailViewModel @Inject constructor(
         }
         val uri = state.downloadedUri
         if (uri != null) {
+            // Reverse reuse (8 Dec 2026): the Download button's local play carries
+            // the resume too — the file is the next episode's (series) or the
+            // whole work's (movie), and the resume names that same episode, so
+            // the position applies. Before this the tap always started at 0:00
+            // even while a stream resume existed.
+            val layout = state.layout
+            val next = layout?.takeIf { it.isSeriesLike }
+                ?.let { nextUnwatchedEpisode(it, state.episodeProgress) }
+            val startMs = localPlayStartMs(state.resume, next?.first, next?.second)
             viewModelScope.launch {
                 _navEvents.emit(
                     DetailNavigationEvent.PlayLocal(
                         uri,
                         state.post?.let { it.cleanTitle ?: it.title } ?: "Stream",
+                        startMs,
                     ),
                 )
             }
@@ -4370,6 +4384,26 @@ class DetailViewModel @Inject constructor(
             }
             return
         }
+        // Reverse reuse (8 Dec 2026): this rung is already on the device — play the
+        // file, no network, no resolve, instant. The winner's handle first, then
+        // its same-band runner-ups: any same-quality copy on the device is the
+        // quality the tap asked for. The resume position rides along when the
+        // resume names this same scope; any other scope starts at 0 and the
+        // player still seeds from the file's own stored position.
+        val localUri = (listOf(effective.streamId) + effective.backupHandles)
+            .firstNotNullOfOrNull { localUriForHandle(_uiState.value.downloadedLocalUris, it) }
+        if (localUri != null) {
+            endPlayResolve()
+            viewModelScope.launch {
+                _navEvents.emit(
+                    DetailNavigationEvent.PlayLocal(
+                        localUri, title,
+                        localPlayStartMs(_uiState.value.resume, season, episode),
+                    ),
+                )
+            }
+            return
+        }
         PlayerSessionStore.Instance.stageFailover(effective.streamId, effective.backupHandles)
         stageAutoLadder(effective, ladder)
         // Screenshot pass 4 (1 Dec 2026): this is the one play path that
@@ -4515,6 +4549,26 @@ class DetailViewModel @Inject constructor(
         if (link == null) {
             _uiState.update { it.copy(actionMessage = "Nothing playable on this print yet.") }
             endPlayResolve()
+            return
+        }
+        // Reverse reuse (8 Dec 2026): a copy of this print is already on the device —
+        // play the file instead of paying for the bundle call. Any link of the print
+        // counts: every copy of a print is the same quality, so the first downloaded
+        // handle is the quality the tap asked for. Same resume rule as playLadder.
+        val localUri = print.links.firstNotNullOfOrNull {
+            localUriForHandle(_uiState.value.downloadedLocalUris, it.streamId)
+        }
+        if (localUri != null) {
+            endPlayResolve()
+            val title = _uiState.value.post?.let { it.cleanTitle ?: it.title } ?: "Stream"
+            viewModelScope.launch {
+                _navEvents.emit(
+                    DetailNavigationEvent.PlayLocal(
+                        localUri, title,
+                        localPlayStartMs(_uiState.value.resume, print.season, print.episodeFrom),
+                    ),
+                )
+            }
             return
         }
         // The server's own bundle first (plan §5 step 13): its winner is ranked from
@@ -5188,6 +5242,38 @@ data class ResumePoint(
 fun resumePointFor(rows: List<WatchHistoryEntity>): ResumePoint? {
     val row = rows.firstOrNull { it.resumable } ?: return null
     return ResumePoint(row.seasonNumber, row.episodeNumber, row.positionMs, row.durationMs)
+}
+
+/**
+ * Reverse reuse (8 Dec 2026): the local file for a play tap, or null.
+ * A rung whose handle is already on this device plays the file — no
+ * network, no resolve, instant. A rung with no local file streams as
+ * before. The map is handle-keyed, so a 720p file never answers a
+ * 1080p tap: the tap streams the quality it asked for. A blank stored
+ * URI is not a file.
+ */
+fun localUriForHandle(downloadedLocalUris: Map<String, String>, streamId: String): String? =
+    downloadedLocalUris[streamId].takeUnless { it.isBlank() }
+
+/**
+ * Reverse reuse (8 Dec 2026): the resume position a local play must
+ * start from, or 0. The position belongs to the episode, not the file:
+ * it applies only when the resume names the same scope the tap is
+ * about to play (same season/episode, or a whole-work resume for a
+ * tap that names no episode). A resume for another episode never moves
+ * a local play — that tap starts at 0 and the resume stays where it
+ * belongs. The caller still merges with the file's own stored position
+ * (the player takes the newer of the two), so this is a candidate,
+ * never an override.
+ */
+fun localPlayStartMs(resume: ResumePoint?, season: Int?, episode: Int?): Long {
+    if (resume == null) return 0L
+    if (season == null && episode == null) {
+        // A tap that names no episode (a movie): only a whole-work
+        // resume (season 0, episode 0) applies.
+        return if (resume.season == 0 && resume.episode == 0) resume.positionMs else 0L
+    }
+    return if (resume.season == season && resume.episode == episode) resume.positionMs else 0L
 }
 
 /** One entry per watched scope, keyed by (season, episode). */

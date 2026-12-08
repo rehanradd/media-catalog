@@ -1423,7 +1423,7 @@ class PlayerViewModel @Inject constructor(
      * this device, so no redirector and no upstream origin is involved — the bundle carries
      * the local content/file URI and every other control surface behaves exactly as usual.
      */
-    fun startLocalUri(uri: String, title: String) {
+    fun startLocalUri(uri: String, title: String, startMs: Long = 0L) {
         val clean = uri.trim()
         if (clean.isEmpty()) return
         if (_ui.value.bundle?.renditions?.firstOrNull()?.playback?.playUrl == clean) return
@@ -1456,8 +1456,15 @@ class PlayerViewModel @Inject constructor(
         // but this entry point never seeded it back, so a fresh process
         // always started at 0:00. Seed it first, as the stream path does;
         // a hung lookup never holds back Play (five seconds, then start).
+        // Reverse reuse (8 Dec 2026): the caller may carry a newer
+        // work-scoped position (a stream resume) than this file's own
+        // local seed — take the newer of the two, never move backwards.
+        // The merged seed rides the normal offer/loadNow flow, so a
+        // resume over the threshold still asks, exactly like a stream.
         viewModelScope.launch {
             withTimeoutOrNull(5_000) { seedResumeFromStoredPositions(clean, null) }
+            ResumeSeed.newerSeed(resumeByTarget[clean], null, startMs.takeIf { it > 0 })
+                ?.let { resumeByTarget[clean] = it }
             beginBundle(bundle, title, resumeKey = clean)
         }
     }

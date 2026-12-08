@@ -1273,8 +1273,8 @@ fun RaddStreamNavGraph(
                     onOpenDownloads = { navController.navigate(Screen.Downloads.route) { launchSingleTop = true } },
                     // 2-button detail (Nov 2026): play a file already on
                     // this device ("✓ Downloaded" on the Download button).
-                    onPlayLocal = { uri, title ->
-                        navController.navigate(Screen.PlayerLocal.createRoute(uri, title)) {
+                    onPlayLocal = { uri, title, startMs ->
+                        navController.navigate(Screen.PlayerLocal.createRoute(uri, title, startMs)) {
                             launchSingleTop = true
                         }
                     },
@@ -1366,8 +1366,8 @@ fun RaddStreamNavGraph(
                     onOpenDownloads = { navController.navigate(Screen.Downloads.route) { launchSingleTop = true } },
                     // 2-button detail (Nov 2026): play a file already on
                     // this device ("✓ Downloaded" on the Download button).
-                    onPlayLocal = { uri, title ->
-                        navController.navigate(Screen.PlayerLocal.createRoute(uri, title)) {
+                    onPlayLocal = { uri, title, startMs ->
+                        navController.navigate(Screen.PlayerLocal.createRoute(uri, title, startMs)) {
                             launchSingleTop = true
                         }
                     },
@@ -1488,6 +1488,10 @@ fun RaddStreamNavGraph(
                 arguments = listOf(
                     navArgument(Screen.PlayerLocal.ARG_URI) { type = NavType.StringType },
                     navArgument(Screen.PlayerLocal.ARG_TITLE) { type = NavType.StringType },
+                    navArgument(Screen.PlayerLocal.ARG_START_MS) {
+                        type = NavType.LongType
+                        defaultValue = 0L
+                    },
                 ),
             ) { backStackEntry ->
                 val localUri = Screen.PlayerLocal.decode(
@@ -1496,10 +1500,13 @@ fun RaddStreamNavGraph(
                 val title = Screen.PlayerLocal.decode(
                     backStackEntry.arguments?.getString(Screen.PlayerLocal.ARG_TITLE).orEmpty(),
                 )
+                // Reverse reuse (8 Dec 2026): the position a Play tap must resume from.
+                val startMs = backStackEntry.arguments?.getLong(Screen.PlayerLocal.ARG_START_MS) ?: 0L
                 PlayerScreen(
                     streamId = "",
                     title = title,
                     localUri = localUri,
+                    startMs = startMs,
                     onBackClick = { navController.popBackStack() },
                 )
             }

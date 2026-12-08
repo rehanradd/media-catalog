@@ -3478,6 +3478,78 @@ class V2PlayBankedPrintPreferenceTests(V2WireFixture):
         self.assertIsNone(self._lookup_cache(
             self._ledger_id(sibling), want="watch"))
 
+    # ── reverse reuse (2026-12-08): an IP-bound row the download press
+    # banked is visible to the play walk only for the IP it was minted
+    # for. The walk and the press must agree: the press serves the row
+    # to the same IP (`_servable_banked_hit`), so the walk must prefer
+    # its print for that IP — and ignore it for any other IP, where the
+    # press would re-resolve instead of 302-ing a foreign token.
+    # ─────────────────────────────────────────────────────────────────
+
+    def _bank_ip_bound(self, release_id, *, age_seconds, minted_ip):
+        """Bank one IP-bound servable file row for a print's first link."""
+        ledger_id = self._ledger_id(release_id)
+        now = time.time()
+        self._bank_cache(
+            ledger_id,
+            {"url": "https://pixeldrain.com/api/file/s2yMcLkb",
+             "mime_type": "video/mp4", "service": "pixeldrain",
+             "is_temporary": False, "expires_in": 7200.0,
+             "resolved_at": now - age_seconds,
+             "ip_bound": True, "minted_ip": minted_ip},
+            now=now)
+
+    def test_work_id_prefers_ip_bound_banked_sibling_for_matching_ip(self):
+        # Same shape as the aging-banked test, but the row is IP-bound:
+        # the walk prefers the sibling only when the caller proves the
+        # minted IP.
+        best, sibling = self._twin_prints("Cache Twins")
+        self._bank_ip_bound(sibling, age_seconds=3600,
+                            minted_ip="203.0.113.7")
+        self.assertFalse(api_v2._release_has_servable_banked_candidate(
+            self.conn, sibling),
+            "an IP-bound row is invisible without an IP to prove")
+        self.assertTrue(api_v2._release_has_servable_banked_candidate(
+            self.conn, sibling, client_ip="203.0.113.7"))
+        reply = self.post("/api/v2/play",
+                          {"work_id": self.work_ids["Cache Twins"]},
+                          headers={"X-Real-IP": "203.0.113.7"})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], sibling)
+        self.assertNotEqual(reply.json["release_id"], best)
+        self.assertTrue(reply.json["playable"])
+
+    def test_work_id_ignores_ip_bound_banked_sibling_for_other_ip(self):
+        # A foreign IP reads the bound row as no row: the walk falls
+        # back to the cold best print instead of preferring a sibling
+        # the press could never serve to this caller.
+        best, sibling = self._twin_prints("Cache Twins")
+        self._bank_ip_bound(sibling, age_seconds=3600,
+                            minted_ip="203.0.113.7")
+        self.assertFalse(api_v2._release_has_servable_banked_candidate(
+            self.conn, sibling, client_ip="198.51.100.9"))
+        reply = self.post("/api/v2/play",
+                          {"work_id": self.work_ids["Cache Twins"]},
+                          headers={"X-Real-IP": "198.51.100.9"})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], best)
+        self.assertNotEqual(reply.json["release_id"], sibling)
+        self.assertTrue(reply.json["playable"])
+
+    def test_verified_helper_sees_ip_bound_row_only_for_matching_ip(self):
+        # The fresh tier has the same gap as the servable tier: a
+        # minute-old IP-bound row is fresh-verified for its own IP and
+        # unknown to everyone else.
+        _best, sibling = self._twin_prints("Cache Twins")
+        self._bank_ip_bound(sibling, age_seconds=60,
+                            minted_ip="203.0.113.7")
+        self.assertFalse(api_v2._release_has_verified_candidate(
+            self.conn, sibling))
+        self.assertFalse(api_v2._release_has_verified_candidate(
+            self.conn, sibling, client_ip="198.51.100.9"))
+        self.assertTrue(api_v2._release_has_verified_candidate(
+            self.conn, sibling, client_ip="203.0.113.7"))
+
 
 # ── 2. provenance: nothing that names a source ever leaves ──────────────────
 

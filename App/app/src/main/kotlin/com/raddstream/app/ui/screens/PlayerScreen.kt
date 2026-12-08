@@ -156,6 +156,8 @@ fun PlayerScreen(
     /** REA #1: a post-play preview tile was tapped — open that title's Detail. */
     onOpenPost: (Int) -> Unit = {},
     localUri: String? = null,
+    /** Reverse reuse (8 Dec 2026): the position a Play tap must resume a local file from. */
+    startMs: Long = 0L,
     // SC §3 (Session 126): tapping an actor on the pause strip searches them, the
     // same route the detail screen's cast chips take. NAV-4: the expired-link
     // card's Home button.
@@ -171,9 +173,9 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    LaunchedEffect(streamId, localUri) {
+    LaunchedEffect(streamId, localUri, startMs) {
         if (!localUri.isNullOrBlank()) {
-            viewModel.startLocalUri(localUri, title)
+            viewModel.startLocalUri(localUri, title, startMs)
         } else if (streamId.isNotBlank()) {
             viewModel.startStreamHandle(streamId, title)
         }
