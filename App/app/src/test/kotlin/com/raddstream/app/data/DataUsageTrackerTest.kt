@@ -22,8 +22,10 @@ import org.robolectric.RobolectricTestRunner
 /**
  * Data Saver mode (Dec 2026): the usage tracker counts what the network
  * actually delivered, session and all-time, streamed and downloaded
- * separately — and persists the all-time totals only in 1 MB steps, so a
- * hot path never writes per segment.
+ * separately — the hot path auto-flushes only in 1 MB steps, so a
+ * segment read never writes per call, and an explicit flush writes
+ * whatever is pending, so nothing is lost when playback ends or a
+ * download completes.
  *
  * The repository is the real one (Robolectric Application context), so the
  * flush path writes through the real DataStore. The store is the shared
@@ -71,11 +73,16 @@ class DataUsageTrackerTest {
     }
 
     @Test
-    fun `flush persists only the totals that crossed one megabyte`() = runBlocking {
+    fun `flush persists whatever is pending, including sub-threshold bytes`() = runBlocking {
         val streamedBaseline = settings.dataUsageStreamedBytes.first()
         val downloadedBaseline = settings.dataUsageDownloadedBytes.first()
 
-        // 1.5 MB streamed crosses the threshold; 0.5 MB downloaded does not.
+        // 1.5 MB streamed crosses the auto-flush threshold; 0.5 MB
+        // downloaded does not — but an explicit flush writes both, so
+        // nothing is lost when playback ends or a download completes.
+        // (The 1 MB threshold only gates the hot-path auto-flush; flush
+        // itself persists whatever is pending. CI 47964420780 caught a
+        // test that asserted the opposite.)
         tracker.recordStreamed(1_500_000L)
         tracker.recordDownloaded(500_000L)
         tracker.flush()
@@ -84,10 +91,13 @@ class DataUsageTrackerTest {
             settings.dataUsageStreamedBytes.first { it >= streamedBaseline + 1_500_000L }
         }
         assertEquals(streamedBaseline + 1_500_000L, settings.dataUsageStreamedBytes.first())
-        assertEquals(downloadedBaseline, settings.dataUsageDownloadedBytes.first())
+        withTimeout(5_000L) {
+            settings.dataUsageDownloadedBytes.first { it >= downloadedBaseline + 500_000L }
+        }
+        assertEquals(downloadedBaseline + 500_000L, settings.dataUsageDownloadedBytes.first())
 
-        // Another 0.6 MB downloaded tips the pending 0.5 MB over 1 MB,
-        // so the next flush writes the whole 1.1 MB, not just the new 0.6.
+        // Another 0.6 MB downloaded: the next flush writes it, so the
+        // total reaches 1.1 MB.
         tracker.recordDownloaded(600_000L)
         tracker.flush()
 
@@ -100,7 +110,11 @@ class DataUsageTrackerTest {
     @Test
     fun `the transfer listener counts network deltas only, never cache hits`() {
         val listener = DataUsageTransferListener(tracker)
-        val source = ByteArrayDataSource(byteArrayOf())
+        // The array must be non-empty: ByteArrayDataSource rejects an
+        // empty one (IllegalArgumentException, CI 47964420780). The
+        // listener never reads from the source — it is only an identity
+        // for the callback — so the contents do not matter.
+        val source = ByteArrayDataSource(byteArrayOf(1, 2, 3))
         val spec = DataSpec(Uri.parse("https://example.com/video.mp4"))
 
         // Media3 reports the bytes of each read, not a running total,
