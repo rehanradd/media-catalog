@@ -3,6 +3,7 @@ package com.raddstream.app.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.RemoteConfigWatcher
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.UserRegion
 import com.raddstream.app.data.cache.ConnectivityProbe
@@ -34,6 +35,7 @@ import com.raddstream.app.sync.DeviceTrial
 import com.raddstream.app.sync.SyncAccountRepository
 import com.raddstream.app.ui.navigation.BroadcastTargeting
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -886,6 +889,43 @@ internal fun isStaleHero(items: List<Post>, currentYear: Int): Boolean {
     return newest < currentYear - 1
 }
 
+/**
+ * FIX 9 (Home network calls, audit S-3): the per-session cache of the
+ * v2-vs-v1 route decision, one entry per rail.
+ *
+ * A rail that falls back to v1 once — because v2 answered empty (a type
+ * the v2 side cannot serve) or because v2 did not answer at all (null:
+ * HTTP, IO or parse failure, see [CatalogRepository.browseWorksV2]) —
+ * goes straight to v1 on every later load in this Home session, instead
+ * of paying the v2 probe again and then the v1 call. A rail v2 serves
+ * keeps using v2. The cache lives in the ViewModel, so a new Home open
+ * re-probes v2 from scratch — a transient outage never strands a rail
+ * on v1 past the session. Rails load in parallel ([HomeViewModel.loadAll]
+ * uses `async`/`awaitAll`), so the map is a [ConcurrentHashMap]: several
+ * rails may record their decision at once.
+ *
+ * Deliberately per-rail, not session-wide: a v2 failure for one rail
+ * (a type v2 cannot serve, or a bad parameter) says nothing about the
+ * other rails, so a global "v2 is down" flag would wrongly push healthy
+ * rails onto v1. Each rail earns its own decision from its own answer.
+ */
+internal class HomeRouteDecisions {
+    private val v2ByRail = ConcurrentHashMap<String, Boolean>()
+
+    /** True when the rail may try v2 first; false goes straight to the v1 fallback. */
+    fun useV2(key: String): Boolean = v2ByRail[key] != false
+
+    /** v2 answered this rail with a non-empty page — v2 serves it. */
+    fun recordV2Served(key: String) {
+        v2ByRail[key] = true
+    }
+
+    /** v2 answered this rail with nothing, or did not answer at all — use v1 next time. */
+    fun recordV2NotServed(key: String) {
+        v2ByRail[key] = false
+    }
+}
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
@@ -899,6 +939,8 @@ class HomeViewModel @Inject constructor(
     private val settingsRepository: ServerSettingsRepository,
     private val syncAccountRepository: SyncAccountRepository,
     private val connectivityProbe: ConnectivityProbe,
+    /** FIX 9: the watcher already polls `/remote-config` — Home reads its body, never fetches it. */
+    private val remoteConfigWatcher: RemoteConfigWatcher,
     /** REA #5: the "Downloads For You" ledger — what Smart Downloads fetched. */
     private val downloadsForYouDao: DownloadsForYouDao,
     /** REA #5: the keeps list, so the row shows only episodes still on the device. */
@@ -919,6 +961,9 @@ class HomeViewModel @Inject constructor(
 
     /** A broadcast the viewer dismissed stays dismissed for this app session. */
     private val dismissedBroadcastIds = mutableSetOf<Int>()
+
+    /** FIX 9: the per-session v2-vs-v1 route decision, one entry per rail. */
+    private val routeDecisions = HomeRouteDecisions()
 
     init {
         observeContinueWatching()
@@ -945,7 +990,9 @@ class HomeViewModel @Inject constructor(
             loadAll(force = true)
         }
         loadFacets()
-        checkForUpdate()
+        // FIX 9: no duplicate `/remote-config` fetch — the watcher already
+        // polls it; Home observes the watcher's body instead.
+        observeRemoteConfig()
         askAppOpenAd()
     }
 
@@ -1494,7 +1541,10 @@ class HomeViewModel @Inject constructor(
     fun refresh() {
         loadAll(force = true)
         loadFacets()
-        checkForUpdate()
+        // FIX 9: a manual refresh asks the watcher to re-read
+        // `/remote-config`; the new body flows back through
+        // [observeRemoteConfig] instead of a second fetch here.
+        remoteConfigWatcher.refreshNow()
     }
 
     /**
@@ -1558,52 +1608,64 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
-     * Remote config is decoration on Home: an unreachable endpoint or a malformed body
-     * must never turn into an error banner over a catalog that loaded fine. One fetch
-     * serves three things — the update notice, the panel's sections and broadcasts,
-     * and the hide list — so a phone that got the body has all of them or none.
+     * FIX 9 (Home network calls, audit S-3): Home no longer fetches
+     * `/remote-config` itself. The watcher (started in
+     * `Application.onCreate`) already polls it every 5 minutes; this
+     * observes the watcher's last good body and applies the same update
+     * notice + panel feed whenever a new body arrives. A manual refresh
+     * asks the watcher to re-read ([RemoteConfigWatcher.refreshNow])
+     * instead of fetching here, so Home never pays the duplicate call.
+     * The body arrives when the watcher's poll completes — on a warm
+     * start it is already there, so the panel feed lands with the rails.
+     * Remote config is decoration on Home: an unreachable endpoint or a
+     * malformed body must never turn into an error banner over a catalog
+     * that loaded fine. One fetch serves three things — the update
+     * notice, the panel's sections and broadcasts, and the hide list —
+     * so a phone that got the body has all of them or none.
      */
-    private fun checkForUpdate() {
+    private fun observeRemoteConfig() {
         viewModelScope.launch {
-            val config = try {
-                catalogRepository.getRemoteConfig()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return@launch
-            }
-            // A degraded body is a shape guarantee, not the operator's
-            // decision: the settings row could not be read, so its sections,
-            // broadcasts, hides and update link are shipped defaults. Merging
-            // any of it would wipe the operator's real rails with defaults —
-            // the fail-open the server's own docstring warns about. Keep the
-            // last good state instead, exactly as the watcher does.
-            if (config.settingsUnavailable) return@launch
-            val notice = AppUpdate.from(config, Brand.versionCode)
-                ?.takeUnless { it.url == dismissedUpdateUrl }
-            // The audience for a targeted broadcast is decided here, from
-            // what this phone knows: the viewer's region card, and the tier
-            // the account store has actually loaded. A tier that has not
-            // loaded yet is unknown, not free — the filter hides both tiered
-            // broadcasts until it knows, rather than guessing.
-            val regionId = try {
-                settingsRepository.userRegion.first()
-            } catch (_: Exception) {
-                UserRegion.DEFAULT
-            }
-            val isVip = syncAccountRepository.entitlement.value?.vip
-            _uiState.update { state ->
-                val (sections, broadcasts) = mergePanelFeed(
-                    state.sections, config, dismissedBroadcastIds,
-                    regionId = regionId, isVip = isVip,
-                    appVersion = Brand.versionName,
-                )
-                state.copy(sections = sections, broadcasts = broadcasts, updateNotice = notice)
-            }
-            // A panel change re-deals the candidate pool (and the rails
-            // above "For you"), so the row is re-picked, not left stale.
-            refreshForYou()
+            remoteConfigWatcher.lastConfig
+                .filterNotNull()
+                .collect { config -> applyRemoteConfig(config) }
         }
+    }
+
+    /** The update notice + panel feed for one remote-config body. */
+    private suspend fun applyRemoteConfig(config: VipRemoteConfig) {
+        // A degraded body is a shape guarantee, not the operator's
+        // decision: the settings row could not be read, so its sections,
+        // broadcasts, hides and update link are shipped defaults. Merging
+        // any of it would wipe the operator's real rails with defaults —
+        // the fail-open the server's own docstring warns about. Keep the
+        // last good state instead, exactly as the watcher does. (The
+        // watcher only publishes good bodies, so this is a belt to the
+        // braces for a body that arrives through another path.)
+        if (config.settingsUnavailable) return
+        val notice = AppUpdate.from(config, Brand.versionCode)
+            ?.takeUnless { it.url == dismissedUpdateUrl }
+        // The audience for a targeted broadcast is decided here, from
+        // what this phone knows: the viewer's region card, and the tier
+        // the account store has actually loaded. A tier that has not
+        // loaded yet is unknown, not free — the filter hides both tiered
+        // broadcasts until it knows, rather than guessing.
+        val regionId = try {
+            settingsRepository.userRegion.first()
+        } catch (_: Exception) {
+            UserRegion.DEFAULT
+        }
+        val isVip = syncAccountRepository.entitlement.value?.vip
+        _uiState.update { state ->
+            val (sections, broadcasts) = mergePanelFeed(
+                state.sections, config, dismissedBroadcastIds,
+                regionId = regionId, isVip = isVip,
+                appVersion = Brand.versionName,
+            )
+            state.copy(sections = sections, broadcasts = broadcasts, updateNotice = notice)
+        }
+        // A panel change re-deals the candidate pool (and the rails
+        // above "For you"), so the row is re-picked, not left stale.
+        refreshForYou()
     }
 
     fun retrySection(key: String) {
@@ -1698,24 +1760,46 @@ class HomeViewModel @Inject constructor(
                     // it on both paths; the others ask for freshest-first ("newest").
                     // "New releases" never reaches here — it goes straight to v1
                     // above, because v2 has no release_date to sort by.
-                    val page = catalogRepository.browseWorksV2(
-                        type = section.type,
-                        sort = section.sort ?: "newest",
-                        limit = 18,
-                        industries = industryWireValues(section.industry),
-                    )
+                    // FIX 9: the route decision is cached per rail per session —
+                    // a rail that fell back to v1 once goes straight to v1,
+                    // instead of paying the v2 probe again on every load.
+                    val page = if (routeDecisions.useV2(section.key)) {
+                        catalogRepository.browseWorksV2(
+                            type = section.type,
+                            sort = section.sort ?: "newest",
+                            limit = 18,
+                            industries = industryWireValues(section.industry),
+                        )
+                    } else {
+                        null
+                    }
                     if (page != null && page.posts.isNotEmpty()) {
+                        routeDecisions.recordV2Served(section.key)
                         page.posts
-                    } else if (section.sort == "trending") {
-                        // "Most copies": the dedicated /api/v1/trending route
-                        // first, the list it replaces behind it — an old
-                        // server answers the old route, so the rail never
-                        // loses rows to a route it does not have yet.
-                        try {
-                            catalogRepository.getTrending(type = section.type, page = 1, limit = 18).results
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
+                    } else {
+                        // v2 did not serve this rail (empty page or no
+                        // answer) — remember it, so the next load skips
+                        // the v2 probe for this rail.
+                        routeDecisions.recordV2NotServed(section.key)
+                        if (section.sort == "trending") {
+                            // "Most copies": the dedicated /api/v1/trending route
+                            // first, the list it replaces behind it — an old
+                            // server answers the old route, so the rail never
+                            // loses rows to a route it does not have yet.
+                            try {
+                                catalogRepository.getTrending(type = section.type, page = 1, limit = 18).results
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                catalogRepository.getPosts(
+                                    type = section.type,
+                                    industry = section.industry,
+                                    sort = section.sort,
+                                    page = 1,
+                                    limit = 18,
+                                ).results
+                            }
+                        } else {
                             catalogRepository.getPosts(
                                 type = section.type,
                                 industry = section.industry,
@@ -1724,14 +1808,6 @@ class HomeViewModel @Inject constructor(
                                 limit = 18,
                             ).results
                         }
-                    } else {
-                        catalogRepository.getPosts(
-                            type = section.type,
-                            industry = section.industry,
-                            sort = section.sort,
-                            page = 1,
-                            limit = 18,
-                        ).results
                     }
                 }
             }

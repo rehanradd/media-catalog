@@ -3,6 +3,7 @@ package com.raddstream.app.data
 import com.raddstream.app.data.probe.ProbeConfig
 import com.raddstream.app.di.CacheScope
 import com.raddstream.app.network.DynamicServerDiscovery
+import com.raddstream.app.network.models.VipRemoteConfig
 import com.raddstream.app.player.AdCadenceGovernor
 import com.raddstream.app.repository.CatalogRepository
 import java.util.concurrent.atomic.AtomicBoolean
@@ -11,6 +12,9 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -41,6 +45,19 @@ class RemoteConfigWatcher @Inject constructor(
 
     /** Coalesces tap-spam on a manual refresh: one in-flight re-read at a time. */
     private val refreshing = AtomicBoolean(false)
+
+    /**
+     * FIX 9 (Home network calls): the last good remote-config body this
+     * watcher fetched, or null before the first successful poll. Home
+     * reads this instead of fetching `/remote-config` a second time per
+     * open — the watcher already polls it every 5 minutes, so a Home
+     * that fetched it too paid the same body twice. A failed or degraded
+     * poll leaves the last good body in place, exactly like the flag
+     * saves below; StateFlow only emits when the body actually changes,
+     * so a quiet poll costs observers nothing.
+     */
+    private val _lastConfig = MutableStateFlow<VipRemoteConfig?>(null)
+    val lastConfig: StateFlow<VipRemoteConfig?> = _lastConfig.asStateFlow()
 
     /** Idempotent: the Application calls this once, before any screen composes. */
     fun start() {
@@ -111,6 +128,11 @@ class RemoteConfigWatcher @Inject constructor(
         // operator's real values with defaults — the fail-open the server's
         // own docstring warns about. Keep the last good config instead.
         if (config.settingsUnavailable) return
+        // FIX 9: publish the body for Home (and any other reader) — the
+        // watcher is the one owner that fetches it, so a screen that needs
+        // the panel feed or the update notice reads this instead of
+        // paying a second `/remote-config` call for the same body.
+        _lastConfig.value = config
         // MX #9 — `flags.chromecast` IS mirrored now: the cast button exists,
         // so the switch has a feature to take away. The pureCinema pattern
         // exactly: the watcher writes the server's answer, the player reads
