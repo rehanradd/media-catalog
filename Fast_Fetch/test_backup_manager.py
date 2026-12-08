@@ -633,6 +633,176 @@ class FullGateTests(unittest.TestCase):
         self.assertEqual(main(["--verify-full-gate", "x.zst"]), 1)
 
 
+class TestG2Backup(unittest.TestCase):
+    """G2 daily-backup tools (landed 2026-12-08): freeze-stream + split + drill.
+
+    Offline, stdlib-only, temp-file based. The live freeze-stream path is NOT
+    run here (it stops the sweep and streams the production DB); it is proven
+    by the Dec 6 spike evidence (freeze 19.4 min, drill PASS on animepeak0).
+    These tests prove the three named tools' safe modes on synthetic data:
+    probe-compress (spike), segment + manifest (split), verify + drill.
+    G2 modules are imported lazily inside each test so a G2 import problem
+    cannot break the existing backup_manager suites above.
+    """
+
+    G2_TABLES = ("posts", "download_sources", "cat_links", "cat_works",
+                 "resolved_cache", "cat_releases")
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_dir = Path(self.tmp_dir.name)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _make_synthetic_db(self, path, rows_per_table=3):
+        conn = sqlite3.connect(str(path))
+        try:
+            for tbl in self.G2_TABLES:
+                conn.execute(f"CREATE TABLE {tbl} (id INTEGER PRIMARY KEY, v TEXT)")
+                for i in range(rows_per_table):
+                    conn.execute(f"INSERT INTO {tbl} (v) VALUES (?)", (f"{tbl}-{i}",))
+            conn.execute("CREATE TABLE adult_denylist (id INTEGER PRIMARY KEY, v TEXT)")
+            conn.execute("INSERT INTO adult_denylist (v) VALUES ('x')")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _gzip_stream(self, data, level=6):
+        import zlib
+
+        comp = zlib.compressobj(level, zlib.DEFLATED, 31)
+        return comp.compress(data) + comp.flush()
+
+    def _run_g2_split(self, stream_bytes, out_dir):
+        import g2_split
+
+        split_py = Path(g2_split.__file__)
+        r = subprocess.run(
+            ["python3", "-S", str(split_py), "--dir", str(out_dir)],
+            input=stream_bytes, capture_output=True, timeout=120)
+        return r
+
+    def test_g2_split_segments_and_manifest(self):
+        import hashlib
+        import json
+
+        raw = (b"radd-stream g2 synthetic backup\n" * 2000)
+        stream = self._gzip_stream(raw)
+        out_dir = Path(self.tmp_dir.name) / "split-ok"
+        r = self._run_g2_split(stream, out_dir)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        manifest_path = out_dir / "manifest.json"
+        self.assertTrue(manifest_path.exists())
+        manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(manifest["total_compressed_bytes"], len(stream))
+        self.assertEqual(manifest["whole_sha256"], hashlib.sha256(stream).hexdigest())
+        self.assertEqual(manifest["whole_md5"], hashlib.md5(stream).hexdigest())
+        self.assertTrue(manifest["gzip_eof"])
+        self.assertEqual(len(manifest["segments"]), 1)
+        seg = manifest["segments"][0]
+        seg_path = out_dir / seg["name"]
+        self.assertTrue(seg_path.exists())
+        self.assertEqual(seg_path.stat().st_size, seg["bytes"])
+        self.assertEqual(hashlib.sha256(seg_path.read_bytes()).hexdigest(),
+                         seg["sha256"])
+
+    def test_g2_split_incomplete_stream_rejected(self):
+        import json
+
+        raw = (b"radd-stream g2 synthetic backup\n" * 2000)
+        stream = self._gzip_stream(raw)
+        truncated = stream[: len(stream) // 2]
+        out_dir = Path(self.tmp_dir.name) / "split-bad"
+        r = self._run_g2_split(truncated, out_dir)
+        self.assertEqual(r.returncode, 3)
+        self.assertFalse((out_dir / "manifest.json").exists())
+        self.assertTrue((out_dir / "INCOMPLETE.txt").exists())
+        summary = json.loads((out_dir / "INCOMPLETE.txt").read_text())
+        self.assertFalse(summary["gzip_eof"])
+
+    def test_g2_drill_verify_decompress_counts_and_reject(self):
+        import hashlib
+        import json
+
+        # Build a synthetic backup via the splitter, then drill it.
+        db_path = Path(self.tmp_dir.name) / "synthetic.db"
+        self._make_synthetic_db(db_path)
+        raw = db_path.read_bytes()
+        stream = self._gzip_stream(raw)
+        out_dir = Path(self.tmp_dir.name) / "drill-backup"
+        r = self._run_g2_split(stream, out_dir)
+        self.assertEqual(r.returncode, 0)
+        manifest = json.loads((out_dir / "manifest.json").read_text())
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+            counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                      for t in self.G2_TABLES}
+        finally:
+            conn.close()
+        vm_manifest = {
+            "backup_id": "g2-test",
+            "zlib_level": 6, "source_db": str(db_path), "source_size": len(raw),
+            "page_count": page_count, "counts": counts,
+            "compressed_bytes": len(stream),
+            "sha256": hashlib.sha256(stream).hexdigest(),
+            "md5": hashlib.md5(stream).hexdigest(),
+            "stream_seconds": 0.0, "quiescent_after_stream": True,
+        }
+        stderr_path = out_dir / "manifest-stderr.log"
+        stderr_path.write_text("MANIFEST " + json.dumps(vm_manifest) + "\n")
+        import g2_drill
+
+        drill_py = Path(g2_drill.__file__)
+        r = subprocess.run(
+            ["python3", "-S", str(drill_py), "--dir", str(out_dir),
+             "--manifest-stderr", str(stderr_path)],
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("drill PASS", r.stdout + r.stderr)
+        restored = out_dir / "restored.db"
+        self.assertTrue(restored.exists())
+        self.assertEqual(restored.stat().st_size, len(raw))
+        # Tamper rejection: verify_segments must refuse a flipped segment.
+        ok, detail = g2_drill.verify_segments(str(out_dir), manifest)
+        self.assertTrue(ok)
+        seg = manifest["segments"][0]
+        seg_path = out_dir / seg["name"]
+        data = bytearray(seg_path.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        tamper_dir = Path(self.tmp_dir.name) / "drill-tampered"
+        tamper_dir.mkdir()
+        (tamper_dir / seg["name"]).write_bytes(bytes(data))
+        ok, detail = g2_drill.verify_segments(str(tamper_dir), manifest)
+        self.assertFalse(ok)
+
+    def test_g2_spike_probe_compress(self):
+        import g2_spike
+
+        spike_py = Path(g2_spike.__file__)
+        probe_file = Path(self.tmp_dir.name) / "probe.bin"
+        probe_file.write_bytes((b"compressible catalog bytes\n" * 5000))
+        r = subprocess.run(
+            ["python3", "-S", str(spike_py), "probe-compress", str(probe_file),
+             "--sample-mb", "1"],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("probe-compress done", r.stderr)
+
+    def test_g2_daily_backup_dry_run(self):
+        import g2_daily_backup
+
+        driver_py = Path(g2_daily_backup.__file__)
+        out_dir = Path(self.tmp_dir.name) / "daily-dryrun"
+        r = subprocess.run(
+            ["python3", "-S", str(driver_py), "--dry-run", "--dir", str(out_dir)],
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("dry-run PASS", r.stderr)
+        self.assertTrue((out_dir / "manifest.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
 
