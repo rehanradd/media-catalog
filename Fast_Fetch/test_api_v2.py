@@ -2349,6 +2349,53 @@ class V2DownloadPrepareTests(V2WireFixture):
         self.assertEqual(len(slots[0][2]), 4,
                          "the slot must carry all four prints' tier links")
 
+    def test_quality_slots_skip_linkless_print_so_fifth_print_reaches_slot(self):
+        # FD 1080p (2026-12-08): the band's prints are a hubcloud, a
+        # kmhd, a link-less 10xflix print (its only copy dead), a
+        # filmyzilla and a hdhub4u print whose hubcloud_10g backup
+        # resolves in 2.1 s. The link-less print filled one of the
+        # 1+3 print slots although it contributed no candidate, so the
+        # hdhub4u print never reached the slot and 1080p answered
+        # empty although a working copy existed. A print whose tier
+        # has no pressable link and no usable backup handle must not
+        # consume a slot — the next print gets it. FAILS without the
+        # fix (the slot carries only three tier links, the fifth
+        # print's link is missing).
+        self.assertEqual(api_v2._PREPARE_MAX_FALLBACK_PRINTS, 3,
+                         "the band carries best + three fallbacks")
+        self.add_post("vegamovies",
+                      "https://new1.vegamovies.lease/five-print-2024/",
+                      clean_title="Five Print", year=2024, releases=[
+                          {"release_title":
+                           "Five Print (2024) 1080p BluRay",
+                           "sources": [cdn("FP-1")]},
+                          {"release_title":
+                           "Five Print (2024) 1080p WEB-DL",
+                           "sources": [cdn("FP-2")]},
+                          {"release_title":
+                           "Five Print (2024) 1080p HDTV",
+                           "sources": [dead("FP-DEAD")]},
+                          {"release_title":
+                           "Five Print (2024) 1080p REMUX",
+                           "sources": [cdn("FP-4")]},
+                          {"release_title":
+                           "Five Print (2024) 1080p CAM",
+                           "sources": [cdn("FP-5")]}])
+        self.project(rev=2)
+        work_id = self._one(
+            "SELECT id FROM cat_works WHERE title = 'Five Print'")
+        print_ids = api_v2._prepare_candidate_prints(
+            self.conn, release_id=None, work_id=work_id, operator=False)
+        self.assertEqual(len(print_ids), 5, "five prints in the band")
+        slots = api_v2._prepare_quality_slots(
+            self.conn, print_ids, operator=False, is_vip=False,
+            secret=self.secret)
+        self.assertEqual([q for q, _b, _c, _t in slots], ["1080p"])
+        self.assertEqual(slots[0][3], 4,
+                         "four tier links: the link-less print is skipped")
+        self.assertEqual(len(slots[0][2]), 4,
+                         "the slot must carry the fifth print's tier link")
+
     def test_page_only_print_is_excluded_without_a_resolve(self):
         self.add_post("vegamovies",
                       "https://new1.vegamovies.lease/page-only-2024/",

@@ -4187,6 +4187,18 @@ def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):
             order.append(quality)
         if len(group["prints"]) >= 1 + _PREPARE_MAX_FALLBACK_PRINTS:
             continue
+        # A print whose tier has no pressable link and no usable
+        # backup handle contributes nothing — it must not consume one
+        # of the 1+3 print slots (FD 1080p, 2026-12-08: the 10xflix
+        # print's only copy was dead, so its tier had no link and no
+        # backups, yet it filled a slot and hid the hdhub4u print
+        # whose hubcloud_10g backup resolves in 2.1 s). Skip it so
+        # the next print gets the slot.
+        _link = tier.get("link") or {}
+        if _prepare_ledger_for_link(conn, _link) is None and not any(
+                redact.parse_token(str(h), secret) is not None
+                for h in (tier.get("backup_handles") or [])):
+            continue
         group["prints"].append(tier)
     slots = []
     for quality in order:
