@@ -9,6 +9,7 @@ import com.raddstream.app.data.cache.ByteRangeManifestDao
 import com.raddstream.app.data.cache.CacheFileDao
 import com.raddstream.app.data.cache.CacheTaskDao
 import com.raddstream.app.data.local.AdCadenceDao
+import com.raddstream.app.data.local.ApiResponseCacheDao
 import com.raddstream.app.data.local.AppDatabase
 import com.raddstream.app.data.local.CatalogFtsDao
 import com.raddstream.app.data.local.DownloadsForYouDao
@@ -147,6 +148,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
                 AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16,
             )
             // The ladder 1 → 7 is continuous, so this fallback never fires for a known schema;
             // it is a last resort against an unknown future version, and no step may ever be
@@ -228,6 +230,11 @@ object DatabaseModule {
     @Provides
     fun provideDownloadsForYouDao(database: AppDatabase): DownloadsForYouDao {
         return database.downloadsForYouDao()
+    }
+
+    @Provides
+    fun provideApiResponseCacheDao(database: AppDatabase): ApiResponseCacheDao {
+        return database.apiResponseCacheDao()
     }
 }
 

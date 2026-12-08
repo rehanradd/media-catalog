@@ -2,12 +2,17 @@ package com.raddstream.app.repository
 
 import android.util.Log
 import com.raddstream.app.data.ServerSettingsRepository
+import com.raddstream.app.data.local.ApiResponseCacheDao
 import com.raddstream.app.data.local.CatalogFtsDao
 import com.raddstream.app.data.local.CatalogFtsEntity
 import com.raddstream.app.network.ApiProvider
 import com.raddstream.app.network.bearerHeader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import com.raddstream.app.network.models.ContactRequest
 import com.raddstream.app.network.models.FacetsResponse
 import com.raddstream.app.network.models.LiveFillRequest
@@ -48,6 +53,13 @@ class CatalogRepository @Inject constructor(
      * in-memory cache and simply do not seed the index.
      */
     private val catalogFtsDao: CatalogFtsDao? = null,
+    /**
+     * Fix 4 (API response caching, Dec 2026): the Room half of the
+     * short-TTL response cache. Null in the tests that build this
+     * repository by hand — then the routes keep their in-memory cache
+     * and simply do not survive a process death.
+     */
+    private val apiResponseCacheDao: ApiResponseCacheDao? = null,
 ) {
     /**
      * F9 (Batch B): the last few hundred list rows, by post id, in memory.
@@ -73,6 +85,147 @@ class CatalogRepository @Inject constructor(
      * clock, and the cache needs none — its own tests drive it directly.
      */
     private val detailMemoryCache = DetailMemoryCache()
+
+    /**
+     * Fix 4 (API response caching, Dec 2026): the short-TTL cache for
+     * detail, search and browse answers — memory first, Room second, so
+     * a repeat visit answers without a round-trip and a repeat visit
+     * after a process death answers from disk while the row is fresh.
+     * Detail also keeps its parsed-object memory cache above; this one
+     * is the layer that survives the process.
+     */
+    private val apiResponseCache = ApiResponseCache(apiResponseCacheDao)
+
+    /**
+     * Fix 4: the keys with a stale-while-revalidate refresh already in
+     * flight — a second stale serve for the same key returns the stale
+     * copy without launching a second refresh. A set, not a map: the
+     * job itself holds the work, the key only dedupes it.
+     */
+    private val refreshingKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Fix 4: the scope stale serves revalidate on. Process-lifetime, like
+     * the repository itself — a refresh that outlives the screen that
+     * triggered it is the point, not a leak: it lands the fresh answer
+     * in the cache for the next open. Never cancelled, so a refresh is
+     * only ever cut short by its own failure, which is swallowed.
+     */
+    private val refreshScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
+    /**
+     * Fix 4: one cache key for one list request — the kind, the server
+     * and every parameter that changes the answer, in order. Nulls read
+     * as empty, lists as comma-joined, so two calls that would ask the
+     * server the same question share one entry, and two calls that would
+     * ask different questions never share one. The server is part of the
+     * key for the same reason it is part of [DetailCacheKey]: a viewer
+     * who switches catalog servers must never be served the old server's
+     * page for the same query.
+     */
+    private fun listCacheKey(kind: String, server: String, vararg parts: Any?): String =
+        buildString {
+            append(kind)
+            append('|')
+            append(server)
+            for (part in parts) {
+                append('|')
+                append(
+                    when (part) {
+                        is List<*> -> part.joinToString(",")
+                        else -> part?.toString().orEmpty()
+                    },
+                )
+            }
+        }
+
+    /**
+     * Fix 4: one Room key for one parsed detail — the same identity as
+     * [DetailCacheKey], flattened. The audio rides along because the
+     * server orders the tiers by the preferred audio, so the same title
+     * in two languages can answer differently.
+     */
+    private fun detailRoomKey(key: DetailCacheKey): String = when (key) {
+        is DetailCacheKey.V1 -> "detail:v1:${key.postId}|${key.server}|${key.audio.orEmpty()}"
+        is DetailCacheKey.V2 -> "detail:v2:${key.workId}|${key.server}|${key.audio.orEmpty()}"
+    }
+
+    /**
+     * Fix 4: the fetch with its cache around it — fresh inside [ttlMs]
+     * answers with no network call; stale answers at once AND re-asks in
+     * the background, so the next open is fresh; a miss fetches, stores
+     * the success and answers it. A fetch that answers null stores
+     * nothing: a failure must never poison a later open. A fetch that
+     * throws on the miss path throws exactly as it did before the cache
+     * existed — the callers that fall back on null and the callers that
+     * catch a throw both keep their contract; only the stale path
+     * swallows the refresh's failure, because the stale copy already
+     * answered.
+     */
+    private suspend fun <T : Any> cachedFetch(
+        key: String,
+        ttlMs: Long,
+        clazz: Class<T>,
+        fetch: suspend () -> T?,
+    ): T? {
+        apiResponseCache.getFresh(key, ttlMs, clazz)?.let { return it }
+        apiResponseCache.getStale(key, clazz)?.let { stale ->
+            launchBackgroundRefresh(key) {
+                val fresh = try {
+                    fetch()
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
+                    null
+                }
+                if (fresh != null) apiResponseCache.put(key, fresh)
+            }
+            return stale
+        }
+        val fresh = fetch() ?: return null
+        apiResponseCache.put(key, fresh)
+        return fresh
+    }
+
+    /**
+     * Fix 4: [cachedFetch] for a fetch that never answers null (the v1
+     * list routes) — the answer is the page, never a null the caller
+     * would have to explain. The `error` is unreachable by construction
+     * (a null here would mean the fetch answered null), and says so.
+     */
+    private suspend fun <T : Any> cachedFetchValue(
+        key: String,
+        ttlMs: Long,
+        clazz: Class<T>,
+        fetch: suspend () -> T,
+    ): T = cachedFetch(key, ttlMs, clazz, fetch)
+        ?: error("cachedFetch answered null for a fetch that never answers null: $key")
+
+    /**
+     * Fix 4: re-ask [key] in the background, once at a time. A cancelled
+     * refresh is rethrown (a cancelled scope must end cancelled, never
+     * swallow into silence); any other failure is dropped — the stale
+     * copy already answered, and a failed refresh is a miss on the next
+     * open, never an error on this one.
+     */
+    private fun launchBackgroundRefresh(key: String, refresh: suspend () -> Unit) {
+        if (!refreshingKeys.add(key)) return
+        refreshScope.launch {
+            try {
+                try {
+                    refresh()
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
+                    // Dropped: see the KDoc above.
+                }
+            } finally {
+                refreshingKeys.remove(key)
+            }
+        }
+    }
 
     /**
      * The server this process is talking to, for the memory-cache key — a
@@ -204,24 +357,35 @@ class CatalogRepository @Inject constructor(
         page: Int = 1,
         limit: Int = 20,
     ): PostsResponse {
-        val response = apiProvider.current().getPosts(
-            query = query?.takeIf(String::isNotBlank),
-            type = type,
-            industry = industry,
-            genre = genre,
-            language = language,
-            quality = quality,
-            sort = sort,
-            freeOnly = freeOnly,
-            workRef = workRef,
-            page = page,
-            limit = limit,
+        // Fix 4: a query-bearing page is a search answer (5 min), any
+        // other list is a browse answer (10 min) — the same page the
+        // v2 routes cache, under the same TTLs, so a repeat search or a
+        // revisited rail answers from the cache instead of re-fetching.
+        val ttlMs = if (!query.isNullOrBlank()) SEARCH_TTL_MS else BROWSE_TTL_MS
+        val key = listCacheKey(
+            "list:v1", cacheServer(), query?.trim(), type, industry, genre,
+            language, quality, sort, freeOnly, workRef, page, limit,
         )
-        // F9 (Batch B): every list page feeds the fallback cache, so a
-        // detail tap on one of these rows can still name its title when
-        // the detail call itself fails.
-        cachePosts(response.results)
-        return response
+        return cachedFetchValue(key, ttlMs, PostsResponse::class.java) {
+            val response = apiProvider.current().getPosts(
+                query = query?.takeIf(String::isNotBlank),
+                type = type,
+                industry = industry,
+                genre = genre,
+                language = language,
+                quality = quality,
+                sort = sort,
+                freeOnly = freeOnly,
+                workRef = workRef,
+                page = page,
+                limit = limit,
+            )
+            // F9 (Batch B): every list page feeds the fallback cache, so a
+            // detail tap on one of these rows can still name its title when
+            // the detail call itself fails.
+            cachePosts(response.results)
+            response
+        }
     }
 
     /**
@@ -235,13 +399,18 @@ class CatalogRepository @Inject constructor(
         page: Int = 1,
         limit: Int = 20,
     ): PostsResponse {
-        val response = apiProvider.current().getTrending(
-            type = type,
-            page = page,
-            limit = limit,
-        )
-        cachePosts(response.results)
-        return response
+        // Fix 4: the "Most copies" rail is a browse answer (10 min) — a
+        // revisit inside the window answers from the cache.
+        val key = listCacheKey("trending:v1", cacheServer(), type, page, limit)
+        return cachedFetchValue(key, BROWSE_TTL_MS, PostsResponse::class.java) {
+            val response = apiProvider.current().getTrending(
+                type = type,
+                page = page,
+                limit = limit,
+            )
+            cachePosts(response.results)
+            response
+        }
     }
 
     /**
@@ -254,13 +423,17 @@ class CatalogRepository @Inject constructor(
         page: Int = 1,
         limit: Int = 20,
     ): PostsResponse {
-        val response = apiProvider.current().getRelated(
-            workId = workId,
-            page = page,
-            limit = limit,
-        )
-        cachePosts(response.results)
-        return response
+        // Fix 4: the "Because you watch" rail is a browse answer (10 min).
+        val key = listCacheKey("related:v1", cacheServer(), workId, page, limit)
+        return cachedFetchValue(key, BROWSE_TTL_MS, PostsResponse::class.java) {
+            val response = apiProvider.current().getRelated(
+                workId = workId,
+                page = page,
+                limit = limit,
+            )
+            cachePosts(response.results)
+            response
+        }
     }
 
     /**
@@ -339,6 +512,51 @@ class CatalogRepository @Inject constructor(
         if (!warm) {
             detailMemoryCache.get(cacheKey)?.let { return it }
         }
+        // Fix 4: the Room layer under the memory cache — a repeat open
+        // after a process death answers from disk while the row is fresh
+        // (10 min), and a stale row answers at once while a background
+        // refresh re-asks. A warm read skips both layers: its job is the
+        // server-side pre-resolve, and serving from disk would skip it
+        // exactly like serving from memory would.
+        val roomKey = detailRoomKey(cacheKey)
+        if (!warm) {
+            apiResponseCache.getFresh<PostDetail>(roomKey, DETAIL_MEMORY_CACHE_TTL_MS)?.let { detail ->
+                detailMemoryCache.put(cacheKey, detail)
+                return detail
+            }
+            apiResponseCache.getStale<PostDetail>(roomKey)?.let { stale ->
+                detailMemoryCache.put(cacheKey, stale)
+                launchBackgroundRefresh(roomKey) {
+                    val fresh = try {
+                        fetchPostDetailNetwork(postId, warm = false, audioKey)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (fresh != null) apiResponseCache.put(roomKey, fresh)
+                }
+                return stale
+            }
+        }
+        val detail = fetchPostDetailNetwork(postId, warm, audioKey) ?: return null
+        detailMemoryCache.put(cacheKey, detail)
+        apiResponseCache.put(roomKey, detail)
+        return detail
+    }
+
+    /**
+     * The network half of [getPostDetail]: one `GET /api/v1/posts/{id}`
+     * round-trip, with the ask/failure contract the KDoc above spells
+     * out. No cache reads or writes here — the caller owns those, so a
+     * background refresh re-asks the network instead of re-serving the
+     * stale row it is supposed to replace.
+     */
+    private suspend fun fetchPostDetailNetwork(
+        postId: Int,
+        warm: Boolean,
+        audioKey: String?,
+    ): PostDetail? {
         val response = try {
             apiProvider.current().getPostDetail(
                 postId,
@@ -392,7 +610,6 @@ class CatalogRepository @Inject constructor(
         }
         if (response.success && response.data != null) {
             indexDetail(response.data)
-            detailMemoryCache.put(cacheKey, response.data)
             return response.data
         }
         return null
@@ -437,38 +654,46 @@ class CatalogRepository @Inject constructor(
         cursor: String? = null,
         industries: List<String>? = null,
     ): V2BrowsePage? {
-        val response = try {
-            apiProvider.current().browseWorks(
-                type = type,
-                sort = sort,
-                limit = limit,
-                cursor = cursor,
-                industries = industries,
-            )
-        } catch (_: HttpException) {
-            return null
-        } catch (_: IOException) {
-            return null
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (_: Exception) {
-            // Search-crash fix (2026-11-28): a Gson parse failure
-            // (JsonSyntaxException, a RuntimeException) used to escape here
-            // and crash callers that are not inside a catch. Null means
-            // "fall back", exactly like an HTTP or IO failure.
-            return null
-        }
-        if (!response.ok) return null
-        val posts = response.items.map { it.toPost() }
-        // F9 (Batch B): v2 browse pages feed the fallback cache too.
-        cachePosts(posts)
-        return V2BrowsePage(
-            posts = posts,
-            nextCursor = response.nextCursor,
-            hasMore = response.hasMore,
-            totalEstimate = response.totalEstimate,
-            totalCapped = response.totalCapped == true,
+        // Fix 4: a browse page is a browse answer (10 min) — revisiting a
+        // rail, or paging back to a page already walked, answers from the
+        // cache. A null (any failure) still stores nothing.
+        val key = listCacheKey(
+            "browse:v2", cacheServer(), type, sort, limit, cursor, industries,
         )
+        return cachedFetch(key, BROWSE_TTL_MS, V2BrowsePage::class.java) {
+            val response = try {
+                apiProvider.current().browseWorks(
+                    type = type,
+                    sort = sort,
+                    limit = limit,
+                    cursor = cursor,
+                    industries = industries,
+                )
+            } catch (_: HttpException) {
+                return@cachedFetch null
+            } catch (_: IOException) {
+                return@cachedFetch null
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (_: Exception) {
+                // Search-crash fix (2026-11-28): a Gson parse failure
+                // (JsonSyntaxException, a RuntimeException) used to escape here
+                // and crash callers that are not inside a catch. Null means
+                // "fall back", exactly like an HTTP or IO failure.
+                return@cachedFetch null
+            }
+            if (!response.ok) return@cachedFetch null
+            val posts = response.items.map { it.toPost() }
+            // F9 (Batch B): v2 browse pages feed the fallback cache too.
+            cachePosts(posts)
+            V2BrowsePage(
+                posts = posts,
+                nextCursor = response.nextCursor,
+                hasMore = response.hasMore,
+                totalEstimate = response.totalEstimate,
+                totalCapped = response.totalCapped == true,
+            )
+        }
     }
 
     /**
@@ -487,34 +712,43 @@ class CatalogRepository @Inject constructor(
         industries: List<String>? = null,
         qualities: List<String>? = null,
     ): V2BrowsePage? {
-        val response = try {
-            apiProvider.current().searchWorks(
-                query = query, sort = sort, limit = limit, cursor = cursor, type = type,
-                genres = genres, industries = industries, qualities = qualities,
-            )
-        } catch (_: HttpException) {
-            return null
-        } catch (_: IOException) {
-            return null
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (_: Exception) {
-            // Search-crash fix (2026-11-28): same as browseWorksV2 — a Gson
-            // parse failure must fall back to null, never escape to a caller
-            // outside a catch. Cancellation still propagates.
-            return null
-        }
-        if (!response.ok) return null
-        val posts = response.items.map { it.toPost() }
-        // F9 (Batch B): v2 search pages feed the fallback cache too.
-        cachePosts(posts)
-        return V2BrowsePage(
-            posts = posts,
-            nextCursor = response.nextCursor,
-            hasMore = response.hasMore,
-            totalEstimate = response.totalEstimate,
-            totalCapped = response.totalCapped == true,
+        // Fix 4: a search page is a search answer (5 min) — re-running the
+        // same query, or paging back to a page already walked, answers
+        // from the cache. A null (any failure) still stores nothing.
+        val key = listCacheKey(
+            "search:v2", cacheServer(), query.trim(), sort, limit, cursor,
+            type, genres, industries, qualities,
         )
+        return cachedFetch(key, SEARCH_TTL_MS, V2BrowsePage::class.java) {
+            val response = try {
+                apiProvider.current().searchWorks(
+                    query = query, sort = sort, limit = limit, cursor = cursor, type = type,
+                    genres = genres, industries = industries, qualities = qualities,
+                )
+            } catch (_: HttpException) {
+                return@cachedFetch null
+            } catch (_: IOException) {
+                return@cachedFetch null
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (_: Exception) {
+                // Search-crash fix (2026-11-28): same as browseWorksV2 — a Gson
+                // parse failure must fall back to null, never escape to a caller
+                // outside a catch. Cancellation still propagates.
+                return@cachedFetch null
+            }
+            if (!response.ok) return@cachedFetch null
+            val posts = response.items.map { it.toPost() }
+            // F9 (Batch B): v2 search pages feed the fallback cache too.
+            cachePosts(posts)
+            V2BrowsePage(
+                posts = posts,
+                nextCursor = response.nextCursor,
+                hasMore = response.hasMore,
+                totalEstimate = response.totalEstimate,
+                totalCapped = response.totalCapped == true,
+            )
+        }
     }
 
     /**
@@ -596,6 +830,51 @@ class CatalogRepository @Inject constructor(
         val audioKey = audio?.takeIf { it.isNotBlank() }
         val cacheKey = DetailCacheKey.V2(workId, cacheServer(), audioKey)
         detailMemoryCache.get(cacheKey)?.let { return V2DetailResult.Found(it) }
+        // Fix 4: the Room layer under the memory cache — a repeat open
+        // after a process death answers from disk while the row is fresh
+        // (10 min), and a stale row answers at once while a background
+        // refresh re-asks. Only a Found detail is ever stored, so a
+        // transient failure or an unavailable title leaves the cache
+        // alone, exactly like the memory layer.
+        val roomKey = detailRoomKey(cacheKey)
+        apiResponseCache.getFresh<PostDetail>(roomKey, DETAIL_MEMORY_CACHE_TTL_MS)?.let { detail ->
+            detailMemoryCache.put(cacheKey, detail)
+            return V2DetailResult.Found(detail)
+        }
+        apiResponseCache.getStale<PostDetail>(roomKey)?.let { stale ->
+            detailMemoryCache.put(cacheKey, stale)
+            launchBackgroundRefresh(roomKey) {
+                val result = try {
+                    fetchWorkDetailV2Network(workId, audioKey)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
+                    null
+                }
+                (result as? V2DetailResult.Found)?.detail?.let { apiResponseCache.put(roomKey, it) }
+            }
+            return V2DetailResult.Found(stale)
+        }
+        val result = fetchWorkDetailV2Network(workId, audioKey)
+        (result as? V2DetailResult.Found)?.detail?.let { detail ->
+            detailMemoryCache.put(cacheKey, detail)
+            apiResponseCache.put(roomKey, detail)
+        }
+        return result
+    }
+
+    /**
+     * The network half of [fetchWorkDetailV2]: the v2 detail round-trip
+     * plus the `work_ref` bridge, with the transient-vs-unavailable
+     * contract the KDoc above spells out. No cache reads or writes here
+     * — the caller owns those, so a background refresh re-asks the
+     * network instead of re-serving the stale row it is supposed to
+     * replace.
+     */
+    private suspend fun fetchWorkDetailV2Network(
+        workId: Long,
+        audioKey: String?,
+    ): V2DetailResult {
         val response = try {
             apiProvider.current().getWorkDetail(workId)
         } catch (ex: CancellationException) {
@@ -703,7 +982,6 @@ class CatalogRepository @Inject constructor(
         val detail = response.toPostDetail(baseUrl, v1PostId, castNames, seasonArtwork)
             ?: return V2DetailResult.Unavailable
         indexDetail(detail)
-        detailMemoryCache.put(cacheKey, detail)
         return V2DetailResult.Found(detail)
     }
 

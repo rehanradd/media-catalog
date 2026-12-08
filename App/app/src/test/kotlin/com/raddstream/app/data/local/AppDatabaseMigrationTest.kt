@@ -11,21 +11,22 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * Flow-audit #25, proven on a real database instead of asserted in prose: a device stamped
- * at schema version 2 with a saved favorite must climb 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 and still hold
- * that favorite at the top. The builder used here registers the same fourteen migrations as
+ * at schema version 2 with a saved favorite must climb 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 and still hold
+ * that favorite at the top. The builder used here registers the same fifteen migrations as
  * `DatabaseModule` but NO destructive fallback — with a gap in the ladder Room throws rather
  * than silently wiping rows, and if the hand-written 2 → 3 DDL drifts from the entities,
  * Room's schema validation throws the first time the migrated database is opened.
  *
- * The climb runs to 15 because that is the ladder that ships: version 9 is the Live TV
+ * The climb runs to 16 because that is the ladder that ships: version 9 is the Live TV
  * favourites table and version 10 is the followed-series table, and a device at version 2 is
  * exactly the device that has never been told whether its saved rows are adult or unavailable,
- * so it must arrive at 15 with its rows, its stamps unset, and nothing rebuilt — plus version
+ * so it must arrive at 16 with its rows, its stamps unset, and nothing rebuilt — plus version
  * 10's `followed_series` table, empty and writable, and version 11's `catalog_fts` search
  * index, empty and prefix-searchable, and version 12's `watch_history.imdbRating` column,
  * NULL on every row the climb carried, and version 13's `title_feedback` table, empty and
  * writable, and version 14's `title_sync_prefs` table, empty and writable, and version 15's
- * `downloads_for_you` table, empty and writable.
+ * `downloads_for_you` table, empty and writable, and version 16's `api_response_cache`
+ * table, empty and writable.
  *
  * x86_64-only like every Robolectric suite (see the arm64 exclusion in `app/build.gradle.kts`):
  * this is the hosted-CI proof that the pure-text schema guards cannot provide.
@@ -34,7 +35,7 @@ import org.robolectric.RobolectricTestRunner
 class AppDatabaseMigrationTest {
 
     @Test
-    fun `a version-2 database upgrades to 15 with its favorites intact`() {
+    fun `a version-2 database upgrades to 16 with its favorites intact`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "upgrade_from_2.db"
         context.deleteDatabase(dbName)
@@ -68,6 +69,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
                 AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16,
             )
             .build()
 
@@ -84,7 +86,7 @@ class AppDatabaseMigrationTest {
             }
             runtime.query("PRAGMA user_version").use { cursor ->
                 assertTrue(cursor.moveToFirst())
-                assertEquals(15, cursor.getInt(0))
+                assertEquals(16, cursor.getInt(0))
             }
 
             // Version 8's two answers arrive UNSET. A row this old was saved by a build that
@@ -189,6 +191,16 @@ class AppDatabaseMigrationTest {
                 assertTrue("version 15's table must survive the 2 → 15 climb", cursor.moveToFirst())
                 assertEquals("Episode 2", cursor.getString(0))
                 assertEquals("h-2", cursor.getString(1))
+            }
+            // Version 16's response cache arrives with the climb and takes
+            // a row — a cached answer is a row, and it reads back as one.
+            runtime.execSQL(
+                "INSERT INTO api_response_cache (cacheKey, payload, cachedAtMs) " +
+                    "VALUES ('search:v2|https://example|jawan', '{\"posts\":[]}', 1)",
+            )
+            runtime.query("SELECT payload FROM api_response_cache WHERE cacheKey = 'search:v2|https://example|jawan'").use { cursor ->
+                assertTrue("version 16's table must survive the 2 → 16 climb", cursor.moveToFirst())
+                assertEquals("{\"posts\":[]}", cursor.getString(0))
             }
         } finally {
             db.close()

@@ -89,6 +89,12 @@ import com.raddstream.app.data.cache.CacheTaskEntity
  * Nov 2026). It is a new table with no prior data, real DDL like 5 and 7: the row is what the
  * Home row and the storage budget both read, and a fetch the viewer never asked to lose must
  * not be dropped by an upgrade.
+ *
+ * Version 16 adds `api_response_cache`, the disk half of the short-TTL API response cache
+ * (Fix 4, Dec 2026): one row per cached answer (detail, search, browse) as Gson JSON under
+ * the key that names the request. It is a new table with no prior data, real DDL like 5 and
+ * 7: the destructive fallback would still take `favorite_posts` with it, and a cache that
+ * costs a saved list to install is not a cache the app should ship.
  */
 @Database(
     entities = [
@@ -106,8 +112,9 @@ import com.raddstream.app.data.cache.CacheTaskEntity
         TitleFeedback::class,
         TitleSyncPrefs::class,
         DownloadsForYouEntry::class,
+        ApiResponseCacheEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -125,6 +132,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun titleFeedbackDao(): TitleFeedbackDao
     abstract fun titleSyncPrefsDao(): TitleSyncPrefsDao
     abstract fun downloadsForYouDao(): DownloadsForYouDao
+    abstract fun apiResponseCacheDao(): ApiResponseCacheDao
 
     companion object {
         /**
@@ -436,6 +444,29 @@ abstract class AppDatabase : RoomDatabase() {
                         "handle TEXT NOT NULL, sizeBytes INTEGER, " +
                         "fetchedAt INTEGER NOT NULL, " +
                         "PRIMARY KEY(postId, season, episode))",
+                )
+            }
+        }
+
+        /**
+         * Version 16 adds `api_response_cache`, the disk half of the
+         * short-TTL API response cache (Fix 4, Dec 2026). One statement for
+         * the table plus its stamp index, no existing row touched — the
+         * table starts empty and fills from traffic. The DDL below must
+         * equal Room's own output for [ApiResponseCacheEntity]: a drift is
+         * caught the first time a device opens the migrated database,
+         * exactly like the 2 → 3 step.
+         */
+        val MIGRATION_15_16: Migration = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `api_response_cache` (" +
+                        "`cacheKey` TEXT NOT NULL, `payload` TEXT NOT NULL, " +
+                        "`cachedAtMs` INTEGER NOT NULL, PRIMARY KEY(`cacheKey`))",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_api_response_cache_cachedAtMs` " +
+                        "ON `api_response_cache` (`cachedAtMs`)",
                 )
             }
         }
