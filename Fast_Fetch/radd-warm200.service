@@ -1,0 +1,18 @@
+[Unit]
+Description=Warm the top 200 live titles (pre-resolve play + download links)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/radd-stream
+User=ubuntu
+# The live DB through the symlink, so a live-DB swap never needs a unit edit.
+Environment=RADD_DB_PATH=/home/ubuntu/radd-stream-data/fast_fetch.db
+ExecStart=/usr/bin/python3 -S /opt/radd-stream/Fast_Fetch/prefetch_worker.py --once --live --limit 200 --workers 2 --load-ceiling 4.0 --max-wait-seconds 300
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=7200
+
+[Install]
+WantedBy=multi-user.target

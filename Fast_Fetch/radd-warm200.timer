@@ -1,0 +1,15 @@
+[Unit]
+Description=Warm the top 200 live titles every 2 hours
+
+[Timer]
+# Every 2h at :30 past odd hours. The phase is deliberate: it avoids the
+# autocrawl slots, the merged-catalog sweep, the pre-peak fill, the evening
+# top-up and the catalog backup. The evening peak is covered by the 17:30
+# and 19:30 runs; the 21:30 run tops it up for the tail.
+OnCalendar=*-*-* 01,03,05,07,09,11,13,15,17,19,21,23:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=radd-warm200.service
+
+[Install]
+WantedBy=timers.target

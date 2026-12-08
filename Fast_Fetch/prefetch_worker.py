@@ -85,8 +85,19 @@ Usage:
     python3 -S Fast_Fetch/prefetch_worker.py --once          # single pass
     python3 -S Fast_Fetch/prefetch_worker.py --once --fill   # pre-peak fill, top 200
     python3 -S Fast_Fetch/prefetch_worker.py --once --topup  # evening top-up, top 100
+    python3 -S Fast_Fetch/prefetch_worker.py --once --live   # warm-200: the LIVE DB
     python3 -S Fast_Fetch/prefetch_worker.py --dry-run       # show plan only
     python3 -S Fast_Fetch/prefetch_worker.py --limit 3 --db /tmp/scratch.db
+
+Warm-200 (--live, 2026-12-08): the default modes warm the MERGED
+catalog, but the live API serves the LIVE DB — only 3 of 132 pool
+rows exist in the live download_sources, so the merged warm is ~99%
+wasted for live users. --live selects the top 200 LIVE works
+(demand first, then link-count/quality/rating/recency, all
+available_stream=1) and warms, per work, the best link per band for
+play AND a file row per band for download. It yields while a gate
+holds the sweep (/tmp/fast-probe-sweep.stop). See the warm200 design
+note beside this file.
 """
 
 from __future__ import annotations
@@ -209,6 +220,41 @@ HUBCLOUD_FAMILY_SERVICES = ("fsl_r2", "hubcloud_10g", "hubcloud")
 #: (same pattern as the autocrawl's /tmp/radd_autocrawl.lock).
 PREFETCH_LOCK_PATH = "/tmp/radd-prefetch.lock"
 AUTOCRAWL_LOCK_PATH = "/tmp/radd_autocrawl.lock"
+
+#: Warm-200 (live mode, 2026-12-08): the prefetch worker warms the
+#: MERGED catalog by default, but the live API serves the LIVE DB — and
+#: only 3 of 132 pool rows exist in the live download_sources (measured
+#: live: 130/132 are merged ids the live API never looks up). --live
+#: warms the live DB instead (cat_works/cat_releases/cat_links, ids
+#: via ledger_link_id, exactly as catalog_api mints them), so the
+#: banked rows are the ones a live play/download actually looks up.
+#: The live DB is read through the fast_fetch.db symlink
+#: (RADD_DB_PATH in the warm200 unit), so it always tracks the current
+#: live file across swaps.
+#: Bands warmed per title (best first by band rank, capped): the
+#: playable bands the ladder returns, at most this many — typically
+#: 1080p/720p/480p. A band whose winner resolves to a playlist banks
+#: play-only; the download file row comes from the best file-kind
+#: backup in the same band (see live_band_links).
+WARM_BANDS_PER_TITLE = 3
+#: File kinds a download row may be banked from. A 'url' backup is a
+#: cloud_page the resolver unwraps: resolved with want="download" it
+#: yields a file (or fails and banks nothing), so it qualifies — and
+#: it must, because cloud_page is the live catalog's dominant kind.
+#: An embed/bridge never qualifies (the player cannot start them).
+WARM_FILE_KINDS = ("direct", "download", "url")
+#: Gate stop file (fast-probe-sweep.stop): a --live run yields when a
+#: gate holds the sweep, exactly like g2_daily_backup refuses. The
+#: warmer reads the live DB read-only and writes only the ops bank, but
+#: a gate is re-projecting/swapping the DB, so rows banked mid-gate
+#: could be for links about to change. The merged modes do not check
+#: it (unchanged behaviour).
+GATE_STOP_FILE = "/tmp/fast-probe-sweep.stop"
+#: user_state.db (watch_observations) lives beside the ledger; the
+#: demand read derives its path from the ledger dir unless
+#: RADD_USER_STATE_DB names it. Missing/unreadable answers "no watch
+#: demand" — never an error.
+USER_STATE_ENV = "RADD_USER_STATE_DB"
 
 
 def _tuning_knob(name, default):
@@ -560,6 +606,368 @@ def fill_links_for_post(conn: sqlite3.Connection, tiers, post_id: int) -> list[i
     return links
 
 
+def _norm_title_for_match(title) -> str:
+    """A title reduced to letters/digits for the demand title+year fallback.
+
+    The demand ledger's merged post titles and the live works' titles
+    are the same film under different punctuation/case ("Final
+    Destination" vs "Final Destination (2000)"), so the fallback
+    compares this normalised form plus the year — never a substring
+    match, which would happily map a sequel onto its parent.
+    """
+    import re as _re
+    text = str(title or "").lower()
+    text = _re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
+def select_priority_works_live(conn: sqlite3.Connection, limit: int,
+                               only_ids: tuple[int, ...] | None = None,
+                               ) -> list[sqlite3.Row]:
+    """Top `limit` LIVE works by the ledger's only honest popularity proxy.
+
+    The live twin of `select_priority_posts`: priority is how many
+    prints and mirrors the live catalog holds for the work
+    (COUNT DISTINCT cat_releases + COUNT DISTINCT cat_links),
+    tie-broken by quality, rating, then recency — the same shape as
+    the "trending" sort the browse API already publishes. Two
+    differences from the merged pick, both load-bearing for a live
+    warmer: `available_stream = 1` restricts the pool to works that
+    CAN be warm (the merged pick wastes 69-78 of 200 slots on posts
+    with no playable link at all), and the adult exclusion is the
+    live flag (`is_18_plus = 0`) — the live DB already folded twins,
+    so there is no unflagged-twin row left to exclude the way the
+    merged pick must. `only_ids` restricts the pick to those works
+    (the demand pins) under the SAME exclusion.
+    """
+    sql = """
+        SELECT w.id AS work_id,
+               w.title AS title,
+               COUNT(DISTINCT r.id) + COUNT(DISTINCT l.id) AS priority
+        FROM cat_works w
+        LEFT JOIN cat_releases r ON r.work_id = w.id
+        LEFT JOIN cat_links l ON l.work_id = w.id
+        WHERE w.is_18_plus = 0 AND w.available_stream = 1
+        """
+    params: list = []
+    if only_ids:
+        sql += " AND w.id IN (%s)" % ", ".join("?" for _ in only_ids)
+        params.extend(int(i) for i in only_ids)
+    sql += """
+        GROUP BY w.id
+        ORDER BY priority DESC, w.best_quality_score DESC,
+                 w.imdb_rating DESC, w.updated_at DESC, w.id DESC
+        LIMIT ?
+        """
+    params.append(int(limit))
+    return conn.execute(sql, params).fetchall()
+
+
+#: Projection kind -> tiers kind for live cat_links rows. The live
+#: projection (catalog_v2.classify_link) speaks its own words
+#: (cdn_direct / cloud_page / bridge / embed / download_only); the
+#: ranking (tiers) speaks direct / url / download / hls_manifest.
+#: The row's `playability` decides whether a cloud_page is a stream
+#: to resolve (url) or a download-only page (download). An embed is
+#: never playable (Doraemon 2026: the player cannot start it, and
+#: catalog_api._link_playable agrees) — it stays `embed` so tiers
+#: refuses it, and a bridge stays `bridge` (playability "none").
+#: Without this translation the ladder sees kinds it does not know
+#: (cloud_page/cdn_direct score the 40-point default and are never
+#: playable), so 190 of the 200 selected live works warmed nothing.
+_LIVE_KIND_MAP = {
+    "cdn_direct": "direct",
+    "download_only": "download",
+}
+
+
+def _tiers_kind(row: dict) -> str:
+    """The tiers kind for one live cat_links row."""
+    kind = str(row.get("kind") or "").lower()
+    if kind in _LIVE_KIND_MAP:
+        return _LIVE_KIND_MAP[kind]
+    if kind == "cloud_page":
+        playability = str(row.get("playability") or "").lower()
+        if playability in ("stream", "both", "resolve_required"):
+            return "url"
+        return "download"
+    return kind
+
+
+def live_band_links(conn: sqlite3.Connection, tiers,
+                    work_id: int) -> list[dict]:
+    """The per-band links a live warm warms for one work (live mode only).
+
+    The live twin of `fill_links_for_post`: builds the merged ladder
+    from the work's cat_releases/cat_links (link dicts carry
+    id=ledger_link_id, exactly as catalog_api mints the pressable
+    handle — never the projected cat id, which 404s after a rebuild)
+    and returns, per playable band (best first, at most
+    WARM_BANDS_PER_TITLE), the winner's ledger id plus the best
+    file-kind backups in the same band. A band whose winner resolves
+    to a playlist banks play-only; the download file row comes from
+    one of those backups (kind in WARM_FILE_KINDS). A work with no
+    playable band warms nothing — same as the fill's download-only
+    rule. The ladder build is CAPPED at FILL_MAX_RELEASES releases
+    (same E92 cap as the fill): a series work can hold thousands of
+    releases, and a missed band is a missed warm, never a wrong
+    answer, because the press re-verifies cold tiers live.
+    """
+    ladders = []
+    for release in conn.execute(
+            "SELECT * FROM cat_releases WHERE work_id = ?"
+            " ORDER BY quality_score DESC LIMIT ?",
+            (int(work_id), FILL_MAX_RELEASES)):
+        links = []
+        for row in conn.execute(
+                "SELECT * FROM cat_links WHERE release_id = ?"
+                " AND ledger_link_id IS NOT NULL", (release["id"],)):
+            link = dict(row)
+            link["id"] = int(row["ledger_link_id"])
+            # Translate the projection kind to the tiers vocabulary
+            # (see _tiers_kind): without it the ladder cannot rank or
+            # play the live catalog's cloud_page/cdn_direct links.
+            link["kind"] = _tiers_kind(link)
+            links.append(link)
+        if not links:
+            continue
+        ladders.append(tiers.for_release(
+            {"quality": release["resolution"] or release["quality_label"],
+             "codec": release["codec"],
+             "size_bytes": release["size_bytes"],
+             "resolution": release["resolution"],
+             "quality_label": release["quality_label"]},
+            links))
+    if not ladders:
+        return []
+    merged = tiers.merge(ladders)
+    playable = [t for t in merged.get("tiers", [])
+                if t.get("playable") and t.get("link")]
+    if not playable:
+        return []
+    playable.sort(key=lambda t: tiers.band_rank(t["band"]))
+    out = []
+    for tier in playable[:WARM_BANDS_PER_TITLE]:
+        winner = tier["link"]
+        winner_id = winner.get("id")
+        if winner_id is None:
+            continue
+        file_backups = []
+        for backup in tier.get("backups") or []:
+            if backup is None:
+                continue
+            kind = str(backup.get("kind") or "").lower()
+            if kind not in WARM_FILE_KINDS:
+                continue
+            backup_id = backup.get("id")
+            if backup_id is None or int(backup_id) == int(winner_id):
+                continue
+            file_backups.append(int(backup_id))
+        out.append({"band": tier["band"],
+                    "winner": int(winner_id),
+                    "winner_kind": str(winner.get("kind") or "").lower(),
+                    "file_backups": file_backups})
+    return out
+
+
+def _queue_live_download(ops_conn, ledger_conn, resolved_cache, band, now,
+                         min_fresh, failure_backoff, todo, title,
+                         banked_kind=None, deferred_bands=None):
+    """Queue a band's download file row when the winner cannot serve it.
+
+    `banked_kind` is the winner's banked kind when it is already warm
+    ('file' or 'playlist'); None when the winner is cold and the
+    stored kind (band["winner_kind"]) decides instead. A file winner
+    needs nothing — its row serves download too. A playlist winner
+    needs the first file backup that is not already warm and not in
+    backoff, resolved with want="download". An uncertain stored kind
+    ('url'/'resolve') cannot decide yet — the band is recorded in
+    `deferred_bands` for the post-Phase-2 pass, once the banked kind
+    is known. Never raises: a download row that cannot be decided is
+    a cold download, not an error.
+    """
+    try:
+        file_backups = band.get("file_backups") or []
+        if not file_backups:
+            return
+        if banked_kind is not None:
+            if banked_kind == "file":
+                return
+        else:
+            stored = str(band.get("winner_kind") or "").lower()
+            if stored in WARM_FILE_KINDS:
+                return
+            if stored not in ("hls_manifest", "dash_manifest"):
+                if deferred_bands is not None:
+                    deferred_bands.append(
+                        (band["winner"], title, list(file_backups)))
+                return
+        for backup in file_backups:
+            if now < failure_backoff.get(backup, 0.0):
+                continue
+            hit = resolved_cache.lookup_cache(
+                ops_conn, backup, want="download", now=now,
+                ledger_conn=ledger_conn)
+            if hit is not None and horizon_seconds_left(hit, now) >= min_fresh:
+                return  # a file row is already warm for this band
+            todo.append((backup, title, "download"))
+            return
+    except Exception:      # noqa: BLE001 — a cold download is not an error
+        return
+
+
+def _live_work_for_post(live_conn, post_row) -> int | None:
+    """One merged post row -> its live work id, or None.
+
+    The demand ledger names merged post ids; the live warmer needs
+    live work ids. Three tries, most exact first: the post's imdb_id,
+    then its tmdb_id, then a normalised title+year match (exact, and
+    unique — an ambiguous title maps to nothing rather than to the
+    wrong film). A mapped work must be public and streamable, or it
+    is not warmable and maps to nothing.
+    """
+    try:
+        imdb_id = (post_row["imdb_id"] or "").strip() if "imdb_id" in post_row.keys() else ""
+        tmdb_id = post_row["tmdb_id"] if "tmdb_id" in post_row.keys() else None
+        for column, value in (("imdb_id", imdb_id), ("tmdb_id", tmdb_id)):
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            row = live_conn.execute(
+                "SELECT id FROM cat_works WHERE %s = ?"
+                " AND is_18_plus = 0 AND available_stream = 1" % column,
+                (value,)).fetchone()
+            if row is not None:
+                return int(row[0])
+        title = _norm_title_for_match(
+            post_row["clean_title"] or post_row["title"])
+        year = post_row["year"]
+        if title and year:
+            rows = live_conn.execute(
+                "SELECT id FROM cat_works WHERE is_18_plus = 0"
+                " AND available_stream = 1 AND year = ?",
+                (int(year),)).fetchall()
+            matches = [int(r[0]) for r in rows
+                       if _norm_title_for_match(
+                           _live_work_title(live_conn, int(r[0]))) == title]
+            if len(matches) == 1:
+                return matches[0]
+    except Exception:      # noqa: BLE001 — an unmappable post is no demand
+        return None
+    return None
+
+
+def _live_work_title(live_conn, work_id: int) -> str:
+    try:
+        row = live_conn.execute(
+            "SELECT title FROM cat_works WHERE id = ?",
+            (int(work_id),)).fetchone()
+        return str(row[0] or "") if row else ""
+    except Exception:      # noqa: BLE001 — a missing title is no match
+        return ""
+
+
+def _demand_live_work_ids(ops_conn, live_conn, *, limit: int = 20,
+                          user_state_conn=None) -> tuple[int, ...]:
+    """Live work ids real demand names, hottest first (live mode only).
+
+    Two real signals, no invented popularity:
+    * `shared_warm_demand` (ops): merged post ids with cold presses in
+      the last DEMAND_WINDOW_HOURS, hottest first, mapped to live
+      works via _live_work_for_post. A post that never entered the
+      live DB (or maps to a flagged/unstreamable work) drops out.
+    * `watch_observations` (user_state): live work_keys users actually
+      watched, most recent first — already live keys, no mapping.
+      The connection is opened by the caller when available; None
+      means "no watch signal", never an error.
+    Capped at `limit` so demand can never crowd out the priority pick.
+    Never raises: an unreadable ledger answers ().
+    """
+    try:
+        import resolved_cache
+        ids: list[int] = []
+        if _has_table(ops_conn, "shared_warm_demand") and \
+                _ledger_has_table(live_conn, "posts"):
+            hours = resolved_cache.DEMAND_WINDOW_HOURS
+            stamp = time.localtime(time.time() - float(hours) * 3600)
+            cutoff_day = time.strftime("%Y-%m-%d", stamp)
+            rows = ops_conn.execute(
+                "SELECT d.work_id, SUM(d.cold_presses) AS presses"
+                " FROM shared_warm_demand d"
+                " WHERE (d.day, d.hour) >= (?, ?)"
+                " GROUP BY d.work_id HAVING presses >= ?"
+                " ORDER BY presses DESC, d.work_id ASC LIMIT ?",
+                (cutoff_day, stamp.tm_hour,
+                 int(resolved_cache.DEMAND_MIN_PRESSES),
+                 int(limit))).fetchall()
+            for row in rows:
+                post = live_conn.execute(
+                    "SELECT * FROM posts WHERE id = ?",
+                    (int(row[0]),)).fetchone()
+                if post is None:
+                    continue
+                work_id = _live_work_for_post(live_conn, post)
+                if work_id is not None and work_id not in ids:
+                    ids.append(work_id)
+        if user_state_conn is not None:
+            try:
+                rows = user_state_conn.execute(
+                    "SELECT work_key, MAX(last_seen_at) AS last_seen"
+                    " FROM watch_observations GROUP BY work_key"
+                    " ORDER BY last_seen DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+                for row in rows:
+                    hit = live_conn.execute(
+                        "SELECT id FROM cat_works WHERE work_key = ?"
+                        " AND is_18_plus = 0 AND available_stream = 1",
+                        (str(row[0]),)).fetchone()
+                    if hit is not None and int(hit[0]) not in ids:
+                        ids.append(int(hit[0]))
+            except Exception:      # noqa: BLE001 — no watch signal
+                pass
+        return tuple(ids[:int(limit)])
+    except Exception:      # noqa: BLE001 — an unreadable ledger is no demand
+        return ()
+
+
+def _user_state_conn(ledger_path):
+    """A read-only user_state.db connection beside the ledger, or None.
+
+    watch_observations lives in user_state.db, next to the ledger
+    file; RADD_USER_STATE_DB names it when it lives elsewhere.
+    Fail-open by design: a missing/unreadable file means "no watch
+    demand", and the caller must treat None exactly that way.
+    """
+    try:
+        import os as _os
+        path = _os.environ.get(USER_STATE_ENV)
+        if not path:
+            base = Path(ledger_path).expanduser().resolve() \
+                if ledger_path else None
+            if base is None:
+                return None
+            path = str(base.parent / "user_state.db")
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True,
+                               timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+    except Exception:      # noqa: BLE001 — no watch signal
+        return None
+
+
+def _gate_holds_sweep(stop_file) -> bool:
+    """True when a gate owns the sweep (the stop file exists).
+
+    The live warmer yields while a gate is open: the gate is
+    re-projecting/swapping the DB, so rows banked mid-gate could be
+    for links about to change. A missing/unreadable path answers
+    False — a warmer that cannot see the file must not invent a gate.
+    """
+    try:
+        return Path(stop_file).exists()
+    except Exception:      # noqa: BLE001 — an unreadable path is no gate
+        return False
+
+
 def _hubcloud_family_ids(conn: sqlite3.Connection, source_ids) -> set[int]:
     """Source ids whose stored link belongs to the hubcloud family.
 
@@ -619,7 +1027,7 @@ def horizon_seconds_left(row: dict, now: float) -> float:
 def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
                    load_ceiling, max_wait_seconds: float | None = None,
                    fail_backoff, verbose, _failure_backoff,
-                   delay=0.0, ledger_path=None):
+                   delay=0.0, ledger_path=None, want: str = "either"):
     """Resolve one source and bank it.
 
     Returns one of "resolved", "failed", "resolved_gated",
@@ -632,7 +1040,11 @@ def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
     is dead), and bank the answer on the caller's own ops connection. A broken
     resolve never kills the daemon; it is a cold link with a backoff.
     `delay` staggers parallel starts so two workers do not hit the same
-    host in the same instant.
+    host in the same instant. `want` is the resolve contract ("either"
+    for the shipped sweep/fill, "watch" for a live play rung,
+    "download" for a live file row): a playlist offered to a download
+    caller is discarded by the resolver itself, so a download row is
+    always a file.
     """
     if delay:
         sleep_chunks(delay)
@@ -658,6 +1070,7 @@ def _resolve_one(*, fast_fetch, resolved_cache, source_id, title,
         # banked on disk for presses to reuse — a press never waits on a
         # solve. (load-gated above: the sweep yields under load first.)
         result = fast_fetch.resolve_live_source(source_id, v2=True,
+                                                want=want,
                                                 background=True,
                                                 allow_pow_solve=True)
     except Exception as exc:  # a broken resolve must not kill the daemon
@@ -772,7 +1185,9 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                   workers: int = 1, warmup_count: int | None = None,
                   mode: str = "sweep", pins: tuple[int, ...] = (),
                   demand: bool = False,
-                  ledger_path: str | Path | None = None) -> dict:
+                  ledger_path: str | Path | None = None,
+                  live: bool = False,
+                  gate_stop_file: str | Path | None = None) -> dict:
     """One sweep: select the priority titles, resolve the cold ones.
 
     `ledger_path` is the ledger to read (None: --db / RADD_DB_PATH /
@@ -801,6 +1216,17 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
     instead of cold for every press until the next run. `stats` gains
     "demand" (hot works that survived selection). A sweep ignores it: the
     sweeps exist to keep the pool fresh, not to chase the evening peak.
+
+    `live=True` (warm-200) warms the LIVE DB instead of the merged
+    catalog: the selection is the top `limit` live works (demand
+    first, then link-count/quality/rating/recency, all
+    available_stream=1), and each work warms its best link per band
+    for play plus a file row per band for download (see
+    `live_band_links`). `stats` gains "bands" (bands warmed) and
+    "download_rows" (file rows banked for download). A live run yields
+    at once when the gate stop file exists (`gate_stop_file`, default
+    GATE_STOP_FILE) — a gate is re-projecting/swapping the DB, so
+    rows banked mid-gate could be for links about to change.
     """
     import fast_fetch
     import resolved_cache
@@ -808,10 +1234,14 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
 
     stats = {"posts": 0, "pins": 0, "tier1": 0, "links": 0, "warm": 0,
              "resolved": 0, "failed": 0, "skipped_no_link": 0, "gated": 0,
-             "demand": 0}
+             "demand": 0, "bands": 0, "download_rows": 0}
     if _prefetch_paused():
         log("prefetching is paused by the operator (panel pause "
             "prefetch_global); sweep skipped.")
+        return stats
+    if live and _gate_holds_sweep(
+            gate_stop_file if gate_stop_file is not None else GATE_STOP_FILE):
+        log("gate holds the sweep (stop file exists); warm-200 yields.")
         return stats
     workers = max(1, int(workers or 1))
     now = time.time()
@@ -821,64 +1251,141 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
     # is the only ledger writer (plan §3.1), so no init/commit runs on
     # it here — the cache table it used to carry lives in the ops file.
     with _ledger_ro_conn(ledger_path) as conn:
-        if mode == "fill" and demand:
-            with _resolved_cache_conn(conn) as ops_conn:
-                demand_ids = _demand_pin_ids(ops_conn, conn)
-            pins = tuple(dict.fromkeys((*pins, *demand_ids)))
-        if mode == "fill" and pins:
-            pinned = select_priority_posts(conn, len(pins), only_ids=pins)
-            order = {pid: idx for idx, pid in enumerate(pins)}
-            pinned = sorted(pinned,
-                            key=lambda r: order.get(r["post_id"], len(order)))
-            stats["pins"] = len(pinned)
-            if demand:
-                stats["demand"] = len(
-                    [p for p in pinned if p["post_id"] in set(demand_ids)])
-            pinned_ids = {r["post_id"] for r in pinned}
-            rest = [p for p in
-                    select_priority_posts(conn, limit + len(pinned))
-                    if p["post_id"] not in pinned_ids]
-            posts = pinned + rest[:max(0, limit - len(pinned))]
+        deferred_bands: list[tuple[int, str, list[int]]] = []
+        if live:
+            # Warm-200: demand pins first (live work ids), then the
+            # live priority pick to fill the pool. The user_state
+            # connection is opened here (fail-open: None means no
+            # watch signal) and closed with the sweep.
+            user_state_conn = _user_state_conn(ledger_path)
+            try:
+                with _resolved_cache_conn(conn) as ops_conn:
+                    demand_ids = _demand_live_work_ids(
+                        ops_conn, conn, user_state_conn=user_state_conn)
+                pins = tuple(dict.fromkeys((*pins, *demand_ids)))
+                if pins:
+                    pinned = select_priority_works_live(
+                        conn, len(pins), only_ids=pins)
+                    order = {wid: idx for idx, wid in enumerate(pins)}
+                    pinned = sorted(
+                        pinned,
+                        key=lambda r: order.get(r["work_id"], len(order)))
+                    stats["pins"] = len(pinned)
+                    stats["demand"] = len(
+                        [p for p in pinned
+                         if p["work_id"] in set(demand_ids)])
+                    pinned_ids = {r["work_id"] for r in pinned}
+                    rest = [w for w in select_priority_works_live(
+                        conn, limit + len(pinned))
+                        if w["work_id"] not in pinned_ids]
+                    works = pinned + rest[:max(0, limit - len(pinned))]
+                else:
+                    works = select_priority_works_live(conn, limit)
+            finally:
+                if user_state_conn is not None:
+                    user_state_conn.close()
+            stats["posts"] = len(works)
+            if verbose or dry_run:
+                log(f"selected {len(works)} priority live titles")
         else:
-            posts = select_priority_posts(conn, limit)
-        stats["posts"] = len(posts)
-        if verbose or dry_run:
-            log(f"selected {len(posts)} priority titles")
-        # Phase 1 (serial, cheap): which posts need a resolve at all. A
+            if mode == "fill" and demand:
+                with _resolved_cache_conn(conn) as ops_conn:
+                    demand_ids = _demand_pin_ids(ops_conn, conn)
+                pins = tuple(dict.fromkeys((*pins, *demand_ids)))
+            if mode == "fill" and pins:
+                pinned = select_priority_posts(conn, len(pins), only_ids=pins)
+                order = {pid: idx for idx, pid in enumerate(pins)}
+                pinned = sorted(pinned,
+                                key=lambda r: order.get(r["post_id"], len(order)))
+                stats["pins"] = len(pinned)
+                if demand:
+                    stats["demand"] = len(
+                        [p for p in pinned if p["post_id"] in set(demand_ids)])
+                pinned_ids = {r["post_id"] for r in pinned}
+                rest = [p for p in
+                        select_priority_posts(conn, limit + len(pinned))
+                        if p["post_id"] not in pinned_ids]
+                posts = pinned + rest[:max(0, limit - len(pinned))]
+            else:
+                posts = select_priority_posts(conn, limit)
+            stats["posts"] = len(posts)
+            if verbose or dry_run:
+                log(f"selected {len(posts)} priority titles")
+        # Phase 1 (serial, cheap): which titles need a resolve at all. A
         # fill warms up to two links per title (start rung + auto rung);
-        # a sweep warms the one Tier-1 winner. Lookups run on one short
-        # ops_read, closed before Phase 2 so its read snapshot cannot
-        # pin the ops WAL while the resolves run. A ledger with no cache
-        # table at all is a miss here, never an exception — the table
-        # lives in the ops file, and ops_read bootstraps it on first run.
+        # a sweep warms the one Tier-1 winner; a live run warms the best
+        # link per band for play plus a file row per band for download.
+        # Lookups run on one short ops_read, closed before Phase 2 so its
+        # read snapshot cannot pin the ops WAL while the resolves run. A
+        # ledger with no cache table at all is a miss here, never an
+        # exception — the table lives in the ops file, and ops_read
+        # bootstraps it on first run.
         todo = []
         with _resolved_cache_conn(conn) as ops_conn:
-            for post in posts:
-                if _STOP:
-                    break
-                if mode == "fill":
-                    source_ids = fill_links_for_post(conn, tiers, post["post_id"])
-                else:
-                    one = tier1_source_id(conn, tiers, post["post_id"])
-                    source_ids = [one] if one is not None else []
-                if not source_ids:
-                    stats["skipped_no_link"] += 1
-                    continue
-                stats["tier1"] += 1
-                for source_id in source_ids:
-                    hit = resolved_cache.lookup_cache(
-                        ops_conn, source_id, now=now, ledger_conn=conn)
-                    if hit is not None and horizon_seconds_left(hit, now) >= min_fresh:
-                        stats["warm"] += 1
+            if live:
+                for work in works:
+                    if _STOP:
+                        break
+                    bands = live_band_links(conn, tiers, work["work_id"])
+                    if not bands:
+                        stats["skipped_no_link"] += 1
                         continue
-                    if now < _failure_backoff.get(source_id, 0.0):
+                    stats["tier1"] += 1
+                    for band in bands:
+                        stats["bands"] += 1
+                        winner = band["winner"]
+                        hit = resolved_cache.lookup_cache(
+                            ops_conn, winner, want="watch", now=now,
+                            ledger_conn=conn)
+                        if hit is not None and horizon_seconds_left(
+                                hit, now) >= min_fresh:
+                            stats["warm"] += 1
+                            _queue_live_download(
+                                ops_conn, conn, resolved_cache, band,
+                                now, min_fresh, _failure_backoff, todo,
+                                work["title"],
+                                banked_kind=str(
+                                    hit.get("kind") or "").lower())
+                            continue
+                        if now < _failure_backoff.get(winner, 0.0):
+                            continue
+                        todo.append((winner, work["title"], "watch"))
+                        _queue_live_download(
+                            ops_conn, conn, resolved_cache, band,
+                            now, min_fresh, _failure_backoff, todo,
+                            work["title"],
+                            deferred_bands=deferred_bands)
+                # Bands whose winner's stored kind cannot say whether
+                # the resolve will be a file or a playlist are decided
+                # after Phase 2, once the banked kind is known.
+                stats["deferred_bands"] = len(deferred_bands)
+            else:
+                for post in posts:
+                    if _STOP:
+                        break
+                    if mode == "fill":
+                        source_ids = fill_links_for_post(conn, tiers, post["post_id"])
+                    else:
+                        one = tier1_source_id(conn, tiers, post["post_id"])
+                        source_ids = [one] if one is not None else []
+                    if not source_ids:
+                        stats["skipped_no_link"] += 1
                         continue
-                    todo.append((source_id, post["title"]))
+                    stats["tier1"] += 1
+                    for source_id in source_ids:
+                        hit = resolved_cache.lookup_cache(
+                            ops_conn, source_id, now=now, ledger_conn=conn)
+                        if hit is not None and horizon_seconds_left(hit, now) >= min_fresh:
+                            stats["warm"] += 1
+                            continue
+                        if now < _failure_backoff.get(source_id, 0.0):
+                            continue
+                        todo.append((source_id, post["title"], "either"))
         # A fill resolves hubcloud-family links last: their FSL/FSLv2 URLs
         # live ~5 h, the shortest banked lives, so their clock must start
         # as late as possible. Stable sort keeps pick order inside each group.
         if mode == "fill" and todo:
-            family = _hubcloud_family_ids(conn, [sid for sid, _ in todo])
+            family = _hubcloud_family_ids(conn, [sid for sid, _, _ in todo])
             todo = sorted(todo, key=lambda item: 1 if item[0] in family else 0)
         # The warmup cap bounds one sweep's resolves; the rest wait for
         # the next sweep. None (unwired panel) means no cap.
@@ -886,7 +1393,7 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
             todo = todo[:max(0, int(warmup_count))]
         stats["links"] = len(todo)
         if dry_run:
-            for source_id, title in todo:
+            for source_id, title, want in todo:
                 log(f"would resolve source #{source_id} for '{title}'")
                 stats["resolved"] += 1
             return stats
@@ -894,7 +1401,7 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
         # resolves; parallel staggers starts across the workers.
         if workers <= 1:
             resolved_any = False
-            for source_id, title in todo:
+            for source_id, title, want in todo:
                 if _STOP:
                     break
                 if resolved_any:
@@ -909,7 +1416,7 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                     max_wait_seconds=max_wait_seconds,
                     fail_backoff=fail_backoff,
                     verbose=verbose, _failure_backoff=_failure_backoff,
-                    ledger_path=ledger_path)
+                    ledger_path=ledger_path, want=want)
                 if outcome == "stopping":
                     break
                 if outcome == "timed_out":
@@ -921,6 +1428,9 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                 if outcome in ("resolved", "resolved_gated",
                                "failed", "failed_gated"):
                     stats["resolved"] += 1
+                    if want == "download" and outcome in (
+                            "resolved", "resolved_gated"):
+                        stats["download_rows"] += 1
                 if outcome in ("failed", "failed_gated"):
                     stats["failed"] += 1
                 if outcome.endswith("_gated"):
@@ -936,13 +1446,14 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                         max_wait_seconds=max_wait_seconds,
                         fail_backoff=fail_backoff, verbose=verbose,
                         _failure_backoff=_failure_backoff,
-                        ledger_path=ledger_path,
-                        delay=RESOLVE_DELAY_SECONDS * (i % workers)): None
-                    for i, (source_id, title) in enumerate(todo)}
+                        ledger_path=ledger_path, want=want,
+                        delay=RESOLVE_DELAY_SECONDS * (i % workers)): want
+                    for i, (source_id, title, want) in enumerate(todo)}
                 for fut in as_completed(futures):
                     if _STOP:
                         break
                     outcome = fut.result()
+                    want = futures[fut]
                     if outcome == "stopping":
                         break
                     if outcome == "timed_out":
@@ -951,15 +1462,70 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                     if outcome in ("resolved", "resolved_gated",
                                    "failed", "failed_gated"):
                         stats["resolved"] += 1
+                        if want == "download" and outcome in (
+                                "resolved", "resolved_gated"):
+                            stats["download_rows"] += 1
                     if outcome in ("failed", "failed_gated"):
                         stats["failed"] += 1
                     if outcome.endswith("_gated"):
                         stats["gated"] += 1
+        # Live second pass: bands whose winner's stored kind could not
+        # say whether the resolve would be a file or a playlist. Now
+        # that the winner is banked, its kind is known — a playlist
+        # winner needs its file backup resolved for download. A file
+        # winner needs nothing (its row serves download too). This runs
+        # serially, one band at a time, under the same load gate and
+        # backoff as Phase 2; a band whose winner failed to resolve is
+        # skipped (its download stays cold, and the next sweep retries).
+        if live and deferred_bands and not _STOP:
+            with _resolved_cache_conn(conn) as ops_conn:
+                for winner, title, file_backups in deferred_bands:
+                    if _STOP:
+                        break
+                    hit = resolved_cache.lookup_cache(
+                        ops_conn, winner, want="watch", now=time.time(),
+                        ledger_conn=conn)
+                    if hit is None:
+                        continue
+                    if str(hit.get("kind") or "").lower() == "file":
+                        continue
+                    band = {"winner": winner, "winner_kind": "playlist",
+                            "file_backups": file_backups}
+                    extra: list = []
+                    _queue_live_download(
+                        ops_conn, conn, resolved_cache, band,
+                        time.time(), min_fresh, _failure_backoff, extra,
+                        title, banked_kind="playlist")
+                    for source_id, _t, want in extra:
+                        if _STOP:
+                            break
+                        outcome = _resolve_one(
+                            fast_fetch=fast_fetch,
+                            resolved_cache=resolved_cache,
+                            source_id=source_id, title=title,
+                            load_ceiling=load_ceiling,
+                            max_wait_seconds=max_wait_seconds,
+                            fail_backoff=fail_backoff,
+                            verbose=verbose,
+                            _failure_backoff=_failure_backoff,
+                            ledger_path=ledger_path, want=want)
+                        if outcome in ("resolved", "resolved_gated",
+                                       "failed", "failed_gated"):
+                            stats["resolved"] += 1
+                            if want == "download" and outcome in (
+                                    "resolved", "resolved_gated"):
+                                stats["download_rows"] += 1
+                        if outcome in ("failed", "failed_gated"):
+                            stats["failed"] += 1
+                        if outcome.endswith("_gated"):
+                            stats["gated"] += 1
+                        if outcome == "stopping":
+                            break
     return stats
 
 
 def _run_one_sweep(*, args, limit, workers, warmup_count, failure_backoff,
-                   pins, fill, demand=False):
+                   pins, fill, demand=False, live=False):
     """One sweep under the overlap guard, or None when this run yields.
 
     The guard has two halves: our own family's lock (fail fast — a second
@@ -991,8 +1557,10 @@ def _run_one_sweep(*, args, limit, workers, warmup_count, failure_backoff,
                              _failure_backoff=failure_backoff,
                              workers=workers, warmup_count=warmup_count,
                              mode="fill" if fill else "sweep", pins=pins,
-                             demand=demand,
-                             ledger_path=getattr(args, "db", None))
+                             demand=demand, live=live,
+                             ledger_path=getattr(args, "db", None),
+                             gate_stop_file=getattr(
+                                 args, "gate_stop_file", None))
     finally:
         if lock_handle is not None:
             lock_handle.close()
@@ -1031,6 +1599,15 @@ def main(argv: list[str] | None = None) -> int:
                              "pins first, hubcloud-family links last")
     parser.add_argument("--topup", action="store_true",
                         help="evening top-up: a --fill of the top 100 titles")
+    parser.add_argument("--live", action="store_true",
+                        help="warm-200: warm the LIVE DB (cat_works) instead "
+                             "of the merged catalog — the top 200 live works, "
+                             "best link per band for play plus a file row per "
+                             "band for download. Yields while a gate holds "
+                             "the sweep.")
+    parser.add_argument("--gate-stop-file", default=None,
+                        help="gate stop file a --live run yields on "
+                             "(default /tmp/fast-probe-sweep.stop)")
     parser.add_argument("--pins", default=None,
                         help="comma-separated post ids warmed first in a fill "
                              "(at most 20; a flagged or missing pin is dropped)")
@@ -1063,17 +1640,27 @@ def main(argv: list[str] | None = None) -> int:
             "prefetch_global); not starting.")
         return 0
 
+    live = bool(args.live)
+    if live and _gate_holds_sweep(
+            args.gate_stop_file if args.gate_stop_file is not None
+            else GATE_STOP_FILE):
+        log("gate holds the sweep (stop file exists); warm-200 yields.")
+        return 0
+
     # A fill is its own scale, not the panel's sweep knobs: the panel's
     # `prefetch_queue` seed is 100 and its `warmup_count` bound is 200,
     # and a fill warms up to two links per title — consulting them here
     # would silently halve the fill. So a fill takes TOP_N (200, or 50
     # for a top-up) and a warmup cap of two links per title; an explicit
     # --limit / --warmup-count still wins over both. The sweep keeps the
-    # knob behaviour exactly as shipped.
+    # knob behaviour exactly as shipped. A live run is its own scale
+    # too: TOP_N titles, up to WARM_BANDS_PER_TITLE links each.
     fill = bool(args.fill or args.topup)
     if args.topup:
         limit = (args.limit if args.limit is not None else FILL_TOPUP_LIMIT)
     elif fill:
+        limit = (args.limit if args.limit is not None else TOP_N)
+    elif live:
         limit = (args.limit if args.limit is not None else TOP_N)
     else:
         limit = (args.limit if args.limit is not None
@@ -1084,23 +1671,27 @@ def main(argv: list[str] | None = None) -> int:
         warmup_count = args.warmup_count
     elif fill:
         warmup_count = FILL_LINKS_PER_TITLE * limit
+    elif live:
+        warmup_count = WARM_BANDS_PER_TITLE * limit
     else:
         warmup_count = _tuning_knob("warmup_count", None)
     # None (unwired panel) means no cap; a stored 0 means "warm up
     # nothing" and is honoured as an empty todo list by prefetch_once.
     pins = parse_pins(args.pins) if fill else ()
     # --demand is a fill/top-up knob only: the sweeps keep the pool fresh,
-    # they do not chase the evening peak.
+    # they do not chase the evening peak. A live run always reads demand
+    # (its selection is demand-first by construction).
     demand = bool(args.demand and fill)
 
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
 
-    log(f"starting ({'fill' if fill else 'sweep'}): top {limit}, "
+    log(f"starting ({'live' if live else 'fill' if fill else 'sweep'}): "
+        f"top {limit}, "
         f"workers {workers}, "
         f"warmup cap {warmup_count if warmup_count is not None else 'none'}, "
         f"pins {len(pins)}, "
-        f"demand {'on' if demand else 'off'}, "
+        f"demand {'on' if demand or live else 'off'}, "
         f"fresh window {args.min_fresh:.0f}s, "
         f"load ceiling {args.load_ceiling:.1f}, "
         f"db {os.environ.get('RADD_DB_PATH', 'default')}")
@@ -1111,7 +1702,7 @@ def main(argv: list[str] | None = None) -> int:
             stats = _run_one_sweep(
                 args=args, limit=limit, workers=workers,
                 warmup_count=warmup_count, failure_backoff=failure_backoff,
-                pins=pins, fill=fill, demand=demand)
+                pins=pins, fill=fill, demand=demand, live=live)
             if stats is not None:
                 log("sweep: " + " ".join(f"{k}={v}" for k, v in stats.items()) +
                     f" in {time.time() - started:.1f}s")

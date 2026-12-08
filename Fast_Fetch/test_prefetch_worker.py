@@ -183,7 +183,8 @@ def _yield_conn(conn):
 
 def _fake_resolve_factory(calls):
     """A resolver that always succeeds with a direct file, recording calls."""
-    def _resolve(source_id, v2=True, background=False, allow_pow_solve=False):
+    def _resolve(source_id, v2=True, background=False, allow_pow_solve=False,
+                 want="either"):
         calls.append((source_id, v2, allow_pow_solve))
         return {"success": True, "id": source_id,
                 "url": "https://pixeldrain.com/api/file/TEST100",
@@ -259,7 +260,7 @@ class TestSweepWarmsCache(unittest.TestCase):
             with mock.patch.dict(os.environ,
                                  {"RADD_DB_PATH": str(ledger)}), \
                  mock.patch.object(fast_fetch, "resolve_live_source",
-                                   side_effect=lambda sid, v2=True, background=False, allow_pow_solve=False: (
+                                   side_effect=lambda sid, v2=True, background=False, allow_pow_solve=False, want="either": (
                                        calls.append((sid, v2)),
                                        {"success": False, "code": "no_playable_source",
                                         "reason": "re_resolve_failed"})[1]), \
@@ -296,7 +297,7 @@ class TestSweepWarmsCache(unittest.TestCase):
             backoff: dict[int, float] = {}
 
             def _html_resolve(sid, v2=True, background=False,
-                              allow_pow_solve=False):
+                              allow_pow_solve=False, want="either"):
                 calls.append((sid, v2))
                 return {"success": True, "id": sid,
                         "url": "https://media.example.test/file.mkv",
@@ -918,6 +919,635 @@ class TestOpsRetarget(unittest.TestCase):
                 self.assertEqual(
                     prefetch_worker._demand_pin_ids(ops_conn, conn), (1,))
             conn.close()
+
+
+#: The live DB's projection tables (cat_works / cat_releases / cat_links),
+#: plus the source tables the worker reads when it banks rows. The live
+#: ledger has no merged `releases` table — the banked-size guard and the
+#: H4 R7 guard both fail open on it by design.
+_LIVE_SCHEMA = """
+CREATE TABLE cat_works (
+    id INTEGER PRIMARY KEY, work_key TEXT, title TEXT, year INTEGER,
+    is_18_plus INTEGER, available_stream INTEGER, available_download INTEGER,
+    best_quality_score INTEGER, imdb_rating REAL, imdb_id TEXT, tmdb_id INTEGER,
+    updated_at REAL);
+CREATE TABLE cat_releases (
+    id INTEGER PRIMARY KEY, work_id INTEGER, resolution TEXT,
+    quality_label TEXT, codec TEXT, size_bytes INTEGER, quality_score INTEGER);
+CREATE TABLE cat_links (
+    id INTEGER PRIMARY KEY, release_id INTEGER, work_id INTEGER,
+    ledger_link_id INTEGER, kind TEXT, playability TEXT, state TEXT,
+    service TEXT, source_name TEXT, http_status INTEGER, resumable INTEGER,
+    rank_score INTEGER, speed_mbps REAL, latency_ms INTEGER,
+    ephemeral INTEGER, last_evidence_at REAL, content_type TEXT,
+    url TEXT, final_url TEXT);
+CREATE TABLE download_sources (
+    id INTEGER PRIMARY KEY, release_id INTEGER, kind TEXT, status TEXT,
+    source_url TEXT, final_url TEXT, service TEXT, source_name TEXT,
+    http_status INTEGER, is_resumable INTEGER, rank_score INTEGER,
+    file_size_bytes INTEGER, mime_type TEXT, playable INTEGER,
+    streamable INTEGER, speed_mbps REAL, latency_ms INTEGER,
+    last_checked_at TEXT);
+CREATE TABLE posts (
+    id INTEGER PRIMARY KEY, clean_title TEXT, title TEXT, year INTEGER,
+    is_18_plus INTEGER, canonical_key TEXT, imdb_id TEXT, tmdb_id INTEGER);
+"""
+
+
+def _live_ledger_file(tmp) -> Path:
+    """A file-backed ledger with the LIVE schema (cat_* tables)."""
+    path = Path(tmp) / "live.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(_LIVE_SCHEMA)
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _add_live_work(conn, work_id, title, links=1, adult=0, stream=1,
+                   score=900, rating=8.0, imdb=None, tmdb=None):
+    """One live work with a single 1080p release and `links` direct links.
+
+    Link ledger ids are 1000*work_id + i; the release is 100*work_id.
+    Each link also gets a download_sources row (the banked-size guard
+    reads it) carrying the release's labeled size, so a bank is never
+    refused by the guard."""
+    conn.execute(
+        "INSERT INTO cat_works (id, work_key, title, year, is_18_plus,"
+        " available_stream, available_download, best_quality_score,"
+        " imdb_rating, imdb_id, tmdb_id, updated_at)"
+        " VALUES (?, ?, ?, 2024, ?, ?, 1, ?, ?, ?, ?, 0)",
+        (work_id, "movie:%s:2024" % title.lower(), title, adult, stream,
+         score, rating, imdb, tmdb))
+    release_id = 100 * work_id
+    conn.execute(
+        "INSERT INTO cat_releases (id, work_id, resolution, quality_label,"
+        " codec, size_bytes, quality_score)"
+        " VALUES (?, ?, '1080p', '1080p', 'h264', 2000000000, 900)",
+        (release_id, work_id))
+    for i in range(links):
+        ledger_id = 1000 * work_id + i
+        conn.execute(
+            "INSERT INTO cat_links (id, release_id, work_id, ledger_link_id,"
+            " kind, playability, state, service, source_name, http_status,"
+            " resumable, rank_score, speed_mbps, latency_ms, ephemeral,"
+            " last_evidence_at, content_type)"
+            " VALUES (?, ?, ?, ?, 'cdn_direct', 'stream', 'active',"
+            " 'pixeldrain', 'pixeldrain', 200, 1, 900, 50.0, 100, 0, 0,"
+            " 'video/mp4')",
+            (ledger_id, release_id, work_id, ledger_id))
+        conn.execute(
+            "INSERT INTO download_sources (id, release_id, kind, status,"
+            " source_url, final_url, service, source_name, http_status,"
+            " is_resumable, rank_score, file_size_bytes, mime_type,"
+            " playable, streamable)"
+            " VALUES (?, ?, 'direct', 'active', ?, ?, 'pixeldrain',"
+            " 'pixeldrain', 200, 1, 900, 2000000000, 'video/mp4', 1, 1)",
+            (ledger_id, release_id,
+             "https://pixeldrain.com/api/file/TEST%d" % ledger_id,
+             "https://pixeldrain.com/api/file/TEST%d" % ledger_id))
+    conn.commit()
+
+
+def _add_live_link(conn, work_id, release_id, ledger_id, kind="cdn_direct",
+                   state="active", content_type="video/mp4", rank=900,
+                   playability="stream"):
+    """One extra cat_link (+ download_sources row) on an existing release."""
+    conn.execute(
+        "INSERT INTO cat_links (id, release_id, work_id, ledger_link_id,"
+        " kind, playability, state, service, source_name, http_status,"
+        " resumable, rank_score, speed_mbps, latency_ms, ephemeral,"
+        " last_evidence_at, content_type)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'pixeldrain', 'pixeldrain', 200, 1,"
+        " ?, 50.0, 100, 0, 0, ?)",
+        (ledger_id, release_id, work_id, ledger_id, kind, playability,
+         state, rank, content_type))
+    conn.execute(
+        "INSERT INTO download_sources (id, release_id, kind, status,"
+        " source_url, final_url, service, source_name, http_status,"
+        " is_resumable, rank_score, file_size_bytes, mime_type,"
+        " playable, streamable)"
+        " VALUES (?, ?, ?, 'active', ?, ?, 'pixeldrain',"
+        " 'pixeldrain', 200, 1, ?, 2000000000, ?, 1, 1)",
+        (ledger_id, release_id, kind,
+         "https://pixeldrain.com/api/file/TEST%d" % ledger_id,
+         "https://pixeldrain.com/api/file/TEST%d" % ledger_id,
+         rank, content_type))
+    conn.commit()
+
+
+def _live_fake_resolve_factory(calls, by_id=None):
+    """A resolver that records (source_id, want) and returns a direct file
+    unless `by_id` maps the id to a different result (e.g. a playlist)."""
+    def _resolve(source_id, v2=True, background=False, allow_pow_solve=False,
+                 want="either"):
+        calls.append((source_id, want))
+        if by_id and source_id in by_id:
+            return by_id[source_id]
+        return {"success": True, "id": source_id,
+                "url": "https://pixeldrain.com/api/file/TEST%d" % source_id,
+                "service": "pixeldrain", "is_temporary": False,
+                "is_resumable": True, "mime_type": "video/mp4",
+                "file_size_bytes": 2_000_000_000}
+    return _resolve
+
+
+class TestLiveSelection(unittest.TestCase):
+    """Warm-200: the set is computed from the live DB, never hard-coded."""
+
+    def test_selection_picks_200_no_duplicates_all_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            for i in range(1, 251):
+                _add_live_work(conn, i, "Film %d" % i, links=1)
+            ids = [int(r["work_id"]) for r in
+                   prefetch_worker.select_priority_works_live(conn, limit=200)]
+            self.assertEqual(len(ids), 200)
+            self.assertEqual(len(set(ids)), 200, "no duplicate works")
+            self.assertTrue(all(1 <= wid <= 250 for wid in ids),
+                            "every pick is a live work")
+
+    def test_selection_excludes_adult_and_unstreamable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Adult Film", links=50, adult=1)
+            _add_live_work(conn, 2, "No Stream", links=50, stream=0)
+            _add_live_work(conn, 3, "Plain Film", links=1)
+            ids = [int(r["work_id"]) for r in
+                   prefetch_worker.select_priority_works_live(conn, limit=200)]
+            self.assertEqual(ids, [3],
+                             "an adult or unstreamable work is never warmed, "
+                             "however many links it has")
+
+    def test_selection_ranks_by_links_then_quality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Few Links", links=1, score=900)
+            _add_live_work(conn, 2, "Many Links", links=5, score=100)
+            ids = [int(r["work_id"]) for r in
+                   prefetch_worker.select_priority_works_live(conn, limit=200)]
+            self.assertEqual(ids, [2, 1],
+                             "link count outranks quality score")
+
+    def test_selection_returns_empty_when_nothing_streamable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "No Stream", links=10, stream=0)
+            self.assertEqual(
+                prefetch_worker.select_priority_works_live(conn, limit=200),
+                [])
+
+    def test_demand_maps_merged_presses_to_live_works_first(self):
+        """A merged post id pressed often maps to its live work via imdb_id
+        and is pinned ahead of the catalog-strength fill."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Hot Film", links=1, imdb="tt29355505")
+            _add_live_work(conn, 2, "Cold Film", links=50)
+            conn.execute(
+                "INSERT INTO posts (id, clean_title, title, year,"
+                " is_18_plus, canonical_key, imdb_id, tmdb_id)"
+                " VALUES (72, 'toy story 5', 'Toy Story 5', 2026, 0,"
+                " 'toy story 5', 'tt29355505', 1084244)")
+            conn.commit()
+            with ops_db.ops_write(ledger_path=str(ledger)) as ops_conn:
+                for _ in range(resolved_cache.DEMAND_MIN_PRESSES):
+                    resolved_cache.note_cold_press(
+                        ops_conn, work_id=72, band="1080p")
+            with ops_db.ops_read(ledger_path=str(ledger)) as ops_conn:
+                demand = prefetch_worker._demand_live_work_ids(ops_conn, conn)
+            self.assertEqual(demand, (1,),
+                             "merged post 72 must map to live work 1")
+            pinned = prefetch_worker.select_priority_works_live(
+                conn, len(demand), only_ids=demand)
+            self.assertEqual([int(r["work_id"]) for r in pinned], [1],
+                             "the demanded work is pinnable under the same "
+                             "exclusion")
+
+    def test_demand_maps_watch_observations_work_keys(self):
+        """A work_key a user actually watched maps directly, no id
+        translation needed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Watched Film", links=1)
+            _add_live_work(conn, 2, "Unwatched Film", links=50)
+            state_path = Path(tmp) / "user_state.db"
+            state = sqlite3.connect(state_path)
+            state.execute(
+                "CREATE TABLE watch_observations (account_id INTEGER"
+                " NOT NULL, work_key TEXT NOT NULL,"
+                " season_number INTEGER NOT NULL DEFAULT 0,"
+                " episode_number INTEGER NOT NULL DEFAULT 0,"
+                " first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,"
+                " max_position_seconds REAL NOT NULL DEFAULT 0,"
+                " PRIMARY KEY (account_id, work_key, season_number,"
+                " episode_number))")
+            state.execute(
+                "INSERT INTO watch_observations (account_id, work_key,"
+                " first_seen_at, last_seen_at, max_position_seconds)"
+                " VALUES (1, 'movie:watched film:2024', 0, 100, 300)")
+            state.commit()
+            with ops_db.ops_read(ledger_path=str(ledger)) as ops_conn:
+                demand = prefetch_worker._demand_live_work_ids(
+                    ops_conn, conn, user_state_conn=state)
+            state.close()
+            self.assertEqual(demand, (1,))
+            pinned = prefetch_worker.select_priority_works_live(
+                conn, len(demand), only_ids=demand)
+            self.assertEqual([int(r["work_id"]) for r in pinned], [1])
+
+
+class TestLiveBandLinks(unittest.TestCase):
+    """Warm-200: per-band winners and file backups from cat_releases/cat_links."""
+
+    def test_three_bands_with_file_backup_for_playlist_winner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=1)  # 1080p direct, id 1000
+            # 720p: an HLS winner + a direct file backup.
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (720, 1, '720p', '720p', 'h264', 1000000000, 800)")
+            _add_live_link(conn, 1, 720, 7200, kind="hls_manifest",
+                           content_type="application/vnd.apple.mpegurl",
+                           rank=950)
+            _add_live_link(conn, 1, 720, 7201, kind="direct", rank=900)
+            # 480p direct.
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (480, 1, '480p', '480p', 'h264', 500000000, 700)")
+            _add_live_link(conn, 1, 480, 4800, kind="direct", rank=900)
+            bands = prefetch_worker.live_band_links(conn, tiers, 1)
+            self.assertEqual([b["band"] for b in bands],
+                             ["1080p", "720p", "480p"])
+            by_band = {b["band"]: b for b in bands}
+            self.assertEqual(by_band["1080p"]["winner"], 1000)
+            self.assertEqual(by_band["1080p"]["winner_kind"], "direct")
+            self.assertEqual(by_band["720p"]["winner"], 7200)
+            self.assertEqual(by_band["720p"]["winner_kind"], "hls_manifest")
+            self.assertEqual(by_band["720p"]["file_backups"], [7201],
+                             "the playlist winner needs a file backup so "
+                             "download prepare can hit the bank")
+            self.assertEqual(by_band["480p"]["file_backups"], [])
+
+    def test_projection_kinds_translate_to_tiers_kinds(self):
+        """The live projection speaks cdn_direct/cloud_page/bridge/embed/
+        download_only; the ladder speaks direct/url/download. A
+        cdn_direct file wins as a direct, a resolve_required cloud_page
+        plays as a url, and an embed, a bridge and a download_only page
+        never win a play band (Doraemon 2026 / _link_playable)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            # 1080p: cdn_direct file (winner) + cloud_page (url backup).
+            _add_live_link(conn, 1, 100, 1000, kind="cdn_direct",
+                           playability="stream", rank=900)
+            _add_live_link(conn, 1, 100, 1001, kind="cloud_page",
+                           playability="resolve_required", rank=800)
+            # 720p: only an embed, a bridge and a download_only page —
+            # none of them can play, so the band does not exist.
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (720, 1, '720p', '720p', 'h264', 1000000000, 800)")
+            _add_live_link(conn, 1, 720, 7200, kind="embed",
+                           playability="resolve_required", rank=950)
+            _add_live_link(conn, 1, 720, 7201, kind="bridge",
+                           playability="none", rank=900)
+            _add_live_link(conn, 1, 720, 7202, kind="download_only",
+                           playability="download", rank=900)
+            bands = prefetch_worker.live_band_links(conn, tiers, 1)
+            self.assertEqual([b["band"] for b in bands], ["1080p"],
+                             "the 720p band has no playable copy")
+            self.assertEqual(bands[0]["winner"], 1000)
+            self.assertEqual(bands[0]["winner_kind"], "direct",
+                             "cdn_direct translates to direct")
+            self.assertEqual(bands[0]["file_backups"], [1001],
+                             "a resolve_required cloud_page is a url backup "
+                             "that can yield a file on resolve")
+
+    def test_download_only_work_has_no_bands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (101, 1, '1080p', '1080p', 'h264', 2000000000, 900)")
+            _add_live_link(conn, 1, 101, 1000, kind="download_only",
+                           playability="download", rank=900)
+            self.assertEqual(prefetch_worker.live_band_links(conn, tiers, 1), [],
+                             "a download-only print is never a play rung")
+
+    def test_dead_links_are_never_winners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (101, 1, '1080p', '1080p', 'h264', 2000000000, 900)")
+            _add_live_link(conn, 1, 101, 1000, kind="direct",
+                           state="dead", rank=900)
+            self.assertEqual(prefetch_worker.live_band_links(conn, tiers, 1), [],
+                             "a dead link must never be warmed")
+
+    def test_work_with_no_links_has_no_bands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            self.assertEqual(prefetch_worker.live_band_links(conn, tiers, 1), [])
+
+
+class TestLiveWarmsCache(unittest.TestCase):
+    """Warm-200: a live sweep banks a row per band and skips warm rows."""
+
+    def _run_live(self, ledger, calls, by_id=None, limit=200, **over):
+        backoff: dict[int, float] = {}
+        with mock.patch.dict(os.environ,
+                             {"RADD_DB_PATH": str(ledger)}), \
+             mock.patch.object(fast_fetch, "resolve_live_source",
+                               side_effect=_live_fake_resolve_factory(
+                                   calls, by_id=by_id)), \
+             mock.patch.object(prefetch_worker, "current_load",
+                               return_value=0.1):
+            return prefetch_worker.prefetch_once(
+                limit=limit, min_fresh=3600.0, load_ceiling=4.0,
+                fail_backoff=900.0, dry_run=False, verbose=False,
+                max_wait_seconds=300.0, _failure_backoff=backoff,
+                live=True, **over)
+
+    def test_live_sweep_banks_a_row_per_band_and_skips_warm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=1)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (480, 1, '480p', '480p', 'h264', 500000000, 700)")
+            _add_live_link(conn, 1, 480, 4800, kind="direct", rank=900)
+            calls: list = []
+            stats = self._run_live(ledger, calls)
+            self.assertEqual(stats["resolved"], 2, "one resolve per band")
+            self.assertEqual(stats["failed"], 0)
+            self.assertEqual(calls, [(1000, "watch"), (4800, "watch")])
+            for link_id in (1000, 4800):
+                row = _ops_row(ledger, link_id)
+                self.assertIsNotNone(row, f"link {link_id} must be banked")
+                self.assertEqual(row[2], "pool",
+                                 "live warm rows carry source='pool'")
+            calls2: list = []
+            stats2 = self._run_live(ledger, calls2)
+            self.assertEqual(calls2, [],
+                             "a second sweep must not re-resolve warm rows")
+            self.assertEqual(stats2["warm"], 2)
+
+    def test_live_sweep_warms_a_demanded_work_first(self):
+        """End to end: a work real users pressed (demand) is warmed
+        before a higher-link-count work — demand pins, catalog strength
+        fills."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Hot Film", links=1, imdb="tt29355505")
+            _add_live_work(conn, 2, "Cold Film", links=50)
+            conn.execute(
+                "INSERT INTO posts (id, clean_title, title, year,"
+                " is_18_plus, canonical_key, imdb_id, tmdb_id)"
+                " VALUES (72, 'toy story 5', 'Toy Story 5', 2026, 0,"
+                " 'toy story 5', 'tt29355505', 1084244)")
+            conn.commit()
+            with ops_db.ops_write(ledger_path=str(ledger)) as ops_conn:
+                for _ in range(resolved_cache.DEMAND_MIN_PRESSES):
+                    resolved_cache.note_cold_press(
+                        ops_conn, work_id=72, band="1080p")
+            calls: list = []
+            stats = self._run_live(ledger, calls, limit=2)
+            self.assertEqual(stats["resolved"], 2)
+            self.assertEqual(calls[0], (1000, "watch"),
+                             "the demanded work's link is resolved first")
+            self.assertEqual(calls[1], (2000, "watch"))
+
+    def test_live_sweep_banks_a_file_row_for_a_playlist_winner(self):
+        """An HLS winner banks a playlist row for play AND a file row for
+        download — otherwise download prepare would still pay a cold
+        resolve for that band."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (720, 1, '720p', '720p', 'h264', 1000000000, 800)")
+            _add_live_link(conn, 1, 720, 7200, kind="hls_manifest",
+                           content_type="application/vnd.apple.mpegurl",
+                           rank=950)
+            _add_live_link(conn, 1, 720, 7201, kind="direct", rank=900)
+            playlist = {"success": True, "id": 7200,
+                        "url": "https://example.test/hls/7200.m3u8",
+                        "service": "pixeldrain", "is_temporary": False,
+                        "is_resumable": True,
+                        "mime_type": "application/vnd.apple.mpegurl",
+                        "file_size_bytes": 1_000_000_000}
+            calls: list = []
+            stats = self._run_live(ledger, calls, by_id={7200: playlist})
+            self.assertEqual(stats["resolved"], 2)
+            self.assertEqual(stats["failed"], 0)
+            self.assertEqual(stats["download_rows"], 1,
+                             "the file backup is a download row")
+            self.assertEqual(calls, [(7200, "watch"), (7201, "download")])
+            winner = _ops_row(ledger, 7200)
+            self.assertIsNotNone(winner)
+            backup = _ops_row(ledger, 7201)
+            self.assertIsNotNone(backup, "the file backup must be banked")
+            with ops_db.ops_read(ledger_path=str(ledger)) as ops_conn:
+                kinds = {r[0]: r[1] for r in ops_conn.execute(
+                    "SELECT link_id, kind FROM resolved_cache"
+                    " WHERE link_id IN (7200, 7201)")}
+            self.assertEqual(kinds[7200], "playlist")
+            self.assertEqual(kinds[7201], "file",
+                             "download prepare only serves kind='file'")
+
+    def test_live_sweep_banks_nothing_for_a_failed_resolve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=1)
+            calls: list = []
+            backoff: dict[int, float] = {}
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(
+                     fast_fetch, "resolve_live_source",
+                     side_effect=lambda sid, v2=True, background=False,
+                     allow_pow_solve=False, want="either": (
+                         calls.append((sid, want)),
+                         {"success": False, "code": "no_playable_source",
+                          "reason": "re_resolve_failed"})[1]), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1):
+                stats = prefetch_worker.prefetch_once(
+                    limit=200, min_fresh=3600.0, load_ceiling=4.0,
+                    fail_backoff=900.0, dry_run=False, verbose=False,
+                    max_wait_seconds=300.0, _failure_backoff=backoff,
+                    live=True)
+            self.assertEqual(stats["failed"], 1)
+            self.assertEqual(stats["resolved"], 1)
+            self.assertEqual(_ops_count(ledger), 0,
+                             "a failed resolve must bank nothing")
+            self.assertEqual(calls, [(1000, "watch")])
+
+    def test_live_sweep_never_resolves_a_dead_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (101, 1, '1080p', '1080p', 'h264', 2000000000, 900)")
+            _add_live_link(conn, 1, 101, 1000, kind="direct",
+                           state="dead", rank=900)
+            calls: list = []
+            stats = self._run_live(ledger, calls)
+            self.assertEqual(stats["resolved"], 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(_ops_count(ledger), 0)
+
+
+class TestGateStop(unittest.TestCase):
+    """Warm-200: a live run yields while a gate holds the sweep."""
+
+    def test_gate_holds_sweep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stop = Path(tmp) / "fast-probe-sweep.stop"
+            self.assertFalse(prefetch_worker._gate_holds_sweep(str(stop)))
+            stop.write_text("gate\n", encoding="utf-8")
+            self.assertTrue(prefetch_worker._gate_holds_sweep(str(stop)))
+
+    def test_live_main_yields_when_gate_stop_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=1)
+            stop = Path(tmp) / "fast-probe-sweep.stop"
+            stop.write_text("gate\n", encoding="utf-8")
+            calls: list = []
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_live_fake_resolve_factory(
+                                       calls)), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1), \
+                 mock.patch.object(prefetch_worker, "log") as log_mock:
+                rc = prefetch_worker.main(
+                    ["--once", "--live", "--db", str(ledger),
+                     "--gate-stop-file", str(stop)])
+            self.assertEqual(rc, 0, "yielding is a clean exit, not a failure")
+            self.assertEqual(calls, [],
+                             "a gated run must resolve nothing")
+            self.assertEqual(_ops_count(ledger), 0,
+                             "a gated run must bank nothing")
+            logged = " ".join(str(c[0][0]) for c in log_mock.call_args_list)
+            self.assertIn("gate holds the sweep", logged)
+
+    def test_live_main_runs_when_no_gate_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=1)
+            stop = Path(tmp) / "fast-probe-sweep.stop"
+            calls: list = []
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_live_fake_resolve_factory(
+                                       calls)), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1), \
+                 mock.patch.object(prefetch_worker, "log"):
+                rc = prefetch_worker.main(
+                    ["--once", "--live", "--db", str(ledger),
+                     "--gate-stop-file", str(stop)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [(1000, "watch")],
+                             "no stop file means the run proceeds")
+
+
+class TestWarm200Units(unittest.TestCase):
+    """The shipped warm-200 units must describe the decided run mode."""
+
+    def _read(self, name):
+        path = Path(__file__).resolve().parent / name
+        self.assertTrue(path.is_file(), f"{name} must ship beside the worker")
+        return path.read_text(encoding="utf-8")
+
+    def test_service_unit(self):
+        src = self._read("radd-warm200.service")
+        self.assertIn("Type=oneshot", src)
+        self.assertIn("WorkingDirectory=/opt/radd-stream", src)
+        self.assertIn("User=ubuntu", src)
+        self.assertIn(
+            "RADD_DB_PATH=/home/ubuntu/radd-stream-data/fast_fetch.db", src,
+            "the live DB through the symlink, so a swap needs no unit edit")
+        self.assertIn(
+            "prefetch_worker.py --once --live --limit 200 --workers 2", src)
+        self.assertIn("--load-ceiling 4.0", src)
+        self.assertIn("Nice=19", src,
+                      "background work must not steal the API's CPU")
+        self.assertIn("IOSchedulingClass=idle", src)
+        self.assertIn("TimeoutStartSec=7200", src,
+                      "a full cold warm-200 may run over an hour")
+
+    def test_timer_unit(self):
+        src = self._read("radd-warm200.timer")
+        self.assertIn(
+            "OnCalendar=*-*-* 01,03,05,07,09,11,13,15,17,19,21,23:30:00", src,
+            "every 2h, at :30 past odd hours")
+        self.assertIn("Persistent=true", src)
+        self.assertIn("RandomizedDelaySec=300", src)
+        self.assertIn("WantedBy=timers.target", src)
+        for hour in ("02", "08", "14", "20"):
+            self.assertNotIn(f"{hour}:00", src,
+                             "must not collide with the autocrawl slots")
+        self.assertNotIn("03:40", src,
+                         "must not collide with the catalog backup")
+        self.assertNotIn("00:30", src,
+                         "must not collide with the merged-catalog sweep")
 
 
 if __name__ == "__main__":
