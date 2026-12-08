@@ -585,6 +585,7 @@ SERVICE_DOODSTREAM = "doodstream"
 SERVICE_ARYZAP_VOD = "aryzap-vod"
 SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
+SERVICE_MEDIAFIRE = "mediafire"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -2943,6 +2944,40 @@ def is_photojin_url(url: str) -> bool:
     except Exception:
         return False
     return bool(host and PHOTOJIN_HOST_RE.search(host))
+
+
+#: MediaFire file-page URL: ``/file/<id>/`` with an optional filename tail.
+#: The download button's href is the direct file URL
+#: ``https://downloadNNNN.mediafire.com/<token>/<fileid>/<filename>``.
+MEDIAFIRE_FILE_RE = re.compile(
+    r"""^https?://(?:www\.)?mediafire\.com/file/[A-Za-z0-9]+(?:/[^?#]*)?$""",
+    re.I)
+MEDIAFIRE_DIRECT_RE = re.compile(
+    r"""https://download\d+\.mediafire\.com/[^"'<\s]+""")
+
+#: Page-fetch headers for MediaFire (verified live 2026-12-09 from the
+#: Oracle VM): a bare browser UA answers 403 on the file page, while
+#: this fuller browser set answers 200 with the download href in the
+#: HTML. The download endpoint itself needs no Referer.
+MEDIAFIRE_PAGE_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/120.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/avif,image/webp,*/*;q=0.8"),
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "identity",
+    "Referer": "https://www.mediafire.com/",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+
+def is_mediafire_file(url: str) -> bool:
+    """True for a ``mediafire.com/file/<id>`` page URL."""
+    return bool(MEDIAFIRE_FILE_RE.match((url or "").strip()))
 
 
 def unwrap_doodstream(url: str, fetch=None, verify: bool = True,
@@ -5403,6 +5438,67 @@ def unwrap_photojin(url: str, fetch=None, verify: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# mediafire — file page -> Download button href -> direct file
+# ---------------------------------------------------------------------------
+
+def unwrap_mediafire(url: str, fetch=None, verify: bool = True,
+                     referer: str | None = None) -> dict:
+    """
+    mediafire.com file page -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, world4ufree
+    Dark S01E01 chain, report §16): GET the file page with browser-like
+    headers — a bare UA answers 403, the fuller set answers 200 — and
+    read the Download button's href, the direct file URL
+    ``https://downloadNNNN.mediafire.com/<token>/<fileid>/<filename>``.
+    One Range probe of it is the gate evidence (live file: HTTP 206
+    video/x-matroska, 1,166,506,558 B). A deleted file answers 404, so
+    it is dead, not unknown. The token is minted per page load (two
+    fetches of the same file page returned different tokens for the
+    same file id), so the link is a result, never stored durably; the
+    resolver re-unwraps on every press.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_MEDIAFIRE, url)
+    _withheld_referrer(result, referer)
+    if not is_mediafire_file(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a mediafire file page URL")
+        return result
+    status, body, _headers, _final = fetch(
+        result["embed_url"], headers=dict(MEDIAFIRE_PAGE_HEADERS))
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"file page HTTP {status}")
+        return result
+    page = _page_text(body)
+    hrefs = MEDIAFIRE_DIRECT_RE.findall(page)
+    if not hrefs:
+        result["status"] = "unknown"
+        result["notes"].append("file page carries no download link")
+        return result
+    link = hrefs[0]
+    result["final_url"] = link
+    filename = urllib.parse.unquote(
+        urllib.parse.urlsplit(link).path.rstrip("/").split("/")[-1] or "")
+    result["sources"] = [{"url": link, "mime": "", "label": filename}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    probe = probe_range(link, fetch=fetch)
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
 # ---------------------------------------------------------------------------
 
@@ -6212,6 +6308,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_CASTLE, is_castle_page, unwrap_castle),
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
+    (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
@@ -6240,6 +6337,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_MOVIEBOX: unwrap_moviebox,
     SERVICE_CASTLE: unwrap_castle,
     SERVICE_PHOTOJIN: unwrap_photojin,
+    SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

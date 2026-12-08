@@ -2220,6 +2220,109 @@ class TestUnwrapDoodstream(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# MediaFire (2026-12-09, re-crack report §16): file page -> Download
+# button href -> direct file. The direct URL below is the live one from
+# the world4ufree Dark S01E01 trace (download2288, 1.09 GB mkv); the
+# token is minted per page load, so tests never fetch it live.
+# ---------------------------------------------------------------------------
+
+MF_FILE = "https://www.mediafire.com/file/afb8uo7pw1lonob/"
+MF_DIRECT = ("https://download2288.mediafire.com/"
+             "y3e74qoxyshgPhzLdRNOvmKriKfJXqAG1ORvxCglWOncKbuGuOueKfs0I8MIzbtMYjG3uknJuMP-ul6Mk2KlnTS3xlCDhBWdoMZfvj6cv1hhzKSqBkibhX-4-HmgcMinFMEc-erXTrRjmsWS3m5asUC4YbOdLeprwj2cn-F4QHxku4M/"
+             "afb8uo7pw1lonob/Drk.S1E1.108p_w4ufree.site.mkv")
+MF_PAGE = ('<html><head><title>Drk.S1E1.108p_w4ufree.site.mkv</title></head>'
+           '<body><a id="downloadButton" href="' + MF_DIRECT + '">Download</a>'
+           '</body></html>')
+
+
+class TestMediafireRecognition(unittest.TestCase):
+    def test_file_page_recognised_with_or_without_filename(self):
+        self.assertTrue(hr.is_mediafire_file(MF_FILE))
+        self.assertTrue(hr.is_mediafire_file(
+            MF_FILE + "Drk.S1E1.108p_w4ufree.site.mkv"))
+        self.assertFalse(hr.is_mediafire_file(MF_DIRECT))
+        self.assertFalse(hr.is_mediafire_file(
+            "https://www.mediafire.com/folder/abc123/shared"))
+        self.assertFalse(hr.is_mediafire_file("https://example.com/file/abc"))
+
+
+class TestUnwrapMediafire(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "mediafire.com/file/": (200, MF_PAGE, {"content-type": "text/html"}),
+            "download2288.mediafire.com": (
+                206, b"\x1a\x45\xdf\xa3",
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/1166506558"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_active_from_the_file_page(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "mediafire")
+        self.assertEqual(verdict["final_url"], MF_DIRECT)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["size_bytes"], 1166506558)
+        self.assertEqual(verdict["sources"][0]["label"],
+                         "Drk.S1E1.108p_w4ufree.site.mkv")
+
+    def test_the_page_fetch_carries_browser_headers(self):
+        # Measured 2026-12-09: a bare UA answers 403 on the file page;
+        # the fuller browser set answers 200.
+        fetch = self.scripted()
+        hr.unwrap_mediafire(MF_FILE, fetch=fetch)
+        headers = fetch.calls[0][1]
+        self.assertEqual(headers.get("Sec-Fetch-Dest"), "document")
+        self.assertEqual(headers.get("Referer"), "https://www.mediafire.com/")
+
+    def test_a_deleted_file_is_dead_not_unknown(self):
+        fetch = self.scripted(**{"mediafire.com/file/": (404, b"", {})})
+        verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+        self.assertIn("file page HTTP 404", json.dumps(verdict["notes"]))
+
+    def test_a_file_page_with_no_download_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "mediafire.com/file/": (200, "<html><body>no link</body></html>", {})})
+        verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no download link", json.dumps(verdict["notes"]))
+
+    def test_file_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"), (403, "blocked"),
+                                 (429, "blocked"), (500, "unknown")):
+            fetch = self.scripted(**{"mediafire.com/file/": (status, b"", {})})
+            verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"file page HTTP {status}", json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_the_href(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], MF_DIRECT)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_a_non_mediafire_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_mediafire("https://example.com/file/abc123", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a mediafire file page URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_the_file_page_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("mediafire"),
+                         hr.unwrap_mediafire)
+        self.assertTrue(any(
+            pred(MF_FILE) and fn is hr.unwrap_mediafire
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a
