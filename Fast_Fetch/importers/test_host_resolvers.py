@@ -2258,63 +2258,6 @@ class TestUnwrapMediafire(unittest.TestCase):
         script.update(over)
         return scripted_fetch(script)
 
-
-# ---------------------------------------------------------------------------
-# bfdl.link (2026-12-09, re-crack report §11): Bollyflix bridge.
-# Download page -> /go/ tokens -> go.moviesdl.site -> dl1.moviesdl.site.
-# The tokens, hosts, and final file below are the live Gunmaaster G9
-# chain; the md5/expires on the server-2 final URL are invented
-# (server 2 was traced only to its go.moviesdl.site hop).
-# ---------------------------------------------------------------------------
-
-BFDL_PAGE = ("https://bfdl.link/download/"
-             "watch-gunmaaster-g9-2026-hindi-hd?v=0")
-BFDL_TOKEN_1 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MA.N06afbn4T5da"
-BFDL_TOKEN_2 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MQ.dqyZhDfVcbxn"
-BFDL_GO_1 = f"https://bfdl.link/go/{BFDL_TOKEN_1}"
-BFDL_GO_2 = f"https://bfdl.link/go/{BFDL_TOKEN_2}"
-BFDL_MID_1 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
-              "gunmaaster-g9-2026-720p-v2.mkv")
-BFDL_MID_2 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
-              "gunmaaster-g9-2026-720p.mkv")
-BFDL_FINAL_1 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
-                "gunmaaster-g9-2026-720p-v2.mkv"
-                "?md5=yI6r9mvONDZ5j3L1N3O5Iw&expires=1796789095")
-BFDL_FINAL_2 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
-                "gunmaaster-g9-2026-720p.mkv"
-                "?md5=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&expires=1796789095")
-BFDL_PAGE_HTML = (
-    '<html><body><h1>Gunmaaster G9 (2026) Hindi - 720p.mkv</h1>'
-    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_1}">Download</a>'
-    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_2}">Download</a>'
-    '</body></html>')
-
-
-class TestBfdlRecognition(unittest.TestCase):
-    def test_download_page_and_go_link_recognised(self):
-        self.assertTrue(hr.is_bfdl_url(BFDL_PAGE))
-        self.assertTrue(hr.is_bfdl_url(BFDL_GO_1))
-        self.assertFalse(hr.is_bfdl_url("https://go.moviesdl.site/d/x/y.mkv"))
-        self.assertFalse(hr.is_bfdl_url("https://bfdl.link/other"))
-        self.assertFalse(hr.is_bfdl_url("https://example.com/go/abc"))
-
-
-class TestUnwrapBfdl(unittest.TestCase):
-    def scripted(self, **over):
-        script = {
-            "bfdl.link/download/": (200, BFDL_PAGE_HTML, {"content-type": "text/html"}),
-            BFDL_TOKEN_1: (302, b"", {"location": BFDL_MID_1}),
-            BFDL_TOKEN_2: (302, b"", {"location": BFDL_MID_2}),
-            BFDL_MID_1: (302, b"", {"location": BFDL_FINAL_1}),
-            BFDL_MID_2: (302, b"", {"location": BFDL_FINAL_2}),
-            "dl1.moviesdl.site": (
-                206, b"\x1a\x45\xdf\xa3",
-                {"content-type": "video/x-matroska",
-                 "content-range": "bytes 0-511/1186193011"}),
-        }
-        script.update(over)
-        return scripted_fetch(script)
-
     def test_full_chain_active_from_the_file_page(self):
         fetch = self.scripted()
         verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
@@ -2377,6 +2320,64 @@ class TestUnwrapBfdl(unittest.TestCase):
         self.assertTrue(any(
             pred(MF_FILE) and fn is hr.unwrap_mediafire
             for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+
+# ---------------------------------------------------------------------------
+# bfdl.link (2026-12-09, re-crack report §11): Bollyflix bridge.
+# Download page -> /go/ tokens -> go.moviesdl.site -> dl1.moviesdl.site.
+# The tokens, hosts, and final file below are the live Gunmaaster G9
+# chain; the md5/expires on the server-2 final URL are invented
+# (server 2 was traced only to its go.moviesdl.site hop).
+# ---------------------------------------------------------------------------
+
+BFDL_PAGE = ("https://bfdl.link/download/"
+             "watch-gunmaaster-g9-2026-hindi-hd?v=0")
+BFDL_TOKEN_1 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MA.N06afbn4T5da"
+BFDL_TOKEN_2 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MQ.dqyZhDfVcbxn"
+BFDL_GO_1 = f"https://bfdl.link/go/{BFDL_TOKEN_1}"
+BFDL_GO_2 = f"https://bfdl.link/go/{BFDL_TOKEN_2}"
+BFDL_MID_1 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
+              "gunmaaster-g9-2026-720p-v2.mkv")
+BFDL_MID_2 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
+              "gunmaaster-g9-2026-720p.mkv")
+BFDL_FINAL_1 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
+                "gunmaaster-g9-2026-720p-v2.mkv"
+                "?md5=yI6r9mvONDZ5j3L1N3O5Iw&expires=1796789095")
+BFDL_FINAL_2 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
+                "gunmaaster-g9-2026-720p.mkv"
+                "?md5=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&expires=1796789095")
+BFDL_PAGE_HTML = (
+    '<html><body><h1>Gunmaaster G9 (2026) Hindi - 720p.mkv</h1>'
+    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_1}">Download</a>'
+    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_2}">Download</a>'
+    '</body></html>')
+
+
+class TestBfdlRecognition(unittest.TestCase):
+    def test_download_page_and_go_link_recognised(self):
+        self.assertTrue(hr.is_bfdl_url(BFDL_PAGE))
+        self.assertTrue(hr.is_bfdl_url(BFDL_GO_1))
+        self.assertFalse(hr.is_bfdl_url("https://go.moviesdl.site/d/x/y.mkv"))
+        self.assertFalse(hr.is_bfdl_url("https://bfdl.link/other"))
+        self.assertFalse(hr.is_bfdl_url("https://example.com/go/abc"))
+
+
+class TestUnwrapBfdl(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "bfdl.link/download/": (200, BFDL_PAGE_HTML, {"content-type": "text/html"}),
+            BFDL_TOKEN_1: (302, b"", {"location": BFDL_MID_1}),
+            BFDL_TOKEN_2: (302, b"", {"location": BFDL_MID_2}),
+            BFDL_MID_1: (302, b"", {"location": BFDL_FINAL_1}),
+            BFDL_MID_2: (302, b"", {"location": BFDL_FINAL_2}),
+            "dl1.moviesdl.site": (
+                206, b"\x1a\x45\xdf\xa3",
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/1186193011"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
 
     def test_full_chain_active_from_the_download_page(self):
         fetch = self.scripted()
