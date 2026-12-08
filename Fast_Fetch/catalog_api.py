@@ -2611,6 +2611,129 @@ def _annotate_tier_verified_at(conn, tiers, *, now: float | None = None) -> None
         link["verified_at"] = fresh.get(ledger_id) if ledger_id else None
 
 
+def _repair_dead_ladder_winners(conn, tier_list, *, now: float | None = None) -> None:
+    """Promote an unfailed copy over a negative-cached band winner.
+
+    The merged ladder picks each band's winner by static rank/score
+    (`tiers.for_release` / `tiers.merge`) and never consults the
+    negative cache, so a link the resolver just failed can win its
+    band while an unfailed copy of the same band sits in the tier's
+    backups. The play route then 409s (`_press_has_live_tier` only
+    validates the winner's release) even though the walk already
+    found a print that plays — live 2026-12-08: Inception's 1080p
+    winner was a dl link fresh-failed at 00:17 PKT while the
+    themoviebox copy of a sibling 1080p print was unfailed, so
+    /play answered 409 while /prepare served 1080p.
+
+    This runs on the merged tiers, after `tiers.merge` and before
+    the annotate loop that pops `backups` into `backup_handles`:
+    a tier whose winner is known-dead (a fresh failure at the
+    current resolver version — the same law
+    `api_v2._release_has_unfailed_candidate` applies) hands its
+    crown to the best-scoring unfailed backup in the same band,
+    and the backups re-order so known-dead copies sort last (the
+    same "known-dead last" order `play_bundle` uses for its
+    failover list). A tier with no unfailed backup is left exactly
+    as it is — the band really is dead, and the 409 stays honest.
+    The tier's `playable`/`mode` never changes: a play tier's
+    backups are already playable-only, and a download_only tier
+    has no playable copy to promote, so the swap is winner-only.
+
+    Why here and not in `tiers`: the ladder functions are pure
+    and static — they rank projected link dicts with no database
+    behind them — while the negative cache lives in the ledger
+    (`download_sources.last_failed_at` / `failure_resolver_v`),
+    which only this module's connection can read. v1's
+    `_option_groups` calls `tiers` directly and is intentionally
+    untouched: the v2 merged ladder (play + detail Quality Sheet)
+    is the surface this repairs.
+
+    Fail-open throughout: a link with no ledger id, an unreadable
+    ledger, or any read error leaves the tiers exactly as merged —
+    a cold title (no evidence anywhere) behaves as before.
+    """
+    # Imported where it is used, like `fast_fetch` in `api_v2`:
+    # `catalog_api` must not import the resolver at module level, and
+    # the TTL/version are the resolver's constants to own.
+    import fast_fetch
+    moment = now if now is not None else time.time()
+    links = []
+    for tier in tier_list or []:
+        link = tier.get("link")
+        if link is not None:
+            links.append(link)
+        for backup in tier.get("backups") or []:
+            if backup is not None:
+                links.append(backup)
+    cat_ids = [link.get("link_id") for link in links
+               if link.get("link_id") is not None]
+    if not cat_ids:
+        return
+    try:
+        marks = ", ".join("?" for _ in cat_ids)
+        ledger_by_cat: dict[int, int] = {}
+        for row in conn.execute(
+                f"SELECT id, ledger_link_id FROM cat_links"
+                f" WHERE id IN ({marks})", cat_ids).fetchall():
+            if row["ledger_link_id"] is not None:
+                ledger_by_cat[int(row["id"])] = int(row["ledger_link_id"])
+    except Exception:      # noqa: BLE001 — fail-open: no repair
+        return
+    if not ledger_by_cat:
+        return
+    try:
+        marks = ", ".join("?" for _ in ledger_by_cat.values())
+        failures = {}
+        for row in conn.execute(
+                f"SELECT id, last_failed_at, failure_resolver_v"
+                f" FROM download_sources WHERE id IN ({marks})",
+                list(ledger_by_cat.values())).fetchall():
+            failures[int(row["id"])] = row
+    except Exception:      # noqa: BLE001 — fail-open: no repair
+        return
+
+    def _known_dead(link) -> bool:
+        ledger_id = ledger_by_cat.get(int(link["link_id"])) \
+            if link.get("link_id") is not None else None
+        if ledger_id is None:
+            return False
+        row = failures.get(ledger_id)
+        if row is None:
+            return False
+        failed_at = row["last_failed_at"]
+        if failed_at is None:
+            return False
+        try:
+            failed_age = moment - float(failed_at)
+        except (TypeError, ValueError):
+            return False
+        if failed_age >= fast_fetch.NEGATIVE_CACHE_TTL_SECONDS:
+            return False
+        failed_v = row["failure_resolver_v"]
+        try:
+            failed_v = int(failed_v) if failed_v is not None else 0
+        except (TypeError, ValueError):
+            failed_v = 0
+        return failed_v >= fast_fetch.RESOLVER_VERSION
+
+    for tier in tier_list or []:
+        winner = tier.get("link")
+        if winner is None or not _known_dead(winner):
+            continue
+        backups = [item for item in (tier.get("backups") or [])
+                   if item is not None]
+        unfailed = [item for item in backups if not _known_dead(item)]
+        if not unfailed:
+            continue
+        promoted = unfailed[0]
+        rest = unfailed[1:] + [item for item in backups if _known_dead(item)] + [winner]
+        rest.sort(key=lambda item: (_known_dead(item),
+                                    -tiers.score(item, tier["band"]),
+                                    str(item.get("stream_id") or "")))
+        tier["link"] = promoted
+        tier["backups"] = rest
+
+
 def merged_ladder_for_prints(conn, prints, *, mega_decrypt: bool = False,
                              gated_bands=(), preferred_audio=(),
                              now: float | None = None) -> dict:
@@ -2655,6 +2778,11 @@ def merged_ladder_for_prints(conn, prints, *, mega_decrypt: bool = False,
     if not ladders:
         return {"tiers": [], "auto": None, "download_only_bands": []}
     merged = tiers.merge(ladders, mega_decrypt=mega_decrypt)
+    # A known-dead link must never win a band while an unfailed copy of
+    # the same band exists (see `_repair_dead_ladder_winners`): the
+    # static merge cannot see the negative cache, so the repair runs
+    # here, before the annotate loop pops `backups` into handles.
+    _repair_dead_ladder_winners(conn, merged["tiers"], now=now)
     for tier in merged["tiers"]:
         # Copy the winner: the stamp below must not mutate the print's
         # own link list or the play bundle's candidates, which share

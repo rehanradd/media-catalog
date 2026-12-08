@@ -613,6 +613,21 @@ class V2WireFixture(unittest.TestCase):
                           {"release_title": "Merge Twins (2024) 720p HDTV",
                            "quality": "720p",
                            "sources": [embed_resolve("MT-EMBED")]}])
+        # Play-ladder fix (2026-12-08): TWO prints in ONE band, the
+        # higher-scored print's copies cache-failed, the lower-scored
+        # print's copy unfailed — the live Inception shape (best 1080p
+        # print 2094682's dl/gofile copies failed at 00:17 PKT while
+        # sibling 1080p print 2094686's themoviebox copy was unfailed,
+        # yet /play 409d because the merged ladder crowned the dead
+        # link). The named print's copies are probed-active so they
+        # outscore the sibling's unprobed copy, exactly as live.
+        self.add_post("vegamovies", "https://new1.vegamovies.lease/ladder-twins-2024/",
+                      clean_title="Ladder Twins", year=2024, releases=[
+                          {"release_title": "Ladder Twins (2024) 1080p WEB-DL",
+                           "sources": [cdn("LT-CDN"), cdn("LT-CDN2")]},
+                          {"release_title": "Ladder Twins (2024) 1080p WEBRip",
+                           "quality": "1080p",
+                           "sources": [cdn("LT-SIBLING")]}])
         self.mark_probe_on_ledger("DUNE-CDN")
         self.mark_probe_on_ledger("ADULT-CDN")
         self.mark_probe_on_ledger("QV-CDN")
@@ -626,6 +641,8 @@ class V2WireFixture(unittest.TestCase):
         self.mark_probe_on_ledger("GT-CDN")
         self.mark_probe_on_ledger("GT-SIBLING")
         self.mark_probe_on_ledger("MT-EMBED")
+        self.mark_probe_on_ledger("LT-CDN")
+        self.mark_probe_on_ledger("LT-CDN2")
         self.project(rev=1)
         # Merge-fix: the live sibling print 178045 carries streamable_count > 0
         # (it qualified as a merge candidate) while every one of its band
@@ -657,6 +674,12 @@ class V2WireFixture(unittest.TestCase):
         # 517313 (active) outscored 517276 (unchecked).
         self.record_evidence("MT-EMBED", ok=1, speed=30.0, latency=200,
                              probed_at=1730000003.0)
+        # Play-ladder fix: the named print's winner is a probed-active
+        # copy with measured speed, so it outscores the sibling's
+        # unprobed copy exactly as live 2094682 (score 605) outscored
+        # 2094686 (score 445).
+        self.record_evidence("LT-CDN", ok=1, speed=42.0, latency=120, ranges=1,
+                             probed_at=1730000004.0)
         self.work_ids = {row["title"]: row["id"] for row in
                          self.conn.execute("SELECT id, title FROM cat_works")}
         self.adult_work_id = self.work_ids["Adult Diary"]
@@ -1542,6 +1565,52 @@ class V2PlayMergedTiersTests(V2WireFixture):
         self.assertEqual([t["band"] for t in ladder[0]["tiers"]],
                          ["1080p", "720p"])
         self.assertEqual(reply.json["work"]["best_quality"], "1080p")
+
+    def test_merged_ladder_promotes_an_unfailed_copy_over_a_cache_failed_winner(self):
+        # Play-ladder fix (2026-12-08): two prints in ONE band — the
+        # higher-scored print's copies are fresh-failed in the negative
+        # cache, the lower-scored print's copy is unfailed. Live:
+        # Inception's best 1080p print 2094682 (dl/gofile, failed
+        # 00:17 PKT) outscored sibling 1080p print 2094686 (themoviebox,
+        # unfailed), so the merged ladder crowned the dead link and
+        # /play 409d while /prepare served 1080p. The ladder must hand
+        # the band to the unfailed copy instead.
+        best, sibling = self._twin_prints("Ladder Twins")
+        self._mark_resolve_failure("LT-CDN")
+        self._mark_resolve_failure("LT-CDN2")
+        reply = self.post("/api/v2/play",
+                          {"work_id": self.work_ids["Ladder Twins"]})
+        self.assertEqual(reply.status, 200, reply.json)
+        self.assertEqual(reply.json["release_id"], sibling,
+                         "the walk still chooses the unfailed print")
+        self.assertNotEqual(reply.json["release_id"], best)
+        self.assertTrue(reply.json["playable"])
+        tiers = reply.json["tiers"]
+        self.assertEqual([t["band"] for t in tiers], ["1080p"])
+        self.assertTrue(tiers[0]["playable"])
+        self.assertEqual(tiers[0]["link"]["link_id"], self._one(
+            "SELECT id FROM cat_links WHERE resource_id = 'LT-SIBLING'"),
+            "the 1080p winner is the unfailed copy, not the dead one")
+        self.assertEqual(reply.json["auto"]["band"], "1080p")
+        dead_handles = {self.handle(self._one(
+            "SELECT id FROM cat_links WHERE resource_id = ?", (tag,)))
+            for tag in ("LT-CDN", "LT-CDN2")}
+        self.assertEqual(set(tiers[0]["backup_handles"]), dead_handles,
+                         "the dead winner is demoted to a backup, not discarded")
+
+    def test_merged_ladder_keeps_a_dead_winner_when_nothing_is_unfailed(self):
+        # The other half: when every copy in the band is cache-failed,
+        # the ladder leaves the dead winner in place — the band really
+        # is dead, and the 409 stays honest instead of inventing a
+        # winner.
+        _best, _sibling = self._twin_prints("Ladder Twins")
+        self._mark_resolve_failure("LT-CDN")
+        self._mark_resolve_failure("LT-CDN2")
+        self._mark_resolve_failure("LT-SIBLING")
+        reply = self.post("/api/v2/play",
+                          {"work_id": self.work_ids["Ladder Twins"]})
+        self.assert_problem(reply, code="no_playable_source", status=409,
+                            instance="/api/v2/play")
 
 
 # ── 1d. release_id play fallback: same coverage only ─────────────────────
@@ -4568,23 +4637,27 @@ class V2StatsHonestyTests(V2WireFixture):
                          health["by_playability"].get("download", 0)
                          + health["by_playability"].get("both", 0))
         self.assertLessEqual(health["probes"]["ok"], health["probes"]["total"])
-        # The corpus writes exactly four probe results: `DUNE-PAGE` (503, failed),
+        # The corpus writes exactly five probe results: `DUNE-PAGE` (503, failed),
         # `DUNE-CDN` (200, ok, ranges) and `SR-CDN` (no answer, failed), plus
-        # the merge-fix's `MT-EMBED` (200, ok). Two of the four succeeded, one
-        # accepted ranges, and only the ok probes have a speed (42.0 + 30.0).
-        self.assertEqual(health["probes"]["total"], 4, "the fixture's four probes")
-        self.assertEqual(health["probes"]["ok"], 2)
-        self.assertEqual(health["probes"]["resumable"], 1)
-        self.assertEqual(health["probes"]["avg_speed_mbps"], 36.0)
-        # Thirteen posts, two of them hidden works: eleven works, seventeen
-        # prints and 27 − 4 = 23 links are what a public caller may be told
+        # the merge-fix's `MT-EMBED` (200, ok) and the play-ladder fix's
+        # `LT-CDN` (200, ok, ranges). Three of the five succeeded, two
+        # accepted ranges, and only the ok probes have a speed
+        # (42.0 + 30.0 + 42.0).
+        self.assertEqual(health["probes"]["total"], 5, "the fixture's five probes")
+        self.assertEqual(health["probes"]["ok"], 3)
+        self.assertEqual(health["probes"]["resumable"], 2)
+        self.assertEqual(health["probes"]["avg_speed_mbps"], 38.0)
+        # Fourteen posts, two of them hidden works: twelve works, nineteen
+        # prints and 30 − 4 = 26 links are what a public caller may be told
         # about (§13). Session 113 added the eleventh post ("Cache Twins":
         # 1 work, 2 prints, 3 links); Session 123 added the twelfth
         # ("Gated Twins": 1 work, 2 prints, 2 links); the merge-fix added
-        # the thirteenth ("Merge Twins": 1 work, 2 prints, 3 links).
-        self.assertEqual(counts["works"], 11)
-        self.assertEqual(counts["links"], 23)
-        self.assertEqual(counts["prints"], 17)
+        # the thirteenth ("Merge Twins": 1 work, 2 prints, 3 links); the
+        # play-ladder fix added the fourteenth ("Ladder Twins": 1 work,
+        # 2 prints, 3 links).
+        self.assertEqual(counts["works"], 12)
+        self.assertEqual(counts["links"], 26)
+        self.assertEqual(counts["prints"], 19)
         self.assertGreater(self.conn.execute(
             "SELECT COUNT(*) FROM cat_works").fetchone()[0], counts["works"])
 
@@ -4672,11 +4745,12 @@ class V2SurfaceTests(V2WireFixture):
                          stats["counts"]["works"])
         self.assertEqual(payload["catalog"]["counts"]["links"],
                          stats["counts"]["links"])
-        # Eleven public works: Session 113 added the eleventh post
+        # Twelve public works: Session 113 added the eleventh post
         # ("Cache Twins"); Session 123 added the twelfth ("Gated Twins");
-        # the merge-fix added the thirteenth ("Merge Twins").
+        # the merge-fix added the thirteenth ("Merge Twins"); the
+        # play-ladder fix added the fourteenth ("Ladder Twins").
         # The census must move with the corpus.
-        self.assertEqual(payload["catalog"]["counts"]["works"], 11)
+        self.assertEqual(payload["catalog"]["counts"]["works"], 12)
         self.assertLess(payload["catalog"]["counts"]["works"],
                         self.conn.execute("SELECT COUNT(*) FROM cat_works").fetchone()[0],
                         "the manifest advertised hidden rows")
