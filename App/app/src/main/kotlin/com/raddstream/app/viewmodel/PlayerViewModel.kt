@@ -31,6 +31,7 @@ import com.raddstream.app.player.skipTargetMs
 import com.raddstream.app.player.AudioTrackMatcher
 import com.raddstream.app.player.AudioTrackPolicy
 import com.raddstream.app.player.AudioTrackRow
+import com.raddstream.app.player.AutoDefaultQuality
 import com.raddstream.app.player.AutoplayCountdown
 import com.raddstream.app.player.BingePrefetchPlanner
 import com.raddstream.app.player.BingePreloadDecision
@@ -1554,6 +1555,28 @@ class PlayerViewModel @Inject constructor(
     /** The rung the server called best-and-playable, remembered so "Auto" can return to it. */
     private var autoRungHandle: String? = null
 
+    /**
+     * The device/network-aware start band for Auto (8 Dec 2026): phone 720p,
+     * tablet 1080p, slow link 480p — fitted to this ladder, null when the
+     * ladder is empty. The reads are the platform's own: smallest screen
+     * width for the tablet bucket (the sw600dp cutoff, not the width the
+     * screen happens to be showing now) and the estimated downstream
+     * bandwidth for slowness (unknown is not slow). The viewer's own
+     * default, when set, outranks this inside [resolveStartBand]; this only
+     * names the default Auto starts from.
+     */
+    private fun autoDefaultBandFor(rungBands: List<String>): String? {
+        val smallestWidthDp = appContext.resources.configuration.smallestScreenWidthDp
+        val downstreamKbps = connectivityProbe.downstreamBandwidthKbps()
+        return AutoDefaultQuality.clampToLadder(
+            AutoDefaultQuality.autoDefaultBand(
+                isTablet = AutoDefaultQuality.isTablet(smallestWidthDp),
+                isSlowNetwork = AutoDefaultQuality.isSlowNetwork(downstreamKbps),
+            ),
+            rungBands,
+        )
+    }
+
     /** Read the staged ladder for the address now playing, if this scope has one. */
     private fun armQualityChoices() {
         val handle = _ui.value.activeRendition?.playback?.streamId?.trim()?.takeIf { it.isNotEmpty() }
@@ -1569,13 +1592,17 @@ class PlayerViewModel @Inject constructor(
         val rungs = staged.rungs.filter { VipQualityGate.allowsBand(it.band, premiumAccess, freeQualityCap) }
         if (rungs.isEmpty()) return
         // The standing default band (plan §5 step 10): an explicit tap outranks it, it
-        // outranks Auto's pick, and a band missing from this ladder is ignored.
+        // outranks Auto's pick, and a band missing from this ladder is ignored. The
+        // auto default (8 Dec 2026) replaces the flat 480p start when the viewer
+        // never picked a default: phone 720p, tablet 1080p, slow link 480p — the
+        // viewer's own default, when set, still wins inside resolveStartBand.
         val (startBand, auto) = resolveStartBand(
             stagedStartBand = staged.startBand,
             stagedAuto = staged.auto,
             defaultBand = defaultQualityBand,
             rungBands = rungs.map { it.band },
             defaultBandSet = defaultQualitySet,
+            autoDefaultBand = autoDefaultBandFor(rungs.map { it.band }),
         )
         // Data Saver caps the start on mobile data — 480p when the ladder has it —
         // and the auto pointer with it, so Auto cannot quietly start above the cap.

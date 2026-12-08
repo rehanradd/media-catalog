@@ -65,7 +65,10 @@ data class AutoplayCountdown(val secondsLeft: Int) {
     }
 }
 
-/** The rung playback starts on when the viewer never picked a default quality. */
+/** The rung playback starts on when the viewer never picked a default quality and no
+ * device/network-aware default was computed for this ladder: the slow-network arm of
+ * the auto default ([AutoDefaultQuality.SLOW_NETWORK_DEFAULT_BAND]), kept as the
+ * fallback so a title still starts light when the device or the link is unknown. */
 const val DEFAULT_START_BAND = "480p"
 
 /**
@@ -74,21 +77,26 @@ const val DEFAULT_START_BAND = "480p"
  * Precedence, in order: (1) a rung the viewer tapped on the detail screen — a
  * decision outranks everything; (2) the standing default band from Settings, but
  * only when this staging is Auto (the viewer tapped Play, not a rung) and the band
- * is actually on this ladder; (3) the staged band Auto resolved; (4) the 480p
- * start, but only when the viewer never picked a default at all
- * ([defaultBandSet] is false) and this ladder has a 480p rung — most viewers
- * start on SD, so playback starts light unless the viewer said otherwise. The
- * 480p start is a first rung, not a decision: Auto stays on, so the switcher
- * may climb from 480p once the network proves it can feed a higher rung;
- * (5) the first rung, when nothing else named one. A default band that is not on
- * this ladder is ignored rather than guessed at, and "auto" (or blank) means no
- * default at all — which is why [defaultBandSet] exists: a viewer who picked
- * "Auto" in Settings chose Auto, and must not be silently moved to 480p.
- * Applying a fixed default turns Auto off for this title: a fixed band is a
- * decision, and the director never moves a decision. The 480p start is not a
- * decision — it only names the first rung, so Auto stays on and the director
- * arms on the cheapest rung (480p on the usual ladder) and climbs from there;
- * the viewer can still switch up, or pick a fixed rung, from the quality sheet.
+ * is actually on this ladder; (3) the auto default ([autoDefaultBand] — phone
+ * 720p, tablet 1080p, slow link 480p), but only when this staging is Auto and no
+ * viewer default named a band: the server's staged start band is the server's
+ * best rung, not a viewer choice, so the auto default outranks it; (4) the staged
+ * band Auto resolved; (5) the standing default band, when this staging is not
+ * Auto; (6) the auto default, when the viewer never picked a default at all
+ * ([defaultBandSet] is false) and this ladder has no staged band; (7) the 480p
+ * start, but only when the viewer never picked a default at all and no auto
+ * default was supplied — most viewers start on SD, so playback starts light
+ * unless the viewer said otherwise. The 480p start is a first rung, not a
+ * decision: Auto stays on, so the switcher may climb from 480p once the network
+ * proves it can feed a higher rung; (8) the first rung, when nothing else named
+ * one. A default band that is not on this ladder is ignored rather than guessed
+ * at, and "auto" (or blank) means no default at all — which is why
+ * [defaultBandSet] exists: a viewer who picked "Auto" in Settings chose Auto,
+ * and must not be silently moved to 480p. Applying a fixed default turns Auto
+ * off for this title: a fixed band is a decision, and the director never moves a
+ * decision. The 480p start is not a decision — it only names the first rung, so
+ * Auto stays on and the director arms on it and climbs from there; the viewer
+ * can still switch up, or pick a fixed rung, from the quality sheet.
  */
 fun resolveStartBand(
     stagedStartBand: String?,
@@ -96,14 +104,18 @@ fun resolveStartBand(
     defaultBand: String,
     rungBands: List<String>,
     defaultBandSet: Boolean = true,
+    autoDefaultBand: String? = null,
 ): Pair<String, Boolean> {
     val default = defaultBand.trim().takeIf {
         it.isNotBlank() && !it.equals(LadderForScope.AUTO, ignoreCase = true)
     }?.takeIf { it in rungBands }
+    val autoDefault = autoDefaultBand?.trim()?.takeIf { it.isNotBlank() && it in rungBands }
     return when {
         stagedAuto && default != null -> default to false
+        stagedAuto && autoDefault != null -> autoDefault to true
         stagedStartBand != null && stagedStartBand in rungBands -> stagedStartBand to stagedAuto
         default != null -> default to false
+        !defaultBandSet && autoDefault != null -> autoDefault to true
         !defaultBandSet && DEFAULT_START_BAND in rungBands -> DEFAULT_START_BAND to true
         rungBands.isNotEmpty() -> rungBands.first() to stagedAuto
         else -> (stagedStartBand ?: defaultBand) to stagedAuto

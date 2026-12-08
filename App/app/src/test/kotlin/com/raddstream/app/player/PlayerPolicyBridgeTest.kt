@@ -159,9 +159,10 @@ class PlayerPolicyBridgeTest {
             "720p",
             auto = true,
         )
-        // Session 126 start-low: Auto arms on the cheapest usable rung (480p), not the
-        // requested start band — the dropped-rung assertion below is the point of the test.
-        assertEquals("480p", director.currentBand)
+        // Auto default (8 Dec 2026): Auto arms on the requested start band
+        // (720p) when it is usable — the dropped-rung assertion below is the
+        // point of the test, and the arming no longer falls to the cheapest rung.
+        assertEquals("720p", director.currentBand)
         assertTrue(director.isEnabled())
         assertNull(director.handleFor("1080p"))
         assertEquals("h-480", director.handleFor("480p"))
@@ -171,9 +172,8 @@ class PlayerPolicyBridgeTest {
     fun `a sustained slow link steps the rung down after confirmation`() {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "1080p", auto = true)
-        // Session 126 start-low arms on "sd"; the service corrects the director to the
-        // rung actually playing (markPlaying), and only then does the slow chain matter.
-        director.markPlaying("1080p")
+        // Auto default arms on the requested band (1080p) — no markPlaying
+        // correction is needed before the slow chain matters.
         assertEquals("1080p", director.currentBand)
         // 100 KB in 1 s = 800 kbps: cannot feed 1080p's 6 Mbps rung at all.
         director.push(100_000L, 1_000L)
@@ -219,15 +219,16 @@ class PlayerPolicyBridgeTest {
         director.configure(fiveRungs, "2160p", auto = true)
         assertEquals(0L, director.estimateBps)
         assertEquals(0, director.sampleCount)
-        // Session 126 start-low: Auto arms on the cheapest rung, not the requested band.
-        assertEquals("sd", director.currentBand)
+        // Auto default (8 Dec 2026): Auto arms on the requested band, not the
+        // cheapest rung — the re-arm after a title change re-arms there too.
+        assertEquals("2160p", director.currentBand)
     }
 
     @Test
     fun `a hot phone never climbs past the thermal cap`() {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "720p", auto = true)
-        assertEquals("sd", director.currentBand)
+        assertEquals("720p", director.currentBand)
         director.push(4_000_000L, 1_000L) // 32 Mbps — fast enough for the top rung.
         director.thermalStatus = ThermalStatus.SEVERE
         assertEquals("480p", director.targetBand())
@@ -347,5 +348,93 @@ class PlayerPolicyBridgeTest {
         director.configure(emptyList(), null, auto = true)
 
         assertNull(director.lowerRungThan("2160p"))
+    }
+
+    // ── Auto default (8 Dec 2026): stall step-down, one way ─────────────
+
+    @Test
+    fun `two stalls step down one rung and a single stall does not`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+
+        // One stall: nothing is due — a hiccup must not drop quality.
+        director.noteBufferingStarted(0L)
+        director.noteBufferingEnded(5_000L)
+        assertNull(director.stallStepDownTarget())
+        assertEquals("1080p", director.currentBand)
+
+        // Second stall inside the window: one rung down, 1080p to 720p.
+        director.noteBufferingStarted(10_000L)
+        director.noteBufferingEnded(15_000L)
+        assertEquals("720p", director.stallStepDownTarget())
+        // One step costs one read.
+        assertNull(director.stallStepDownTarget())
+    }
+
+    @Test
+    fun `after a stall step-down Auto never climbs back above it in the session`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        director.noteBufferingStarted(0L)
+        director.noteBufferingEnded(5_000L)
+        director.noteBufferingStarted(10_000L)
+        director.noteBufferingEnded(15_000L)
+        assertEquals("720p", director.stallStepDownTarget())
+        director.markPlaying("720p")
+
+        // A fast link now: 32 Mbps could feed the top rung, but the ceiling
+        // holds Auto at the rung it dropped to — no yo-yo.
+        director.push(4_000_000L, 1_000L)
+        assertEquals("720p", director.targetBand())
+        director.push(4_000_000L, 1_000L)
+        assertEquals("720p", director.targetBand())
+    }
+
+    @Test
+    fun `repeated stalls keep stepping down, one rung per pair, to the floor`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "720p", auto = true)
+
+        fun stallPair(atMs: Long) {
+            director.noteBufferingStarted(atMs)
+            director.noteBufferingEnded(atMs + 5_000L)
+            director.noteBufferingStarted(atMs + 10_000L)
+            director.noteBufferingEnded(atMs + 15_000L)
+        }
+
+        stallPair(0L)
+        assertEquals("480p", director.stallStepDownTarget())
+        director.markPlaying("480p")
+        stallPair(30_000L)
+        assertEquals("sd", director.stallStepDownTarget())
+        director.markPlaying("sd")
+        // At the floor there is nothing below to step to.
+        stallPair(60_000L)
+        assertNull(director.stallStepDownTarget())
+        assertEquals("sd", director.currentBand)
+    }
+
+    @Test
+    fun `a manual band never moves on a stall, and a re-arm clears the ceiling`() {
+        val manual = AutoQualityDirector()
+        manual.configure(fiveRungs, "1080p", auto = false)
+        manual.noteBufferingStarted(0L)
+        manual.noteBufferingEnded(5_000L)
+        manual.noteBufferingStarted(10_000L)
+        manual.noteBufferingEnded(15_000L)
+        assertNull(manual.stallStepDownTarget())
+
+        // A stall step-down, then a re-arm (new title): the ceiling is gone
+        // and a fast link may climb from the new start again.
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        director.noteBufferingStarted(0L)
+        director.noteBufferingEnded(5_000L)
+        director.noteBufferingStarted(10_000L)
+        director.noteBufferingEnded(15_000L)
+        assertEquals("720p", director.stallStepDownTarget())
+        director.configure(fiveRungs, "1080p", auto = true)
+        director.push(4_000_000L, 1_000L)
+        assertEquals("1080p", director.targetBand())
     }
 }

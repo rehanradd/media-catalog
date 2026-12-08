@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -169,6 +170,17 @@ class PlaybackService : MediaSessionService() {
     /** Resume target for the rendition currently being loaded (seek once READY). */
     private var pendingResumeMs: Long? = null
     private var lastKnownPositionMs: Long = 0
+
+    /**
+     * Stall step-down (auto default, 8 Dec 2026): whether the current load
+     * has shown its first frame. Buffering before the first frame is the
+     * start, not a stall — the stall tracker only hears buffering after
+     * this is true, exactly like the beacon recorder's own first-frame
+     * gate. Reset on every load, so a rung switch's own re-buffering and a
+     * new title's start never count as stalls.
+     */
+    private var firstFrameSeen: Boolean = false
+
     /**
      * PL-16 (7 Dec 2026): which title [lastKnownPositionMs] belongs to
      * (target + title, the same scope key the VM uses). A load of the
@@ -776,30 +788,34 @@ class PlaybackService : MediaSessionService() {
                 isLocalCopy = true,
             )
         } else {
-            // Session 126 start-low, part 3 of 3: the director already armed on the
-            // cheapest rung, but the bundle still points at the rung the server called
-            // best — open the cheap one instead, so the first frame arrives fast and
-            // the step-up climbs from evidence. A local copy above keeps precedence.
-            val startLow = startLowBundle(bundle, start)
-            loadRendition(startLow ?: bundle, start)
+            // Auto default (8 Dec 2026), part 3 of 3: the director already armed on the
+            // device/network-aware default, but the bundle still points at the rung the
+            // server called best — open the default one instead, so playback starts at
+            // the rung Auto chose and the step-up climbs from evidence. A local copy
+            // above keeps precedence.
+            val autoStart = autoStartBundle(bundle, start)
+            loadRendition(autoStart ?: bundle, start)
         }
     }
 
     /**
-     * Start-low, part 3 of 3 (Session 126): rewrite the initial rendition onto the
-     * cheapest rung of the staged ladder, mirroring [switchRungTo] exactly — same
+     * Auto default, part 3 of 3 (8 Dec 2026): rewrite the initial rendition onto the
+     * rung the director armed on, mirroring [switchRungTo] exactly — same
      * handle swap on our own redirector, same failover-plan rebuild with the same
      * `selectInitial == index` guard, same store writes — but at load time, before
      * the first byte is requested. Null when there is nothing to swap: Auto off,
-     * no ladder, already on the cheapest rung, or no address of ours on it.
+     * no ladder, already on the armed rung, or no address of ours on it.
      *
-     * Parts 1 and 2 are the policy: `AdaptiveQualitySwitcher.pickBand` cold-picks the
-     * lowest rung, and `AutoQualityDirector.configure` arms Auto there. This part is
-     * needed because `evaluateAutoQuality` re-syncs the director to the rung actually
-     * playing (`markPlaying`) first — a director-only change would be overwritten by
-     * the top rung the bundle still points at.
+     * Parts 1 and 2 are the policy: `AutoQualityDirector.configure` arms Auto on
+     * the requested start band (the device/network-aware default), and
+     * `AdaptiveQualitySwitcher.pickBand` holds that rung until samples prove
+     * otherwise. This part is needed because `evaluateAutoQuality` re-syncs the
+     * director to the rung actually playing (`markPlaying`) first — a
+     * director-only change would be overwritten by the top rung the bundle
+     * still points at. (Session 126 start-low was the same shape, arming on the
+     * cheapest rung; the auto default supersedes the arming, the swap is unchanged.)
      */
-    private fun startLowBundle(bundle: PlaybackBundle, index: Int): PlaybackBundle? {
+    private fun autoStartBundle(bundle: PlaybackBundle, index: Int): PlaybackBundle? {
         val director = store.autoQuality
         if (!director.isEnabled()) return null
         val active = bundle.renditions.getOrNull(index) ?: return null
@@ -826,7 +842,7 @@ class PlaybackService : MediaSessionService() {
             listOf(
                 FailoverRecord(
                     swapped.rank, swapped.releaseId, swapped.displayLabel(),
-                    "start-low (no measurement yet)",
+                    "auto default (no measurement yet)",
                     "auto opened on $lowest",
                 ),
             ),
@@ -876,6 +892,9 @@ class PlaybackService : MediaSessionService() {
         // safe: scheduleHop cleared the job before calling here.)
         cancelPendingHop()
         disarmStartWatchdog()
+        // A new load starts buffering again: until its first frame lands,
+        // that buffering is the start, not a stall.
+        firstFrameSeen = false
         val exo = player ?: return
         rendition ?: return
         if (rendition.playback.isExpired(System.currentTimeMillis())) {
@@ -1381,6 +1400,15 @@ class PlaybackService : MediaSessionService() {
         // Re-sync with reality first: a silent hop or a rank failover may have moved the rung.
         director.markPlaying(bandOfRendition(active))
         val from = director.currentBand
+        // Stall step-down (auto default, 8 Dec 2026): repeated stalls drop
+        // one rung and set a session ceiling, so Auto never climbs back
+        // above it this title. The stall is fresher evidence than the
+        // throughput estimate, so it is checked before the switcher's pick.
+        val stallTarget = director.stallStepDownTarget()
+        if (stallTarget != null && stallTarget != from) {
+            switchRungTo(bundle, index, active, stallTarget, from, reason = "repeated stalls")
+            return
+        }
         val target = director.targetBand() ?: return
         if (target == from) return
         switchRungTo(bundle, index, active, target, from)
@@ -1480,12 +1508,17 @@ class PlaybackService : MediaSessionService() {
                     // landed, and a later rebuffer is the buffering spinner's
                     // job, not a failed start.
                     disarmStartWatchdog()
+                    firstFrameSeen = true
                     // The beacon's first frame: the start is over, and any
                     // buffering from here is a stall. The call also closes a
                     // stall that was open, so a rebuffer that ends in READY
                     // is counted even if it ends the session.
                     beaconRecorder.noteFirstFrame()
                     beaconRecorder.noteBufferingEnded()
+                    // Stall step-down: the same close, for the director's own
+                    // counter — a rebuffer that ends here counts toward the
+                    // two stalls that drop a rung.
+                    store.autoQuality.noteBufferingEnded(SystemClock.elapsedRealtime())
                     // Session 155: the start error (if any) is spent — a
                     // later give-up must not report a stale start failure.
                     store.clearStartError()
@@ -1503,6 +1536,12 @@ class PlaybackService : MediaSessionService() {
                     // Buffering after the first frame is a stall; buffering
                     // before it is the start, and the recorder ignores that.
                     beaconRecorder.noteBufferingStarted()
+                    // Stall step-down: the director hears the same stall, so
+                    // repeated stalls drop a rung. Before the first frame the
+                    // gate above keeps it silent — a start is not a stall.
+                    if (firstFrameSeen) {
+                        store.autoQuality.noteBufferingStarted(SystemClock.elapsedRealtime())
+                    }
                 }
 
                 Player.STATE_ENDED -> handleEnded()

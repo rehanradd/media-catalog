@@ -210,6 +210,17 @@ class AutoQualityDirector(
     @Volatile
     private var band: String? = null
 
+    /**
+     * The stall step-down's one-way ceiling for this session: once repeated
+     * stalls dropped the rung, Auto never climbs back above the rung it
+     * dropped to — not while this title plays. Null until a stall step-down
+     * fires; a new title or a manual quality change clears it.
+     */
+    private var sessionCeiling: String? = null
+
+    /** Counts the buffering stalls that arm the step-down; reset per title. */
+    private val stallTracker = StallStepDown()
+
     /** The rung the director believes is playing, for the top-bar "Auto" label. */
     val currentBand: String? get() = band
 
@@ -224,18 +235,23 @@ class AutoQualityDirector(
      * scope (server order), [startBand] the rung playback begins on, [auto] false when the
      * user picked a band by hand — a manual choice outranks any estimate, so the director
      * then reports [currentBand] and never proposes a move.
+     *
+     * Auto default (8 Dec 2026): when Auto is on, the director arms on the requested
+     * start band — the device/network-aware default the ViewModel computed (phone
+     * 720p, tablet 1080p, slow link 480p) — not the cheapest rung. Session 126
+     * start-low armed on the cheapest rung so the first frame arrived fast; the
+     * auto default supersedes it, and the step-up still climbs from evidence. A
+     * start band missing from this ladder still falls back to the cheapest rung.
      */
     fun configure(rungs: List<LadderRung>, startBand: String?, auto: Boolean) {
         switcher.reset()
+        stallTracker.reset()
+        sessionCeiling = null
         this.rungs = rungs.filter { it.usable }.distinctBy { it.band }
         this.auto = auto
-        // Start-low (Session 126): when Auto is on, the director arms on the cheapest
-        // rung, not the requested start band — the first frame matters more than the
-        // first rung, and the step-up climbs once samples prove the network. A manual
-        // choice keeps its band exactly: the user asked for it.
         this.band = if (auto) {
-            this.rungs.minByOrNull { AdaptiveQualitySwitcher.nominalBitrateFor(it.band) }?.band
-                ?: startBand?.takeIf { rungFor(it) != null }
+            startBand?.takeIf { rungFor(it) != null }
+                ?: this.rungs.minByOrNull { AdaptiveQualitySwitcher.nominalBitrateFor(it.band) }?.band
                 ?: this.rungs.firstOrNull()?.band
         } else {
             startBand?.takeIf { rungFor(it) != null } ?: this.rungs.firstOrNull()?.band
@@ -248,6 +264,32 @@ class AutoQualityDirector(
     /** Feed one measured transfer. Returns false when the sample was refused or unused. */
     fun push(bytes: Long, elapsedMs: Long): Boolean = isEnabled() && switcher.push(bytes, elapsedMs)
 
+    /** Buffering began mid-playback; ignored while Auto is off or no stall is being counted. */
+    fun noteBufferingStarted(nowMs: Long) {
+        if (isEnabled()) stallTracker.noteBufferingStarted(nowMs)
+    }
+
+    /** Buffering ended mid-playback; a long-enough stall counts toward the step-down. */
+    fun noteBufferingEnded(nowMs: Long) {
+        if (isEnabled()) stallTracker.noteBufferingEnded(nowMs)
+    }
+
+    /**
+     * The rung a stall step-down wants now, or null when no step is due. A step is
+     * due once the tracker counted enough stalls inside its window ([StallStepDown]):
+     * the answer is one rung below the rung now playing, and taking it installs the
+     * session ceiling at that rung — Auto never climbs back above it this title.
+     * Null at the bottom of the ladder (nothing below to step to) and while Auto is
+     * off; a manual band never moves on a stall.
+     */
+    fun stallStepDownTarget(): String? {
+        if (!isEnabled()) return null
+        if (!stallTracker.consumePendingStepDown()) return null
+        val lower = lowerRungThan(band) ?: return null
+        sessionCeiling = lower.band
+        return lower.band
+    }
+
     /**
      * Which rung Auto wants now, updating [currentBand] to the answer. Null when nothing
      * is armed. Calling this repeatedly is safe: the switcher's hysteresis keeps returning
@@ -255,7 +297,10 @@ class AutoQualityDirector(
      * cap (Session 126) is applied after the pick, and only to a CLIMB: a hot phone never
      * climbs to a rung it cannot sustain, but the cap never forces a step down on its own
      * — a downgrade is the switcher's decision, on measured throughput, so playback is
-     * never yanked down the moment the phone gets warm.
+     * never yanked down the moment the phone gets warm. The stall ceiling is applied
+     * the same way, and to every pick, not just climbs: once repeated stalls dropped
+     * the rung, the pick is capped at the rung it dropped to, so the switcher's
+     * climb cannot undo the step-down in the same session.
      */
     fun targetBand(): String? {
         if (!isEnabled()) return band
@@ -268,7 +313,7 @@ class AutoQualityDirector(
         } else {
             next
         }
-        band = capped
+        band = ThermalCap.apply(capped, sessionCeiling)
         return band
     }
 
@@ -305,6 +350,8 @@ class AutoQualityDirector(
     /** Forget the throughput picture; call when a new media item starts. */
     fun reset() {
         switcher.reset()
+        stallTracker.reset()
+        sessionCeiling = null
     }
 }
 
