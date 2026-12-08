@@ -808,10 +808,19 @@ else
 fi
 # Confirm the download is for the wanted band — the banner names it
 # ("Downloading 720p HD · ..."). A wrong-band download is a fail, not a pass.
+# Run 16 proved the two-check form races: it greps "Downloading 720p HD"
+# from one dump and "Downloading " from a LATER dump, so a banner that
+# appears between the dumps (the 720p download started at 00:51:47, file
+# "[720p HD].mkv") reads as the wrong band. Both patterns are now read
+# from the SAME dump, so a band that appears mid-check is judged on the
+# dump that actually shows it.
 BAND_OK=0
 for _ in 1 2 3 4 5 6; do
-  if ui_has_text "Downloading $QUALITY_ROW"; then BAND_OK=1; break; fi
-  if ui_has_text "Downloading "; then
+  rm -f /tmp/ui.xml
+  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+  adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { sleep 5; continue; }
+  if grep -qi "Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
+  if grep -qi "Downloading " /tmp/ui.xml; then
     fail "download started for the wrong band (wanted $QUALITY_ROW)"
   fi
   sleep 5
