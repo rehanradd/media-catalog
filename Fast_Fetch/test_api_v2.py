@@ -3007,6 +3007,72 @@ class V2StaticUrlProbeTests(V2WireFixture):
         self.assertEqual(payload["reason"], "re_resolve_failed")
         self.assertEqual(payload["link_id"], self.public_link_id)
 
+    def test_unknown_static_url_serves_the_banked_row_without_live_resolve(self):
+        # FIX 1 (speed, 2026-12-08): a repeat /resolve whose static
+        # probe can say nothing (unknown — the host 403'd / challenged
+        # / never answered the HEAD) answers at once from the banked
+        # resolution the detail warm or an earlier press banked,
+        # instead of paying a full live resolve for the same answer.
+        # The banked URL here is the stored URL itself (the DUNE-CDN
+        # fixture), so the hit also proves the payload shape: cached,
+        # not refreshed, with the banked mime.
+        source_id = self._one(
+            "SELECT id FROM download_sources WHERE resource_id = 'DUNE-CDN'")
+        self._bank_cache(
+            source_id,
+            {"url": "https://video-downloads.googleusercontent.com/DUNE-CDN",
+             "mime_type": "video/mp4", "service": "pixeldrain",
+             "expires_in": 3600.0})
+        self.assertIsNotNone(self._lookup_cache(source_id, want="watch"))
+        resolver = unittest.mock.Mock(
+            side_effect=AssertionError(
+                "live resolve must not run when the banked row serves"))
+        with unittest.mock.patch.object(
+                api_v2, "_probe_static_url",
+                return_value=api_v2._STATIC_PROBE_UNKNOWN), \
+                unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source", resolver):
+            kind, payload = api_v2.resolve_target(
+                self.conn, link_id=self.public_link_id, operator=False)
+        self.assertEqual(kind, "url")
+        self.assertEqual(
+            payload["url"],
+            "https://video-downloads.googleusercontent.com/DUNE-CDN")
+        self.assertTrue(payload["cached"])
+        self.assertFalse(payload["refreshed"])
+        self.assertEqual(payload["mime_type"], "video/mp4")
+        self.assertIsNotNone(payload["expires_in"])
+        resolver.assert_not_called()
+
+    def test_expired_banked_row_falls_through_to_live_resolve(self):
+        # FIX 1 (speed, 2026-12-08): the banked row is a SHORT-TTL
+        # cache — past `reverify_after` it reads as a miss, and the
+        # press pays the live resolve exactly as before. The row is
+        # banked 4000 s ago with a 3600 s measured window, so its
+        # reverify horizon (banked + 3540 s) is already past.
+        source_id = self._one(
+            "SELECT id FROM download_sources WHERE resource_id = 'DUNE-CDN'")
+        self._bank_cache(
+            source_id,
+            {"url": "https://video-downloads.googleusercontent.com/DUNE-CDN",
+             "mime_type": "video/mp4", "service": "pixeldrain",
+             "expires_in": 3600.0},
+            now=time.time() - 4000)
+        self.assertIsNone(self._lookup_cache(source_id, want="watch"))
+        resolver = unittest.mock.Mock(return_value=self._live_resolve())
+        with unittest.mock.patch.object(
+                api_v2, "_probe_static_url",
+                return_value=api_v2._STATIC_PROBE_UNKNOWN), \
+                unittest.mock.patch.object(
+                    fast_fetch, "resolve_live_source", resolver):
+            kind, payload = api_v2.resolve_target(
+                self.conn, link_id=self.public_link_id, operator=False)
+        self.assertEqual(kind, "url")
+        self.assertEqual(payload["url"], "https://fresh.example/DUNE-CDN")
+        self.assertTrue(payload["refreshed"])
+        self.assertFalse(payload["cached"])
+        resolver.assert_called_once()
+
     def test_known_dead_static_url_skips_the_probe_entirely(self):
         self._mark_resolve_failure("DUNE-CDN")
         probe = unittest.mock.Mock(

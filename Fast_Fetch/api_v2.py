@@ -1627,6 +1627,33 @@ def _ledger_known_dead(conn, source_id: int) -> bool:
         return False
 
 
+def _resolve_banked_hit(conn, source_id):
+    """A servable banked resolution for this ledger row, or None.
+
+    FIX 1 (speed, 2026-12-08): the short-TTL cache read for
+    `/api/v2/resolve`. `resolved_cache.lookup_cache` (want="watch") is
+    the shared law — the same check `/api/v1/stream` serves by: the
+    row must be inside `reverify_after`, its failure circuit closed,
+    no fresh negative-cache record on the ledger row (H4 R7), kind
+    file-or-playlist. An IP-bound row reads as a miss here (no client
+    IP is carried on this path, so the safe default refuses it) and
+    the caller falls through to the live resolve. A cache fault is
+    "unknown", never an error: the caller resolves live exactly as
+    before.
+    """
+    try:
+        import ops_db
+        import resolved_cache
+        # G3 (§3.1): the cache lives in the ops file — the H4 R7
+        # recently-failed guard reads the ledger connection
+        # (`ledger_conn=conn`), exactly as `_prepare_cache_hit` does.
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            return resolved_cache.lookup_cache(
+                ops_conn, int(source_id), want="watch", ledger_conn=conn)
+    except Exception:  # noqa: BLE001 — a cache fault is "unknown"
+        return None
+
+
 def resolve_target(conn, *, link_id: int, operator: bool):
     """``("not_found", None)`` / ``("failed", details)`` / ``("url", payload)``."""
     row = link_row(conn, link_id, operator=operator)
@@ -1667,6 +1694,30 @@ def resolve_target(conn, *, link_id: int, operator: bool):
         source_id = ledger_source_id(conn, row)
     if source_id is None:
         return "failed", {"link_id": int(link_id), "reason": "no_ledger_source"}
+    # FIX 1 (speed, 2026-12-08): the bank may already hold a
+    # probe-accepted resolution for this link — the detail warm or an
+    # earlier press banked it — while the static probe above could say
+    # nothing (unknown: the host 403'd / challenged / never answered
+    # the HEAD), or there was no static URL to probe at all. Serve
+    # the banked row at once instead of paying a full live resolve
+    # for the same answer, so a repeat /resolve (or a rung switch
+    # that re-resolves) is instant while warm. The bank is consulted
+    # ONLY here, after the static probe: an alive static URL still
+    # serves exactly as before (API-05), a dead one still retired
+    # the row first, and `lookup_cache` itself refuses a row the
+    # ledger just proved dead — the negative-cache play ladder and
+    # the /play winner selection are untouched.
+    banked = _resolve_banked_hit(conn, int(source_id))
+    if banked is not None:
+        return "url", {"url": banked["url"],
+                       "title": row["work_title"],
+                       "poster_url": row["work_poster_url"],
+                       "refreshed": False,
+                       "cached": True,
+                       "mime_type": banked.get("mime_type"),
+                       "file_size_bytes": banked.get("file_size_bytes"),
+                       "resumable": bool(banked.get("is_resumable")),
+                       "expires_in": banked.get("expires_in")}
     import fast_fetch
     try:
         result = fast_fetch.resolve_live_source(int(source_id), v2=True)
