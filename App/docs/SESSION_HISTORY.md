@@ -5045,3 +5045,13 @@ Emulator run 16 (47956091093, tip 7e0fe87f, the refreshForYou fail-safe fix) FAI
 Fix (this branch, `.github/scripts/emu-crash-test.sh` band check only): one dump per iteration, both patterns grepped from that same dump, so a band that appears mid-check is judged on the dump that actually shows it. `bash -n` OK. No app code changed, no UI change, no Paparazzi goldens touched.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is emulator run 17 (workflow 442561506, Toy Story 5 720p) on this branch, which must now pass the band check, complete the download, force-stop + reopen, and show no crash. Run 16's failure was at a DIFFERENT step than runs 13/14/15, so the park rule has still not triggered.
+
+## Emulator run 17: Downloads fix device-proven; consent dialog blocked the last step (8 Dec 2026, ~06:30 PKT)
+
+Emulator run 17 (47959706500, tip 18e7f23f) proved the Downloads fix end to end and failed only on the last navigation step. Verdicts, all firsthand: INSTALL-OK, ONBOARDING-OK (reached Home, no crash), DETAIL-OK (Toy Story 5), DOWNLOAD-STARTED 720p (the single-dump band check worked — no more wrong-band race), DOWNLOAD-COMPLETE 720p (ledger READY, file 1,076,554,692 B), FORCE-STOP-OK, REOPEN-OK (app opened to Home after force-stop, no crash). Then FAIL: "Downloads tab not found after reopen". The cause is a real app behaviour, not a crash: a "Help improve Radd Stream" consent dialog ("Share anonymous usage data…", buttons Don't allow / Allow / Skip for now) covers the reopened Home. It shows on the second cold start, not the first (the first Home screenshot has no dialog). While it is up, the tab bar is not in the accessibility tree — the run-17 ui-dump-Downloads.xml holds only the dialog's 5 text nodes, so tap_text "Downloads" can never match it, even though the tab bar is visible in the screenshot.
+
+Fix (this branch, `.github/scripts/emu-crash-test.sh` only): after REOPEN-OK, if "Skip for now" is on screen, tap it to dismiss the dialog, then tap Downloads. "Skip for now" only defers the consent choice; it answers nothing. `bash -n` OK. No app code changed, no UI change, no Paparazzi goldens touched. Android CI on the run-17 tip (47959527307) was SUCCESS.
+
+**The Downloads fix is device-proven by run 17** (720p download completes, force-stop + reopen passes, no crash). What remains is the final step: navigate to Downloads after reopen and play the downloaded file — that is what run 18 must show. Run 17 failed at a DIFFERENT step than runs 13/14/15/16, so the park rule has still not triggered.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is emulator run 18 (workflow 442561506, Toy Story 5 720p) on this branch.

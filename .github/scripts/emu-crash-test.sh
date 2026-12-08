@@ -930,6 +930,16 @@ verdict "REOPEN-OK: app opened to Home after a download-only cycle (no crash, ${
 # (tap_text 'Settings' 10/10 not found while the app itself was fine —
 # REOPEN-OK, 5 app text nodes). tap_text matches text or content-desc, the
 # same mechanism that already taps the "Search" tab earlier in this script.
+# Run 17: a "Help improve Radd Stream" consent dialog can cover the
+# reopened Home (it shows on the second cold start, not the first — the
+# first Home has no dialog). While it is up, the tab bar is not in the
+# accessibility tree (the run-17 dump holds only the dialog's 5 text
+# nodes), so tap_text "Downloads" can never find it. Dismiss the dialog
+# first — "Skip for now" only defers the choice, it answers nothing.
+if ui_has_text "Skip for now"; then
+  tap_text "Skip for now" || true
+  sleep 2
+fi
 tap_text "Downloads" || fail "Downloads tab not found after reopen"
 sleep 5
 screenshot "11-downloads-after-reopen.png"
