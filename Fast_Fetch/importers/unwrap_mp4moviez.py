@@ -17,6 +17,16 @@ two distinct stored ids, q=480 and q=720):
         --302--> dl2.fastxmp4.com/download/<n>/<slug>--<q>p-[Orgmovies].mp4?e=..&st=..
         --200--> video/mp4, Range bytes=0-0 -> 206
 
+RE-PROVEN 2026-12-09 (exhaustive site trace §1.1.3 / lane-H §2, VM curl):
+the live domain has rotated again — the stored host ``www.mp4moviez.deal``
+301s to ``www.mp4moviez11.mobi`` now, and ``dl.php?id=60944&q=480`` still
+lands on ``dl2.fastxmp4.com`` with a fresh short-lived ``st``/``e`` pair
+(Range 206 video/mp4, 480p 132,889,794 B; 720p 535,058,426 B). The resolver
+therefore accepts the stored host (``.deal``), the current live host
+(``.mobi``) and the known mirrors (``mp4moviez11.org``) alongside the
+2026-11-23 hosts — domain rotation is handled by following the 301, and
+the allowlist only decides which stored URLs are this site's endpoint.
+
 Measured timings (Oracle egress, ~1 req/s pacing):
     hop 1 (301)            57-65 ms
     hop 2 (302)           206-258 ms
@@ -36,8 +46,9 @@ Three facts shape this module, each measured, not assumed:
    site's 302. Their expiry was not measured, so the resolved link is banked
    as temporary (``is_temporary = 1``) — resolve at play time, do not serve a
    stored one past its unknown lifetime.
-3. The stored host (``.computer``) is one 301 behind the live host
-   (``mp4moviez11.com``). Domain rotation is handled by following the 301,
+3. The stored host is one 301 behind the live host (2026-11-23:
+   ``.computer`` -> ``mp4moviez11.com``; 2026-12-09: ``.deal`` ->
+   ``mp4moviez11.mobi``). Domain rotation is handled by following the 301,
    not by rewriting the stored URL.
 
 Stdlib only. No database access, no writes, no download: the final response
@@ -55,7 +66,10 @@ import urllib.parse
 import urllib.request
 
 #: Hosts a stored dl.php URL may live on. The live chain 301s from
-#: ``.computer`` to ``mp4moviez11.com``; both are accepted so a stored row
+#: ``.computer`` to ``mp4moviez11.com`` (2026-11-23); the 2026-12-09 trace
+#: proves the stored host is now ``www.mp4moviez.deal`` and the live host
+#: ``www.mp4moviez11.mobi`` (``.deal`` 301s to ``.mobi``), with
+#: ``mp4moviez11.org`` as a known mirror — all are accepted so a stored row
 #: and a re-resolved row validate the same way. Any other host is refused —
 #: a dl.php on an unrelated domain is not this site's endpoint.
 DL_HOSTS = frozenset({
@@ -63,6 +77,12 @@ DL_HOSTS = frozenset({
     "www.mp4moviez.computer",
     "mp4moviez11.com",
     "www.mp4moviez11.com",
+    "mp4moviez.deal",
+    "www.mp4moviez.deal",
+    "mp4moviez11.mobi",
+    "www.mp4moviez11.mobi",
+    "mp4moviez11.org",
+    "www.mp4moviez11.org",
 })
 
 #: The byte host the 302 lands on (measured live, both probed ids).

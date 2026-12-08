@@ -167,3 +167,27 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
 - **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
 - **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the fastxmp4 resolver session (rebase onto 6850b376), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
+- **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
+- **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the fastxmp4 resolver session (rebase onto 8a5c3e80), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** HubCDN l.php routes + club/wiki inventoryidea chain — `checkpoints/20261209-hubcdn-lphp-routes.md`.
+- **2026-12-09:** moviesdl gap — bfdl.link relative /go/ tokens — `checkpoints/20261209-moviesdl-gap.md`.
+- **2026-12-09:** Server half — mid-play / mid-download re-mint — `checkpoints/20261209-server-remint-redirector.md`.

@@ -15,6 +15,9 @@ Live (not asserted here — network-dependent, recorded for the record):
     hop 1 (301) 57-65 ms; hop 2 (302) 206-258 ms; hop 3 (200) 521-523 ms;
     full 3-hop resolve 788-833 ms; Range bytes=0-0 -> 206, file
     326,751,422 / 328,540,975 bytes for the two probed ids.
+    Re-proven 2026-12-09 from the VM: stored host www.mp4moviez.deal
+    301s to www.mp4moviez11.mobi and dl.php?id=60944&q=480 lands on
+    dl2.fastxmp4.com (200, fresh st/e tokens).
 
 The one thing the canned chain cannot reproduce is the live host hop
 (.computer -> mp4moviez11.com -> dl2.fastxmp4.com): the local server is one
@@ -182,6 +185,21 @@ class ParseTests(unittest.TestCase):
         url = f"https://www.mp4moviez11.com/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"
         self.assertTrue(um.is_mp4moviez_dl_url(url))
 
+    def test_stored_deal_host_accepted(self):
+        # 2026-12-09 trace (lane-H §2): every stored row lives on
+        # www.mp4moviez.deal, which 301s to the live .mobi host. The old
+        # allowlist rejected .deal, so the resolver answered [] for all
+        # 53,096 stored rows — the dispatch branch never reached a file.
+        url = f"https://www.mp4moviez.deal/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"
+        self.assertTrue(um.is_mp4moviez_dl_url(url))
+
+    def test_live_mobi_host_and_org_mirror_accepted(self):
+        # Live host per the 2026-12-09 trace; .org is a known mirror.
+        self.assertTrue(um.is_mp4moviez_dl_url(
+            f"https://www.mp4moviez11.mobi/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"))
+        self.assertTrue(um.is_mp4moviez_dl_url(
+            f"https://www.mp4moviez11.org/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"))
+
     def test_missing_id_or_quality_rejected(self):
         base = "https://www.mp4moviez.computer/dl.php"
         self.assertIsNone(um.parse_dl_url(f"{base}?q=480&title=x"))
@@ -189,8 +207,6 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(um.parse_dl_url(f"{base}?id=abc&q=480"))
 
     def test_wrong_host_path_and_garbage_rejected(self):
-        self.assertIsNone(um.parse_dl_url(
-            "https://www.mp4moviez.deal/dl.php?id=60928&q=480"))
         self.assertIsNone(um.parse_dl_url(
             "https://example.com/dl.php?id=60928&q=480"))
         self.assertIsNone(um.parse_dl_url(
