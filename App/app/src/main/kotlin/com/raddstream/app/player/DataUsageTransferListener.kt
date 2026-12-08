@@ -7,8 +7,6 @@ import com.raddstream.app.data.DataUsageTracker
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Data Saver mode — the streaming byte counter (Dec 2026).
@@ -20,25 +18,24 @@ import java.util.concurrent.ConcurrentHashMap
  * local file (a download played offline) never reaches this listener
  * at all, because it is read by the local scheme, not the HTTP leg.
  *
- * WHY THE DELTA: [onBytesTransferred] reports the *cumulative* bytes
- * for the transfer so far, not the bytes of this one read, so the
- * listener remembers the last cumulative value per source and records
- * only the increase. A source is one DataSource instance (one segment,
- * one manifest), so the map stays tiny and entries are dropped the
- * moment the transfer ends or errors.
+ * WHY NO DELTA MATH: [onBytesTransferred] already reports the bytes
+ * of this one read — "the number of bytes transferred since the
+ * previous call to this method" — so each network report is recorded
+ * as-is. There is no per-source state to keep, and no
+ * `onTransferError`: Media3's TransferListener has only the four
+ * methods here (no error callback), so a failed transfer simply
+ * stops reporting bytes.
  */
 class DataUsageTransferListener(
     private val tracker: DataUsageTracker,
 ) : TransferListener {
-
-    private val lastBytesBySource = ConcurrentHashMap<DataSource, Long>()
 
     override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         // Nothing to count yet — the transfer has not moved a byte.
     }
 
     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-        lastBytesBySource[source] = 0L
+        // Nothing to count yet — the transfer has not moved a byte.
     }
 
     override fun onBytesTransferred(
@@ -48,28 +45,13 @@ class DataUsageTransferListener(
         bytesTransferred: Int,
     ) {
         if (!isNetwork) return
-        val last = lastBytesBySource[source] ?: 0L
-        // The cumulative total is an Int per transfer; the tracker counts
-        // Longs, so the delta is widened here — a single segment never
-        // approaches 2 GB, and the widening is exact below that.
-        val delta = bytesTransferred.toLong() - last
-        if (delta > 0L) {
-            tracker.recordStreamed(delta)
-            lastBytesBySource[source] = bytesTransferred.toLong()
+        if (bytesTransferred > 0) {
+            tracker.recordStreamed(bytesTransferred.toLong())
         }
     }
 
     override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-        lastBytesBySource.remove(source)
-    }
-
-    override fun onTransferError(
-        source: DataSource,
-        dataSpec: DataSpec,
-        isNetwork: Boolean,
-        exception: IOException,
-    ) {
-        lastBytesBySource.remove(source)
+        // Nothing to count — the bytes were recorded as they arrived.
     }
 }
 

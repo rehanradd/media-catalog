@@ -103,20 +103,20 @@ class DataUsageTrackerTest {
         val source = ByteArrayDataSource(byteArrayOf())
         val spec = DataSpec(Uri.parse("https://example.com/video.mp4"))
 
-        // Two network reports for one source: the second is a cumulative
-        // total, so only the delta counts.
+        // Media3 reports the bytes of each read, not a running total,
+        // so every network report adds its own bytes.
         listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 1_000)
         listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 2_500)
-        assertEquals(2_500L, tracker.sessionUsage.value.sessionStreamedBytes)
+        assertEquals(3_500L, tracker.sessionUsage.value.sessionStreamedBytes)
 
         // A cache hit for the same source moves no network bytes.
         listener.onBytesTransferred(source, spec, isNetwork = false, bytesTransferred = 9_999)
-        assertEquals(2_500L, tracker.sessionUsage.value.sessionStreamedBytes)
+        assertEquals(3_500L, tracker.sessionUsage.value.sessionStreamedBytes)
 
-        // After the transfer ends the source is forgotten: a fresh report
-        // for it starts from zero instead of diffing against the old total.
+        // A later report for the same source is just another read: it
+        // adds its own bytes, with no per-source state to forget.
         listener.onTransferEnd(source, spec, isNetwork = true)
         listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 400)
-        assertEquals(2_900L, tracker.sessionUsage.value.sessionStreamedBytes)
+        assertEquals(3_900L, tracker.sessionUsage.value.sessionStreamedBytes)
     }
 }
