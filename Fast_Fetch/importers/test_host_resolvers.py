@@ -2101,6 +2101,25 @@ class TestDoodstreamRecognition(unittest.TestCase):
         self.assertEqual(hr.doodstream_parse_url("https://dooood.com/e/abc123"),
                          {"id": "abc123"})
 
+    def test_wf_and_ws_mirrors_are_doodstream(self):
+        # 2026-12-09: dood.wf and dood.ws 301 to playmogo.com (live probe
+        # from the VM), so they are Dood brand hosts; the /d/ and /e/
+        # shapes parse the same as on the other mirrors.
+        self.assertTrue(hr.is_doodstream_url("https://dood.wf/d/imgvt2uc8oci"))
+        self.assertTrue(hr.is_doodstream_url("https://dood.ws/e/n2gcyy8nb1tu"))
+        self.assertEqual(hr.doodstream_parse_url("https://dood.wf/d/imgvt2uc8oci"),
+                         {"id": "imgvt2uc8oci"})
+        self.assertEqual(hr.doodstream_parse_url("https://dood.ws/e/n2gcyy8nb1tu"),
+                         {"id": "n2gcyy8nb1tu"})
+        # The unproven lookalikes stay out: dood.work does not resolve,
+        # doodrive.com 403s, doods.pro and dood.re reset the connection —
+        # none of them proved a redirect to the brand host.
+        for url in ("https://dood.work/d/t9fcz6yryzy8",
+                    "https://doodrive.com/f/8x1woo",
+                    "https://doods.pro/d/j0qpug3wnu6u",
+                    "https://dood.re/d/npvw6cz50erg"):
+            self.assertFalse(hr.is_doodstream_url(url), url)
+
     def test_other_hosts_and_paths_are_not_doodstream(self):
         for url in ("https://doodstream.com/x/abc123",
                     "https://doodstream.com/e/",

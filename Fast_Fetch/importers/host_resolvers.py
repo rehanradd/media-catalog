@@ -678,8 +678,12 @@ CINEVERSE_VIDRIFT_IFRAME_RE = re.compile(
 # brand host (playmogo.com, measured 2026-11-13). The mirror set is the hosts
 # the service has published under; the pass_md5 step always runs against the
 # host the embed fetch actually landed on, so a future rename needs no edit.
+# 2026-12-09: dood.wf and dood.ws 301 to playmogo.com (live probe from the
+# VM) — they are Dood brand hosts. doodrive.com (403), doods.pro and dood.re
+# (connection reset) and dood.work (DNS does not resolve) were NOT added:
+# none of them proved a redirect to the brand host.
 DOODSTREAM_HOST_RE = re.compile(
-    r"(?:^|\.)(?:doodstream\.com|dood\.(?:watch|pm|to|la|so|li|sh|yt)|playmogo\.com|dooood\.com)$",
+    r"(?:^|\.)(?:doodstream\.com|dood\.(?:watch|pm|to|la|so|li|sh|yt|wf|ws)|playmogo\.com|dooood\.com)$",
     re.I)
 DOODSTREAM_CONTENT_RE = re.compile(r"^/(?:e|d)/([A-Za-z0-9]+)/?$", re.I)
 # The host's own words for a deleted file, served with HTTP 200 (measured
