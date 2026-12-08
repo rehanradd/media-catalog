@@ -525,8 +525,21 @@ internal fun HomeContent(
     // Fatal error only when *every* rail failed and none has data to show —
     // the strip and Continue Watching stay off that screen (below).
     val isFatal = state.fatal != null && !anyVisible
-    val shownRows = visibleHomeRows(state.visibleSections, state.visibleContinueWatching.isNotEmpty())
-    val hasSaved = state.visibleContinueWatching.isNotEmpty() || anyVisible
+    // S-2 (Dec 2026): the lazy items below capture THESE values, never
+    // the whole [state] — a lazy item whose lambda captures the state
+    // object recomposes on every rail arrival, because each arrival
+    // emits a new state instance. Each value here keeps its identity
+    // while its own data is unchanged (the ViewModel's copy preserves
+    // the untouched fields' references), so an item recomposes only
+    // when its own data actually changed.
+    val visibleContinueWatching = state.visibleContinueWatching
+    val visibleSavedPosts = state.visibleSavedPosts
+    val pickThreeCandidates = state.pickThreeCandidates
+    val favoriteIds = state.favoriteIds
+    val favoriteWorkRefs = state.favoriteWorkRefs
+    val facets = state.facets
+    val shownRows = visibleHomeRows(state.visibleSections, visibleContinueWatching.isNotEmpty())
+    val hasSaved = visibleContinueWatching.isNotEmpty() || anyVisible
     // The banner rides the first rail that actually has rows, so it is real
     // catalog data and not a hand-picked fake "featured" set — except a
     // stale panel hero loses the slot to "Recently added" ([selectHeroSection]):
@@ -540,7 +553,17 @@ internal fun HomeContent(
     val heroSection = if (heroMax > 0) selectHeroSection(state.visibleSections, currentCalendarYear()) else null
     // Audit #1: the hero never repeats a Continue Watching title — the
     // exclusion happens before the take, so the rail backfills.
-    val heroItems = heroItemsExcludingContinueWatching(heroSection, state.visibleContinueWatching, heroMax)
+    // S-2 (Dec 2026): remembered on the hero rail + Continue Watching,
+    // not rebuilt per state emission — the exclusion builds a fresh
+    // list on every recomposition otherwise, and a new list instance
+    // recomposes the hero (and restarts its art prefetch) on every
+    // rail arrival. The hero rail keeps its identity across other
+    // rails' arrivals (markSection replaces only the changed rail), so
+    // this remembers until the hero rail itself or Continue Watching
+    // actually changes.
+    val heroItems = remember(heroSection, visibleContinueWatching, heroMax) {
+        heroItemsExcludingContinueWatching(heroSection, visibleContinueWatching, heroMax)
+    }
     // At most 10 rows total, CW included: a panel that publishes 12
     // sections does not get 12 rails on a phone, and the first rails win.
     // Audit #18: the same title never appears twice on Home. The seen
@@ -549,7 +572,7 @@ internal fun HomeContent(
     // own rail) is now a special case of the same rule, by work
     // identity — not by row id, because one film filed twice has
     // two row ids.
-    var seenWorks = state.visibleContinueWatching
+    var seenWorks = visibleContinueWatching
         .map { UserWords.workKey(it.post.workRef, it.post.displayTitle, it.post.year) }
         .toSet() + heroItems.map { UserWords.workKey(it.workRef, it.displayTitle, it.year) }
     // Mockup (Nov 2026): the filter chips hide non-matching rails in
@@ -571,7 +594,14 @@ internal fun HomeContent(
                 prefer = UserWords::preferCompletePost,
             )
             seenWorks = next
-            section.copy(items = kept)
+            // S-2 (Dec 2026): keep the section's own instance when the
+            // dedupe removes nothing — markSection already preserves
+            // the untouched rails' identity, but the unconditional
+            // copy() here destroyed it, so every rail got a new section
+            // object on every arrival and recomposed. A rail recomposes
+            // only when its own rows actually change now (a removal,
+            // or the twin swap in preferCompletePost, still copies).
+            if (kept == section.items) section else section.copy(items = kept)
         }
 
     // Hero (Nov 2026): warm the hero art the moment the hero items are
@@ -785,7 +815,7 @@ internal fun HomeContent(
             // hero is discovery, second. Only when populated: an empty
             // Continue Watching is no row, and the "Start watching" line
             // below covers only a viewer with history and nothing resumable.
-            if (state.visibleContinueWatching.isNotEmpty()) {
+            if (visibleContinueWatching.isNotEmpty()) {
                 item(key = "continueWatching") {
                     Column {
                         SectionHeader(
@@ -797,7 +827,9 @@ internal fun HomeContent(
                         // at most: the section is a resume list, not a catalog.
                         // Keyed on the scope, not the work: two rows of the same
                         // series are two different episodes.
-                        state.visibleContinueWatching.take(3).forEach { tile ->
+                        // S-2 (Dec 2026): the hoisted local, not state — see
+                        // the shared-facts block above.
+                        visibleContinueWatching.take(3).forEach { tile ->
                             ContinueWatchingRow(
                                 tile = tile,
                                 onClick = { onPostClick(tile.post) },
@@ -947,11 +979,13 @@ internal fun HomeContent(
             // has saved something; an empty My List is no strip, not an
             // empty rail. No dedupe against the rails below: the same title
             // legitimate, like Netflix.
-            if (state.visibleSavedPosts.isNotEmpty()) {
+            if (visibleSavedPosts.isNotEmpty()) {
                 item(key = "myListStrip") {
                     MyListStrip(
-                        savedPosts = state.visibleSavedPosts,
-                        continueWatching = state.visibleContinueWatching,
+                        // S-2 (Dec 2026): the hoisted locals, not state —
+                        // see the shared-facts block above.
+                        savedPosts = visibleSavedPosts,
+                        continueWatching = visibleContinueWatching,
                         onPostClick = onPostClick,
                         onPlayClick = onPlayClick,
                         onSeeAll = onMyListClick,
@@ -1041,10 +1075,12 @@ internal fun HomeContent(
                         onDispose { onPickThreeVisitEnded() }
                     }
                     PickThreeCard(
-                        candidates = state.pickThreeCandidates,
+                        // S-2 (Dec 2026): the hoisted locals, not state —
+                        // see the shared-facts block above.
+                        candidates = pickThreeCandidates,
                         isFavorite = { post ->
-                            post.id in state.favoriteIds ||
-                                (post.workRef != null && post.workRef in state.favoriteWorkRefs)
+                            post.id in favoriteIds ||
+                                (post.workRef != null && post.workRef in favoriteWorkRefs)
                         },
                         onToggleFavorite = { post -> onToggleFavorite(post) },
                         onPostClick = onPostClick,
@@ -1111,7 +1147,9 @@ internal fun HomeContent(
             // row only.
             item(key = "browse") {
                 BrowseSection(
-                    facets = state.facets,
+                    // S-2 (Dec 2026): the hoisted local, not state —
+                    // see the shared-facts block above.
+                    facets = facets,
                     onFacetSelected = onFacetSelected,
                 )
                 Spacer(Modifier.height(RaddTokens.Space.Sm))
@@ -1144,7 +1182,7 @@ internal fun HomeContent(
             // watch), and the address stays as the secondary fix, named
             // for what it does (Audit #5). Only when no filter is
             // active: a filtered empty feed has its own message above.
-            if (filter == HomeFilter.All && renderedRows.isEmpty() && state.visibleContinueWatching.isEmpty() &&
+            if (filter == HomeFilter.All && renderedRows.isEmpty() && visibleContinueWatching.isEmpty() &&
                 state.visibleSections.none { it.loading } && state.fatal == null
             ) {
                 item(key = "empty") {

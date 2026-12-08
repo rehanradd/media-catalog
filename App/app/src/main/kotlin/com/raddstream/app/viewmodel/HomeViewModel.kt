@@ -489,7 +489,14 @@ data class HomeUiState(
      */
     val visibleSections: List<HomeSection>
         get() = (if (!kidsMode) sections else sections
-            .map { section -> section.copy(items = section.items.filter { KidsLock.isKidAppropriate(it) }) })
+            .map { section ->
+                // S-2 (Dec 2026): keep the section's own instance when
+                // the kid filter removes nothing — the unconditional
+                // copy() gave every rail a new object on every state
+                // emission, so every rail recomposed on every arrival.
+                val kidItems = section.items.filter { KidsLock.isKidAppropriate(it) }
+                if (kidItems == section.items) section else section.copy(items = kidItems)
+            })
             .filter { !it.hidden && (it.visible || it.loading || it.error != null) }
 
     /** MX #7 — Kids Lock: Continue Watching with only the rows a kid may see. */
