@@ -165,13 +165,17 @@ class DroughtSiteListTests(unittest.TestCase):
     Producer map (the test fails if a registered importer is missing from
     SITES, and fails if a site in SITES has no producer on disk):
       xprimehub  -> Fast_Fetch/import_xprimehub.py (unified family)
-      themoviebox/javmost/dramadog/megacartoons
+      themoviebox/dramadog/megacartoons
                  -> Fast_Fetch/importers/import_<site>.py (staging family)
       animeworld -> Fast_Fetch/importers/import_wp_family.py entry
+
+    javmost was a sixth drought site; it was removed 2026-12-08 after the
+    site was deleted (merged rows deleted 2026-12-07, importer + test
+    deleted, SITES entry removed). It must never be re-added.
     """
 
     DROUGHT_SITES = (
-        "xprimehub", "themoviebox", "javmost", "animeworld", "dramadog",
+        "xprimehub", "themoviebox", "animeworld", "dramadog",
         "megacartoons",
     )
 

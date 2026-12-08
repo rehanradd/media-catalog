@@ -30,7 +30,7 @@ SITES = [
     # default `<site>.db` name (no SOURCES override): xprimehub is the
     # "unified" family (download_sources), the other five are the older
     # "staging" family (sources table) — both merge via merge_site_db.
-    "xprimehub", "themoviebox", "javmost", "animeworld", "dramadog",
+    "xprimehub", "themoviebox", "animeworld", "dramadog",
     "megacartoons",
 ]
 

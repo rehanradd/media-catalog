@@ -84,7 +84,6 @@ _HOST_SUBSTRINGS = (
     ("kisskh", "kisskh"),
     ("aryplus", "aryplus"),
     ("animahd", "animahd"),
-    ("javmost", "javmost"),
     ("missav", "missav"),
     ("hdhub4u", "hdhub4u"),
     ("bolly4u", "bolly4u"),
