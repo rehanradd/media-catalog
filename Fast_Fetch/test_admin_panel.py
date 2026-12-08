@@ -1271,6 +1271,323 @@ class Monetization(Fixture):
             self.assertNotIn(key, body, key)
 
 
+class ProbeMonitoring(Fixture):
+    """The Device prober card: live status, queue, coverage, hosts,
+    devices, anomalies, and the editable controls (design §10.5).
+
+    The questions here are different from the save tests: does the
+    card show what the server actually enforces, does it count the
+    fleet without naming it, and does a hostname anywhere in the
+    data stay out of every body the panel can return."""
+
+    FIXED = 1780000000.0  # a fixed "now" so ages and windows are exact
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict("os.environ", {"RADD_ADMIN_TOKEN": TOKEN})
+        env.start()
+        self.addCleanup(env.stop)
+        admin_panel.ensure_monetization_schema(self.conn)
+        self.conn.commit()
+        import ops_db
+        self.ops_path = ops_db.ops_path_for_conn(self.conn)
+        ops_conn = sqlite3.connect(self.ops_path)
+        ops_conn.row_factory = sqlite3.Row
+        ops_db.ensure_ops_schema(ops_conn)
+        ops_conn.commit()
+        self.ops = ops_conn
+        self.addCleanup(self.ops.close)
+
+    def save(self, body, peer="127.0.0.1", header=None):
+        return admin_panel.route_post("/admin/action/save-monetization", {},
+                                      db_path=self.db_path,
+                                      peer_address=peer,
+                                      token_header=header if header is not None
+                                      else f"Bearer {TOKEN}", body=body)
+
+    def data(self, now=None):
+        return admin_panel.screen_probe_monitoring(
+            self.conn, now=self.FIXED if now is None else now)
+
+    def route(self):
+        answered = admin_panel.route_get("/admin/api/probe", {},
+                                         db_path=self.db_path, peer_address="127.0.0.1",
+                                         token_header=f"Bearer {TOKEN}")
+        status, _type, raw = answered
+        self.assertEqual(status, 200, answered)
+        return json.loads(raw.decode("utf-8"))
+
+    def page(self):
+        status, _type, raw = admin_panel.route_get("/admin", {}, db_path=self.db_path,
+                                                    peer_address="127.0.0.1",
+                                                    token_header=f"Bearer {TOKEN}")
+        self.assertEqual(status, 200)
+        return raw.decode("utf-8")
+
+    def link_ids(self):
+        return [row[0] for row in self.conn.execute(
+            "SELECT id FROM cat_links ORDER BY id").fetchall()]
+
+    def report(self, link_id, token_hash, ok, *, at=None, folded=0):
+        at = self.FIXED if at is None else at
+        self.ops.execute(
+            "INSERT INTO device_probe_reports (link_id, ledger_link_id,"
+            " device_token_hash, ok, checked_at, created_at, folded)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (link_id, link_id, token_hash, 1 if ok else 0, at, at, folded))
+        self.ops.commit()
+
+    def lease(self, link_id, token_hash, *, at=None, expires=None):
+        at = self.FIXED if at is None else at
+        expires = self.FIXED + 900 if expires is None else expires
+        self.ops.execute(
+            "INSERT INTO probe_assignments (lease_id, stream_id, link_id,"
+            " device_token_hash, acquired_at, expires_at, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'held')",
+            (f"lease-{link_id}-{token_hash[:8]}", f"stream-{link_id}",
+             link_id, token_hash, at, expires))
+        self.ops.commit()
+
+    def host_health(self, host, *, probes=10, successes=8):
+        self.ops.execute(
+            "INSERT INTO host_health (host, probes, successes, measured_at)"
+            " VALUES (?, ?, ?, ?)", (host, probes, successes, self.FIXED))
+        self.ops.commit()
+
+    # ── status ───────────────────────────────────────────────────────────
+    def test_the_card_shows_the_shipped_defaults_before_anything_is_saved(self):
+        """An untouched row answers the design's shipped defaults, and the
+        card lists all seven keys — the operator sees the prober before
+        any device has ever reported."""
+        data = self.data()
+        self.assertTrue(data["available"])
+        self.assertTrue(data["ops_available"])
+        status = data["status"]
+        self.assertTrue(status["enabled"])
+        self.assertEqual(status["config_version"], 0)
+        self.assertEqual(status["config"], {
+            "enabled": True, "frequency": "daily", "batch_size": 10,
+            "daily_cap": 100, "assign_policy": "hot_first",
+            "assign_target": "", "min_recheck_interval": 86400})
+        self.assertFalse(status["daily_cap_means_no_probing"])
+        self.assertEqual({field["key"] for field in data["controls"]},
+                         set(admin_panel._PROBE_MONITOR_KEYS))
+        # No projection yet, so the queue has no links to count — the
+        # counts fail open to None, never a crash (see the pending test
+        # for the counted shape).
+
+    # ── queue + coverage ─────────────────────────────────────────────────
+    def test_pending_counts_links_never_checked(self):
+        """A projected link with no evidence is pending, never checked,
+        and has no oldest-evidence age — the empty state is a count,
+        not a crash."""
+        self.ingest()
+        data = self.data()
+        self.assertEqual(data["queue"]["pending"], 1)
+        self.assertEqual(data["coverage"]["total_links"], 1)
+        self.assertEqual(data["coverage"]["never_checked"], 1)
+        self.assertEqual(data["coverage"]["checked_24h"], 0)
+        self.assertEqual(data["coverage"]["checked_24h_pct"], 0.0)
+        self.assertIsNone(data["coverage"]["oldest_evidence_age_s"])
+
+    def test_assigned_counts_live_leases_only(self):
+        """An expired lease is not an assignment: only leases whose
+        expiry is still in the future count, and two tokens on the
+        same link are two devices."""
+        self.ingest()
+        link_id = self.link_ids()[0]
+        self.lease(link_id, "a" * 64)
+        self.lease(link_id, "b" * 64, expires=self.FIXED - 10)
+        data = self.data()
+        self.assertEqual(data["queue"]["assigned"], 1)
+        self.assertEqual(data["queue"]["assigned_devices"], 1)
+        self.lease(link_id, "c" * 64)
+        data = self.data()
+        self.assertEqual(data["queue"]["assigned"], 2)
+        self.assertEqual(data["queue"]["assigned_devices"], 2)
+
+    def test_checked_today_splits_device_from_sweep(self):
+        """A link with a device report counts as device-checked; one
+        with evidence but no device report counts as sweep-checked;
+        a link with both counts once, on the device side."""
+        self.ingest(title="First Film")
+        self.ingest(title="Second Film")
+        first, second = self.link_ids()
+        self.conn.execute(
+            "INSERT INTO cat_link_evidence (link_id, probed_at, ok)"
+            " VALUES (?, ?, 1)", (first, self.FIXED))
+        self.conn.commit()
+        self.report(second, "d" * 64, True)
+        checked = self.data()["queue"]["checked_today"]
+        self.assertEqual(checked, {"device_links": 1, "sweep_links": 1,
+                                   "total_links": 2})
+        self.conn.execute(
+            "INSERT INTO cat_link_evidence (link_id, probed_at, ok)"
+            " VALUES (?, ?, 1)", (second, self.FIXED))
+        self.conn.commit()
+        checked = self.data()["queue"]["checked_today"]
+        self.assertEqual(checked, {"device_links": 1, "sweep_links": 1,
+                                   "total_links": 2})
+
+    # ── hosts + devices ──────────────────────────────────────────────────
+    def test_hosts_show_rank_and_device_reports_without_names(self):
+        """The per-host row carries the rank, the circuit state and the
+        fleet's own reports — and a needle hostname never reaches the
+        body. The route itself is the proof: the provenance gate would
+        500 a leak, so a 200 with no needle in the JSON is the test."""
+        import hashlib
+        import time
+        now = time.time()
+        self.ingest(sources=({"source_url": "https://hubcloud.example/file/1",
+                              "quality": "1080p", "status": "active"},))
+        link_id = self.link_ids()[0]
+        self.host_health("hubcloud.example", probes=10, successes=8)
+        self.report(link_id, "c" * 64, True, at=now)
+        self.report(link_id, "d" * 64, False, at=now)
+        # The counts are read at the same `now` the rows were seeded
+        # at; the route re-reads at real time, so the two agree.
+        data = self.data(now=now)
+        self.assertEqual(len(data["hosts"]), 1)
+        host = data["hosts"][0]
+        self.assertEqual(host["host_hash"],
+                         hashlib.sha256(b"hubcloud.example").hexdigest()[:12])
+        self.assertIsInstance(host["rank"], float)
+        self.assertEqual(host["consecutive_failures"], 0)
+        self.assertFalse(host["circuit_open"])
+        self.assertEqual(host["device_reports_24h"], 2)
+        self.assertEqual(host["device_ok_rate_24h"], 0.5)
+        self.assertNotIn("hubcloud", json.dumps(data))
+        # And the route itself answers 200 with no needle in the body.
+        routed = self.route()
+        self.assertEqual(len(routed["hosts"]), 1)
+        self.assertNotIn("hubcloud", json.dumps(routed))
+
+    def test_disagreeing_tokens_need_five_reports(self):
+        """One wrong report is noise, not a pattern: a token joins the
+        disagreement list only after five reports, and the list carries
+        the stored hash — never a raw token, never a bare `token` key."""
+        self.ingest()
+        link_id = self.link_ids()[0]
+        # The projector leaves a fresh link `unchecked` — no verdict to
+        # disagree with. Mark it served, as the sweep would, so a
+        # device that calls it dead is disagreeing with the crowd.
+        self.conn.execute(
+            "UPDATE cat_links SET state = 'active' WHERE id = ?", (link_id,))
+        self.conn.commit()
+        token = "e" * 64
+        for _ in range(4):
+            self.report(link_id, token, False)
+        self.assertEqual(self.data()["devices"]["disagreeing_tokens"], [])
+        self.report(link_id, token, False)
+        disagreeing = self.data()["devices"]["disagreeing_tokens"]
+        self.assertEqual(len(disagreeing), 1)
+        entry = disagreeing[0]
+        self.assertEqual(set(entry), {"token_hash", "reports_24h",
+                                      "disagreements", "ok_rate_24h"})
+        self.assertEqual(entry["token_hash"], token)
+        self.assertEqual(entry["reports_24h"], 5)
+        self.assertEqual(entry["disagreements"], 5)
+        self.assertEqual(entry["ok_rate_24h"], 0.0)
+
+    def test_flood_flag_needs_fifty_reports_in_an_hour(self):
+        """The flood heuristic is a count, not a feeling: 49 failing
+        reports in an hour flag nothing, the 50th flags the host."""
+        self.ingest(sources=({"source_url": "https://hubcloud.example/file/1",
+                              "quality": "1080p", "status": "active"},))
+        link_id = self.link_ids()[0]
+        for i in range(49):
+            self.report(link_id, f"{i:064d}", False, at=self.FIXED - 1800)
+        self.assertEqual(self.data()["anomalies"]["flood_flags"], [])
+        self.report(link_id, "f" * 64, False, at=self.FIXED - 1800)
+        flags = self.data()["anomalies"]["flood_flags"]
+        self.assertEqual(len(flags), 1)
+        self.assertEqual(flags[0]["reports_1h"], 50)
+        self.assertEqual(flags[0]["failure_rate_1h"], 1.0)
+
+    def test_quarantine_is_zero_with_an_explicit_note(self):
+        """No token-quarantine store exists yet (design §11.5 item 1):
+        the card says 0 and says why, instead of inventing a list."""
+        quarantined = self.data()["devices"]["quarantined"]
+        self.assertEqual(quarantined["count"], 0)
+        self.assertEqual(quarantined["tokens"], [])
+        self.assertIn("not yet implemented", quarantined["note"])
+
+    # ── route + page ─────────────────────────────────────────────────────
+    def test_the_route_serves_the_section_and_the_page_renders_it(self):
+        """`GET /admin/api/probe` answers the section, and the full
+        page carries the card with its editable controls and the
+        Focus shortcut — the section is visible, not just routable."""
+        data = self.route()
+        self.assertTrue(data["available"])
+        self.assertEqual({field["key"] for field in data["controls"]},
+                         set(admin_panel._PROBE_MONITOR_KEYS))
+        page = self.page()
+        self.assertIn("Device prober", page)
+        self.assertIn('data-key="probe_enabled"', page)
+        self.assertIn("saveProbeFocus", page)
+        self.assertIn("Focus this work", page)
+
+    # ── controls agree with the write path ───────────────────────────────
+    def test_a_saved_knob_is_reflected_in_monitoring(self):
+        """The card reads the live row fresh: a knob saved through the
+        panel is the knob the monitoring shows, and the config
+        version moves with it."""
+        status, _type, _raw = self.save({"probe_batch_size": 25})
+        self.assertEqual(status, 200)
+        data = self.data()
+        self.assertEqual(data["status"]["config"]["batch_size"], 25)
+        self.assertEqual(data["status"]["config_version"], 1)
+
+    def test_a_bad_value_is_refused_and_leaves_the_status_unchanged(self):
+        """The controls refuse what the write path refuses: a bad enum
+        and a number past its ceiling change nothing the card shows."""
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_frequency": "hourly"})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_batch_size": 500})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        config = self.data()["status"]["config"]
+        self.assertEqual(config["frequency"], "daily")
+        self.assertEqual(config["batch_size"], 10)
+
+    def test_a_hostname_target_is_never_printed(self):
+        """The write path refuses a needle hostname as a target, so it
+        can never be stored through the panel — and if one ever reached
+        the row another way, every read scrubs it. Both halves are
+        asserted: the refusal, and the scrub on a directly-stored
+        needle."""
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_assign_policy": "host",
+                        "probe_assign_target": "hubcloud"})
+        self.assertIsNone(saved)
+        self.assertTrue(errors)
+        self.assertEqual(self.data()["status"]["config"]["assign_target"], "")
+        # A non-needle target saves fine.
+        saved, errors = admin_panel._save_monetization(
+            self.conn, {"probe_assign_policy": "host",
+                        "probe_assign_target": "cdn.example"})
+        self.assertIsNotNone(saved)
+        self.assertFalse(errors)
+        self.assertEqual(self.data()["status"]["config"]["assign_target"],
+                         "cdn.example")
+        # If a needle ever reached the row another way, every read
+        # scrubs it — the stored value is the needle, the bodies are not.
+        self.conn.execute(
+            "UPDATE app_remote_config SET probe_assign_target = 'hubcloud'"
+            " WHERE id = 1")
+        self.conn.commit()
+        with admin_panel._session(self.db_path) as conn:
+            stored = admin_panel._read_monetization(conn)["probe_assign_target"]
+        self.assertEqual(stored, "hubcloud")
+        data = self.route()
+        self.assertEqual(data["status"]["config"]["assign_target"], "")
+        self.assertNotIn("hubcloud", json.dumps(data))
+        self.assertNotIn("hubcloud", self.page())
+
+
 class Fleet(Fixture):
     """The Scraper Management card, its queue action and its audit journal.
 

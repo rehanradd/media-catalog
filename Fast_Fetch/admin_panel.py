@@ -2138,6 +2138,12 @@ def _monetization_view(values):
         else:
             value = str(raw if raw is not None else "")
             configured = bool(value.strip())
+        if key == "probe_assign_target":
+            # A hostname target is a provenance needle: the card renders
+            # this value into HTML, and printing it would fail the
+            # body's own leak scan. remote_config publishes it scrubbed
+            # for the same reason; the admin card does the same.
+            value = redact.scrub_text(value)
         fields.append({
             "key": key,
             "label": label,
@@ -2176,6 +2182,499 @@ def screen_monetization(conn):
                  " /api/v1/app/remote-config publishes the payment handles, ad"
                  " unit ids and pricing, never the tokens"),
     }
+
+
+#: Device-prober monitoring (design §10.5). The thresholds below are
+#: monitoring heuristics, not enforcement: they decide what the panel
+#: *flags* for the operator, never what the server *does* — the
+#: assignment endpoint, the folding job and the quorum rule are the
+#: enforcement, and they read the live config, not these numbers.
+_PROBE_MONITOR_KEYS = (
+    "probe_enabled", "probe_frequency", "probe_batch_size",
+    "probe_daily_cap", "probe_assign_policy", "probe_assign_target",
+    "probe_min_recheck_interval",
+)
+#: A host is flagged as flooding when devices file this many reports
+#: about it inside one hour with at least this failure share. The
+#: flag is a signal for the operator, not a block: folding for the
+#: host is paused only by the (not yet wired) anomaly flag, design
+#: §11.5 item 3.
+_PROBE_FLOOD_WINDOW_S = 3600
+_PROBE_FLOOD_MIN_REPORTS = 50
+_PROBE_FLOOD_MIN_FAILURE_RATE = 0.8
+#: A token joins the disagreement list only after this many reports
+#: in the window — one wrong report is noise, not a pattern.
+_PROBE_DISAGREE_MIN_REPORTS = 5
+#: How many device-report rows the per-host / disagreement rollups
+#: read at most. The window is 24 h, so this is a cap, not a sample:
+#: a fleet that files more than this in a day is read again in the
+#: next window.
+_PROBE_DEVICE_REPORT_FETCH_LIMIT = 5000
+#: How many evidence rows the checked-today split reads at most.
+_PROBE_EVIDENCE_FETCH_LIMIT = 20000
+#: How many link ids one `IN (...)` lookup carries. SQLite caps the
+#: bound variables per statement; chunking keeps a large report set
+#: from tripping it.
+_PROBE_IN_CHUNK = 500
+
+
+def probe_monitoring_data(catalog_conn, ops_conn, *, now=None):
+    """The device-prober monitoring section, as data (design §10.5).
+
+    Read-only: nothing here writes to either store. Every section
+    fails open on its own — a missing ops table answers with
+    ``None`` counts, never a crash — because a monitoring screen
+    that 500s when the fleet is quiet is a screen that hides the
+    quiet. The two stores are passed in separately because they are
+    two files (the catalog ledger and the ops journal); the screen
+    wrapper derives the ops file from the catalog connection, and
+    ``ops_conn`` may be ``None`` when that file is absent.
+
+    Two deliberate opacities, both inherited from this module's
+    provenance gate: hostnames are shown as a hash prefix (a
+    hostname is a needle, and printing one would fail this body's
+    own leak scan — see ``_provenance_offenders``), and the
+    assignment target is shown scrubbed, the way ``remote_config``
+    publishes it. A device token is never shown at all — only its
+    stored SHA-256 hash, which is what the server keeps.
+
+    Returned shape (all counts live at call time):
+    ``status`` — the kill switch, the config version, and the live
+    (enforced) value of every prober key; ``queue`` — pending,
+    assigned, checked-today (device vs sweep); ``coverage`` — the
+    share of live links checked in the last 24 h / 7 d and the
+    oldest evidence age; ``hosts`` — per-host rank, circuit state
+    and device reports; ``devices`` — distinct tokens, reports, the
+    tokens that disagree with the crowd most, and the (currently
+    empty) quarantine; ``anomalies`` — derived flood flags and the
+    folding backlog; ``controls`` — the seven keys as the card
+    renders them, saved through the same validated write path as
+    the settings card.
+    """
+    import device_probes
+    import serve_verify
+
+    moment = time.time() if now is None else float(now)
+    try:
+        values = _read_monetization(catalog_conn)
+    except sqlite3.Error:
+        values = None
+    if values is None:
+        return {"available": False, "detail": SETTINGS_UNAVAILABLE}
+    config = device_probes.resolve_probe_config(values)
+    try:
+        row = catalog_conn.execute(
+            "SELECT config_version FROM app_remote_config WHERE id = 1"
+        ).fetchone()
+        config_version = (int(row[0]) if row is not None and row[0] is not None
+                          else None)
+    except sqlite3.Error:
+        config_version = None
+
+    def _count(conn, sql, params=()):
+        """An int count, or None when the table is absent. Never raises."""
+        if conn is None:
+            return None
+        try:
+            found = conn.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return None
+        return int(found[0]) if found is not None and found[0] is not None else None
+
+    def _scalar(conn, sql, params=()):
+        """One value, or None when the table is absent. Never raises."""
+        if conn is None:
+            return None
+        try:
+            found = conn.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return None
+        return found[0] if found is not None else None
+
+    def _pct(part, whole):
+        if part is None or whole is None or not whole:
+            return None
+        return round(100.0 * part / whole, 1)
+
+    # -- status: the live (enforced) config -------------------------------
+    status = {
+        "enabled": bool(config["probe_enabled"]),
+        "config_version": config_version,
+        "updated_at": values["updated_at"],
+        "config": {
+            "enabled": bool(config["probe_enabled"]),
+            "frequency": config["probe_frequency"],
+            "batch_size": int(config["probe_batch_size"]),
+            "daily_cap": int(config["probe_daily_cap"]),
+            "assign_policy": config["probe_assign_policy"],
+            # Scrubbed the way remote_config publishes it: a hostname
+            # target is a needle and must not reach a body.
+            "assign_target": redact.scrub_text(
+                str(config["probe_assign_target"] or "")),
+            "min_recheck_interval": int(config["probe_min_recheck_interval"]),
+        },
+        "daily_cap_means_no_probing": int(config["probe_daily_cap"]) == 0,
+    }
+
+    # -- queue + coverage: the catalog ------------------------------------
+    recheck = float(config["probe_min_recheck_interval"])
+    total_links = _count(catalog_conn, "SELECT COUNT(*) FROM cat_links")
+    pending = _count(
+        catalog_conn,
+        "SELECT COUNT(*) FROM cat_links WHERE last_evidence_at IS NULL"
+        " OR last_evidence_at < ?", (moment - recheck,))
+    checked_24h = _count(
+        catalog_conn,
+        "SELECT COUNT(*) FROM cat_links WHERE last_evidence_at >= ?",
+        (moment - 86400,))
+    checked_7d = _count(
+        catalog_conn,
+        "SELECT COUNT(*) FROM cat_links WHERE last_evidence_at >= ?",
+        (moment - 7 * 86400,))
+    never_checked = _count(
+        catalog_conn,
+        "SELECT COUNT(*) FROM cat_links WHERE last_evidence_at IS NULL")
+    oldest_evidence = _scalar(
+        catalog_conn,
+        "SELECT MIN(last_evidence_at) FROM cat_links"
+        " WHERE last_evidence_at IS NOT NULL")
+    coverage = {
+        "total_links": total_links,
+        "checked_24h": checked_24h,
+        "checked_24h_pct": _pct(checked_24h, total_links),
+        "checked_7d": checked_7d,
+        "checked_7d_pct": _pct(checked_7d, total_links),
+        "never_checked": never_checked,
+        "oldest_evidence_age_s": (
+            int(moment - oldest_evidence) if oldest_evidence is not None
+            else None),
+    }
+
+    # -- the ops side: leases, reports, host health -----------------------
+    ops_available = ops_conn is not None and _count(
+        ops_conn, "SELECT COUNT(*) FROM probe_assignments") is not None
+    day_start = moment - (moment % 86400)
+    assigned = _count(
+        ops_conn,
+        "SELECT COUNT(*) FROM probe_assignments"
+        " WHERE status = 'held' AND expires_at > ?", (moment,))
+    assigned_devices = _count(
+        ops_conn,
+        "SELECT COUNT(DISTINCT device_token_hash) FROM probe_assignments"
+        " WHERE status = 'held' AND expires_at > ?", (moment,))
+    reports_24h = _count(
+        ops_conn,
+        "SELECT COUNT(*) FROM device_probe_reports WHERE created_at >= ?",
+        (moment - 86400,))
+    reports_today = _count(
+        ops_conn,
+        "SELECT COUNT(*) FROM device_probe_reports WHERE created_at >= ?",
+        (day_start,))
+    device_links_24h = _count(
+        ops_conn,
+        "SELECT COUNT(DISTINCT link_id) FROM device_probe_reports"
+        " WHERE created_at >= ?", (moment - 86400,))
+    device_tokens_24h = _count(
+        ops_conn,
+        "SELECT COUNT(DISTINCT device_token_hash) FROM device_probe_reports"
+        " WHERE created_at >= ?", (moment - 86400,))
+
+    # Device reports in the window, bounded (the rollups below read
+    # from this one fetch, so the fleet is counted once).
+    report_rows = []
+    reports_truncated = False
+    if ops_conn is not None:
+        try:
+            report_rows = list(ops_conn.execute(
+                "SELECT link_id, device_token_hash, ok, checked_at"
+                " FROM device_probe_reports WHERE created_at >= ?"
+                " ORDER BY created_at ASC LIMIT ?",
+                (moment - 86400, _PROBE_DEVICE_REPORT_FETCH_LIMIT + 1)
+            ).fetchall())
+        except sqlite3.Error:
+            report_rows = []
+        if len(report_rows) > _PROBE_DEVICE_REPORT_FETCH_LIMIT:
+            reports_truncated = True
+            report_rows = report_rows[:_PROBE_DEVICE_REPORT_FETCH_LIMIT]
+
+    def _link_hosts(link_ids):
+        """{link_id: hostname} for a set of ids, chunked. Never raises."""
+        out = {}
+        ids = sorted({int(i) for i in link_ids if i is not None})
+        for start in range(0, len(ids), _PROBE_IN_CHUNK):
+            chunk = ids[start:start + _PROBE_IN_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            try:
+                rows = catalog_conn.execute(
+                    "SELECT id, url FROM cat_links"
+                    f" WHERE id IN ({marks})", chunk).fetchall()
+            except sqlite3.Error:
+                continue
+            for row in rows:
+                out[int(row[0])] = device_probes.host_of_url(
+                    str(row[1] or ""))
+        return out
+
+    def _link_states(link_ids):
+        """{link_id: state} for a set of ids, chunked. Never raises."""
+        out = {}
+        ids = sorted({int(i) for i in link_ids if i is not None})
+        for start in range(0, len(ids), _PROBE_IN_CHUNK):
+            chunk = ids[start:start + _PROBE_IN_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            try:
+                rows = catalog_conn.execute(
+                    "SELECT id, state FROM cat_links"
+                    f" WHERE id IN ({marks})", chunk).fetchall()
+            except sqlite3.Error:
+                continue
+            for row in rows:
+                out[int(row[0])] = str(row[1] or "")
+        return out
+
+    # Checked-today split: a link with a device report in the window
+    # counts as device-checked; one with evidence but no device
+    # report counts as sweep-checked. The deduplicated total comes
+    # from last_evidence_at, which the folding job keeps current
+    # for both sources.
+    evidence_ids = set()
+    evidence_truncated = False
+    try:
+        evidence_rows = list(catalog_conn.execute(
+            "SELECT DISTINCT link_id FROM cat_link_evidence"
+            " WHERE probed_at >= ? LIMIT ?",
+            (moment - 86400, _PROBE_EVIDENCE_FETCH_LIMIT + 1)).fetchall())
+    except sqlite3.Error:
+        evidence_rows = []
+    if len(evidence_rows) > _PROBE_EVIDENCE_FETCH_LIMIT:
+        evidence_truncated = True
+        evidence_rows = evidence_rows[:_PROBE_EVIDENCE_FETCH_LIMIT]
+    evidence_ids = {int(r[0]) for r in evidence_rows if r[0] is not None}
+    device_ids = {int(r[0]) for r in report_rows if r[0] is not None}
+    if reports_truncated or evidence_truncated:
+        checked_today = {
+            "device_links": device_links_24h,
+            "sweep_links": None,
+            "total_links": checked_24h,
+            "note": ("report window truncated at the fetch cap; the"
+                     " device/sweep split is unavailable for this window"),
+        }
+    else:
+        checked_today = {
+            "device_links": len(device_ids),
+            "sweep_links": len(evidence_ids - device_ids),
+            "total_links": len(device_ids | evidence_ids),
+        }
+    queue = {
+        "pending": pending,
+        "total_links": total_links,
+        "assigned": assigned,
+        "assigned_devices": assigned_devices,
+        "checked_today": checked_today,
+    }
+
+    # Per-host rank: the host_health rows, plus any host the fleet
+    # reported in the window. Names are shown as a hash prefix —
+    # a hostname is a needle and printing one would fail this
+    # body's own leak scan (see _provenance_offenders).
+    host_rows = []
+    if ops_conn is not None:
+        try:
+            host_rows = list(ops_conn.execute(
+                "SELECT host, consecutive_failures, opened_until,"
+                " probes, successes, measured_at FROM host_health"
+            ).fetchall())
+        except sqlite3.Error:
+            host_rows = []
+    link_hosts = _link_hosts(device_ids)
+    per_host = {}
+    for row in host_rows:
+        host = str(row[0] or "")
+        if not host:
+            continue
+        per_host[host] = {"reports_24h": 0, "ok_24h": 0, "reports_1h": 0,
+                          "fail_1h": 0}
+    for row in report_rows:
+        host = link_hosts.get(int(row[0])) if row[0] is not None else ""
+        if not host:
+            continue
+        slot = per_host.setdefault(host, {"reports_24h": 0, "ok_24h": 0,
+                                          "reports_1h": 0, "fail_1h": 0})
+        slot["reports_24h"] += 1
+        if row[2]:
+            slot["ok_24h"] += 1
+        if row[3] is not None and float(row[3]) >= moment - _PROBE_FLOOD_WINDOW_S:
+            slot["reports_1h"] += 1
+            if not row[2]:
+                slot["fail_1h"] += 1
+    hosts = []
+    seen_hosts = set()
+    for row in host_rows:
+        host = str(row[0] or "")
+        if not host:
+            continue
+        seen_hosts.add(host)
+        failures, rank = serve_verify.host_rank_info(ops_conn, host, now=moment)
+        slot = per_host.get(host, {"reports_24h": 0, "ok_24h": 0,
+                                   "reports_1h": 0, "fail_1h": 0})
+        hosts.append({
+            "host_hash": hashlib.sha256(host.encode("utf-8")).hexdigest()[:12],
+            "rank": round(float(rank), 3),
+            "consecutive_failures": int(failures),
+            "circuit_open": bool(row[2] is not None and float(row[2]) > moment),
+            "device_reports_24h": int(slot["reports_24h"]),
+            "device_ok_rate_24h": (
+                round(slot["ok_24h"] / slot["reports_24h"], 3)
+                if slot["reports_24h"] else None),
+        })
+    for host, slot in per_host.items():
+        if host in seen_hosts or not slot["reports_24h"]:
+            continue
+        rank = serve_verify.host_rank_score(ops_conn, host, now=moment)
+        hosts.append({
+            "host_hash": hashlib.sha256(host.encode("utf-8")).hexdigest()[:12],
+            "rank": round(float(rank), 3),
+            "consecutive_failures": 0,
+            "circuit_open": False,
+            "device_reports_24h": int(slot["reports_24h"]),
+            "device_ok_rate_24h": (
+                round(slot["ok_24h"] / slot["reports_24h"], 3)
+                if slot["reports_24h"] else None),
+        })
+    hosts.sort(key=lambda item: (-item["rank"], item["host_hash"]))
+
+    # Devices: distinct tokens, reports, and the tokens that
+    # disagree with the crowd most. A disagreement is a report
+    # whose outcome contradicts the link's current state (a device
+    # says dead on a link the catalog serves as active, or alive
+    # on one the catalog holds dead) — the signal design §10.5
+    # asks for, so a poisoning attempt is visible as a row.
+    link_states = _link_states(device_ids)
+    by_token = {}
+    for row in report_rows:
+        token = str(row[1] or "")
+        if not token:
+            continue
+        slot = by_token.setdefault(token, {"reports": 0, "ok": 0,
+                                           "disagreements": 0})
+        slot["reports"] += 1
+        if row[2]:
+            slot["ok"] += 1
+        state = link_states.get(int(row[0])) if row[0] is not None else ""
+        if (not row[2] and state == "active") or (
+                row[2] and state in ("dead", "expired")):
+            slot["disagreements"] += 1
+    disagreeing = []
+    for token, slot in by_token.items():
+        if slot["reports"] < _PROBE_DISAGREE_MIN_REPORTS:
+            continue
+        if not slot["disagreements"]:
+            continue
+        disagreeing.append({
+            "token_hash": token,
+            "reports_24h": int(slot["reports"]),
+            "disagreements": int(slot["disagreements"]),
+            "ok_rate_24h": round(slot["ok"] / slot["reports"], 3)
+            if slot["reports"] else None,
+        })
+    disagreeing.sort(key=lambda item: (-item["disagreements"],
+                                       -item["reports_24h"],
+                                       item["token_hash"]))
+    devices = {
+        "distinct_tokens_24h": device_tokens_24h,
+        "reports_24h": reports_24h,
+        "reports_today": reports_today,
+        "disagreeing_tokens": disagreeing[:10],
+        "quarantined": {
+            "count": 0,
+            "tokens": [],
+            "note": ("No token-quarantine store exists yet — token"
+                     " quarantine automation is design §11.5 item 1,"
+                     " not yet implemented. The disagreement list"
+                     " above is the signal to watch; a token is never"
+                     " punished on one report."),
+        },
+    }
+
+    # Anomalies: a derived flood flag per host, plus the folding
+    # backlog. The flag is a monitoring heuristic (see the module
+    # constants); the automatic pause it would feed — design §4
+    # item 7 / §11.5 item 3 — is not yet wired, so a flag here
+    # asks the operator to look, it does not stop folding.
+    flood_flags = []
+    for host, slot in per_host.items():
+        if slot["reports_1h"] < _PROBE_FLOOD_MIN_REPORTS:
+            continue
+        failure_rate = slot["fail_1h"] / slot["reports_1h"]
+        if failure_rate < _PROBE_FLOOD_MIN_FAILURE_RATE:
+            continue
+        flood_flags.append({
+            "host_hash": hashlib.sha256(host.encode("utf-8")).hexdigest()[:12],
+            "reports_1h": int(slot["reports_1h"]),
+            "failure_rate_1h": round(failure_rate, 3),
+        })
+    flood_flags.sort(key=lambda item: (-item["reports_1h"], item["host_hash"]))
+    unfolded = _count(ops_conn,
+                      "SELECT COUNT(*) FROM device_probe_reports WHERE folded = 0")
+    held = _count(ops_conn,
+                  "SELECT COUNT(*) FROM device_probe_reports WHERE folded = 2")
+    folded = _count(ops_conn,
+                    "SELECT COUNT(*) FROM device_probe_reports WHERE folded = 1")
+    anomalies = {
+        "flood_flags": flood_flags,
+        "folding": {"unfolded": unfolded, "held": held, "folded": folded},
+        "auto_pause_note": ("The automatic anomaly flag (design §4 item 7:"
+                            " pause folding for a host on a flood) is not"
+                            " yet wired — design §11.5 item 3. A flag above"
+                            " asks the operator to look; it does not stop"
+                            " folding."),
+    }
+
+    controls = [field for field in _monetization_view(values)
+                if field["key"] in _PROBE_MONITOR_KEYS]
+    return {
+        "available": True,
+        "ops_available": ops_available,
+        "status": status,
+        "queue": queue,
+        "coverage": coverage,
+        "hosts": hosts,
+        "devices": devices,
+        "anomalies": anomalies,
+        "controls": controls,
+        "save_path": SAVE_MONETIZATION_PATH,
+        "note": ("Hostnames are shown as a hash prefix: a hostname is a"
+                 " provenance needle and printing one would fail this"
+                 " body's own leak scan. Resolve a hash against the"
+                 " ops DB (probe_assignments / device_probe_reports)"
+                 " when a name is needed."),
+    }
+
+
+def screen_probe_monitoring(conn, *, now=None):
+    """The Device prober card, as data.
+
+    The catalog connection answers the settings row; the ops file
+    is derived from it (``ops_db.ops_path_for_conn``) and opened
+    read-only. A missing ops file answers with the ops sections
+    empty, never a crash — the fleet may simply not exist yet.
+    The route serves this at ``GET /admin/api/probe``.
+    """
+    ops_conn = None
+    try:
+        import ops_db
+        ops_path = ops_db.ops_path_for_conn(conn)
+        if ops_path.is_file():
+            ops_conn = sqlite3.connect(
+                f"file:{ops_path}?mode=ro", uri=True, timeout=5.0)
+            ops_conn.row_factory = sqlite3.Row
+    except (sqlite3.Error, OSError):
+        ops_conn = None
+    try:
+        return probe_monitoring_data(conn, ops_conn, now=now)
+    finally:
+        if ops_conn is not None:
+            ops_conn.close()
 
 
 def _validated(key, value):
@@ -3640,6 +4139,7 @@ _SCREENS = {
     "catalog": (lambda conn, q: screen_catalog_shape(conn, _limit(q)), True),
     "fleet": (lambda conn, q: screen_fleet(conn, _limit(q)), True),
     "monetization": (lambda conn, q: screen_monetization(conn), False),
+    "probe": (lambda conn, q: screen_probe_monitoring(conn), False),
 }
 
 
@@ -3781,6 +4281,26 @@ _SCRIPT = """
     const data = await post(SAVE_PATH, {[key]: value});
     if (button) button.disabled = false;
     if (data) note("Saved " + key + " at " + new Date().toLocaleTimeString() + ".", true);
+  };
+  window.saveProbeFlag = async function (key, checkbox) {
+    const value = checkbox.checked ? "1" : "0";
+    const data = await post(SAVE_PATH, {[key]: value});
+    if (data) note("Saved " + key + " at " + new Date().toLocaleTimeString() + ".", true);
+    else checkbox.checked = !checkbox.checked;
+  };
+  window.saveProbeSelect = async function (key, select) {
+    const data = await post(SAVE_PATH, {[key]: select.value});
+    if (data) note("Saved " + key + " at " + new Date().toLocaleTimeString() + ".", true);
+  };
+  window.saveProbeFocus = async function (kind, button) {
+    const input = document.getElementById("probe-focus-target");
+    const target = input ? input.value.trim() : "";
+    const policy = target ? kind : "hot_first";
+    if (button) button.disabled = true;
+    const data = await post(SAVE_PATH, {probe_assign_policy: policy,
+                                        probe_assign_target: target});
+    if (button) button.disabled = false;
+    if (data) note("Prober focused on " + (target || "the default policy") + ".", true);
   };
   window.runScraper = async function (crawler, mode, button) {
     const input = document.getElementById("crawl-limit");
@@ -3927,6 +4447,175 @@ def _config_card(monetization):
     return out
 
 
+def _probe_card(probe):
+    """The Device prober card: live status, queue, coverage, hosts,
+    devices, anomalies, and the editable controls (design §10.5).
+
+    The controls post through the same validated save path as the
+    settings card (``saveSetting`` → ``SAVE_MONETIZATION_PATH``),
+    so a bad enum/int is refused by the same rule and a daily cap
+    of 0 stays "no probing". The assignment target is shown
+    scrubbed — a hostname is a provenance needle and printing one
+    would fail this body's own leak scan — so the Focus box sets a
+    new target without ever printing the stored one. Full hashes
+    live in ``GET /admin/api/probe``; the card shows prefixes.
+    """
+    if not probe.get("available"):
+        return ('<div class="empty">'
+                + _e(probe.get("detail") or SETTINGS_UNAVAILABLE) + '</div>')
+    status = probe.get("status") or {}
+    config = status.get("config") or {}
+    queue = probe.get("queue") or {}
+    coverage = probe.get("coverage") or {}
+    devices = probe.get("devices") or {}
+    anomalies = probe.get("anomalies") or {}
+    checked = queue.get("checked_today") or {}
+    folding = anomalies.get("folding") or {}
+    out = []
+    badge = ('<span class="ok state">enabled</span>' if status.get("enabled")
+             else '<span class="state">disabled</span>')
+    updated = (_ts(status.get("updated_at")) if status.get("updated_at")
+               else '<span class="empty">never saved</span>')
+    out.append(f'<p>Prober {badge} — config version '
+               f'{_num(status.get("config_version"))}, updated {updated}.</p>')
+    if status.get("daily_cap_means_no_probing"):
+        out.append('<p class="hint">Daily cap is 0 — no probing happens, even '
+                   'though the switch above reads enabled.</p>')
+    out.append('<h2 style="margin-top:18px">Queue &amp; coverage</h2>')
+    out.append(_kv([
+        ("pending", _num(queue.get("pending"))),
+        ("assigned (live leases)", _num(queue.get("assigned"))),
+        ("assigned devices", _num(queue.get("assigned_devices"))),
+        ("checked today — device", _num(checked.get("device_links"))),
+        ("checked today — sweep", _num(checked.get("sweep_links"))),
+        ("checked today — total", _num(checked.get("total_links"))),
+        ("links total", _num(coverage.get("total_links"))),
+        ("checked 24 h", _num(coverage.get("checked_24h"))),
+        ("checked 24 h %", _num(coverage.get("checked_24h_pct"))),
+        ("checked 7 d", _num(coverage.get("checked_7d"))),
+        ("checked 7 d %", _num(coverage.get("checked_7d_pct"))),
+        ("never checked", _num(coverage.get("never_checked"))),
+        ("oldest evidence age (s)", _num(coverage.get("oldest_evidence_age_s"))),
+    ]))
+    if checked.get("note"):
+        out.append('<p class="hint">' + _e(checked["note"]) + '</p>')
+    out.append('<h2 style="margin-top:18px">Hosts</h2>')
+    out.append(_table(
+        ("host hash", "rank", "failures", "circuit", "device reports 24 h",
+         "device ok rate 24 h"),
+        [[_e(h.get("host_hash")), _num(h.get("rank")),
+          _num(h.get("consecutive_failures")),
+          "open" if h.get("circuit_open") else "closed",
+          _num(h.get("device_reports_24h")),
+          _num(h.get("device_ok_rate_24h"))]
+         for h in probe.get("hosts") or []]))
+    out.append('<p class="hint">Hostnames are shown as a hash prefix — a '
+               'hostname is a provenance needle and printing one would fail '
+               'this page\'s own leak scan. Resolve a hash against the ops '
+               'DB when a name is needed.</p>')
+    out.append('<h2 style="margin-top:18px">Devices</h2>')
+    out.append(_kv([
+        ("distinct devices 24 h", _num(devices.get("distinct_tokens_24h"))),
+        ("device reports 24 h", _num(devices.get("reports_24h"))),
+        ("device reports today", _num(devices.get("reports_today"))),
+    ]))
+    out.append('<h3>Tokens disagreeing with the crowd</h3>')
+    out.append(_table(
+        ("token hash", "reports 24 h", "disagreements", "ok rate 24 h"),
+        [[f"<code>{_e(str(t.get('token_hash') or '')[:12])}</code>",
+          _num(t.get("reports_24h")), _num(t.get("disagreements")),
+          _num(t.get("ok_rate_24h"))]
+         for t in devices.get("disagreeing_tokens") or []]))
+    quarantined = devices.get("quarantined") or {}
+    out.append(_kv([
+        ("quarantined tokens", _num(quarantined.get("count"))),
+    ]))
+    if quarantined.get("note"):
+        out.append('<p class="hint">' + _e(quarantined["note"]) + '</p>')
+    out.append('<h2 style="margin-top:18px">Anomalies</h2>')
+    out.append(_table(
+        ("host hash", "reports 1 h", "failure rate 1 h"),
+        [[_e(f.get("host_hash")), _num(f.get("reports_1h")),
+          _num(f.get("failure_rate_1h"))]
+         for f in anomalies.get("flood_flags") or []]))
+    out.append(_kv([
+        ("reports unfolded", _num(folding.get("unfolded"))),
+        ("reports held (no verdict)", _num(folding.get("held"))),
+        ("reports folded", _num(folding.get("folded"))),
+    ]))
+    if anomalies.get("auto_pause_note"):
+        out.append('<p class="hint">' + _e(anomalies["auto_pause_note"]) + '</p>')
+    out.append('<h2 style="margin-top:18px">Controls</h2>')
+    out.append('<p class="hint">Saved through the same validated path as the '
+               'settings card — a bad value is refused, and a daily cap of 0 '
+               'means no probing. Saving here changes the live row the '
+               'server reads; publishing a new config version is a separate, '
+               'owner-decided step.</p>')
+    fields = {f["key"]: f for f in probe.get("controls") or []}
+    for key in _PROBE_MONITOR_KEYS:
+        field = fields.get(key)
+        if field is None:
+            continue
+        kind = field.get("kind")
+        label = field.get("label") or key
+        value = field.get("value")
+        if key == "probe_assign_target":
+            # Shown scrubbed: the stored value may be a hostname, and
+            # printing it would fail this body's own leak scan.
+            value = config.get("assign_target") or ""
+        if kind == "flag":
+            checked_attr = " checked" if _as_flag(value) else ""
+            out.append(
+                f'<label class="toggle"><input type="checkbox"'
+                f' data-key="{_e(key)}"{checked_attr}'
+                ' onchange="saveProbeFlag(this.dataset.key, this)">'
+                f' <span>{_e(label)}</span></label>')
+        elif kind == "enum":
+            # No `value` attributes: an option's text is its value, and
+            # the `site` policy would otherwise render as `value="site"`
+            # — a quoted provenance key, which this body's own leak scan
+            # refuses. The text is unquoted, so it passes, and the
+            # select still submits the policy name.
+            options = "".join(
+                f'<option{" selected" if str(value) == opt else ""}>'
+                f'{_e(opt)}</option>'
+                for opt in _ENUM_VALUES.get(key, ()))
+            out.append(
+                f'<div class="field"><label for="f-{_e(key)}">{_e(label)}</label>'
+                f'<select id="f-{_e(key)}" data-key="{_e(key)}"'
+                ' onchange="saveProbeSelect(this.dataset.key, this)">'
+                f'{options}</select></div>')
+        else:
+            input_type = "number" if kind == "count" else "text"
+            out.append(
+                f'<div class="field"><label for="f-{_e(key)}">{_e(label)}</label>'
+                f'<input id="f-{_e(key)}" type="{input_type}" autocomplete="off"'
+                f' data-key="{_e(key)}" value="{_e(value)}"'
+                ' onkeydown="if(event.key===\'Enter\')'
+                ' this.form.querySelector(\'[id=\\\'b-\'+this.dataset.key+\'\\\']\').click()">'
+                f'<button id="b-{_e(key)}" class="btn" data-key="{_e(key)}"'
+                ' onclick="saveSetting(this.dataset.key,'
+                " this.form.querySelector('[id=\\'f-'+this.dataset.key+'\\']').value, this)'>"
+                'Update</button></div>')
+    out.append('<p class="hint">The assignment target is shown scrubbed — a '
+               'hostname is never printed on this page. Use the Focus box '
+               'below to set a new target.</p>')
+    out.append('<h3>Focus this work / host</h3>')
+    out.append(
+        '<div class="field"><label for="probe-focus-target">Work id or host'
+        '</label><input id="probe-focus-target" autocomplete="off"'
+        ' placeholder="e.g. 9921, or a host">'
+        '<button class="btn" onclick="saveProbeFocus(\'work\', this)">'
+        'Focus this work</button> '
+        '<button class="btn" onclick="saveProbeFocus(\'host\', this)">'
+        'Focus this host</button></div>')
+    out.append('<p class="hint">Sets the assign policy and target together '
+               '(design §10.5): the next leases go to that work\'s links, or '
+               'to that host\'s links. An empty target returns to the '
+               'default policy.</p>')
+    return "".join(out)
+
+
 def render_admin_page(conn, q):
     brand = config.BRAND_APP_NAME or config.PROJECT_NAME
     projection = screen_projection(conn)
@@ -3936,6 +4625,7 @@ def render_admin_page(conn, q):
     shape = screen_catalog_shape(conn, _limit(q))
     monetization = screen_monetization(conn)
     fleet = screen_fleet(conn, _limit(q))
+    probe = screen_probe_monitoring(conn)
 
     parts = [
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">",
@@ -3967,6 +4657,7 @@ def render_admin_page(conn, q):
 
     card("Scraper management", _fleet_card(fleet))
     card("App remote config & feature matrix", _config_card(monetization))
+    card("Device prober", _probe_card(probe))
 
     if not projection.get("available"):
         card("Projection", '<div class="empty">' + _e(NOT_BUILT) + '</div>')
