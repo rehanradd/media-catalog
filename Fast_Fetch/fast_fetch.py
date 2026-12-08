@@ -4335,9 +4335,15 @@ def unwrap_vcloud(vcloud_url: str, clearance=None) -> list[tuple[str, str, str, 
         resolved.append(("V-Cloud [FSL Cloudflare R2]", "fsl_r2", l, 0))
 
     # 1b. PixelDrain button — same /u/<id> -> /api/file/<id>
-    # transform the gdflix unwrapper already uses.
+    # transform the gdflix unwrapper already uses. The button is
+    # pixeldrain.dev on the live token page (2026-12-09: the 480p
+    # Sunny Di Honey token page carries pixeldrain.dev/u/JcDHqknx
+    # and pixeldrain.dev/u/negn6f, and NO pixeldrain.com link at
+    # all — the old .com-only regex returned zero PixelDrain
+    # entries for it). unwrap_pixeldrain is host-agnostic and
+    # rebuilds the .com api URL from the id either way.
     pd_links = re.findall(
-        r'href=[\"\'](https?://[^\s\"\']*pixeldrain\.com/(?:u|d|api/file)/[^\s\"\']+)[\"\']',
+        r"""href=["'](https?://[^\s"']*pixeldrain\.(?:com|dev)/(?:u|d|api/file)/[^\s"']+)["']""",
         t_html)
     for l in pd_links:
         direct_pd, _pd_id, _ = unwrap_pixeldrain(l)

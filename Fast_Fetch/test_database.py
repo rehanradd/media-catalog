@@ -2208,7 +2208,34 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertEqual(by_service.get("google_cdn"),
                          "https://video-downloads.googleusercontent.com/x")
 
-    def test_unwrap_hubcloud_drive_dead_page_retries_once(self):
+    def test_unwrap_vcloud_captures_pixeldrain_dev(self):
+        """The live token page serves PixelServer on pixeldrain.dev
+        only (2026-12-09: the 480p Sunny Di Honey token page carries
+        pixeldrain.dev/u/JcDHqknx and pixeldrain.dev/u/negn6f and NO
+        pixeldrain.com link — the old .com-only regex returned zero
+        PixelDrain entries for it)."""
+        import base64
+        token = base64.b64encode(base64.b64encode(
+            b"https://token.example/x")).decode()
+        page = f"var url = atob(atob('{token}'));"
+        token_page = (
+            '<a href="https://pub-473152b005b04008bfed486a9106e129'
+            '.r2.dev/055fee69b58a93c137e9a7023fdab006">FSL Server</a>'
+            '<a href="https://pixeldrain.dev/u/JcDHqknx">PixelServer</a>'
+            '<a href="https://pixeldrain.dev/u/negn6f">PixelServer: 2</a>')
+        getter = Mock(side_effect=[
+            (200, "https://vcloud.example/abc", page),
+            (200, "https://token.example/x", token_page),
+        ])
+        with patch.object(fast_fetch, "http_get", getter):
+            out = fast_fetch.unwrap_vcloud("https://vcloud.example/abc")
+        pixeldrain_urls = sorted(
+            url for _name, svc, url, _t in out if svc == "pixeldrain")
+        self.assertEqual(pixeldrain_urls, [
+            "https://pixeldrain.com/api/file/JcDHqknx?download",
+            "https://pixeldrain.com/api/file/negn6f?download",
+        ])
+        self.assertTrue(any(svc == "fsl_r2" for _n, svc, _u, _t in out))
         """A dead HubCloud Drive page keeps its 10 s timeout but costs
         two attempts, not three."""
         getter = Mock(return_value=(0, "https://hubcloud.ist/drive/abc", ""))
