@@ -247,6 +247,9 @@ class AheadFetcher(
             limits = storage.limits(),
             candidates = storage.currentCandidates(clock.nowElapsedRealtime()),
             nowElapsedRealtime = clock.nowElapsedRealtime(),
+            // A promoted keep's task already carries USER_KEEP, so the write-time gate
+            // enforces the keeps budget (C-5) exactly like the up-front gate does.
+            incomingOrigin = task.originEnum,
         )
         return when (decision) {
             is AdmitDecision.Admit -> true
@@ -257,6 +260,15 @@ class AheadFetcher(
                     storage.deleteOnDisk(del.fileId)
                     fileDao.deleteById(del.fileId)
                 }
+                // C-5: keeps evicted under the keeps budget ARE user-kept by design — the
+                // planner chose them LRU, so they bypass the protected filter above. A keep
+                // a running task holds is still never touched, and the task row goes with
+                // the bytes so Downloads never shows a saved video with nothing on disk.
+                decision.plan.keepsEvictions.filterNot { it.referencedByRunningTask }.forEach { del ->
+                    storage.deleteOnDisk(del.fileId)
+                    fileDao.deleteById(del.fileId)
+                    taskDao.getBySourceKey(del.fileId)?.let { kept -> taskDao.deleteById(kept.id) }
+                }
                 val recheck = EvictionPlanner.admit(
                     requestedBytes = need,
                     currentUsedBytes = storage.workspaceUsedBytes(),
@@ -264,6 +276,7 @@ class AheadFetcher(
                     limits = storage.limits(),
                     candidates = storage.currentCandidates(clock.nowElapsedRealtime()),
                     nowElapsedRealtime = clock.nowElapsedRealtime(),
+                    incomingOrigin = task.originEnum,
                 )
                 recheck is AdmitDecision.Admit || recheck is AdmitDecision.EvictThenAdmit
             }

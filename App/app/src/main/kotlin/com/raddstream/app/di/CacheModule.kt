@@ -93,6 +93,7 @@ object CacheModule {
         ceilingBytes = Brand.offlineMaxBytes,
         lowStorageFloorBytes = Brand.lowSpaceWarningBytes,
         perFileMaxBytes = Brand.perFileMaxBytes,
+        keepsBudgetBytes = Brand.keepsBudgetBytes,
     )
 
     /**

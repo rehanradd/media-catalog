@@ -12,6 +12,7 @@ import com.raddstream.app.data.cache.CacheTaskEntity
 import com.raddstream.app.data.cache.CacheTaskState
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.KeepTtlHolder
+import com.raddstream.app.data.cache.KeepsBudgetStatus
 import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.cache.OfflineCacheEngine
 import com.raddstream.app.data.downloads.DOWNLOAD_STALL_AFTER_MS
@@ -242,6 +243,12 @@ data class DownloadsUiState(
     /** In-app keeps from the cache engine — private storage, expiry-bound. */
     val items: List<KeptItem> = emptyList(),
     val storage: StorageInfo? = null,
+    /**
+     * C-5: where the user-keeps budget stands. The storage card warns once keeps reach
+     * 75% of the 8 GB budget, so a viewer learns the least-watched saved video is removed
+     * first when full — before it happens, not after.
+     */
+    val keepsBudget: KeepsBudgetStatus? = null,
     val isLoading: Boolean = true,
     val statusMessage: String? = null,
     /**
@@ -362,6 +369,15 @@ class DownloadsViewModel @Inject constructor(
             _uiState.update { it.copy(storage = readStorage()) }
         }
         viewModelScope.launch {
+            // C-5: the keeps-budget warning lives on the storage card — read it once here
+            // (and again on every pull-to-refresh) so the screen warns before the budget
+            // is hit, not after a keep is refused. A gate failure degrades to no warning,
+            // never to a broken screen.
+            runCatching { cacheRepository.keepsBudgetStatus() }.onSuccess { status ->
+                _uiState.update { it.copy(keepsBudget = status) }
+            }
+        }
+        viewModelScope.launch {
             // 1-23: a corrupt Room DB throws on the first query — degrade
             // to an empty list, never crash the launch.
             cacheRepository.tasksFlow()
@@ -405,6 +421,9 @@ class DownloadsViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, storage = readStorage()) }
+            runCatching { cacheRepository.keepsBudgetStatus() }.onSuccess { status ->
+                _uiState.update { it.copy(keepsBudget = status) }
+            }
             reprojectKeeps()
             _uiState.update {
                 it.copy(isRefreshing = false, refreshTick = System.currentTimeMillis())

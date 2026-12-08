@@ -9,6 +9,7 @@ import com.raddstream.app.data.cache.CacheTaskEntity
 import com.raddstream.app.data.cache.CacheTaskState
 import com.raddstream.app.data.cache.EvictionPlanner
 import com.raddstream.app.data.cache.KeepSourceFactory
+import com.raddstream.app.data.cache.KeepsBudgetStatus
 import com.raddstream.app.data.cache.StorageGate
 import com.raddstream.app.data.cache.UptimeClock
 import javax.inject.Inject
@@ -107,6 +108,10 @@ class CacheRepository @Inject constructor(
         // An explicit ask may displace other work: that is what the viewer asked for, and the
         // eviction planner's own ranking decides what goes.
         mayEvictForAdmission = true,
+        // The row is inserted AUTO_PREVIEW and promoted to USER_KEEP by keepNow right after
+        // enqueue — so the admission check must already charge it against the keeps budget
+        // (C-5), or a keep could be admitted that the budget would have refused.
+        incomingOrigin = CacheOrigin.USER_KEEP,
         postId = postId,
     )
 
@@ -192,6 +197,8 @@ class CacheRepository @Inject constructor(
         mayEvictForAdmission: Boolean,
         firstSeed: Boolean = false,
         postId: Int = 0,
+        /** Origin the write will carry — a USER_KEEP also competes for the keeps budget. */
+        incomingOrigin: CacheOrigin = CacheOrigin.AUTO_PREVIEW,
     ): KeepOutcome {
         val seed = factory.seedForKeep(handle, sizeBytes, resumable, postId) ?: return KeepOutcome.Unavailable
 
@@ -204,7 +211,7 @@ class CacheRepository @Inject constructor(
         }
 
         val osFree = storage.osFreeBytes()
-        when (val decision = admitGate(seed.totalSizeBytes)) {
+        when (val decision = admitGate(seed.totalSizeBytes, incomingOrigin)) {
             is AdmitDecision.Admit -> Unit
             // `availableBytes` is the device's genuine free space, never the rule that
             // refused: the caller's sentence is "needs X, Y free", and a per-file cap or
@@ -213,6 +220,8 @@ class CacheRepository @Inject constructor(
                 return KeepOutcome.NoSpace(decision.requestedBytes, osFree)
             is AdmitDecision.RejectTooBigForCeiling ->
                 return KeepOutcome.NoSpace(decision.requestedBytes, osFree)
+            is AdmitDecision.RejectKeepsBudgetExceeded ->
+                return KeepOutcome.NoSpace(seed.totalSizeBytes, osFree)
             is AdmitDecision.RejectNoEvictableHeadroom ->
                 return KeepOutcome.NoSpace(seed.totalSizeBytes, osFree)
             is AdmitDecision.EvictThenAdmit ->
@@ -263,7 +272,7 @@ class CacheRepository @Inject constructor(
      * own write-time gate re-checks every chunk; this is only the up-front "would a whole file ever
      * fit" question that lets us refuse a keep honestly BEFORE inserting a doomed row.
      */
-    private suspend fun admitGate(requestedBytes: Long): AdmitDecision {
+    private suspend fun admitGate(requestedBytes: Long, incomingOrigin: CacheOrigin = CacheOrigin.AUTO_PREVIEW): AdmitDecision {
         val now = clock.nowElapsedRealtime()
         return EvictionPlanner.admit(
             requestedBytes = requestedBytes,
@@ -272,6 +281,13 @@ class CacheRepository @Inject constructor(
             limits = storage.limits(),
             candidates = storage.currentCandidates(now),
             nowElapsedRealtime = now,
+            incomingOrigin = incomingOrigin,
         )
+    }
+
+    /** Where the user-keeps budget stands — the Downloads storage card warns from 75% full. */
+    suspend fun keepsBudgetStatus(): KeepsBudgetStatus {
+        val now = clock.nowElapsedRealtime()
+        return EvictionPlanner.keepsBudgetStatus(storage.currentCandidates(now), storage.limits())
     }
 }

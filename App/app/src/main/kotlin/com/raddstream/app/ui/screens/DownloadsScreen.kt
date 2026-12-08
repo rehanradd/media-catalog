@@ -100,6 +100,7 @@ import com.raddstream.app.viewmodel.DownloadsViewModel
 import com.raddstream.app.viewmodel.KeepState
 import com.raddstream.app.viewmodel.KeepRoute
 import com.raddstream.app.viewmodel.KeptItem
+import com.raddstream.app.data.cache.KeepsBudgetStatus
 import com.raddstream.app.viewmodel.StorageInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -250,7 +251,7 @@ fun DownloadsScreen(
             // the 16dp outer gutter stays, the rows sit closer together.
             verticalArrangement = Arrangement.spacedBy(RaddTokens.Space.Sm),
         ) {
-            item { StorageCard(state.storage, onFreeUpSpace = viewModel::freeUpSpace) }
+            item { StorageCard(state.storage, keepsBudget = state.keepsBudget, onFreeUpSpace = viewModel::freeUpSpace) }
             item { LocalFilesEntry(onOpenLocalFiles) }
             state.statusMessage?.let { msg ->
                 item {
@@ -531,6 +532,8 @@ private fun LocalFilesEntry(onOpenLocalFiles: () -> Unit) {
 @Composable
 internal fun StorageCard(
     storage: StorageInfo?,
+    /** C-5: the user-keeps budget — the card warns once keeps reach 75% of it. */
+    keepsBudget: KeepsBudgetStatus? = null,
     onFreeUpSpace: () -> Unit = {},
 ) {
     // Spacious pass (7 Dec 2026): 12dp padding, 6dp inner gaps, and the
@@ -600,6 +603,18 @@ internal fun StorageCard(
         if (storage.lowSpace) {
             Text(
                 "Low space — a download needs room for the whole file.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        // C-5: keeps are permanent until the viewer deletes them, and the keeps budget
+        // removes the least-watched saved video first when full — say so while there is
+        // still room to delete something by hand instead of after it is gone.
+        if (keepsBudget?.approachingBudget == true) {
+            Text(
+                "Saved videos nearly full — ${formatGib(keepsBudget.usedBytes)} of " +
+                    "${formatGib(keepsBudget.budgetBytes)} used. When full, the " +
+                    "least-watched saved video is removed first.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )

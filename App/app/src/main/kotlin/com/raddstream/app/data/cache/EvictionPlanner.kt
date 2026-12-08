@@ -44,7 +44,25 @@ data class EvictionPlan(
     val freedBytes: Long,
     val sufficient: Boolean,
     val protectedBytesRetained: Long,
+    /**
+     * C-5: user-kept files removed under the keeps budget, least-recently-used first.
+     * Kept separate from [deletions] on purpose — [EvictionCandidate.isProtected] is true for
+     * every USER_KEEP, so a caller that filters protected files (the right default) would
+     * silently skip these. Only a caller that means to enforce the keeps budget executes them.
+     */
+    val keepsEvictions: List<EvictionCandidate> = emptyList(),
 )
+
+/** The state of the user-keeps budget, for the Downloads storage warning. */
+data class KeepsBudgetStatus(
+    val usedBytes: Long,
+    val budgetBytes: Long,
+    /** True once keeps reach 75% of the budget — the Downloads screen warns from here. */
+    val approachingBudget: Boolean,
+    val overBudget: Boolean,
+) {
+    val usedFraction: Float get() = if (budgetBytes > 0) usedBytes.toFloat() / budgetBytes.toFloat() else 0f
+}
 
 /**
  * Storage limits for the cache workspace. All values in bytes.
@@ -54,12 +72,21 @@ data class EvictionPlan(
  * @param lowStorageFloorBytes the OS free-space level below which we aggressively evict
  *        before accepting any new write.
  * @param perFileMaxBytes single-file cap so one 4K remaster cannot hog the workspace.
+ * @param keepsBudgetBytes total bytes user-kept files may occupy (C-5). Keeps are permanent,
+ *        so without their own budget they can fill the whole ceiling and block every new
+ *        keep; enforced LRU among keeps, never by deleting a preview.
  */
 data class StorageLimits(
     val hardCeilingBytes: Long,
     val lowStorageFloorBytes: Long,
     val perFileMaxBytes: Long,
-)
+    val keepsBudgetBytes: Long = DEFAULT_KEEPS_BUDGET_BYTES,
+) {
+    companion object {
+        /** C-5: keeps get half the 16 GiB ceiling — enough for several saved movies. */
+        const val DEFAULT_KEEPS_BUDGET_BYTES: Long = 8L * 1024 * 1024 * 1024 // 8 GiB
+    }
+}
 
 /** Verdict for an incoming write of [requestedBytes] given [currentUsedBytes]. */
 sealed class AdmitDecision {
@@ -68,6 +95,17 @@ sealed class AdmitDecision {
     data class RejectTooBigForCeiling(val requestedBytes: Long, val ceilingHeadroom: Long) : AdmitDecision()
     data class RejectPerFileCap(val requestedBytes: Long, val perFileMaxBytes: Long) : AdmitDecision()
     data class RejectNoEvictableHeadroom(val stillNeededBytes: Long) : AdmitDecision()
+    /**
+     * C-5: a new keep would push user-kept files over the keeps budget and even the
+     * least-recently-used keeps cannot cover the excess (they are all held by a running
+     * task, or there is nothing to evict). The caller refuses the keep honestly instead
+     * of deleting a keep the viewer is watching.
+     */
+    data class RejectKeepsBudgetExceeded(
+        val requestedBytes: Long,
+        val keepsUsedBytes: Long,
+        val keepsBudgetBytes: Long,
+    ) : AdmitDecision()
 }
 
 /**
@@ -117,10 +155,77 @@ object EvictionPlanner {
         )
     }
 
+    /** Bytes currently held by user-kept files — the numerator of the keeps budget. */
+    fun keepsUsedBytes(candidates: List<EvictionCandidate>): Long =
+        candidates.filter { it.origin == CacheOrigin.USER_KEEP }.sumOf { it.sizeBytes }
+
+    /** Where the keeps budget stands, for the user-visible warning on the Downloads screen. */
+    fun keepsBudgetStatus(candidates: List<EvictionCandidate>, limits: StorageLimits): KeepsBudgetStatus {
+        val used = keepsUsedBytes(candidates)
+        return KeepsBudgetStatus(
+            usedBytes = used,
+            budgetBytes = limits.keepsBudgetBytes,
+            approachingBudget = used >= limits.keepsBudgetBytes * 3 / 4,
+            overBudget = used > limits.keepsBudgetBytes,
+        )
+    }
+
     /**
-     * The gate before any write. Combines the hard ceiling, the per-file cap, and the OS
-     * low-storage floor into one decision. [osFreeBytes] is what the volume actually has;
-     * [currentUsedBytes] is what the cache workspace currently occupies.
+     * Sort user-kept files least-recently-used first — the order the keeps budget evicts in.
+     * A keep a running task holds is never listed: deleting under a live writer would corrupt
+     * an in-flight download, so the budget refuses instead (see
+     * [AdmitDecision.RejectKeepsBudgetExceeded]).
+     */
+    fun orderedKeepsForEviction(candidates: List<EvictionCandidate>): List<EvictionCandidate> =
+        candidates
+            .filter { it.origin == CacheOrigin.USER_KEEP && !it.referencedByRunningTask }
+            .sortedWith(
+                compareBy<EvictionCandidate> { it.lastAccessElapsedRealtime }
+                    .thenBy { it.fileId }
+            )
+
+    /**
+     * Build a deletion plan that frees at least [bytesToFree] from user-kept files only,
+     * LRU first. The chosen keeps land in [EvictionPlan.keepsEvictions], not [EvictionPlan.deletions],
+     * so callers that filter protected files never execute them by accident.
+     */
+    fun planKeepsEviction(
+        candidates: List<EvictionCandidate>,
+        bytesToFree: Long,
+    ): EvictionPlan {
+        if (bytesToFree <= 0L) {
+            return EvictionPlan(emptyList(), 0L, true, protectedBytes(candidates))
+        }
+        val ordered = orderedKeepsForEviction(candidates)
+        val chosen = ArrayList<EvictionCandidate>()
+        var freed = 0L
+        for (c in ordered) {
+            chosen.add(c)
+            freed += c.sizeBytes
+            if (freed >= bytesToFree) break
+        }
+        return EvictionPlan(
+            deletions = emptyList(),
+            freedBytes = freed,
+            sufficient = freed >= bytesToFree,
+            protectedBytesRetained = protectedBytes(candidates) - freed,
+            keepsEvictions = chosen,
+        )
+    }
+
+    /**
+     * The gate before any write. Combines the hard ceiling, the per-file cap, the keeps
+     * budget, and the OS low-storage floor into one decision. [osFreeBytes] is what the volume
+     * actually has; [currentUsedBytes] is what the cache workspace currently occupies.
+     *
+     * C-4: a write that exceeds the remaining ceiling headroom no longer fails outright
+     * while expirable previews sit in the cache — the planner evicts least-useful previews
+     * first and only rejects when nothing evictable can cover the shortfall. Evicting frees
+     * bytes for both the ceiling and the OS floor, so one plan covers the larger deficit.
+     *
+     * C-5: a write that will become a user keep ([incomingOrigin] == USER_KEEP) must also
+     * fit the keeps budget; the excess is covered by evicting the least-recently-used keeps.
+     * Previews never evict keeps and never count against the keeps budget.
      */
     fun admit(
         requestedBytes: Long,
@@ -129,6 +234,8 @@ object EvictionPlanner {
         limits: StorageLimits,
         candidates: List<EvictionCandidate>,
         nowElapsedRealtime: Long,
+        /** Origin the incoming write will carry — a USER_KEEP competes for the keeps budget too. */
+        incomingOrigin: CacheOrigin = CacheOrigin.AUTO_PREVIEW,
     ): AdmitDecision {
         if (requestedBytes <= 0L) return AdmitDecision.Admit
 
@@ -137,22 +244,43 @@ object EvictionPlanner {
         }
 
         val ceilingHeadroom = (limits.hardCeilingBytes - currentUsedBytes).coerceAtLeast(0L)
-        if (requestedBytes > ceilingHeadroom) {
+        val ceilingDeficit = (requestedBytes - ceilingHeadroom).coerceAtLeast(0L)
+        val deficitForFloor = (limits.lowStorageFloorBytes - osFreeBytes).coerceAtLeast(0L)
+        val previewDeficit = maxOf(ceilingDeficit, deficitForFloor)
+
+        val keepsUsed = keepsUsedBytes(candidates)
+        val keepsExcess = if (incomingOrigin == CacheOrigin.USER_KEEP) {
+            (keepsUsed + requestedBytes - limits.keepsBudgetBytes).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        if (previewDeficit == 0L && keepsExcess == 0L) return AdmitDecision.Admit
+
+        val previewPlan = plan(candidates, previewDeficit, nowElapsedRealtime)
+        val keepsPlan = planKeepsEviction(candidates, keepsExcess)
+        val combined = EvictionPlan(
+            deletions = previewPlan.deletions,
+            freedBytes = previewPlan.freedBytes + keepsPlan.freedBytes,
+            sufficient = previewPlan.sufficient && keepsPlan.sufficient,
+            protectedBytesRetained = protectedBytes(candidates) - keepsPlan.freedBytes,
+            keepsEvictions = keepsPlan.keepsEvictions,
+        )
+        if (combined.sufficient) return AdmitDecision.EvictThenAdmit(combined)
+
+        // Nothing evictable at all and the ceiling is the binding constraint: keep the
+        // historical refusal, so a file that simply cannot fit still reads as "too big for
+        // the ceiling" rather than "no evictable headroom".
+        if (ceilingDeficit > 0L && previewPlan.freedBytes == 0L && keepsPlan.freedBytes == 0L) {
             return AdmitDecision.RejectTooBigForCeiling(requestedBytes, ceilingHeadroom)
         }
-
-        // Bytes we must claw back = the larger of (workspace headroom deficit) and
-        // (OS low-storage shortfall). Ceiling was already satisfied above, so only the OS
-        // floor can still demand eviction.
-        val deficitForFloor = (limits.lowStorageFloorBytes - osFreeBytes).coerceAtLeast(0L)
-        if (deficitForFloor == 0L) return AdmitDecision.Admit
-
-        val plan = plan(candidates, deficitForFloor, nowElapsedRealtime)
-        return if (plan.sufficient) {
-            AdmitDecision.EvictThenAdmit(plan)
-        } else {
-            AdmitDecision.RejectNoEvictableHeadroom(deficitForFloor - plan.freedBytes)
+        if (keepsExcess > 0L && !keepsPlan.sufficient) {
+            return AdmitDecision.RejectKeepsBudgetExceeded(requestedBytes, keepsUsed, limits.keepsBudgetBytes)
         }
+        return AdmitDecision.RejectNoEvictableHeadroom(
+            (previewDeficit - previewPlan.freedBytes).coerceAtLeast(0L) +
+                (keepsExcess - keepsPlan.freedBytes).coerceAtLeast(0L)
+        )
     }
 
     private fun protectedBytes(candidates: List<EvictionCandidate>): Long =

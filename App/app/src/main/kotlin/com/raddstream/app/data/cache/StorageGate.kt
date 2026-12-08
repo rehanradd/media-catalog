@@ -43,6 +43,7 @@ class AndroidUptimeClock : UptimeClock {
  *
  * @param ceilingBytes user-configured hard ceiling on total cache size — the "we must never be
  *        the reason the phone fills up" cap. Defaults conservatively to 2 GiB.
+ * @param keepsBudgetBytes total bytes user-kept files may occupy (C-5) — half the ceiling.
  */
 class AndroidStorageGate(
     private val context: Context,
@@ -51,6 +52,7 @@ class AndroidStorageGate(
     private val ceilingBytes: Long = DEFAULT_CEILING_BYTES,
     private val lowStorageFloorBytes: Long = DEFAULT_LOW_STORAGE_FLOOR_BYTES,
     private val perFileMaxBytes: Long = DEFAULT_PER_FILE_MAX_BYTES,
+    private val keepsBudgetBytes: Long = DEFAULT_KEEPS_BUDGET_BYTES,
 ) : StorageGate {
 
     private val cacheRoot: File by lazy {
@@ -68,6 +70,7 @@ class AndroidStorageGate(
         hardCeilingBytes = ceilingBytes,
         lowStorageFloorBytes = lowStorageFloorBytes,
         perFileMaxBytes = perFileMaxBytes,
+        keepsBudgetBytes = keepsBudgetBytes,
     )
 
     override suspend fun currentCandidates(nowElapsedRealtime: Long): List<EvictionCandidate> {
@@ -100,6 +103,7 @@ class AndroidStorageGate(
         const val DEFAULT_CEILING_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB hard app ceiling
         const val DEFAULT_LOW_STORAGE_FLOOR_BYTES = 500L * 1024 * 1024 // keep >= 500 MiB free
         const val DEFAULT_PER_FILE_MAX_BYTES = 10L * 1024 * 1024 * 1024 // 10 GiB single-file cap
+        const val DEFAULT_KEEPS_BUDGET_BYTES = 8L * 1024 * 1024 * 1024 // 8 GiB user-keeps budget
     }
 }
 

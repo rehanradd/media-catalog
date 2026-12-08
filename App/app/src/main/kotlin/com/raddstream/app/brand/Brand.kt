@@ -245,6 +245,8 @@ object Brand {
     val artworkTtlDays: Long get() = long("cache.ttl.artwork_days", 7L)
     val searchDebounceMillis: Int get() = int("cache.ttl.search_debounce_ms", 300)
     val offlineMaxBytes: Long get() = long("storage.offline_max_bytes", 16L * 1024 * 1024 * 1024)
+    /** C-5: total bytes user-kept files may occupy — half the ceiling by default. */
+    val keepsBudgetBytes: Long get() = long("storage.keeps_budget_bytes", 8L * 1024 * 1024 * 1024)
     val perFileMaxBytes: Long get() = long("storage.per_file_max_bytes", 10L * 1024 * 1024 * 1024)
     val lowSpaceWarningBytes: Long get() = long("storage.low_space_warning_bytes", 1L * 1024 * 1024 * 1024)
     val aheadFetchMaxBytesPerPass: Long get() =
