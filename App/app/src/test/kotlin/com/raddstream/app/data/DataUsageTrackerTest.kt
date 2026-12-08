@@ -82,29 +82,29 @@ class DataUsageTrackerTest {
         // nothing is lost when playback ends or a download completes.
         // (The 1 MB threshold only gates the hot-path auto-flush; flush
         // itself persists whatever is pending. CI 47964420780 caught a
-        // test that asserted the opposite.) The 30 s waits are the
-        // async DataStore flush landing under CI load — 5 s timed out
-        // in CI 47966823562 even though the write itself is correct.
-        tracker.recordStreamed(1_500_000L)
+        // test that asserted the opposite.)
+        // Awaiting the flush jobs is the only deterministic wait:
+        // polling the DataStore flow with a timeout flaked twice in CI
+        // (47966823562 at 5 s, 47969230434 at 30 s) even though the
+        // write itself is correct — the fire-and-forget launch gives
+        // the test nothing to wait on. Joining the jobs awaits the
+        // DataStore edit itself, so the reads below see the written
+        // totals at once.
+        val autoFlush = tracker.recordStreamed(1_500_000L)
         tracker.recordDownloaded(500_000L)
-        tracker.flush()
-
+        val explicitFlush = tracker.flush()
         withTimeout(30_000L) {
-            settings.dataUsageStreamedBytes.first { it >= streamedBaseline + 1_500_000L }
+            autoFlush?.join()
+            explicitFlush?.join()
         }
         assertEquals(streamedBaseline + 1_500_000L, settings.dataUsageStreamedBytes.first())
-        withTimeout(30_000L) {
-            settings.dataUsageDownloadedBytes.first { it >= downloadedBaseline + 500_000L }
-        }
         assertEquals(downloadedBaseline + 500_000L, settings.dataUsageDownloadedBytes.first())
 
         // Another 0.6 MB downloaded: the next flush writes it, so the
         // total reaches 1.1 MB.
         tracker.recordDownloaded(600_000L)
-        tracker.flush()
-
         withTimeout(30_000L) {
-            settings.dataUsageDownloadedBytes.first { it >= downloadedBaseline + 1_100_000L }
+            tracker.flush()?.join()
         }
         assertEquals(downloadedBaseline + 1_100_000L, settings.dataUsageDownloadedBytes.first())
     }

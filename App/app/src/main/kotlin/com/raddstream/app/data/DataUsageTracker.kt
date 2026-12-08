@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,22 +69,27 @@ class DataUsageTracker @Inject constructor(
     private val pendingStreamed = AtomicLong(0L)
     private val pendingDownloaded = AtomicLong(0L)
 
-    /** Network bytes the player pulled. Call only for real network transfers. */
-    fun recordStreamed(bytes: Long) {
-        if (bytes <= 0L) return
+    /** Network bytes the player pulled. Call only for real network transfers.
+     * Returns the flush job when this record crosses the threshold and
+     * starts a flush, else null — callers that only count bytes ignore it;
+     * tests join it to await the DataStore write instead of polling. */
+    fun recordStreamed(bytes: Long): Job? {
+        if (bytes <= 0L) return null
         // Pending first: a flush racing this call must see the bytes,
         // or they wait for the next flush — they are never lost.
         val pending = pendingStreamed.addAndGet(bytes)
         _sessionUsage.update { it.copy(sessionStreamedBytes = it.sessionStreamedBytes + bytes) }
-        if (pending >= FLUSH_THRESHOLD_BYTES) flush()
+        return if (pending >= FLUSH_THRESHOLD_BYTES) flush() else null
     }
 
-    /** Bytes a keep actually fetched. Call only for newly fetched bytes. */
-    fun recordDownloaded(bytes: Long) {
-        if (bytes <= 0L) return
+    /** Bytes a keep actually fetched. Call only for newly fetched bytes.
+     * Returns the flush job when this record crosses the threshold and
+     * starts a flush, else null (see [recordStreamed]). */
+    fun recordDownloaded(bytes: Long): Job? {
+        if (bytes <= 0L) return null
         val pending = pendingDownloaded.addAndGet(bytes)
         _sessionUsage.update { it.copy(sessionDownloadedBytes = it.sessionDownloadedBytes + bytes) }
-        if (pending >= FLUSH_THRESHOLD_BYTES) flush()
+        return if (pending >= FLUSH_THRESHOLD_BYTES) flush() else null
     }
 
     /**
@@ -91,11 +97,14 @@ class DataUsageTracker @Inject constructor(
      * from anywhere, any number of times: a flush that finds nothing
      * pending writes nothing, and two concurrent flushes split the
      * pending bytes between them instead of counting any twice.
+     * Returns the write job, or null when nothing was pending — joining
+     * it awaits the DataStore write (tests do; production callers ignore
+     * it, the write still lands).
      */
-    fun flush() {
+    fun flush(): Job? {
         val streamed = pendingStreamed.getAndSet(0L)
         val downloaded = pendingDownloaded.getAndSet(0L)
-        if (streamed <= 0L && downloaded <= 0L) return
-        scope.launch { settings.addDataUsage(streamed, downloaded) }
+        if (streamed <= 0L && downloaded <= 0L) return null
+        return scope.launch { settings.addDataUsage(streamed, downloaded) }
     }
 }
