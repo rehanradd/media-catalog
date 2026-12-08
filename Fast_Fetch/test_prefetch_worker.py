@@ -1397,6 +1397,62 @@ class TestLiveWarmsCache(unittest.TestCase):
             self.assertEqual(kinds[7201], "file",
                              "download prepare only serves kind='file'")
 
+    def test_live_sweep_fails_over_to_a_backup_when_the_winner_fails(self):
+        """Band failover: the winner is a dead 'active' link (stored
+        evidence lies), the backup resolves — the band still warms.
+        The resolver's own failover is per-release, so a winner on a
+        dead release can never reach a working copy on another
+        release; the warmer walks the band's backups itself."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = _live_ledger_file(tmp)
+            conn = sqlite3.connect(ledger)
+            conn.row_factory = sqlite3.Row
+            _add_live_work(conn, 1, "Film", links=0)
+            conn.execute(
+                "INSERT INTO cat_releases (id, work_id, resolution,"
+                " quality_label, codec, size_bytes, quality_score)"
+                " VALUES (101, 1, '1080p', '1080p', 'h264', 2000000000, 900)")
+            # Winner: rank 950 (scores first). Backup: rank 900.
+            _add_live_link(conn, 1, 101, 1000, kind="cdn_direct", rank=950)
+            _add_live_link(conn, 1, 101, 1001, kind="cdn_direct", rank=900)
+            calls: list = []
+
+            def _flaky(sid, v2=True, background=False,
+                       allow_pow_solve=False, want="either"):
+                calls.append((sid, want))
+                if sid == 1000:
+                    return {"success": False, "code": "no_playable_source",
+                            "reason": "re_resolve_failed"}
+                return {"success": True, "id": sid,
+                        "url": "https://pixeldrain.com/api/file/TEST%d" % sid,
+                        "service": "pixeldrain", "is_temporary": False,
+                        "is_resumable": True, "mime_type": "video/mp4",
+                        "file_size_bytes": 2_000_000_000}
+
+            backoff: dict[int, float] = {}
+            with mock.patch.dict(os.environ,
+                                 {"RADD_DB_PATH": str(ledger)}), \
+                 mock.patch.object(fast_fetch, "resolve_live_source",
+                                   side_effect=_flaky), \
+                 mock.patch.object(prefetch_worker, "current_load",
+                                   return_value=0.1):
+                stats = prefetch_worker.prefetch_once(
+                    limit=200, min_fresh=3600.0, load_ceiling=4.0,
+                    fail_backoff=900.0, dry_run=False, verbose=False,
+                    max_wait_seconds=300.0, _failure_backoff=backoff,
+                    live=True)
+            self.assertEqual(stats["failed"], 1,
+                             "the dead winner counts once")
+            self.assertGreaterEqual(stats["failover"], 1,
+                                    "the backup was tried")
+            self.assertEqual(calls[0], (1000, "watch"))
+            self.assertIn((1001, "watch"), calls,
+                          "the backup is resolved after the winner fails")
+            self.assertIsNotNone(_ops_row(ledger, 1001),
+                                 "the backup banks the band")
+            self.assertIsNone(_ops_row(ledger, 1000),
+                              "a failed winner banks nothing")
+
     def test_live_sweep_banks_nothing_for_a_failed_resolve(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = _live_ledger_file(tmp)

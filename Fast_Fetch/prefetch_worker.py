@@ -243,6 +243,12 @@ WARM_BANDS_PER_TITLE = 3
 #: it must, because cloud_page is the live catalog's dominant kind.
 #: An embed/bridge never qualifies (the player cannot start them).
 WARM_FILE_KINDS = ("direct", "download", "url")
+#: Failover depth per band: when a band's winner fails to resolve, the
+#: warmer walks this many backups (score order, cross-release) before
+#: the band stays cold for this sweep. The stored "active" flag is not
+#: proof a link resolves — the top-5 proof run had 10 of 15 winners
+#: fail — so a winner-only warmer leaves most bands cold.
+WARM_FAILOVER_BACKUPS = 2
 #: Gate stop file (fast-probe-sweep.stop): a --live run yields when a
 #: gate holds the sweep, exactly like g2_daily_backup refuses. The
 #: warmer reads the live DB read-only and writes only the ops bank, but
@@ -706,7 +712,11 @@ def live_band_links(conn: sqlite3.Connection, tiers,
     WARM_BANDS_PER_TITLE), the winner's ledger id plus the best
     file-kind backups in the same band. A band whose winner resolves
     to a playlist banks play-only; the download file row comes from
-    one of those backups (kind in WARM_FILE_KINDS). A work with no
+    one of those backups (kind in WARM_FILE_KINDS). It also returns
+    `backups`: the full ordered backup list (playable, any kind) for
+    the failover pass — a winner on a dead release can never reach a
+    working copy on another release through the resolver's own
+    per-release failover, so the warmer walks these itself. A work with no
     playable band warms nothing — same as the fill's download-only
     rule. The ladder build is CAPPED at FILL_MAX_RELEASES releases
     (same E92 cap as the fill): a series work can hold thousands of
@@ -763,10 +773,24 @@ def live_band_links(conn: sqlite3.Connection, tiers,
             if backup_id is None or int(backup_id) == int(winner_id):
                 continue
             file_backups.append(int(backup_id))
+        # The full ordered backup list (playable, any kind, score order)
+        # is the failover ladder: the resolver's own failover is
+        # per-release, so a winner on a dead release can never reach a
+        # working copy on another release — the warmer must walk the
+        # band's backups itself when the winner fails to resolve.
+        backups = []
+        for backup in tier.get("backups") or []:
+            if backup is None:
+                continue
+            backup_id = backup.get("id")
+            if backup_id is None or int(backup_id) == int(winner_id):
+                continue
+            backups.append(int(backup_id))
         out.append({"band": tier["band"],
                     "winner": int(winner_id),
                     "winner_kind": str(winner.get("kind") or "").lower(),
-                    "file_backups": file_backups})
+                    "file_backups": file_backups,
+                    "backups": backups[:WARM_FAILOVER_BACKUPS]})
     return out
 
 
@@ -1234,7 +1258,7 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
 
     stats = {"posts": 0, "pins": 0, "tier1": 0, "links": 0, "warm": 0,
              "resolved": 0, "failed": 0, "skipped_no_link": 0, "gated": 0,
-             "demand": 0, "bands": 0, "download_rows": 0}
+             "demand": 0, "bands": 0, "download_rows": 0, "failover": 0}
     if _prefetch_paused():
         log("prefetching is paused by the operator (panel pause "
             "prefetch_global); sweep skipped.")
@@ -1321,6 +1345,11 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
         # exception — the table lives in the ops file, and ops_read
         # bootstraps it on first run.
         todo = []
+        # Live only: one state row per band, so the failover pass after
+        # Phase 2 knows which bands stayed cold and which backups are
+        # still untried. The winner is tried in Phase 2; a cold band
+        # walks its backups (cross-release) until one banks.
+        live_bands: list[dict] = []
         with _resolved_cache_conn(conn) as ops_conn:
             if live:
                 for work in works:
@@ -1346,10 +1375,26 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                                 work["title"],
                                 banked_kind=str(
                                     hit.get("kind") or "").lower())
+                            live_bands.append({
+                                "work_id": work["work_id"],
+                                "title": work["title"],
+                                "band": band["band"], "winner": winner,
+                                "backups": list(band.get("backups") or []),
+                                "file_backups": list(
+                                    band.get("file_backups") or []),
+                                "warm": True})
                             continue
                         if now < _failure_backoff.get(winner, 0.0):
                             continue
                         todo.append((winner, work["title"], "watch"))
+                        live_bands.append({
+                            "work_id": work["work_id"],
+                            "title": work["title"],
+                            "band": band["band"], "winner": winner,
+                            "backups": list(band.get("backups") or []),
+                            "file_backups": list(
+                                band.get("file_backups") or []),
+                            "warm": False})
                         _queue_live_download(
                             ops_conn, conn, resolved_cache, band,
                             now, min_fresh, _failure_backoff, todo,
@@ -1469,6 +1514,103 @@ def prefetch_once(*, limit: int, min_fresh: float, load_ceiling: float,
                         stats["failed"] += 1
                     if outcome.endswith("_gated"):
                         stats["gated"] += 1
+        # Live failover pass: a band whose winner failed to resolve in
+        # Phase 2 walks its backups (score order, cross-release) until
+        # one banks, up to WARM_FAILOVER_BACKUPS tries. The resolver's
+        # own failover is per-release, so a winner on a dead release
+        # can never reach a working copy on another release — the
+        # warmer must walk the band itself. A band that banks as a
+        # playlist gets its file backup resolved here too (the same
+        # rule as the deferred pass, applied to the backup that won).
+        # Runs serially, one band at a time, under the same load gate
+        # and backoff as Phase 2. Bands already warm are skipped.
+        if live and live_bands and not _STOP:
+            with _resolved_cache_conn(conn) as ops_conn:
+                for bs in live_bands:
+                    if _STOP:
+                        break
+                    if bs["warm"]:
+                        continue
+                    now2 = time.time()
+                    hit = resolved_cache.lookup_cache(
+                        ops_conn, bs["winner"], want="watch", now=now2,
+                        ledger_conn=conn)
+                    banked_kind = None
+                    banked_id = None
+                    if hit is not None and horizon_seconds_left(
+                            hit, now2) >= min_fresh:
+                        banked_kind = str(hit.get("kind") or "").lower()
+                        banked_id = bs["winner"]
+                    else:
+                        for backup in bs["backups"][:WARM_FAILOVER_BACKUPS]:
+                            if _STOP:
+                                break
+                            if now2 < _failure_backoff.get(backup, 0.0):
+                                continue
+                            outcome = _resolve_one(
+                                fast_fetch=fast_fetch,
+                                resolved_cache=resolved_cache,
+                                source_id=backup, title=bs["title"],
+                                load_ceiling=load_ceiling,
+                                max_wait_seconds=max_wait_seconds,
+                                fail_backoff=fail_backoff,
+                                verbose=verbose,
+                                _failure_backoff=_failure_backoff,
+                                ledger_path=ledger_path, want="watch")
+                            if outcome in ("resolved", "resolved_gated",
+                                           "failed", "failed_gated"):
+                                stats["resolved"] += 1
+                                stats["failover"] += 1
+                            if outcome in ("failed", "failed_gated"):
+                                stats["failed"] += 1
+                            if outcome.endswith("_gated"):
+                                stats["gated"] += 1
+                            if outcome == "stopping":
+                                break
+                            if outcome not in ("resolved", "resolved_gated"):
+                                continue
+                            hit = resolved_cache.lookup_cache(
+                                ops_conn, backup, want="watch",
+                                now=time.time(), ledger_conn=conn)
+                            if hit is not None:
+                                banked_kind = str(
+                                    hit.get("kind") or "").lower()
+                                banked_id = backup
+                                break
+                    if banked_kind == "playlist" and bs["file_backups"]:
+                        band = {"winner": banked_id,
+                                "winner_kind": "playlist",
+                                "file_backups": bs["file_backups"]}
+                        extra: list = []
+                        _queue_live_download(
+                            ops_conn, conn, resolved_cache, band,
+                            time.time(), min_fresh, _failure_backoff,
+                            extra, bs["title"], banked_kind="playlist")
+                        for source_id, _t, want in extra:
+                            if _STOP:
+                                break
+                            outcome = _resolve_one(
+                                fast_fetch=fast_fetch,
+                                resolved_cache=resolved_cache,
+                                source_id=source_id, title=bs["title"],
+                                load_ceiling=load_ceiling,
+                                max_wait_seconds=max_wait_seconds,
+                                fail_backoff=fail_backoff,
+                                verbose=verbose,
+                                _failure_backoff=_failure_backoff,
+                                ledger_path=ledger_path, want=want)
+                            if outcome in ("resolved", "resolved_gated",
+                                           "failed", "failed_gated"):
+                                stats["resolved"] += 1
+                                if want == "download" and outcome in (
+                                        "resolved", "resolved_gated"):
+                                    stats["download_rows"] += 1
+                            if outcome in ("failed", "failed_gated"):
+                                stats["failed"] += 1
+                            if outcome.endswith("_gated"):
+                                stats["gated"] += 1
+                            if outcome == "stopping":
+                                break
         # Live second pass: bands whose winner's stored kind could not
         # say whether the resolve would be a file or a playlist. Now
         # that the winner is banked, its kind is known — a playlist
