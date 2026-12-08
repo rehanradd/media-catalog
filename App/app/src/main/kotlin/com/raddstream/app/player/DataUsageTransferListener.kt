@@ -1,5 +1,6 @@
 package com.raddstream.app.player
 
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.raddstream.app.data.DataUsageTracker
@@ -30,37 +31,40 @@ class DataUsageTransferListener(
     private val tracker: DataUsageTracker,
 ) : TransferListener {
 
-    private val lastBytesBySource = ConcurrentHashMap<Any, Long>()
+    private val lastBytesBySource = ConcurrentHashMap<DataSource, Long>()
 
-    override fun onTransferInitializing(source: Any, dataSpec: DataSpec, isNetwork: Boolean) {
+    override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         // Nothing to count yet — the transfer has not moved a byte.
     }
 
-    override fun onTransferStart(source: Any, dataSpec: DataSpec, isNetwork: Boolean) {
+    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         lastBytesBySource[source] = 0L
     }
 
     override fun onBytesTransferred(
-        source: Any,
+        source: DataSource,
         dataSpec: DataSpec,
         isNetwork: Boolean,
-        bytesTransferred: Long,
+        bytesTransferred: Int,
     ) {
         if (!isNetwork) return
         val last = lastBytesBySource[source] ?: 0L
-        val delta = bytesTransferred - last
+        // The cumulative total is an Int per transfer; the tracker counts
+        // Longs, so the delta is widened here — a single segment never
+        // approaches 2 GB, and the widening is exact below that.
+        val delta = bytesTransferred.toLong() - last
         if (delta > 0L) {
             tracker.recordStreamed(delta)
-            lastBytesBySource[source] = bytesTransferred
+            lastBytesBySource[source] = bytesTransferred.toLong()
         }
     }
 
-    override fun onTransferEnd(source: Any, dataSpec: DataSpec, isNetwork: Boolean) {
+    override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         lastBytesBySource.remove(source)
     }
 
     override fun onTransferError(
-        source: Any,
+        source: DataSource,
         dataSpec: DataSpec,
         isNetwork: Boolean,
         exception: IOException,

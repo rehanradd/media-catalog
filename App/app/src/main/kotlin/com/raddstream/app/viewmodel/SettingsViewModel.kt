@@ -524,12 +524,11 @@ class SettingsViewModel @Inject constructor(
                         combine(
                             settingsRepository.dataUsageStreamedBytes,
                             settingsRepository.dataUsageDownloadedBytes,
-                            dataUsageTracker.sessionStreamedBytes,
-                            dataUsageTracker.sessionDownloadedBytes,
-                        ) { totalStreamed, totalDownloaded, sessionStreamed, sessionDownloaded ->
+                            dataUsageTracker.sessionUsage,
+                        ) { totalStreamed, totalDownloaded, session ->
                             DataUsageUi(
-                                sessionStreamedBytes = sessionStreamed,
-                                sessionDownloadedBytes = sessionDownloaded,
+                                sessionStreamedBytes = session.sessionStreamedBytes,
+                                sessionDownloadedBytes = session.sessionDownloadedBytes,
                                 totalStreamedBytes = totalStreamed,
                                 totalDownloadedBytes = totalDownloaded,
                             )

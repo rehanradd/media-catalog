@@ -1,6 +1,7 @@
 package com.raddstream.app.data
 
 import android.net.Uri
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.test.core.app.ApplicationProvider
 import com.raddstream.app.player.DataUsageTransferListener
@@ -54,8 +55,8 @@ class DataUsageTrackerTest {
         tracker.recordStreamed(500_000L)
         tracker.recordDownloaded(3_000_000L)
 
-        assertEquals(2_000_000L, tracker.sessionStreamedBytes.value)
-        assertEquals(3_000_000L, tracker.sessionDownloadedBytes.value)
+        assertEquals(2_000_000L, tracker.sessionUsage.value.sessionStreamedBytes)
+        assertEquals(3_000_000L, tracker.sessionUsage.value.sessionDownloadedBytes)
     }
 
     @Test
@@ -65,8 +66,8 @@ class DataUsageTrackerTest {
         tracker.recordDownloaded(0L)
         tracker.recordDownloaded(-100L)
 
-        assertEquals(0L, tracker.sessionStreamedBytes.value)
-        assertEquals(0L, tracker.sessionDownloadedBytes.value)
+        assertEquals(0L, tracker.sessionUsage.value.sessionStreamedBytes)
+        assertEquals(0L, tracker.sessionUsage.value.sessionDownloadedBytes)
     }
 
     @Test
@@ -99,23 +100,23 @@ class DataUsageTrackerTest {
     @Test
     fun `the transfer listener counts network deltas only, never cache hits`() {
         val listener = DataUsageTransferListener(tracker)
-        val source = Any()
+        val source = ByteArrayDataSource(byteArrayOf())
         val spec = DataSpec(Uri.parse("https://example.com/video.mp4"))
 
         // Two network reports for one source: the second is a cumulative
         // total, so only the delta counts.
-        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 1_000L)
-        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 2_500L)
-        assertEquals(2_500L, tracker.sessionStreamedBytes.value)
+        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 1_000)
+        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 2_500)
+        assertEquals(2_500L, tracker.sessionUsage.value.sessionStreamedBytes)
 
         // A cache hit for the same source moves no network bytes.
-        listener.onBytesTransferred(source, spec, isNetwork = false, bytesTransferred = 9_999L)
-        assertEquals(2_500L, tracker.sessionStreamedBytes.value)
+        listener.onBytesTransferred(source, spec, isNetwork = false, bytesTransferred = 9_999)
+        assertEquals(2_500L, tracker.sessionUsage.value.sessionStreamedBytes)
 
         // After the transfer ends the source is forgotten: a fresh report
         // for it starts from zero instead of diffing against the old total.
         listener.onTransferEnd(source, spec, isNetwork = true)
-        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 400L)
-        assertEquals(2_900L, tracker.sessionStreamedBytes.value)
+        listener.onBytesTransferred(source, spec, isNetwork = true, bytesTransferred = 400)
+        assertEquals(2_900L, tracker.sessionUsage.value.sessionStreamedBytes)
     }
 }
