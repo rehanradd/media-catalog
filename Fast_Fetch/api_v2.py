@@ -33,6 +33,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -254,6 +255,7 @@ ROUTE_BUCKETS = {
     "collections": "browse",
     "health": "browse",
     "probes": "reports",
+    "frankfurt": "reports",
     "feed.m3u": "browse",
 }
 
@@ -266,9 +268,9 @@ ROUTE_ARITY = {
     "GET": {"manifest": (1,), "browse": (1,), "search": (1,), "suggest": (1,),
             "sync": (1,), "stats": (1,), "health": (1,), "feed.m3u": (1,),
             "works": (2, 4), "episodes": (2,), "releases": (2,), "resolve": (2,),
-            "collections": (1, 2), "probes": (2,)},
+            "collections": (1, 2), "probes": (2,), "frankfurt": (2,)},
     "POST": {"play": (1,), "links": (3,), "episodes": (3,), "enrich": (1,),
-             "download": (2,), "probes": (2,)},
+             "download": (2,), "probes": (2,), "frankfurt": (2,)},
 }
 
 
@@ -2101,6 +2103,232 @@ def _store_probe_batch(conn, results, token_hash, app_version, *,
     return accepted, dropped
 
 
+# ── Frankfurt one-time blitz (link-priority design §3) ────────────────────
+#
+# Server-to-server, not the device prober: Frankfurt gets REAL link
+# rows (it probes directly and must not pay a redirect round-trip per
+# check) through its own endpoints, authenticated by a shared secret
+# (`RADD_FRANKFURT_TOKEN`, env var on both VMs — never in git, never
+# in a log, never printed). The device endpoints are NOT reused here:
+# they return handles instead of rows and enforce per-device caps
+# (1 batch / 5 min, 100/day) that would cap the blitz at 100/day.
+# The lease/assign/report pattern is the same — same `probe_assignments`
+# table, same live-lease exclusion — so a link leased to Frankfurt
+# cannot be assigned to a phone or the sweep, and vice versa.
+
+def _frankfurt_auth(handler) -> str:
+    """`"ok" | "missing" | "wrong"` for the `X-Frankfurt-Token` header.
+
+    Constant-time compare against `RADD_FRANKFURT_TOKEN`. The token
+    itself is never logged or printed — this function returns only
+    the verdict. An unset env var matches nothing: a configured
+    secret is required before any token can be right.
+    """
+    expected = os.environ.get("RADD_FRANKFURT_TOKEN") or ""
+    try:
+        presented = handler.headers.get("X-Frankfurt-Token")
+    except Exception:  # noqa: BLE001 — a header read must not 500 the route
+        presented = None
+    if presented is None or str(presented) == "":
+        return "missing"
+    if not expected:
+        return "wrong"
+    return "ok" if hmac.compare_digest(str(presented), expected) else "wrong"
+
+
+def route_frankfurt_assign(handler, conn, query, *, rid: str, path: str,
+                           operator: bool, secret: str) -> None:
+    """GET /api/v2/frankfurt/assign — one leased batch of real link rows.
+
+    Blitz order (design §3.4): top-200 warm titles, top-1,000
+    most-demanded, unchecked, stale — oldest-check first inside each
+    tier, adult-excluded. Limit clamped 1..50 (default 50). No
+    per-device caps: this is a server, not a phone.
+    """
+    import device_probes
+    import ops_db
+
+    auth = _frankfurt_auth(handler)
+    if auth == "missing":
+        problem(handler, code="unauthorised", rid=rid, instance=path,
+                detail="An X-Frankfurt-Token header is required.")
+        return
+    if auth == "wrong":
+        problem(handler, code="forbidden", rid=rid, instance=path,
+                detail="The Frankfurt token is not valid.")
+        return
+    now = time.time()
+    requested = _int_or_none(_q(query, "limit"))
+    try:
+        with ops_db.ops_write(
+                ledger_conn=conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+            assignments = device_probes.issue_frankfurt_assignment(
+                conn, ops_conn,
+                config=device_probes.read_probe_config(conn),
+                now=now, limit=requested)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The assignment could not be written right now.",
+                headers=[("Retry-After", "60")])
+        return
+    json_response(handler, {"ok": True, "assignments": assignments},
+                  rid=rid, cache=CACHE_NO_STORE, operator=operator)
+
+
+def route_frankfurt_report(handler, conn, body, *, rid: str, path: str,
+                           operator: bool, secret: str) -> None:
+    """POST /api/v2/frankfurt/report — one batch of blitz results.
+
+    At most 100 results per batch; flood guard at most 1 batch per
+    second per token (429 + `Retry-After`). No per-day cap. A result
+    is stored only for a link Frankfurt currently holds a live lease
+    on, under the lease id it was given; anything else is dropped and
+    counted, never folded. Stored rows carry `source='frankfurt'` and
+    are folded by the daemon (`apply_device_probes` spool job), never
+    here.
+    """
+    import device_probes
+    import ops_db
+    import radd_scheduler
+
+    auth = _frankfurt_auth(handler)
+    if auth == "missing":
+        problem(handler, code="unauthorised", rid=rid, instance=path,
+                detail="An X-Frankfurt-Token header is required.")
+        return
+    if auth == "wrong":
+        problem(handler, code="forbidden", rid=rid, instance=path,
+                detail="The Frankfurt token is not valid.")
+        return
+    results = body.get("results")
+    if not isinstance(results, list) or not results:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="`results` must be a non-empty list of probe results.")
+        return
+    if len(results) > device_probes.PROBE_MAX_RESULTS_PER_BATCH:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="A batch holds at most %d results."
+                       % device_probes.PROBE_MAX_RESULTS_PER_BATCH,
+                extra={"max_results": device_probes.PROBE_MAX_RESULTS_PER_BATCH})
+        return
+    now = time.time()
+    try:
+        with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+            last_batch = device_probes.device_last_batch_at(
+                ops_conn, device_probes.FRANKFURT_TOKEN_HASH)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    if (last_batch is not None
+            and now - last_batch
+            < device_probes.FRANKFURT_MIN_BATCH_INTERVAL_S):
+        retry = int(device_probes.FRANKFURT_MIN_BATCH_INTERVAL_S
+                    - (now - last_batch)) or 1
+        problem(handler, code="rate_limited", rid=rid, instance=path,
+                detail="One Frankfurt batch per second.",
+                headers=[("Retry-After", str(retry))])
+        return
+    try:
+        accepted, dropped = _store_frankfurt_batch(
+            conn, results, now=now)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    if accepted:
+        try:
+            radd_scheduler.submit_job(
+                _spool_dir_for_conn(conn), "apply_device_probes",
+                "device-probes")
+        except Exception:  # noqa: BLE001 — the fold is best-effort here
+            pass  # the rows stay unfolded; the next batch's job drains them
+    json_response(handler, {
+        "ok": True, "accepted": len(accepted),
+        "dropped": sum(dropped.values()), "dropped_reasons": dropped,
+        "stored": len(accepted)},
+        rid=rid, cache=CACHE_NO_STORE, operator=operator)
+
+
+def _store_frankfurt_batch(conn, results, *, now: float):
+    """Resolve, lease-check and store one Frankfurt batch. Returns (accepted, dropped).
+
+    Runs inside one ops write: the lease check and the journal insert
+    for a link happen in the same transaction, so a lease expiring
+    mid-batch cannot admit a report for it. Resolution is by the
+    real `link_id` the result carries — Frankfurt was assigned real
+    rows, so no handle is minted or decoded. The stored `lease_id`
+    must be the live lease's own id: a result naming a lease Frankfurt
+    no longer holds (expired, reported, re-issued) is dropped.
+    """
+    import device_probes
+    import ops_db
+
+    accepted: list[dict] = []
+    dropped: dict[str, int] = {}
+    try:
+        with ops_db.ops_write(
+                ledger_conn=conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+            for raw in results:
+                sample = device_probes.normalize_probe_result(
+                    raw, now=now, frankfurt=True)
+                if sample is None:
+                    dropped["invalid"] = dropped.get("invalid", 0) + 1
+                    continue
+                link_id = int(sample["link_id"])
+                row = conn.execute(
+                    "SELECT id, ledger_link_id FROM cat_links WHERE id = ?",
+                    (link_id,)).fetchone()
+                if row is None:
+                    dropped["unknown_link"] = dropped.get("unknown_link", 0) + 1
+                    continue
+                if row["ledger_link_id"] is None:
+                    dropped["unknown_link"] = dropped.get("unknown_link", 0) + 1
+                    continue
+                lease = device_probes.live_lease_for_link(
+                    ops_conn, link_id, device_probes.FRANKFURT_TOKEN_HASH,
+                    now=now)
+                if lease is None:
+                    dropped["not_assigned"] = dropped.get("not_assigned", 0) + 1
+                    continue
+                if str(raw.get("lease_id") or "") != str(lease[0]):
+                    dropped["not_assigned"] = dropped.get("not_assigned", 0) + 1
+                    continue
+                ops_conn.execute(
+                    "INSERT INTO device_probe_reports (link_id,"
+                    " ledger_link_id, device_token_hash, ok, http_status,"
+                    " protocol, content_type, size_bytes, latency_ms,"
+                    " speed_mbps, accepts_ranges, resumable, cors_open,"
+                    " streamable, downloadable, error, checked_at,"
+                    " app_version, device_form, source, folded, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                    " ?, ?, ?, ?, 'frankfurt', 0, ?)",
+                    (link_id, int(row["ledger_link_id"]),
+                     device_probes.FRANKFURT_TOKEN_HASH,
+                     1 if sample["ok"] else 0, sample["http_status"],
+                     sample["protocol"], sample["content_type"],
+                     sample["size_bytes"], sample["latency_ms"],
+                     sample["speed_mbps"],
+                     1 if sample["accepts_ranges"] else 0,
+                     1 if sample["resumable"] else 0,
+                     1 if sample["cors_open"] else 0,
+                     1 if sample["streamable"] else 0,
+                     1 if sample["downloadable"] else 0,
+                     sample["error"], sample["checked_at"],
+                     sample["app_version"], sample["device_form"], now))
+                ops_conn.execute(
+                    "UPDATE probe_assignments SET status = 'reported'"
+                    " WHERE lease_id = ?", (str(lease[0]),))
+                accepted.append(sample)
+    except ops_db.OpsLockBusy:
+        raise
+    return accepted, dropped
+
+
 # ── routing ──────────────────────────────────────────────────────────────────
 
 def is_v2(path: str) -> bool:
@@ -2143,6 +2371,8 @@ def bucket_for(path: str, method: str = "GET", warm: bool = False) -> str:
             return ROUTE_BUCKETS["enrich"]
         if head == "probes":
             return ROUTE_BUCKETS["probes"]
+        if head == "frankfurt":
+            return ROUTE_BUCKETS["frankfurt"]
         return ROUTE_BUCKETS["browse"]
     if head == "resolve":
         return "warm" if warm else ROUTE_BUCKETS["resolve"]
@@ -2528,6 +2758,11 @@ def route_get(handler, path: str, query: dict, *, db_path, operator: bool,
                                 operator=operator, secret=secret)
             return True
 
+        if head == "frankfurt" and len(segments) == 2 and segments[1] == "assign":
+            route_frankfurt_assign(handler, conn, query, rid=rid, path=path,
+                                   operator=operator, secret=secret)
+            return True
+
     problem(handler, code="not_found", rid=rid, instance=path,
             detail="No such v2 route.")
     return True
@@ -2745,6 +2980,11 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
         if head == "probes" and len(segments) == 2 and segments[1] == "report":
             route_probes_report(handler, conn, body, rid=rid, path=path,
                                 operator=operator, secret=secret)
+            return True
+
+        if head == "frankfurt" and len(segments) == 2 and segments[1] == "report":
+            route_frankfurt_report(handler, conn, body, rid=rid, path=path,
+                                   operator=operator, secret=secret)
             return True
 
     problem(handler, code="not_found", rid=rid, instance=path,

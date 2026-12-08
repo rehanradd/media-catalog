@@ -4986,7 +4986,7 @@ class V2SurfaceTests(V2WireFixture):
             get_heads,
             {"manifest", "browse", "search", "suggest", "works", "episodes",
              "releases", "resolve", "sync", "collections", "feed.m3u", "stats",
-             "health", "probes"},
+             "health", "probes", "frankfurt"},
             "the GET surface changed; §12 and this suite must change with it")
         self.assertEqual(
             post_heads - get_heads, {"play", "links", "enrich", "download"},
@@ -5532,6 +5532,8 @@ ROUTE_TESTS = {
                  "test_verified_cache_hit_lists_only_that_quality"),
     "probes": ("V2DeviceProbeTests",
                "test_assign_returns_leased_links_and_report_folds_them"),
+    "frankfurt": ("V2FrankfurtTests",
+                  "test_assign_with_the_right_token_returns_real_rows"),
 }
 
 class V2PlayMegaDecryptTests(V2WireFixture):
@@ -5594,6 +5596,152 @@ class V2SearchTimeoutTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(code, "unavailable")
         self.assertEqual(api_v2.PROBLEM_CODES[code][0], 503)
+
+
+# ── Frankfurt one-time blitz (link-priority design §3) ─────────────────────
+
+class V2FrankfurtTests(V2WireFixture):
+    """GET /api/v2/frankfurt/assign + POST /api/v2/frankfurt/report.
+
+    The corpus is replaced with two directly-probeable links so the
+    queue is fully determined: no corpus work can outrank them.
+    """
+
+    TOKEN = "frankfurt-test-token"
+
+    def setUp(self):
+        super().setUp()
+        os.environ["RADD_FRANKFURT_TOKEN"] = self.TOKEN
+        self.addCleanup(os.environ.pop, "RADD_FRANKFURT_TOKEN", None)
+        self.conn.execute("DELETE FROM cat_links")
+        self.conn.execute("DELETE FROM cat_releases")
+        self.conn.execute("DELETE FROM cat_works")
+        self._add_link(9001, 90001, "1080p", "cdn_direct")
+        self._add_link(9002, 90002, "720p", "download_only")
+        self.conn.commit()
+
+    def _add_link(self, link_id, ledger_id, quality, kind):
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO cat_works (id, work_key, title, is_18_plus,"
+            " available_stream, best_quality_score, imdb_rating,"
+            " updated_at) VALUES (?, ?, ?, 0, 1, 100, 8.0, ?)",
+            (link_id, "frankfurt:%d" % link_id, "Frankfurt %d" % link_id,
+             now))
+        self.conn.execute(
+            "INSERT INTO cat_releases (id, work_id, quality_label,"
+            " created_at) VALUES (?, ?, ?, ?)",
+            (link_id, link_id, quality, now))
+        self.conn.execute(
+            "INSERT INTO cat_links (id, release_id, work_id,"
+            " ledger_link_id, url, final_url, source_site, state,"
+            " rank_score, last_evidence_at, kind)"
+            " VALUES (?, ?, ?, ?, ?, '', 'test-site', 'active', 500,"
+            " NULL, ?)",
+            (link_id, link_id, link_id, ledger_id,
+             "https://hub.example/frank-%d" % link_id, kind))
+
+    def _assign(self, limit=50, token=TOKEN):
+        headers = {"X-Frankfurt-Token": token} if token is not None else {}
+        return self.get("/api/v2/frankfurt/assign", {"limit": limit},
+                        headers=headers)
+
+    def _result(self, link_id, lease_id, **overrides):
+        result = {"link_id": link_id, "lease_id": lease_id, "ok": True,
+                  "http_status": 200, "protocol": "progressive",
+                  "content_type": "video/mp4", "size_bytes": 0,
+                  "latency_ms": 120, "speed_mbps": 10.0,
+                  "accepts_ranges": True, "resumable": True,
+                  "cors_open": False, "streamable": True,
+                  "downloadable": True, "error": "",
+                  "checked_at": time.time()}
+        result.update(overrides)
+        return result
+
+    def _ops_rows(self, sql, params=()):
+        with ops_db.ops_read(ledger_path=self.db_path) as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def test_assign_without_a_token_is_unauthorised(self):
+        reply = self._assign(token=None)
+        self.assertEqual(reply.status, 401)
+        self.assertTrue(reply.is_problem)
+        self.assertEqual(reply.code, "unauthorised")
+
+    def test_assign_with_a_wrong_token_is_forbidden(self):
+        reply = self._assign(token="wrong-token")
+        self.assertEqual(reply.status, 403)
+        self.assertTrue(reply.is_problem)
+        self.assertEqual(reply.code, "forbidden")
+
+    def test_assign_with_the_right_token_returns_real_rows(self):
+        reply = self._assign()
+        self.assertEqual(reply.status, 200, reply.text)
+        self.assertTrue(reply.json["ok"])
+        assignments = reply.json["assignments"]
+        self.assertEqual(len(assignments), 2)
+        first = assignments[0]
+        self.assertEqual(first["link_id"], 9001)
+        self.assertEqual(first["url"], "https://hub.example/frank-9001")
+        self.assertEqual(first["band"], "1080p")
+        self.assertNotIn("stream_id", first)
+        self.assertIn("lease_id", first)
+        self.assertEqual(assignments[1]["band"], "720p")
+
+    def test_report_without_a_live_lease_is_dropped(self):
+        reply = self.post("/api/v2/frankfurt/report",
+                          {"results": [self._result(9001, "no-such-lease")]},
+                          headers={"X-Frankfurt-Token": self.TOKEN})
+        self.assertEqual(reply.status, 200, reply.text)
+        self.assertEqual(reply.json["accepted"], 0)
+        self.assertEqual(reply.json["dropped_reasons"], {"not_assigned": 1})
+        self.assertEqual(self._ops_rows(
+            "SELECT COUNT(*) FROM device_probe_reports")[0][0], 0)
+
+    def test_report_with_a_live_lease_is_stored_and_marks_the_lease_reported(self):
+        assigned = self._assign()
+        lease = assigned.json["assignments"][0]["lease_id"]
+        reply = self.post("/api/v2/frankfurt/report",
+                          {"results": [self._result(9001, lease)]},
+                          headers={"X-Frankfurt-Token": self.TOKEN})
+        self.assertEqual(reply.status, 200, reply.text)
+        self.assertEqual(reply.json["accepted"], 1)
+        rows = self._ops_rows(
+            "SELECT link_id, device_token_hash, source, folded"
+            " FROM device_probe_reports")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], 9001)
+        self.assertEqual(rows[0][1], "frankfurt")
+        self.assertEqual(rows[0][2], "frankfurt")
+        self.assertEqual(rows[0][3], 0)
+        leases = self._ops_rows(
+            "SELECT status FROM probe_assignments WHERE lease_id = ?",
+            (lease,))
+        self.assertEqual(leases[0][0], "reported")
+
+    def test_report_over_100_results_is_rejected(self):
+        results = [self._result(9001, "lease-%d" % i) for i in range(101)]
+        reply = self.post("/api/v2/frankfurt/report", {"results": results},
+                          headers={"X-Frankfurt-Token": self.TOKEN})
+        self.assertEqual(reply.status, 400)
+        self.assertTrue(reply.is_problem)
+        self.assertEqual(reply.code, "invalid_params")
+
+    def test_second_report_within_a_second_is_rate_limited(self):
+        assigned = self._assign()
+        leases = {item["link_id"]: item["lease_id"]
+                  for item in assigned.json["assignments"]}
+        first = self.post("/api/v2/frankfurt/report",
+                          {"results": [self._result(9001, leases[9001])]},
+                          headers={"X-Frankfurt-Token": self.TOKEN})
+        self.assertEqual(first.status, 200, first.text)
+        second = self.post("/api/v2/frankfurt/report",
+                           {"results": [self._result(9002, leases[9002])]},
+                           headers={"X-Frankfurt-Token": self.TOKEN})
+        self.assertEqual(second.status, 429)
+        self.assertTrue(second.is_problem)
+        self.assertEqual(second.code, "rate_limited")
+        self.assertIsNotNone(second.header("Retry-After"))
 
 
 _TEST_CLASSES = {name: obj for name, obj in list(globals().items())

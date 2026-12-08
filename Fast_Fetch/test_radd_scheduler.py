@@ -783,7 +783,8 @@ class DeviceProbeFoldTests(SchedulerTestCase):
         return link_id, ledger_id
 
     def _report_row(self, *, link_id=7, ledger_id=70, token="hash-a",
-                    ok=1, status=200, error="", days_ago=0):
+                    ok=1, status=200, error="", days_ago=0,
+                    source="device"):
         import ops_db
         with ops_db.ops_write(ledger_path=self.ledger) as conn:
             conn.execute(
@@ -795,10 +796,17 @@ class DeviceProbeFoldTests(SchedulerTestCase):
                 " app_version, device_form, source, folded, created_at)"
                 " VALUES (?, ?, ?, ?, ?, 'progressive', 'video/mp4',"
                 " 1500000, 120, 42.0, 1, 1, 0, 1, 1, ?, ?,"
-                " '2.0.0-test', 'phone', 'device', 0, ?)",
+                " '2.0.0-test', 'phone', ?, 0, ?)",
                 (link_id, ledger_id, token, ok, status, error,
-                 time.time() - days_ago * 86400,
+                 time.time() - days_ago * 86400, source,
                  time.time() - days_ago * 86400))
+
+    def _folded_flags(self, link_id=7):
+        import ops_db
+        with ops_db.ops_read(ledger_path=self.ledger) as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT folded FROM device_probe_reports"
+                " WHERE link_id = ? ORDER BY id", (link_id,)).fetchall()]
 
     def _run_fold(self):
         daemon = self._daemon()
@@ -884,6 +892,88 @@ class DeviceProbeFoldTests(SchedulerTestCase):
         result = self._run_fold()
         self.assertEqual(result["jobs_completed"], 1, result)
         self.assertEqual(self._folded_flag(999), 1)
+
+    def test_a_frankfurt_failure_folds_immediately_and_drops_the_score(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt")
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        # Sweep-grade: folded at once, never held at folded=2 waiting
+        # for a second device.
+        self.assertEqual(self._folded_flag(link_id), 1)
+        state, checked_at, rank = self._link_state(link_id)
+        self.assertEqual(state, "active")
+        self.assertIsNotNone(checked_at)
+        self.assertLess(rank, 500)
+
+    def test_a_frankfurt_failure_alone_does_not_flip_dead(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt")
+        self._run_fold()
+        state, _checked_at, _rank = self._link_state(link_id)
+        self.assertNotEqual(state, "dead")
+
+    def test_two_frankfurt_failures_on_different_days_flip_dead(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt", days_ago=2)
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt", days_ago=0)
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flags(link_id), [1, 1])
+        state, _checked_at, rank = self._link_state(link_id)
+        self.assertEqual(state, "dead")
+        self.assertEqual(rank, 0)
+
+    def test_a_device_failure_with_a_frankfurt_failure_is_corroborated(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt")
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="hash-a")
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        # Same batch: the Frankfurt failure corroborates the device
+        # failure, so neither is held.
+        self.assertEqual(self._folded_flags(link_id), [1, 1])
+        state, _checked_at, _rank = self._link_state(link_id)
+        self.assertEqual(state, "active")
+
+    def test_a_device_failure_after_a_folded_frankfurt_failure_is_corroborated(self):
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="frankfurt",
+                         source="frankfurt")
+        self._run_fold()
+        self.assertEqual(self._folded_flag(link_id), 1)
+        self._report_row(link_id=link_id, ok=0, status=404,
+                         error="http_404", token="hash-a")
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        # The Frankfurt failure is already in the evidence journal, so
+        # the later device failure is corroborated, not held.
+        self.assertEqual(self._folded_flags(link_id), [1, 1])
+
+    def test_fold_batch_is_env_configurable(self):
+        os.environ["RADD_PROBE_FOLD_BATCH"] = "1"
+        self.addCleanup(os.environ.pop, "RADD_PROBE_FOLD_BATCH", None)
+        link_id, _ledger_id = self._ledger_with_link()
+        self._report_row(link_id=link_id, token="frankfurt",
+                         source="frankfurt")
+        self._report_row(link_id=link_id, token="frankfurt",
+                         source="frankfurt")
+        self._run_fold()
+        self.assertEqual(sorted(self._folded_flags(link_id)), [0, 1])
+        self._run_fold()
+        self.assertEqual(self._folded_flags(link_id), [1, 1])
 
 
 if __name__ == "__main__":

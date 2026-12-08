@@ -287,6 +287,24 @@ def _mark_probe_rows(ops_conn, row_ids, *, folded: int) -> None:
         [int(folded)] + ids)
 
 
+def _probe_fold_batch() -> int:
+    """One `apply_device_probes` run's drain cap.
+
+    `RADD_PROBE_FOLD_BATCH` wins when it parses to a positive int;
+    an unset, empty, or unparseable value keeps the shipped
+    `device_probes.PROBE_FOLD_BATCH` (500). The blitz sets 2000 so
+    the fold keeps up with ingest (link-priority design §3.2); the
+    default is unchanged when the blitz is not running.
+    """
+    import device_probes
+
+    try:
+        value = int(str(os.environ.get("RADD_PROBE_FOLD_BATCH") or "").strip())
+    except (TypeError, ValueError):
+        return device_probes.PROBE_FOLD_BATCH
+    return value if value > 0 else device_probes.PROBE_FOLD_BATCH
+
+
 def list_pending(spool_dir) -> list[dict]:
     """Pending jobs, P0 first then FIFO within a priority class."""
     dirs = _spool_dirs(spool_dir)
@@ -970,15 +988,27 @@ class Daemon:
         lone device failure can demote a link's score — that is what
         an EWMA is for — but can never make the /play walk skip it.
 
-        Bounded (`PROBE_FOLD_BATCH` rows per run) and idempotent: a
-        re-run folds only rows still marked 0/2, and `apply_evidence`
-        re-derives every value from the whole journal. A link whose
-        projected row is gone is orphaned (marked folded, counted,
-        never retried). Never a dead-letter: a lost device sample is
-        re-measured by the next assignment. Ops marking happens in
-        one ops write AFTER the ledger transaction — never nested
-        inside it (the lock-order guard forbids an ops flock inside a
-        ledger write scope).
+        Bounded (`RADD_PROBE_FOLD_BATCH`, else `PROBE_FOLD_BATCH` rows
+        per run) and idempotent: a re-run folds only rows still marked
+        0/2, and `apply_evidence` re-derives every value from the whole
+        journal. A link whose projected row is gone is orphaned (marked
+        folded, counted, never retried). Never a dead-letter: a lost
+        device sample is re-measured by the next assignment. Ops
+        marking happens in one ops write AFTER the ledger transaction
+        — never nested inside it (the lock-order guard forbids an ops
+        flock inside a ledger write scope).
+
+        Frankfurt rows (`source='frankfurt'`, link-priority design
+        §3.8) are SWEEP-GRADE: a Frankfurt failure folds immediately
+        into the EWMA — it bypasses the device-quorum hold, so a
+        single Frankfurt failure never sits at `folded = 2` waiting
+        for a second device. A Frankfurt failure in this batch (or
+        already in the `cat_link_evidence` journal as an `ok = 0` row
+        predating the device report, which the sweep check below
+        already sees) counts as sweep corroboration for a device
+        failure on the same link. The state-flip gate does NOT
+        change: `apply_evidence` / `corroborated_dead()` (2 hard /
+        3 flaky spanning >=2 UTC days) still decides every flip.
         """
         import device_probes
         import link_health
@@ -995,7 +1025,7 @@ class Daemon:
             rows = ops_conn.execute(
                 "SELECT * FROM device_probe_reports"
                 " WHERE folded IN (0, 2) ORDER BY created_at ASC LIMIT ?",
-                (device_probes.PROBE_FOLD_BATCH,)).fetchall()
+                (_probe_fold_batch(),)).fetchall()
             link_ids = sorted({int(row["link_id"]) for row in rows})
             token_sets: dict[int, list] = {}
             if link_ids:
@@ -1064,8 +1094,20 @@ class Daemon:
                             " LIMIT 1",
                             (link_id, first_device_at)).fetchone()
                         sweep_ok = sweep_row is not None
+                    # Sweep-grade Frankfurt (§3.8): a Frankfurt failure
+                    # in this batch corroborates a device failure on
+                    # the same link, exactly like a sweep verdict. (A
+                    # Frankfurt failure already folded sits in the
+                    # journal, so the sweep check above sees it too.)
+                    # A no-verdict Frankfurt row corroborates nothing.
+                    frankfurt_failed = any(
+                        str(sample.get("source") or "") == "frankfurt"
+                        and not sample["ok"]
+                        and not link_health.is_no_verdict(
+                            str(sample.get("error") or ""))
+                        for sample in samples)
                     quorate = device_probes.device_failure_quorum(
-                        tokens, sweep_corroborated=sweep_ok)
+                        tokens, sweep_corroborated=sweep_ok or frankfurt_failed)
                     link_url = str(link["url"] or link["final_url"] or "")
                     foldable = []
                     for sample in samples:
@@ -1091,7 +1133,13 @@ class Daemon:
                             no_verdict += 1
                             no_verdict_ids.append(int(sample["id"]))
                             continue
-                        if not sample_dict["ok"] and not quorate:
+                        # A Frankfurt failure is sweep-grade: it folds
+                        # immediately and never waits held for a second
+                        # device. A device failure still needs quorum.
+                        is_frankfurt = (str(sample.get("source") or "")
+                                        == "frankfurt")
+                        if not sample_dict["ok"] and not quorate \
+                                and not is_frankfurt:
                             held += 1
                             held_ids.append(int(sample["id"]))
                             continue

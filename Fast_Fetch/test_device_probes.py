@@ -157,6 +157,23 @@ class NormalizeResultTests(unittest.TestCase):
             self._raw(device_form="fridge"))
         self.assertEqual(sample["device_form"], "phone")
 
+    def test_a_frankfurt_result_names_a_link_id_not_a_handle(self):
+        raw = self._raw()
+        raw.pop("stream_id")
+        raw["link_id"] = 123
+        sample = device_probes.normalize_probe_result(raw, frankfurt=True)
+        self.assertIsNotNone(sample)
+        self.assertEqual(sample["link_id"], 123)
+        self.assertEqual(sample["stream_id"], "")
+
+    def test_a_frankfurt_result_without_a_link_id_is_dropped(self):
+        self.assertIsNone(device_probes.normalize_probe_result(
+            self._raw(), frankfurt=True))
+        self.assertIsNone(device_probes.normalize_probe_result(
+            self._raw(link_id=0), frankfurt=True))
+        self.assertIsNone(device_probes.normalize_probe_result(
+            self._raw(link_id="nope"), frankfurt=True))
+
 
 class QuorumTests(unittest.TestCase):
     def test_one_token_is_one_voice_not_ten(self):
@@ -271,6 +288,267 @@ class QueueTests(unittest.TestCase):
             "https://hub.example:8443/a/b"), "hub.example")
         self.assertEqual(device_probes.host_of_url("not a url"), "")
         self.assertEqual(device_probes.host_of_url(""), "")
+
+
+class FrankfurtQueueTests(unittest.TestCase):
+    """The Frankfurt blitz queue (link-priority design §3.4).
+
+    255 works: 1..250 are warmable (`available_stream = 1`, ranked by
+    `best_quality_score`, so 1..200 are the warm top-200 and 201..250
+    the demanded rest); 251/252/254/255 are not warmable
+    (`available_stream = 0`), so their links fall to the unchecked /
+    stale tiers; 253 is adult and must never appear. Work 1's link is
+    stale (a warm title still outranks an unchecked cold one); work
+    254's link has no release row (band ""). Works 256-258/264 carry
+    kinds Frankfurt must never be assigned (bridge, cloud_page, embed,
+    unknown); 259-261/263 sit on WARP-only or residential-only hosts
+    (1fichier, VidBolt, FilePress, and a 1fichier `final_url`); 262 is
+    the cold control that still queues.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = time.time()
+        self.db = Path(self.tmp.name) / "frankfurt.db"
+        self.conn = sqlite3.connect(self.db)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute(
+            "CREATE TABLE cat_works (id INTEGER PRIMARY KEY,"
+            " work_key TEXT, title TEXT, is_18_plus INTEGER NOT NULL"
+            " DEFAULT 0, available_stream INTEGER NOT NULL DEFAULT 0,"
+            " best_quality_score REAL, imdb_rating REAL, updated_at REAL)")
+        self.conn.execute(
+            "CREATE TABLE cat_releases (id INTEGER PRIMARY KEY,"
+            " work_id INTEGER, quality_label TEXT, resolution TEXT)")
+        self.conn.execute(
+            "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
+            " ledger_link_id INTEGER, work_id INTEGER, release_id INTEGER,"
+            " url TEXT, final_url TEXT, source_site TEXT,"
+            " last_evidence_at REAL, kind TEXT)")
+        for work_id in range(1, 251):
+            self.conn.execute(
+                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 1, ?, 8.0, ?)",
+                (work_id, "w:%d" % work_id, "Work %d" % work_id,
+                 1000 - work_id, self.now))
+            quality = "1080p" if work_id == 1 else "720p"
+            self.conn.execute(
+                "INSERT INTO cat_releases VALUES (?, ?, ?, '')",
+                (work_id, work_id, quality))
+            evidence = None
+            if work_id == 1:
+                evidence = self.now - 2 * 86400
+            kind = ("hls_manifest" if work_id == 1 else
+                    "dash_manifest" if work_id == 2 else
+                    "download_only" if work_id == 3 else "cdn_direct")
+            self.conn.execute(
+                "INSERT INTO cat_links VALUES (?, ?, ?, ?, ?, '',"
+                " 'site-a', ?, ?)",
+                (work_id, 10000 + work_id, work_id, work_id,
+                 "https://hub.example/w%d" % work_id, evidence, kind))
+        # Tier 3: unchecked, not warmable.
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (251, 'w:251', 'Cold A',"
+            " 0, 0, 0, 0, ?)", (self.now,))
+        self.conn.execute(
+            "INSERT INTO cat_releases VALUES (251, 251, '480p', '')")
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (251, 10251, 251, 251,"
+            " 'https://hub.example/w251', '', 'site-a', NULL, 'cdn_direct')")
+        # Tier 4: stale, not warmable.
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (252, 'w:252', 'Cold B',"
+            " 0, 0, 0, 0, ?)", (self.now,))
+        self.conn.execute(
+            "INSERT INTO cat_releases VALUES (252, 252, '480p', '')")
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (252, 10252, 252, 252,"
+            " 'https://hub.example/w252', '', 'site-a', ?, 'cdn_direct')",
+            (self.now - 2 * 86400,))
+        # Adult: never a candidate, however unchecked.
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (253, 'w:253', 'Adult',"
+            " 1, 1, 9999, 9.9, ?)", (self.now,))
+        self.conn.execute(
+            "INSERT INTO cat_releases VALUES (253, 253, '1080p', '')")
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (253, 10253, 253, 253,"
+            " 'https://hub.example/w253', '', 'site-a', NULL, 'cdn_direct')")
+        # Tier 3 with no release row: the band is "".
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (254, 'w:254', 'No Release',"
+            " 0, 0, 0, 0, ?)", (self.now,))
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (254, 10254, 254, NULL,"
+            " 'https://hub.example/w254', '', 'site-a', NULL, 'cdn_direct')")
+        # Tier 3 with no ledger id: never assigned, only queued.
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (255, 'w:255', 'No Ledger',"
+            " 0, 0, 0, 0, ?)", (self.now,))
+        self.conn.execute(
+            "INSERT INTO cat_releases VALUES (255, 255, '480p', '')")
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (255, NULL, 255, 255,"
+            " 'https://hub.example/w255', '', 'site-a', NULL, 'cdn_direct')")
+        # Never assignable: unresolvable kinds, WARP-only /
+        # residential-only hosts, and the cold control (262) that
+        # still queues. All unchecked, none warmable.
+        def cold(work_id, title, kind, url, final_url=""):
+            self.conn.execute(
+                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 0, 0, 0, ?)",
+                (work_id, "w:%d" % work_id, title, self.now))
+            self.conn.execute(
+                "INSERT INTO cat_releases VALUES (?, ?, '480p', '')",
+                (work_id, work_id))
+            self.conn.execute(
+                "INSERT INTO cat_links VALUES (?, ?, ?, ?, ?, ?,"
+                " 'site-a', NULL, ?)",
+                (work_id, 10000 + work_id, work_id, work_id, url,
+                 final_url, kind))
+
+        cold(256, "Bridge", "bridge", "https://hub.example/bridge")
+        cold(257, "Cloud Page", "cloud_page", "https://hub.example/page")
+        cold(258, "Embed", "embed", "https://vidbolt.xyz/embed/1")
+        cold(259, "1fichier", "cdn_direct", "https://1fichier.com/abc123")
+        cold(260, "VidBolt", "cdn_direct", "https://vidbolt.xyz/movie/1")
+        cold(261, "FilePress", "download_only",
+             "https://new4.filepress.lat/file/" + "a" * 24)
+        cold(262, "Cold Control", "cdn_direct", "https://hub.example/w262")
+        cold(263, "Fichier Final", "cdn_direct", "https://hub.example/w263",
+             "https://1fichier.com/filexyz")
+        cold(264, "Unknown Kind", "unknown", "https://hub.example/w264")
+        self.conn.commit()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _config(self, **overrides):
+        config = dict(device_probes.PROBE_DEFAULTS)
+        config.update(overrides)
+        return config
+
+    def _queue(self):
+        return device_probes.pick_frankfurt_candidates(
+            self.conn, config=self._config(), now=self.now)
+
+    def test_blitz_order_is_warm_then_demanded_then_unchecked_then_stale(self):
+        rows = self._queue()
+        got = [row["link_id"] for row in rows]
+        expected = (list(range(2, 201)) + [1] + list(range(201, 251))
+                    + [251, 254, 255, 262, 252])
+        self.assertEqual(got, expected)
+        tiers = [row["tier"] for row in rows]
+        self.assertEqual(tiers, [1] * 200 + [2] * 50 + [3] * 4 + [4])
+
+    def test_adult_works_are_never_candidates(self):
+        rows = self._queue()
+        self.assertNotIn(253, {row["link_id"] for row in rows})
+
+    def test_bridge_cloud_page_embed_and_unknown_kinds_are_never_assigned(self):
+        rows = self._queue()
+        got = {row["link_id"] for row in rows}
+        self.assertFalse({256, 257, 258, 264} & got)
+
+    def test_warp_only_and_1fichier_hosts_are_never_assigned(self):
+        rows = self._queue()
+        got = {row["link_id"] for row in rows}
+        self.assertFalse({259, 260, 261, 263} & got)
+        self.assertIn(262, got)  # the cold control still queues
+
+    def test_frankfurt_blocked_host(self):
+        blocked = device_probes.frankfurt_blocked_host
+        for url in ("https://vidbolt.xyz/movie/1",
+                    "https://sub.vidbolt.pro/e/1",
+                    "https://1fichier.com/abc",
+                    "https://dl.1fichier.com/abc",
+                    "https://new4.filepress.lat/file/" + "a" * 24,
+                    "https://filebee.io/file/abc"):
+            self.assertTrue(blocked(url), url)
+        for url in ("https://hub.example/w1",
+                    "https://notfilepress.com/file/1",
+                    "https://1fichier.com.evil.com/x",
+                    "https://vidbolt.xyz.evil.com/x",
+                    "", "not a url"):
+            self.assertFalse(blocked(url), url)
+
+    def test_band_comes_from_the_release_quality(self):
+        rows = {row["link_id"]: row for row in self._queue()}
+        self.assertEqual(rows[1]["band"], "1080p")
+        self.assertEqual(rows[2]["band"], "720p")
+        self.assertEqual(rows[254]["band"], "")
+
+    def test_pool_is_capped_by_limit(self):
+        rows = device_probes.pick_frankfurt_candidates(
+            self.conn, config=self._config(), now=self.now, limit=5)
+        self.assertEqual([row["link_id"] for row in rows], [2, 3, 4, 5, 6])
+
+
+class FrankfurtIssueTests(FrankfurtQueueTests):
+    """Leasing real rows to Frankfurt (design §3.4)."""
+
+    def setUp(self):
+        super().setUp()
+        import ops_db
+
+        self.ops_db = Path(self.tmp.name) / "ops.db"
+        self.ops_conn = sqlite3.connect(self.ops_db)
+        ops_db.ensure_ops_schema(self.ops_conn)
+        self.ops_conn.commit()
+
+    def tearDown(self):
+        self.ops_conn.close()
+        super().tearDown()
+
+    def _issue(self, limit):
+        return device_probes.issue_frankfurt_assignment(
+            self.conn, self.ops_conn, config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=limit)
+
+    def test_assignments_are_real_rows_not_handles(self):
+        batch = self._issue(2)
+        self.assertEqual(len(batch), 2)
+        for item in batch:
+            self.assertNotIn("stream_id", item)
+            self.assertIn("link_id", item)
+            self.assertIn("url", item)
+            self.assertTrue(item["url"].startswith("https://"))
+            self.assertIn("band", item)
+            self.assertIn("lease_id", item)
+            self.assertAlmostEqual(item["expires_at"], self.now + 900,
+                                   delta=1)
+        self.assertEqual({item["link_id"] for item in batch}, {2, 3})
+
+    def test_a_frankfurt_leased_link_is_not_reassigned(self):
+        first = self._issue(50)
+        second = self._issue(50)
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 50)
+        self.assertFalse({item["link_id"] for item in first}
+                         & {item["link_id"] for item in second})
+
+    def test_a_device_leased_link_is_not_assigned_to_frankfurt(self):
+        # Direct insert on the same ops connection the issue call
+        # reads: a device lease for the first candidate link.
+        self.ops_conn.execute(
+            "INSERT INTO probe_assignments (lease_id, stream_id,"
+            " link_id, device_token_hash, acquired_at, expires_at,"
+            " status) VALUES (?, 'handle-2', 2, ?, ?, ?, 'held')",
+            ("lease-device", "hash-device", self.now, self.now + 900))
+        self.ops_conn.commit()
+        batch = self._issue(3)
+        self.assertNotIn(2, {item["link_id"] for item in batch})
+        self.assertEqual({item["link_id"] for item in batch}, {3, 4, 5})
+
+    def test_limit_clamps_to_1_to_50(self):
+        self.assertEqual(len(self._issue(500)), 50)
+        self.assertEqual(len(self._issue(0)), 1)
+        self.assertEqual(len(self._issue(None)), 50)
+
+    def test_a_link_without_a_ledger_id_is_never_assigned(self):
+        self.conn.execute(
+            "DELETE FROM cat_links WHERE ledger_link_id IS NOT NULL")
+        self.conn.commit()
+        self.assertEqual(self._issue(50), [])
 
 
 if __name__ == "__main__":

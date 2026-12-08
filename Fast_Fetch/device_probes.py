@@ -53,7 +53,8 @@ PROBE_FREQUENCY_WINDOW_S = {
     "weekly": 604800,
     "monthly": 2592000,
 }
-PROBE_POLICIES = ("hot_first", "oldest_first", "host", "site", "work")
+PROBE_POLICIES = ("hot_first", "oldest_first", "host", "site", "work",
+                  "frankfurt")
 
 #: Shipped defaults (design §10.2) — the same numbers the field spec in
 #: `admin_panel.MONETIZATION_FIELDS` carries, so a fresh install and an
@@ -91,6 +92,62 @@ PROBE_CANDIDATE_POOL = 500
 
 #: How many unfolded journal rows one folding job drains at most.
 PROBE_FOLD_BATCH = 500
+
+#: The Frankfurt blitz's identity in the lease/journal tables: the
+#: literal string, never a UUID hash, so it can never collide with a
+#: phone token (link-priority design §3.4).
+FRANKFURT_TOKEN_HASH = "frankfurt"
+
+#: The Frankfurt flood guard (design §3.5): a server, not a phone, so
+#: no per-day cap and no 5-minute interval — but at most one report
+#: batch per second per token; excess answers 429 + `Retry-After`.
+FRANKFURT_MIN_BATCH_INTERVAL_S = 1
+
+#: Kinds Frankfurt may be assigned (worker integration, Dec 2026):
+#: only links whose projected kind says the URL itself is a file or a
+#: playlist. `kind` is `catalog_v2.classify_link`'s verdict on
+#: `final_url or url`, so a bridge/API link (HubCloud, FilePress, ...)
+#: classifies as `bridge` / `cloud_page` / `embed` and is never
+#: assigned. The worker probes `final_url or url` directly with no
+#: resolver, so a page URL would only ever answer `html_page` /
+#: `embed` — not evidence the link plays. Links needing resolution
+#: stay with the Mumbai sweep and the devices, which own the resolver.
+#: `download_only` counts: an archive is a real file, and a HEAD on it
+#: is real liveness evidence even though the player cannot play it.
+FRANKFURT_DIRECT_KINDS = ("cdn_direct", "hls_manifest", "dash_manifest",
+                          "download_only")
+
+#: Hosts Frankfurt must never be assigned (design §3.10,
+#: `FRANKFURT_UNRELIABLE_HOSTS`): VidBolt and FilePress need WARP
+#: egress, which Frankfurt does not have, and 1fichier serves
+#: residential IPs only. The worker skips these, so assigning them
+#: would re-lease them every 900 s forever. The sweep and the devices
+#: still cover them. Shape: the host substring the queue query
+#: excludes from `url` and `final_url` (after `://`).
+FRANKFURT_UNRELIABLE_HOSTS = ("vidbolt.xyz", "vidbolt.pro", "1fichier.com",
+                              "filepress.", "filebee.")
+
+
+def frankfurt_blocked_host(url: str) -> bool:
+    """True when this URL's host needs WARP or a residential IP.
+
+    VidBolt (`vidbolt.xyz` / `vidbolt.pro`, any subdomain), FilePress /
+    FileBee (any host carrying a `filepress` or `filebee` label), and
+    1fichier (`1fichier.com`, any subdomain) — the hosts the sweep's
+    resolvers reach only through WARP (VidBolt, FilePress) or a
+    residential IP (1fichier). Exact label matching, so lookalikes
+    (`notfilepress.com`, `1fichier.com.evil.com`) stay assignable.
+    The queue query pre-filters the same hosts with LIKE; this is the
+    precise check on what actually leaves the queue.
+    """
+    host = host_of_url(url)
+    if not host:
+        return False
+    if host in ("vidbolt.xyz", "vidbolt.pro", "1fichier.com"):
+        return True
+    if host.endswith((".vidbolt.xyz", ".vidbolt.pro", ".1fichier.com")):
+        return True
+    return any(part in ("filepress", "filebee") for part in host.split("."))
 
 
 # ── device token ─────────────────────────────────────────────────────────
@@ -256,7 +313,8 @@ def _as_nonneg_float(value, default: float = 0.0,
     return number
 
 
-def normalize_probe_result(raw, *, now: float | None = None) -> dict | None:
+def normalize_probe_result(raw, *, now: float | None = None,
+                           frankfurt: bool = False) -> dict | None:
     """One batch result -> the stored shape, or None when unusable.
 
     Only the `ProbeResult` fields the design allows (design §2):
@@ -266,12 +324,28 @@ def normalize_probe_result(raw, *, now: float | None = None) -> dict | None:
     `link_health` applies to client strings. A result whose `ok` is
     not a boolean is dropped outright: an outcome the caller cannot
     state plainly is not evidence.
+
+    `frankfurt=True` is the server-to-server shape (link-priority
+    design §3.5): the result names a real `link_id` instead of a
+    minted `stream_id` handle, because Frankfurt was assigned real
+    rows, not handles. Every other field is validated exactly the
+    same way.
     """
     if not isinstance(raw, dict):
         return None
-    handle = str(raw.get("stream_id") or "").strip()
-    if not handle or len(handle) > 512:
-        return None
+    link_id = None
+    if frankfurt:
+        try:
+            link_id = int(raw.get("link_id"))
+        except (TypeError, ValueError):
+            return None
+        if link_id <= 0:
+            return None
+        handle = ""
+    else:
+        handle = str(raw.get("stream_id") or "").strip()
+        if not handle or len(handle) > 512:
+            return None
     ok = raw.get("ok")
     if isinstance(ok, bool):
         pass
@@ -303,6 +377,7 @@ def normalize_probe_result(raw, *, now: float | None = None) -> dict | None:
         device_form = "phone"
     return {
         "stream_id": handle,
+        "link_id": link_id,
         "ok": bool(ok),
         "http_status": http_status,
         "protocol": protocol,
@@ -564,6 +639,184 @@ def issue_assignment(ledger_conn, ops_conn, *, token_hash: str,
             "link_id": row["link_id"],
             "lease_id": lease_id,
             "expires_at": moment + PROBE_LEASE_SECONDS,
+        })
+    return assignments
+
+
+def pick_frankfurt_candidates(ledger_conn, *, config: dict,
+                              now: float | None = None,
+                              limit: int = PROBE_CANDIDATE_POOL) -> list[dict]:
+    """The Frankfurt blitz queue (link-priority design §3.4).
+
+    The queue is a query, not a table — derived from the live catalog
+    on each assign call, pool capped at 500. Blitz order:
+    (1) top-200 warm titles, (2) top-1,000 most-demanded titles —
+    both from the warmer's own pick
+    (`prefetch_worker.select_priority_works_live`, the same popularity
+    proxy the warmer uses); (3) unchecked (`last_evidence_at IS
+    NULL`); (4) stale (`recheck_due` — last evidence older than
+    `probe_min_recheck_interval`). Within each tier, oldest-check
+    first. Adult-excluded: only works with `is_18_plus = 0`, the same
+    exclusion the warmer's pick already applies.
+
+    Two hard filters keep the blitz honest (worker integration, Dec
+    2026): only directly-probeable kinds (`FRANKFURT_DIRECT_KINDS` —
+    a bridge/API link classifies as `bridge` / `cloud_page` / `embed`
+    and is never assigned, because the worker probes with no resolver
+    and a page URL is not evidence a link plays), and never a
+    WARP-only or residential-only host (`FRANKFURT_UNRELIABLE_HOSTS`
+    — VidBolt, FilePress/FileBee, 1fichier — which the worker would
+    skip, so assigning them would re-lease them every 900 s forever).
+    The host exclusion is enforced twice: the query pre-filters with
+    LIKE so the 500-row pool is not spent on blocked links, and
+    `frankfurt_blocked_host` re-checks every row that leaves the pool.
+
+    One `select_priority_works_live(..., 1000)` call serves both
+    tiers: the top-200 is the prefix of the top-1000 under the same
+    ORDER BY. `band` comes from the link's `cat_releases` quality
+    (`quality_label`, else `resolution`) when the release row exists,
+    else "" — the checker must never depend on it.
+    """
+    import prefetch_worker
+
+    moment = time.time() if now is None else float(now)
+    cutoff = moment - float(config["probe_min_recheck_interval"])
+    try:
+        ranked = prefetch_worker.select_priority_works_live(ledger_conn, 1000)
+        ranked_ids = [int(row[0]) for row in ranked]
+    except sqlite3.Error:
+        ranked_ids = []
+    warm_ids = ranked_ids[:200]
+    demanded_ids = ranked_ids
+    params: list = []
+    if warm_ids:
+        warm_in = "l.work_id IN (%s)" % ",".join("?" * len(warm_ids))
+        params.extend(warm_ids)
+    else:
+        warm_in = "0"
+    if demanded_ids:
+        demanded_in = "l.work_id IN (%s)" % ",".join("?" * len(demanded_ids))
+        params.extend(demanded_ids)
+    else:
+        demanded_in = "0"
+    kind_in = "l.kind IN (%s)" % ",".join("?" * len(FRANKFURT_DIRECT_KINDS))
+    params.extend(FRANKFURT_DIRECT_KINDS)
+    host_clauses = []
+    for sub in FRANKFURT_UNRELIABLE_HOSTS:
+        pattern = "%://%" + sub + "%"
+        host_clauses.append("COALESCE(l.url, '') NOT LIKE ?")
+        host_clauses.append("COALESCE(l.final_url, '') NOT LIKE ?")
+        params.extend([pattern, pattern])
+    params.extend([cutoff, int(limit)])
+    rows = ledger_conn.execute(
+        "SELECT l.id, l.ledger_link_id, l.work_id, l.url, l.final_url,"
+        " l.source_site, l.last_evidence_at,"
+        " COALESCE(NULLIF(r.quality_label, ''),"
+        " NULLIF(r.resolution, ''), '') AS band,"
+        " CASE WHEN " + warm_in + " THEN 1"
+        " WHEN " + demanded_in + " THEN 2"
+        " WHEN l.last_evidence_at IS NULL THEN 3 ELSE 4 END AS tier"
+        " FROM cat_links l"
+        " JOIN cat_works w ON w.id = l.work_id"
+        " LEFT JOIN cat_releases r ON r.id = l.release_id"
+        " WHERE w.is_18_plus = 0"
+        " AND " + kind_in +
+        " AND " + " AND ".join(host_clauses) +
+        " AND (l.last_evidence_at IS NULL OR l.last_evidence_at < ?)"
+        " ORDER BY tier ASC, l.last_evidence_at ASC, l.id ASC LIMIT ?",
+        params).fetchall()
+    out = []
+    for row in rows:
+        try:
+            # Index access, not names: the caller may not have set a
+            # row factory, and a silent skip would empty the queue.
+            url = str(row[3] or "")
+            final_url = str(row[4] or "")
+            if frankfurt_blocked_host(url) \
+                    or frankfurt_blocked_host(final_url):
+                continue
+            out.append({
+                "link_id": int(row[0]),
+                "ledger_link_id": int(row[1])
+                if row[1] is not None else None,
+                "work_id": int(row[2]),
+                "url": url,
+                "final_url": final_url,
+                "source_site": str(row[5] or ""),
+                "last_evidence_at": row[6],
+                "band": str(row[7] or ""),
+                "tier": int(row[8]),
+            })
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
+                               now: float | None = None,
+                               limit: int | None = None) -> list[dict]:
+    """Lease a blitz batch of REAL link rows to Frankfurt.
+
+    The same lease table and the same exclusion as
+    `issue_assignment` — a link leased to Frankfurt cannot be
+    assigned to a phone or the sweep at the same time, and vice versa
+    (`live_leased_link_ids` is consulted before picking, and the
+    lease is re-checked inside this transaction). Two differences,
+    both load-bearing for the blitz: the token is the literal
+    `FRANKFURT_TOKEN_HASH` (never a UUID hash, so it can never
+    collide with a phone token), and the answer carries the rows
+    themselves — no minted handle, because Frankfurt probes directly
+    and must not pay a redirect round-trip per check. A link with no
+    ledger id cannot be reported back, so it is never assigned.
+    The caller holds the ops write transaction (`ops_db.ops_write`).
+    Limit clamped 1..50.
+    """
+    moment = time.time() if now is None else float(now)
+    try:
+        wanted = 50 if limit is None else int(limit)
+    except (TypeError, ValueError):
+        wanted = 50
+    wanted = max(1, min(wanted, 50))
+    leased = live_leased_link_ids(ops_conn, now=moment)
+    pool = pick_frankfurt_candidates(
+        ledger_conn, config=config, now=moment,
+        limit=PROBE_CANDIDATE_POOL)
+    chosen = []
+    for row in pool:
+        if len(chosen) >= wanted:
+            break
+        if row["link_id"] in leased:
+            continue
+        if row["ledger_link_id"] is None:
+            continue
+        chosen.append(row)
+    assignments = []
+    for row in chosen:
+        # Re-check inside this transaction: a lease written after the
+        # pool read still wins over this call.
+        held = ops_conn.execute(
+            "SELECT 1 FROM probe_assignments WHERE link_id = ?"
+            " AND status = 'held' AND expires_at > ? LIMIT 1",
+            (row["link_id"], moment)).fetchone()
+        if held is not None:
+            continue
+        lease_id = str(uuid.uuid4())
+        ops_conn.execute(
+            "INSERT INTO probe_assignments (lease_id, stream_id, link_id,"
+            " device_token_hash, acquired_at, expires_at, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'held')",
+            (lease_id, "frankfurt:%d" % row["link_id"], row["link_id"],
+             FRANKFURT_TOKEN_HASH, moment,
+             moment + PROBE_LEASE_SECONDS))
+        assignments.append({
+            "link_id": row["link_id"],
+            "lease_id": lease_id,
+            "expires_at": moment + PROBE_LEASE_SECONDS,
+            "work_id": row["work_id"],
+            "url": row["url"],
+            "final_url": row["final_url"],
+            "source_site": row["source_site"],
+            "band": row["band"],
         })
     return assignments
 
