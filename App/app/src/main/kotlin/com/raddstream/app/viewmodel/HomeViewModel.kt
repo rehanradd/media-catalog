@@ -1099,77 +1099,90 @@ class HomeViewModel @Inject constructor(
      */
     private fun refreshForYou() {
         viewModelScope.launch {
-            val followed = runCatching { followedSeriesRepository.getAllFollowed() }
-                .getOrDefault(emptyList())
-            // REA #2: the viewer's thumbs, read once per refresh like the
-            // followed list — a failure reads as "no votes", never a
-            // failed Home. The repository already guards its own read.
-            val feedback = titleFeedbackRepository.allFeedback()
-            val state = _uiState.value
-            val sections = state.sections
-            val index = forYouInsertIndex(sections)
-            val excluded = buildList {
-                // Sweep (7 Dec 2026): the hidden "Because you watch"
-                // source rail sits above the row's slot, but its rows are
-                // the row's pool, not its competition — excluding them
-                // here would make the merge a no-op (the ranker could
-                // never pick a related title). Every other rail above
-                // the slot still excludes its titles, as before.
-                sections.take(index).filterNot { it.hidden }.forEach { section ->
-                    section.items.forEach { post ->
-                        add(ForYouWork(post.workRef, post.displayTitle, post.year, post.id))
+            // The "For you" row is personalisation, never a launch blocker.
+            // Run 15 proved it: Home crashed twice with an NPE inside this
+            // computation on a fresh install ("Radd keeps stopping"), so the
+            // Search tab could never be reached. Any failure here skips the
+            // row and Home still loads.
+            try {
+                // A repository that RETURNS null (instead of throwing)
+                // defeats getOrDefault, so coerce null to empty as well.
+                val followed = runCatching { followedSeriesRepository.getAllFollowed() }
+                    .getOrDefault(emptyList()) ?: emptyList()
+                // REA #2: the viewer's thumbs, read once per refresh like the
+                // followed list — a failure reads as "no votes", never a
+                // failed Home. The repository already guards its own read.
+                val feedback = titleFeedbackRepository.allFeedback() ?: emptyMap()
+                val state = _uiState.value
+                val sections = state.sections
+                val index = forYouInsertIndex(sections)
+                val excluded = buildList {
+                    // Sweep (7 Dec 2026): the hidden "Because you watch"
+                    // source rail sits above the row's slot, but its rows are
+                    // the row's pool, not its competition — excluding them
+                    // here would make the merge a no-op (the ranker could
+                    // never pick a related title). Every other rail above
+                    // the slot still excludes its titles, as before.
+                    sections.take(index).filterNot { it.hidden }.forEach { section ->
+                        section.items.forEach { post ->
+                            add(ForYouWork(post.workRef, post.displayTitle, post.year, post.id))
+                        }
+                    }
+                    selectHeroSection(sections, currentCalendarYear())?.items.orEmpty()
+                        .forEach { post ->
+                            add(ForYouWork(post.workRef, post.displayTitle, post.year, post.id))
+                        }
+                    state.continueWatching.forEach { tile ->
+                        add(ForYouWork(tile.workRef, tile.post.displayTitle, tile.post.year, tile.post.id))
+                    }
+                    latestFavorites.forEach { favorite ->
+                        add(
+                            ForYouWork(
+                                favorite.workRef,
+                                favorite.cleanTitle?.takeIf { it.isNotBlank() } ?: favorite.title,
+                                favorite.year?.toIntOrNull(),
+                                favorite.id,
+                            ),
+                        )
+                    }
+                    followed.forEach { series ->
+                        add(
+                            ForYouWork(
+                                series.workRef,
+                                series.cleanTitle?.takeIf { it.isNotBlank() } ?: series.title,
+                                null,
+                            ),
+                        )
                     }
                 }
-                selectHeroSection(sections, currentCalendarYear())?.items.orEmpty()
-                    .forEach { post ->
-                        add(ForYouWork(post.workRef, post.displayTitle, post.year, post.id))
+                val fresh = selectForYou(
+                    watched = state.continueWatching,
+                    favorites = latestFavorites,
+                    followed = followed,
+                    pool = sections.flatMap { it.items },
+                    excluded = excluded,
+                    kidsMode = state.kidsMode,
+                    feedback = feedback,
+                )
+                // REA #2: publish the row's percentages for Detail — and
+                // clear them when the row drops, so a stale % never outlives
+                // the row that minted it. REA #4: publish the row itself for
+                // the shuffle — the player give-up card draws from the same
+                // pool, so it clears with the row too.
+                MatchScoreStore.set(fresh?.matchScores.orEmpty())
+                ForYouPoolStore.set(fresh)
+                _uiState.update { current ->
+                    val existing = current.sections.firstOrNull { it.key == FOR_YOU_KEY }
+                    if (existing == fresh) {
+                        current
+                    } else {
+                        current.copy(sections = insertForYouSection(current.sections, fresh))
                     }
-                state.continueWatching.forEach { tile ->
-                    add(ForYouWork(tile.workRef, tile.post.displayTitle, tile.post.year, tile.post.id))
                 }
-                latestFavorites.forEach { favorite ->
-                    add(
-                        ForYouWork(
-                            favorite.workRef,
-                            favorite.cleanTitle?.takeIf { it.isNotBlank() } ?: favorite.title,
-                            favorite.year?.toIntOrNull(),
-                            favorite.id,
-                        ),
-                    )
-                }
-                followed.forEach { series ->
-                    add(
-                        ForYouWork(
-                            series.workRef,
-                            series.cleanTitle?.takeIf { it.isNotBlank() } ?: series.title,
-                            null,
-                        ),
-                    )
-                }
-            }
-            val fresh = selectForYou(
-                watched = state.continueWatching,
-                favorites = latestFavorites,
-                followed = followed,
-                pool = sections.flatMap { it.items },
-                excluded = excluded,
-                kidsMode = state.kidsMode,
-                feedback = feedback,
-            )
-            // REA #2: publish the row's percentages for Detail — and
-            // clear them when the row drops, so a stale % never outlives
-            // the row that minted it. REA #4: publish the row itself for
-            // the shuffle — the player give-up card draws from the same
-            // pool, so it clears with the row too.
-            MatchScoreStore.set(fresh?.matchScores.orEmpty())
-            ForYouPoolStore.set(fresh)
-            _uiState.update { current ->
-                val existing = current.sections.firstOrNull { it.key == FOR_YOU_KEY }
-                if (existing == fresh) {
-                    current
-                } else {
-                    current.copy(sections = insertForYouSection(current.sections, fresh))
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Skip the row — Home still loads.
             }
             // REA #5: the Home load is the moment the rails exist to
             // resolve the row's tiles from — rebuild it here as well as
