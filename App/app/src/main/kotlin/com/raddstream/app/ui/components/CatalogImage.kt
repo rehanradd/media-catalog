@@ -137,7 +137,8 @@ fun CatalogImage(
      * hero stops decoding a square it then crops. Defaults to [ImageSurface.Rail]: most call
      * sites are poster tiles, and a tile that never names its surface still gets the rail size
      * instead of the old 640 px square. The quality cap still applies to poster-class surfaces
-     * (see [ImageSurface]); only the hero's 1080 px target stands above it.
+     * (see [ImageSurface]); only the focal surfaces' targets (hero 1080, detail poster 720)
+     * stand above it.
      */
     surface: ImageSurface = ImageSurface.Rail,
     fallbackLabel: String? = null,

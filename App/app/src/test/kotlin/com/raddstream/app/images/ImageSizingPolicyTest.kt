@@ -101,13 +101,16 @@ class ImageSizingPolicyTest {
     }
 
     @Test
-    fun `detail poster asks for 720 wide and is capped by the quality row`() {
-        val high = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, 640, imagesAllowedOnMobileData = false, metered = false)
-        assertEquals(720, high.widthPx)
-        assertEquals(1080, high.heightPx)
-        val low = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, 240, imagesAllowedOnMobileData = false, metered = false)
-        assertEquals(240, low.widthPx)
-        assertEquals(360, low.heightPx)
+    fun `detail poster asks for 720x1080 on every quality tier`() {
+        // Focal art, like the hero: its 720 px target sits above the
+        // 640 px quality ceiling, so capping it would leave the detail
+        // poster exactly where it is today — the defect this fix removes.
+        for (qualityWidth in listOf(640, 400, 240)) {
+            val poster = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, qualityWidth, imagesAllowedOnMobileData = false, metered = false)
+            assertEquals(720, poster.widthPx)
+            assertEquals(1080, poster.heightPx)
+            assertTrue(poster.shouldLoad)
+        }
     }
 
     @Test
@@ -139,6 +142,10 @@ class ImageSizingPolicyTest {
         assertEquals(240, hero.widthPx)
         assertEquals(135, hero.heightPx)
         assertTrue(hero.shouldLoad)
+        // The detail poster shrinks the same way.
+        val poster = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, 640, imagesAllowedOnMobileData = true, metered = true, dataSaver = true)
+        assertEquals(240, poster.widthPx)
+        assertEquals(360, poster.heightPx)
         // Wi-Fi: Data Saver changes nothing, even for the hero.
         val wifi = ImageSizingPolicy.decideForSurface(ImageSurface.Hero, 640, imagesAllowedOnMobileData = true, metered = false, dataSaver = true)
         assertEquals(1080, wifi.widthPx)
