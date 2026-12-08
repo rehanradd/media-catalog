@@ -38,6 +38,7 @@ import catalog_v2
 import dedup_fold
 import title_clean
 from dedup_fold import (MISFILE_RULE, TITLE_VARIANT_RULE, Evidence, Member,
+                        _norm_title_group, _suspect_explained,
                         _title_variant_group_ids, _title_variant_pair,
                         apply_fold, pair_evidence, plan_components,
                         plan_misfile_folds, plan_title_variant_folds,
@@ -1329,6 +1330,229 @@ class TestTitleVariantFold(unittest.TestCase):
                 (3959, 86648, TITLE_VARIANT_RULE),
                 (3959, 127031, TITLE_VARIANT_RULE)],
             works_before=5), [])
+class TestCombinedFoldFixes(unittest.TestCase):
+    """The 2026-12-08 combined fix: journal keyed by work_key
+    (Option A2) and the relaxed suspect guard (Option B). The tests
+    pin the exact proven cases from the year-fold validation and
+    stale-journal records."""
+
+    def setUp(self):
+        self.conn = fresh_db()
+
+    def tearDown(self):
+        self.conn.close()
+
+    # -- Fix 1: the journal check compares work_keys, not ids --
+
+    def test_stale_journal_row_does_not_block_fold(self):
+        # Proven 2026-12-08 16:02 PKT: pair (87386 -> 37793) failed
+        # with "already journaled under 19281" — the journal row was
+        # old work "Are You There God Its Me Margaret" 2023, while
+        # current work 87386 is "99 Songs" 2021. The stale row must
+        # not block the pair, and the new fold supersedes it.
+        c = self.conn
+        add_work(c, 37793, "99 Songs", 2021, languages="Hindi",
+                 industry="Bollywood", imdb_id="tt1234567",
+                 work_key="imdb:tt1234567", release_count=5, site_count=2)
+        add_work(c, 87386, "99 Songs", 2021, languages="Hindi",
+                 industry="Bollywood", work_key="movie:99 songs:2021",
+                 release_count=3, site_count=1)
+        insert_row(c, "cat_releases", work_id=87386, resolution="720p")
+        c.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        insert_row(c, "dedup_fold_journal", survivor_id=19281,
+                   merged_id=87386,
+                   survivor_work_key="imdb:tt9185206",
+                   merged_work_key="movie:are you there god its me "
+                   "margaret:2023",
+                   title="Are You There God Its Me Margaret",
+                   year=2023, rule="lang", folded_at=1000.0)
+        stats = apply_fold(c, [(37793, 87386, "lang")], folded_at=2000.0,
+                           bridge="invalidate")
+        self.assertEqual((stats["applied"], stats["skipped"]), (1, 0))
+        # The stale row is superseded by the new fold's row.
+        row = c.execute(
+            "SELECT survivor_id, merged_work_key FROM dedup_fold_journal"
+            " WHERE merged_id = 87386").fetchone()
+        self.assertEqual(row, (37793, "movie:99 songs:2021"))
+        self.assertEqual(verify_fold(c, [(37793, 87386, "lang")]), [])
+
+    def test_stale_row_under_same_survivor_does_not_skip(self):
+        # A stale journal row under the SAME survivor id must not
+        # make the fold skip: the current work was never folded —
+        # only an old work that reused the id was.
+        c = self.conn
+        add_work(c, 37793, "99 Songs", 2021, languages="Hindi",
+                 industry="Bollywood", imdb_id="tt1234567",
+                 work_key="imdb:tt1234567", release_count=5, site_count=2)
+        add_work(c, 87386, "99 Songs", 2021, languages="Hindi",
+                 industry="Bollywood", work_key="movie:99 songs:2021",
+                 release_count=3, site_count=1)
+        insert_row(c, "cat_releases", work_id=87386, resolution="720p")
+        c.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        insert_row(c, "dedup_fold_journal", survivor_id=37793,
+                   merged_id=87386,
+                   survivor_work_key="imdb:tt1234567",
+                   merged_work_key="movie:are you there god its me "
+                   "margaret:2023",
+                   title="Are You There God Its Me Margaret",
+                   year=2023, rule="lang", folded_at=1000.0)
+        stats = apply_fold(c, [(37793, 87386, "lang")], folded_at=2000.0,
+                           bridge="invalidate")
+        self.assertEqual((stats["applied"], stats["skipped"]), (1, 0))
+
+    def test_matching_key_journal_row_still_blocks(self):
+        # Same work_key, different survivor: a genuine prior fold —
+        # still a plan contradiction, still raises.
+        c = self.conn
+        add_work(c, 1, "Film", 2020, release_count=1)
+        add_work(c, 2, "Film", 2020, release_count=1,
+                 work_key="movie:film:2020")
+        add_work(c, 3, "Film", 2020, release_count=1)
+        c.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        insert_row(c, "dedup_fold_journal", survivor_id=1, merged_id=2,
+                   survivor_work_key="wk:1",
+                   merged_work_key="movie:film:2020",
+                   title="Film", year=2020, rule="lang", folded_at=1000.0)
+        with self.assertRaises(ValueError):
+            apply_fold(c, [(3, 2, "lang")], bridge="invalidate")
+
+    # -- Fix 2a: season-only reviews do not block --
+
+    def _season_fixture(self, *, extra_review=None):
+        c = self.conn
+        add_work(c, 100, "Show", 2024, work_type="series",
+                 languages="Hindi", industry="Bollywood",
+                 imdb_id="tt1000000", work_key="imdb:tt1000000",
+                 release_count=5, site_count=2)
+        add_work(c, 200, "Show", 2024, work_type="series",
+                 languages="Hindi", industry="Bollywood",
+                 work_key="series:show:2024",
+                 identity_suspect=1, release_count=2, site_count=1)
+        insert_row(c, "cat_review_queue", kind="season_unresolved",
+                   work_id=200, resolved_at=None,
+                   detail=json.dumps({"season": 0}))
+        if extra_review is not None:
+            insert_row(c, "cat_review_queue", **extra_review)
+        return c
+
+    def test_season_only_review_does_not_block_misfile(self):
+        # A member whose ONLY unresolved review is season_unresolved
+        # is not an identity question: the misfile pair validates
+        # and the planner proposes it (identity review §3: season
+        # flags are not identity conflicts).
+        c = self._season_fixture()
+        validate_pairs(c, [(100, 200, MISFILE_RULE)])
+        pairs, held = plan_misfile_folds(c)
+        self.assertIn((100, 200, MISFILE_RULE), pairs)
+        self.assertEqual(held.get("suspect", 0), 0)
+
+    def test_season_pack_span_review_does_not_block(self):
+        c = self._season_fixture()
+        # Replace the season_unresolved row with a season_pack_span
+        # row: same shape, same outcome.
+        c.execute("DELETE FROM cat_review_queue")
+        insert_row(c, "cat_review_queue",
+                   kind="season_pack_span_unresolved",
+                   work_id=200, resolved_at=None,
+                   detail=json.dumps({"season": 1}))
+        validate_pairs(c, [(100, 200, MISFILE_RULE)])
+
+    def test_season_plus_external_id_conflict_still_blocks(self):
+        # Season reviews never block, but an external_id_conflict is
+        # a real identity question and still blocks.
+        c = self._season_fixture(extra_review={
+            "kind": "external_id_conflict", "work_id": 200,
+            "resolved_at": None,
+            "detail": json.dumps({"alias": "Something Else"})})
+        with self.assertRaises(ValueError):
+            validate_pairs(c, [(100, 200, MISFILE_RULE)])
+        pairs, held = plan_misfile_folds(c)
+        self.assertNotIn((100, 200, MISFILE_RULE), pairs)
+        self.assertEqual(held["suspect"], 1)
+
+    # -- Fix 2b: title-group normalization --
+
+    def test_norm_title_group_proven_variants(self):
+        # The exact variants from the 2026-12-08 validation (§2):
+        # colon/dash dropped, parenthetical year, leading dot.
+        cases = [
+            ("Air Force Elite: Thunderbirds",
+             "Air Force Elite Thunderbirds"),
+            ("Avatar: Fire and Ash", "Avatar Fire and Ash"),
+            ("Bhuj: The Pride of India", "Bhuj - The Pride of India"),
+            ("Blind Waters", "Blind Waters (2024)"),
+            ("Cano Serrado", "Cano Serrado (2018)"),
+            ("Detention", "Detention (2012)"),
+            ("Dog", ".dog"),
+            ("Downton Abbey: The Grand Finale",
+             "Downton Abbey The Grand Finale"),
+        ]
+        for a, b in cases:
+            self.assertEqual(_norm_title_group(a), _norm_title_group(b),
+                             (a, b))
+        # Distinct titles stay distinct.
+        self.assertNotEqual(_norm_title_group("Dog"),
+                            _norm_title_group("Dog Day Afternoon"))
+        self.assertNotEqual(_norm_title_group("Blind Waters"),
+                            _norm_title_group("Blind Waters 2"))
+
+    def test_year_conflict_variant_sibling_counts_as_in_group(self):
+        # Proven 2026-12-08 validation §2: the member's year_conflict
+        # sibling is a punctuation variant ("Air Force Elite
+        # Thunderbirds" vs "Air Force Elite: Thunderbirds"). The old
+        # exact-title group excluded it, so the guard blocked; the
+        # normalized group includes it, so the pair validates and the
+        # planner proposes it.
+        c = self.conn
+        add_work(c, 10, "Air Force Elite: Thunderbirds", 2025,
+                 languages="English", industry="Hollywood",
+                 imdb_id="tt1000010", work_key="imdb:tt1000010",
+                 release_count=5, site_count=2)
+        add_work(c, 20, "Air Force Elite: Thunderbirds", 2025,
+                 languages="English", industry="Hollywood",
+                 work_key="movie:air force elite thunderbirds:2025",
+                 identity_suspect=1, release_count=2, site_count=1)
+        add_work(c, 30, "Air Force Elite Thunderbirds", 2026,
+                 languages="English", industry="Hollywood",
+                 work_key="movie:air force elite thunderbirds:2026",
+                 release_count=1, site_count=1)
+        insert_row(c, "cat_review_queue", kind="year_conflict",
+                   work_id=20, resolved_at=None,
+                   detail=json.dumps({
+                       "base": "movie:air force elite thunderbirds",
+                       "sibling_work_id": 30,
+                       "sibling_work_key":
+                           "movie:air force elite thunderbirds:2026",
+                       "years": [2025, 2026]}, sort_keys=True))
+        validate_pairs(c, [(10, 20, MISFILE_RULE)])
+        pairs, held = plan_misfile_folds(c)
+        self.assertIn((10, 20, MISFILE_RULE), pairs)
+
+    def test_year_conflict_outside_group_still_blocks(self):
+        # A year_conflict sibling that is a DIFFERENT film (not a
+        # punctuation variant) still keeps the guard up.
+        c = self.conn
+        add_work(c, 10, "Air Force Elite: Thunderbirds", 2025,
+                 languages="English", industry="Hollywood",
+                 imdb_id="tt1000010", work_key="imdb:tt1000010",
+                 release_count=5, site_count=2)
+        add_work(c, 20, "Air Force Elite: Thunderbirds", 2025,
+                 languages="English", industry="Hollywood",
+                 work_key="movie:air force elite thunderbirds:2025",
+                 identity_suspect=1, release_count=2, site_count=1)
+        add_work(c, 30, "Top Gun: Maverick", 2026,
+                 languages="English", industry="Hollywood",
+                 work_key="movie:top gun maverick:2026",
+                 release_count=1, site_count=1)
+        insert_row(c, "cat_review_queue", kind="year_conflict",
+                   work_id=20, resolved_at=None,
+                   detail=json.dumps({
+                       "base": "movie:air force elite thunderbirds",
+                       "sibling_work_id": 30,
+                       "sibling_work_key": "movie:top gun maverick:2026",
+                       "years": [2025, 2026]}, sort_keys=True))
+        with self.assertRaises(ValueError):
+            validate_pairs(c, [(10, 20, MISFILE_RULE)])
 
 
 if __name__ == "__main__":

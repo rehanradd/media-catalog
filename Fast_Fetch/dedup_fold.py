@@ -56,7 +56,14 @@ For each (survivor, member, rule) pair, in pair order:
 Idempotency: a pair whose merged member is already journaled with the
 same survivor is skipped; a pair whose member no longer exists but is
 journaled is skipped; anything else inconsistent raises instead of
-silently skipping (a stale plan must not apply).
+silently skipping (a stale plan must not apply). The journal check
+compares work_keys, not just ids: work ids are reassigned on
+rebuild, so a journal row counts as applying to a member only when
+its merged_work_key is the member's CURRENT work_key. A row whose
+key differs is stale (the id was reused for a different work) and
+does not block the pair; the new fold supersedes it (INSERT OR
+REPLACE in ``_journal``). The gate backup preserves the pre-fold
+journal, so the old fold's audit record is not lost.
 
 Never run this against the live database. The gate applies it to a
 staging copy (``sqlite3 <live.db> ".backup <copy.db>"`` or VACUUM
@@ -71,11 +78,17 @@ filed under 2026 because its post's year came from its scrape date —
 the 2026 row's own origin URL says 2024. ``plan_misfile_folds``
 derives those pairs (``MISFILE_RULE``); ``apply_fold`` validates them
 with ``_validate_misfile_pairs`` instead of the classic validator. A
-suspect flag is no block here ONLY when every unresolved review on the
-work is a ``year_conflict`` against a sibling in the same fold — the
-split's own symptom, not an open identity question — and a
-year-differing member must have releases naming the survivor's year
-and never its own (the discriminator against a genuine remake).
+suspect flag is no block here ONLY when every identity-relevant
+unresolved review on the work is a ``year_conflict`` against a
+sibling in the same fold — the split's own symptom, not an open
+identity question — and a year-differing member must have releases
+naming the survivor's year and never its own (the discriminator
+against a genuine remake). Season-structure reviews
+(``season_unresolved``, ``season_pack_span_unresolved``) are not
+identity evidence and never block; the title group for the sibling
+check normalizes punctuation and parenthetical years, so a sibling
+spelled "Air Force Elite Thunderbirds" still counts as in-group
+with "Air Force Elite: Thunderbirds".
 Applying a misfile fold also resolves those mooted year_conflict
 reviews, so the survivor does not inherit the flag.
 
@@ -482,12 +495,57 @@ def _unresolved_reviews(conn, work_id):
     return rows
 
 
+#: Review kinds that are season-structure issues, not identity
+#: evidence (identity review 2026-12-08 §0, §3): a series release
+#: with season_number == 0, or a season pack whose episode span
+#: cannot be determined, says nothing about whether two works are
+#: the same title — yet the review row stamps the work
+#: identity_suspect, which used to block every fold. These kinds
+#: never block ``_suspect_explained``.
+SEASON_REVIEW_KINDS = frozenset({"season_unresolved",
+                                 "season_pack_span_unresolved"})
+
+#: Parenthetical 4-digit years, e.g. "Blind Waters (2024)".
+_PAREN_YEAR_RE = re.compile(r"\(\s*(?:19|20)\d{2}\s*\)")
+#: Any run of non-word characters (punctuation, spacing).
+_NONWORD_RE = re.compile(r"[^\w]+")
+
+
+def _norm_title_group(title):
+    """Title key for the suspect-explained group scope.
+
+    ``_norm_title`` (strip+casefold) is the fold's exact-title key,
+    but the year_conflict sibling is often a punctuation variant of
+    the same film — "Air Force Elite: Thunderbirds" vs "Air Force
+    Elite Thunderbirds", "Bhuj: The Pride of India" vs "Bhuj - The
+    Pride of India", "Blind Waters" vs "Blind Waters (2024)", "Dog"
+    vs ".dog" — and the exact key lands it outside the group, so the
+    guard blocks a fold the identity review already proved (2026-12-08
+    validation §2: 59 pairs). Punctuation and parenthetical years
+    are filing noise, not identity: drop the parenthetical year,
+    fold every non-word run to one space, collapse whitespace.
+    Used ONLY for the group scope (``_title_group_ids`` and the
+    misfile planner's suspect check); the fold's exact-title
+    grouping (``_norm_title``) is unchanged.
+    """
+    text = (title or "").strip().casefold()
+    text = _PAREN_YEAR_RE.sub(" ", text)
+    text = _NONWORD_RE.sub(" ", text)
+    return _WS_RE.sub(" ", text).strip()
+
+
 def _title_group_ids(conn, title):
     """Ids of every work sharing a normalized title (the year_conflict
-    review's own scope: the projector raises it within one base)."""
-    norm = _norm_title(title)
+    review's own scope: the projector raises it within one base).
+
+    The scope is the group-normalized title (``_norm_title_group``),
+    not the exact title: a year_conflict sibling spelled with
+    different punctuation or a parenthetical year is the same film,
+    and must count as in-group.
+    """
+    norm = _norm_title_group(title)
     return {row[0] for row in conn.execute("SELECT id, title FROM cat_works")
-            if _norm_title(row[1]) == norm}
+            if _norm_title_group(row[1]) == norm}
 
 
 def _suspect_explained(conn, work_id, group_ids):
@@ -498,10 +556,19 @@ def _suspect_explained(conn, work_id, group_ids):
     of each other. A member whose ONLY unresolved reviews are
     year_conflict rows against a sibling in the same title group is
     not an open identity question — folding IS the resolution. Any
-    other unresolved kind, or a year_conflict against a work outside
-    the title group, keeps the guard up.
+    other identity-relevant unresolved kind (external_id_conflict,
+    or a year_conflict against a work outside the title group)
+    keeps the guard up.
+
+    Season-structure reviews (``season_unresolved``,
+    ``season_pack_span_unresolved``) are NOT identity evidence —
+    they describe episode spans, not whether twins are the same
+    title — so they never block, even alone (a season-only flag is
+    explained: there is no identity question to answer).
     """
     for kind, detail in _unresolved_reviews(conn, work_id):
+        if kind in SEASON_REVIEW_KINDS:
+            continue
         if kind != "year_conflict":
             return False
         try:
@@ -548,6 +615,16 @@ def plan_misfile_folds(conn, *, year_gap=MISFILE_YEAR_GAP):
     by_title = defaultdict(list)
     for work in works:
         by_title[_norm_title(work["title"])].append(work)
+    # The suspect check's scope is the group-normalized title, not
+    # the exact bucket: a year_conflict sibling spelled with
+    # different punctuation or a parenthetical year is the same film
+    # and must not block the pair (same scope as
+    # ``_title_group_ids`` in the validator). The buckets stay
+    # exact-title — no new pairs are proposed, only the guard
+    # relaxes.
+    by_norm_group = defaultdict(set)
+    for work in works:
+        by_norm_group[_norm_title_group(work["title"])].add(work["id"])
     pairs = []
     held = Counter()
     for title, group in sorted(by_title.items()):
@@ -601,7 +678,7 @@ def plan_misfile_folds(conn, *, year_gap=MISFILE_YEAR_GAP):
                 held[reason] += 1
             else:
                 candidates.append(member)
-        group_ids = {w["id"] for w in group}
+        group_ids = by_norm_group[_norm_title_group(title)]
         for member in candidates:
             explained = True
             for work_id in (survivor["id"], member["id"]):
@@ -1306,6 +1383,13 @@ def _journal(conn, pairs, folded_at):
     The caller has already partitioned out pairs whose merged member
     is journaled (a re-run skips those); every pair here is new, and
     both works must still exist (checked by ``_validate_pairs``).
+
+    INSERT OR REPLACE: the journal is PRIMARY KEY (merged_id) and
+    work ids are reassigned on rebuild, so a stale row can still
+    carry this merged_id for a DIFFERENT work (its merged_work_key
+    differs — the partition already proved that). The stale row is
+    superseded by this fold's row; the gate backup preserves the
+    pre-fold journal, so the old fold's audit record is not lost.
     """
     conn.execute(FOLD_JOURNAL_DDL)
     to_apply = {}
@@ -1321,9 +1405,9 @@ def _journal(conn, pairs, folded_at):
                 "fold pair (%d -> %d): work row missing"
                 % (member_id, survivor_id))
         conn.execute(
-            "INSERT INTO dedup_fold_journal (survivor_id, merged_id,"
-            " survivor_work_key, merged_work_key, title, year, rule,"
-            " folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO dedup_fold_journal (survivor_id,"
+            " merged_id, survivor_work_key, merged_work_key, title,"
+            " year, rule, folded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (survivor_id, member_id, s[0], m[0], s[1], s[2], rule,
              folded_at))
         to_apply[member_id] = survivor_id
@@ -1640,17 +1724,45 @@ def apply_fold(conn, pairs, *, folded_at=None, bridge="rebuild",
         # was applied by an earlier run (its member row is gone, so
         # validation would wrongly reject it). A journaled member
         # under a DIFFERENT survivor is a plan contradiction: raise.
+        #
+        # The journal is keyed by merged_id, but work ids are
+        # reassigned on rebuild (2026-12-08: pair 87386 -> 37793
+        # failed with "already journaled under 19281" — the journal
+        # row was old work "Are You There God Its Me Margaret"
+        # 2023, while current work 87386 is "99 Songs" 2021). A
+        # journal row counts as applying to a member ONLY when its
+        # merged_work_key is the member's CURRENT work_key. A row
+        # whose key differs is stale (the id was reused for a
+        # different work) and does not block the pair; _journal
+        # supersedes it (INSERT OR REPLACE). A member row that is
+        # gone has no current key, so the old id-only rule applies
+        # to it (skip under the same survivor, raise otherwise) —
+        # that is the idempotent re-run case.
         conn.execute(FOLD_JOURNAL_DDL)
-        journaled = {r[0]: r[1] for r in conn.execute(
-            "SELECT merged_id, survivor_id FROM dedup_fold_journal")}
+        journaled = {r[0]: (r[1], r[2]) for r in conn.execute(
+            "SELECT merged_id, survivor_id, merged_work_key"
+            " FROM dedup_fold_journal")}
+        member_ids = {m for _s, m, _r in pairs}
+        member_keys = {r[0]: r[1] for r in conn.execute(
+            "SELECT id, work_key FROM cat_works WHERE id IN (%s)"
+            % ",".join("?" * len(member_ids)),
+            tuple(sorted(member_ids)))}
         new_pairs = []
         for survivor_id, member_id, rule in pairs:
             if member_id in journaled:
-                if journaled[member_id] != survivor_id:
+                journal_survivor, journal_key = journaled[member_id]
+                current_key = member_keys.get(member_id)
+                if (current_key is not None
+                        and journal_key != current_key):
+                    # Stale journal row (id reused for another work):
+                    # the pair is new; _journal supersedes the row.
+                    new_pairs.append((survivor_id, member_id, rule))
+                elif journal_survivor != survivor_id:
                     raise ValueError(
                         "fold pair (%d -> %d): already journaled under %d"
-                        % (member_id, survivor_id, journaled[member_id]))
-                stats["skipped"] += 1
+                        % (member_id, survivor_id, journal_survivor))
+                else:
+                    stats["skipped"] += 1
             else:
                 new_pairs.append((survivor_id, member_id, rule))
         validate_pairs(conn, new_pairs)
