@@ -21,6 +21,22 @@ data class SmartDownloadCandidate(
     val sizeBytes: Long?,
     val season: Int,
     val episode: Int,
+    /**
+     * Defect C (8 Dec 2026): the best print's other copies — the same
+     * rung's runner-ups — so a Smart Downloads episode fails over and
+     * switches to a resumable copy exactly like a single download does.
+     * Before this field a Smart Downloads episode enqueued with no
+     * backups at all, so a transport stall re-tried the same stalled
+     * copy and a non-resumable copy restarted from zero forever.
+     */
+    val backupHandles: List<String> = emptyList(),
+    /**
+     * Defect C (8 Dec 2026): the quality band the episode was planned
+     * for — the best print's resolution — so a resume can tell a
+     * same-quality substitution from a quality change. See
+     * [DeviceDownloadEntity.band].
+     */
+    val band: String? = null,
 )
 
 /** REA #5: the cap options Settings offers — 1, 2 or 5 GB. */
@@ -126,6 +142,16 @@ object SmartDownloadsPlanner {
                 sizeBytes = best.sizeBytes,
                 season = seasonNumber,
                 episode = episode.numberWithinSeason,
+                // Defect C (8 Dec 2026): the rung's other copies ride
+                // along, so the episode fails over and switches to a
+                // resumable copy like a single download does — same
+                // selection, same band. A page link is not a copy: it is
+                // filtered out, exactly as the chosen link is.
+                backupHandles = best.links
+                    .filter { !it.isPageLink }
+                    .map { it.streamId }
+                    .filter { it.isNotBlank() && it != link.streamId },
+                band = best.resolution.wire,
             )
         }
         return null

@@ -163,6 +163,14 @@ data class DeviceDownload(
      * generic line rather than inventing a cause.
      */
     val pauseKind: String? = null,
+    /**
+     * Defect C (8 Dec 2026): the quality band this download was enqueued
+     * for ("720p", "1080p", ...), carried from the persisted row — see
+     * [DeviceDownloadEntity.band]. Null for a row enqueued before the
+     * field existed: its band is unknown, so a resume refuses any
+     * substitution for it.
+     */
+    val band: String? = null,
 ) {
     val progress: Float
         get() = if (bytesTotal > 0) {
@@ -344,6 +352,19 @@ data class DeviceDownloadEntity(
      * old re-resolve-the-same-handle behaviour.
      */
     val backupHandles: List<String> = emptyList(),
+    /**
+     * Defect C (8 Dec 2026): the quality band this row was enqueued for
+     * ("720p", "1080p", ...). The enqueue-time check
+     * [StreamResponse.substitutionAcceptableFor] needs it, and the row
+     * is the only place that survives a restart — before this field the
+     * band was a parameter of [DeviceDownloadsRepository.enqueue] that
+     * died at the call site, so a resume after a restart could not tell
+     * a same-quality substitution from a quality change and refused
+     * both. Gson tolerates the missing field on old persisted rows
+     * (null): those rows keep the strict rule — any substitution is
+     * refused — because the band they were enqueued for is unknown.
+     */
+    val band: String? = null,
 )
 
 /**
@@ -471,8 +492,12 @@ class DeviceDownloadsRepository @Inject constructor(
         fileName: String? = null,
         // 7 Dec 2026 (flaky failed-load retry, Defect C): the picked
         // band ("720p") — a same-quality failover substitution is
-        // acceptable against it. Null when the caller never named one
-        // (Smart Downloads, season keeps): the strict 1-2 rule stands.
+        // acceptable against it. Null when the caller never named one:
+        // the strict 1-2 rule stands. Defect C remainder (8 Dec 2026):
+        // the band is now STORED on the row ([DeviceDownloadEntity.band]),
+        // so a resume after a restart can judge a substitution too —
+        // and season keeps and Smart Downloads name it (their plan's
+        // best print's resolution), so their rows fail over the same way.
         band: String? = null,
     ): DeviceDownloadResult = withContext(Dispatchers.IO) {
         if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
@@ -593,6 +618,10 @@ class DeviceDownloadsRepository @Inject constructor(
             // 3 Dec 2026: the rung's other copies ride along, so a retry
             // after a transport stall can fail over to the next one.
             backupHandles = backupHandles.filter { it.isNotBlank() && it != handle },
+            // Defect C (8 Dec 2026): the band rides along too — it is the
+            // only thing that survives a restart and lets a resume tell a
+            // same-quality substitution from a quality change.
+            band = band?.trim()?.takeIf { it.isNotBlank() },
         )
         val updated = entries + entry
         persist(updated)
@@ -663,7 +692,7 @@ class DeviceDownloadsRepository @Inject constructor(
             return DeviceResumeOutcome.Exhausted
         }
         if (current.errorKind == DeviceDownloadErrorKind.LINK_EXPIRED) {
-            return if (reResolveAndRequeue(id, current.handle, current.backupHandles)) {
+            return if (reResolveAndRequeue(id, current.handle, current.backupHandles, current.band)) {
                 DeviceResumeOutcome.Started
             } else {
                 DeviceResumeOutcome.ResolveFailed
@@ -672,9 +701,9 @@ class DeviceDownloadsRepository @Inject constructor(
         if (current.errorKind == DeviceDownloadErrorKind.TRANSFER_FAILED) {
             val nextHandle = current.backupHandles.firstOrNull()
             val started = if (nextHandle != null) {
-                reResolveAndRequeue(id, nextHandle, current.backupHandles.drop(1))
+                reResolveAndRequeue(id, nextHandle, current.backupHandles.drop(1), current.band)
             } else {
-                reResolveAndRequeue(id, current.handle, current.backupHandles)
+                reResolveAndRequeue(id, current.handle, current.backupHandles, current.band)
             }
             return if (started) DeviceResumeOutcome.Started else DeviceResumeOutcome.ResolveFailed
         }
@@ -691,18 +720,33 @@ class DeviceDownloadsRepository @Inject constructor(
      * A failed resolve leaves the row FAILED exactly as it was — the row
      * already says so in viewer words. Do not start the service, do not
      * loop. Returns true only when the row re-queued against a fresh URL.
+     *
+     * Defect C (8 Dec 2026): the refusal below is the band check, not the
+     * old strict one — a re-resolve that substitutes a DIFFERENT file is
+     * refused, but one that substitutes a same-quality copy of the SAME
+     * file (the server's own [StreamResponse.resolvedQuality] equals the
+     * row's [DeviceDownloadEntity.band]) is the resume-switch the viewer
+     * asked for: the link the row was enqueued for is dead, the same
+     * quality still plays. [band] is the row's stored band; null (an old
+     * row) keeps the strict rule, because the band it was enqueued for
+     * is unknown.
      */
-    private suspend fun reResolveAndRequeue(id: String, handle: String, remainingBackups: List<String>): Boolean {
+    private suspend fun reResolveAndRequeue(
+        id: String,
+        handle: String,
+        remainingBackups: List<String>,
+        band: String? = null,
+    ): Boolean {
         val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
         if (meta == null || !meta.success || meta.streamId == null) {
             return false
         }
-        // Same refusal as enqueue (inventory 1-2): a re-resolve that
-        // substitutes a different file must not re-queue the row against
-        // it. Leave the row FAILED exactly as it was — it already says so
-        // in viewer words. Do not start the service, do not loop.
-        val resolved = meta.resolvedStreamId
-        if (resolved != null && resolved != handle) {
+        // Defect C (8 Dec 2026): the same refusal as enqueue (inventory
+        // 1-2), judged by the row's band — a same-quality substitution
+        // re-queues, a different-quality one leaves the row FAILED
+        // exactly as it was. The download URL is built from the asked
+        // handle either way: the server substitutes again at serve time.
+        if (!meta.substitutionAcceptableFor(handle, band)) {
             return false
         }
         val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return false
@@ -778,8 +822,13 @@ class DeviceDownloadsRepository @Inject constructor(
         for ((index, backup) in entry.backupHandles.take(MAX_SWITCH_BACKUP_TRIES).withIndex()) {
             val meta = runCatching { apiProvider.current().resolveStream(backup, "0") }.getOrNull()
             if (meta == null || !meta.success || meta.streamId == null) continue
-            val resolved = meta.resolvedStreamId
-            if (resolved != null && resolved != backup) continue
+            // Defect C (8 Dec 2026): the same band check as enqueue — a
+            // backup whose resolve substitutes a same-quality copy is the
+            // resume-switch the viewer asked for, so it stands; one that
+            // substitutes a different quality is skipped, never switched
+            // to. A row with no stored band (enqueued before the field
+            // existed) keeps the strict rule: any substitution is refused.
+            if (!meta.substitutionAcceptableFor(backup, entry.band)) continue
             if (meta.resumable != true) continue
             if (videoMime(meta.mimeType, meta.kind) == null) continue
             // A Mega ciphertext copy needs its own decrypting proxy, which
@@ -1130,6 +1179,8 @@ class DeviceDownloadsRepository @Inject constructor(
         // Screenshot pass 2 (30 Nov 2026): why the row is paused — null
         // for old rows, which keep the generic pause line.
         pauseKind = pauseKind,
+        // Defect C (8 Dec 2026): the band the row was enqueued for.
+        band = band,
     )
 
     /** Live (speed, ETA) per download, for the foreground notification. */

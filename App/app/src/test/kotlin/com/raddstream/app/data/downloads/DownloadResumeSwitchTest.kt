@@ -83,7 +83,13 @@ class DownloadResumeSwitchTest {
     private lateinit var repo: DeviceDownloadsRepository
     private lateinit var app: Application
 
-    private fun fileMeta(handle: String, resumable: Boolean, size: Long = 890_890_071L) =
+    private fun fileMeta(
+        handle: String,
+        resumable: Boolean,
+        size: Long = 890_890_071L,
+        resolvedStreamId: String? = null,
+        resolvedQuality: String? = null,
+    ) =
         StreamResponse(
             success = true,
             streamHandle = handle,
@@ -91,6 +97,8 @@ class DownloadResumeSwitchTest {
             mimeType = "video/x-matroska",
             fileSizeBytes = size,
             resumable = resumable,
+            resolvedStreamId = resolvedStreamId,
+            resolvedQuality = resolvedQuality,
         )
 
     @Before
@@ -132,8 +140,9 @@ class DownloadResumeSwitchTest {
         handle: String,
         backups: List<String>,
         bytesDownloaded: Long = 623_000_000L,
+        band: String? = null,
     ): String = runBlocking {
-        val result = repo.enqueue(handle, "Toy Story 5", "720p", backupHandles = backups)
+        val result = repo.enqueue(handle, "Toy Story 5", "720p", backupHandles = backups, band = band)
         assertTrue(result is DeviceDownloadResult.Enqueued)
         val id = (result as DeviceDownloadResult.Enqueued).download.id
         // The enqueue's own resolve is not part of the switch's count.
@@ -215,6 +224,64 @@ class DownloadResumeSwitchTest {
         assertFalse(repo.switchIfCurrentNotResumable(id))
 
         assertTrue(provider.resolveCalls.isEmpty())
+        assertEquals("primary", repo.entity(id)!!.handle)
+    }
+
+    // Defect C (8 Dec 2026): the resume-switch is band-aware, not strict.
+    // A backup whose resolve substitutes a same-quality copy is the
+    // resume-switch the viewer asked for; one that substitutes a
+    // different quality is skipped; a row with no stored band (enqueued
+    // before the field existed) keeps the strict rule.
+
+    @Test
+    fun `the stored band survives the enqueue`() = runBlocking {
+        provider.answers = mapOf("primary" to fileMeta("primary", resumable = true))
+        val id = seedPaused("primary", listOf("b1"), band = "720p")
+
+        assertEquals("720p", repo.entity(id)!!.band)
+    }
+
+    @Test
+    fun `a same-quality substitution is switched to`() = runBlocking {
+        provider.answers = mapOf(
+            "primary" to fileMeta("primary", resumable = false),
+            // The backup's resolve names a different file at the same
+            // quality — the server's own substitution for a dead copy.
+            "b1" to fileMeta("b1", resumable = true, resolvedStreamId = "b1-sub", resolvedQuality = "720p"),
+        )
+        val id = seedPaused("primary", listOf("b1"), band = "720p")
+
+        assertTrue(repo.switchIfCurrentNotResumable(id))
+
+        assertEquals("b1", repo.entity(id)!!.handle)
+    }
+
+    @Test
+    fun `a different-quality substitution is skipped`() = runBlocking {
+        provider.answers = mapOf(
+            "primary" to fileMeta("primary", resumable = false),
+            // The backup's resolve substitutes a 1080p copy for a 720p
+            // row — a quality change, not a same-quality switch.
+            "b1" to fileMeta("b1", resumable = true, resolvedStreamId = "b1-sub", resolvedQuality = "1080p"),
+            "b2" to fileMeta("b2", resumable = true),
+        )
+        val id = seedPaused("primary", listOf("b1", "b2"), band = "720p")
+
+        assertTrue(repo.switchIfCurrentNotResumable(id))
+
+        assertEquals("b2", repo.entity(id)!!.handle)
+    }
+
+    @Test
+    fun `a row with no stored band refuses any substitution`() = runBlocking {
+        provider.answers = mapOf(
+            "primary" to fileMeta("primary", resumable = false),
+            "b1" to fileMeta("b1", resumable = true, resolvedStreamId = "b1-sub", resolvedQuality = "720p"),
+        )
+        val id = seedPaused("primary", listOf("b1"))
+
+        assertFalse(repo.switchIfCurrentNotResumable(id))
+
         assertEquals("primary", repo.entity(id)!!.handle)
     }
 }

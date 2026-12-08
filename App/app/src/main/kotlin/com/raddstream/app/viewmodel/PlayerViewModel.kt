@@ -105,6 +105,7 @@ import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.downloads.SmartDownloadsRunner
+import com.raddstream.app.data.local.SyncedProgressDao
 import com.raddstream.app.data.local.TitleSyncPrefs
 import com.raddstream.app.data.local.TitleSyncPrefsDao
 import com.raddstream.app.data.local.WatchHistoryDao
@@ -170,6 +171,9 @@ class PlayerViewModel @Inject constructor(
     private val favoritesRepository: FavoritesRepository,
     private val syncAccountRepository: SyncAccountRepository,
     private val watchHistoryDao: WatchHistoryDao,
+    // Defect C (8 Dec 2026): the Room side of "Start over" needs the
+    // synced-progress row cleared too — see [resolveResume].
+    private val syncedProgressDao: SyncedProgressDao,
     private val titleSyncPrefsDao: TitleSyncPrefsDao,
     private val localResumeRepository: LocalResumeRepository,
     private val connectivityProbe: ConnectivityProbe,
@@ -1967,6 +1971,27 @@ class PlayerViewModel @Inject constructor(
             if (isLocalResumeUri(key)) {
                 viewModelScope.launch(NonCancellable) {
                     localResumeRepository.removePosition(key)
+                }
+            } else {
+                // Defect C (8 Dec 2026): the Room side of "Start over".
+                // A server title's resume is seeded from the durable
+                // stores — the Room synced_progress row, the Room
+                // watch_history row, and the server progress — not from
+                // the in-memory map, so clearing the map alone left the
+                // next Detail open offering "Resume" at the old position.
+                // Clear all three, mirroring
+                // DetailViewModel.removeProgress(): the server first,
+                // then the local rows, each best-effort, and the player
+                // starts over either way. A title with no staged scope
+                // (no workRef) has nothing durable to clear.
+                val scope = store.currentSyncScope()
+                val workRef = scope?.workRef?.takeIf { it.isNotBlank() }
+                if (workRef != null && scope != null) {
+                    viewModelScope.launch(NonCancellable) {
+                        runCatching { syncAccountRepository.removeProgress(workRef = workRef, season = scope.season, episode = scope.episode) }
+                        runCatching { watchHistoryDao.remove(workRef, scope.season, scope.episode) }
+                        runCatching { syncedProgressDao.remove(workRef, scope.season, scope.episode) }
+                    }
                 }
             }
             loadNow(title, key, resumePosition = 0, override = null)

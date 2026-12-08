@@ -85,6 +85,36 @@ class PlayerLocalResumeTest {
         )
     }
 
+    // Defect C (8 Dec 2026): the Room side of "Start over". A server
+    // title's resume is seeded from the durable stores — the Room
+    // synced_progress row, the Room watch_history row, and the server
+    // progress — not from the in-memory map, so clearing the map alone
+    // left the next Detail open offering "Resume" at the old position.
+
+    @Test
+    fun `starting over clears the server title's durable stores`() {
+        val body = resolveResumeBody()
+        val mapAt = body.indexOf("resumeByTarget.remove(key)")
+        val serverAt = body.indexOf("syncAccountRepository.removeProgress(")
+        val historyAt = body.indexOf("watchHistoryDao.remove(")
+        val syncedAt = body.indexOf("syncedProgressDao.remove(")
+        assertTrue("Start over must clear the in-memory map", mapAt >= 0)
+        assertTrue(
+            "Start over must also clear the server progress — the seed " +
+                "reads it, not the map, so leaving it means the next " +
+                "Detail open offers Resume at the old position",
+            serverAt > mapAt,
+        )
+        assertTrue(
+            "Start over must also clear the Room watch_history row",
+            historyAt > mapAt,
+        )
+        assertTrue(
+            "Start over must also clear the Room synced_progress row",
+            syncedAt > mapAt,
+        )
+    }
+
     @Test
     fun `the tick write rides the 15 s gate`() {
         val body = rememberLocalPositionBody()

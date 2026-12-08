@@ -289,8 +289,11 @@ class SmartDownloadsRunner @Inject constructor(
             }
         } else {
             // D10: the series poster rides along, so the device-file row
-            // paints real art instead of the initials tile.
-            when (deviceDownloads.enqueue(candidate.handle, rowTitle, candidate.printLabel, posterUrl)) {
+            // paints real art instead of the initials tile. Defect C
+            // (8 Dec 2026): the rung's backups and band ride along too,
+            // so the episode fails over and switches to a resumable copy
+            // like a single download does.
+            when (deviceDownloads.enqueue(candidate.handle, rowTitle, candidate.printLabel, posterUrl, candidate.backupHandles, band = candidate.band)) {
                 is DeviceDownloadResult.Enqueued -> {
                     recordFetch(candidate, postId)
                     SeriesOutcome.Enqueued(rowTitle)

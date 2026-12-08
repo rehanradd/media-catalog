@@ -148,4 +148,33 @@ class DetailSeasonKeepPlanTest {
         assertEquals(1, plan.items.size)
         assertNull(plan.totalSizeBytes)
     }
+
+    // Defect C (8 Dec 2026): a season episode carries the rung's other
+    // copies and its band, so it fails over and switches to a resumable
+    // copy like a single download does.
+
+    @Test
+    fun seasonItemCarriesTheRungsBackupsAndBand() {
+        val multi = RankedPrint(
+            releaseId = 11,
+            rawTitle = "720p copy",
+            descriptor = ReleaseLabelParsing.describe(releaseTitle = "A Show", quality = "720p"),
+            languages = emptyList(),
+            sizeBytes = 500_000_000L,
+            coverage = CoverageType.SINGLE_EPISODE,
+            season = null,
+            episodeFrom = null,
+            episodeTo = null,
+            links = listOf(link("h-11"), link("h-11b"), link("h-11c")),
+        )
+        val plan = seasonKeepPlan(
+            season = season(listOf(episode(1, listOf(multi)))),
+            premiumAccess = false,
+            freeQualityCap = "720p",
+        )
+        assertEquals(1, plan.items.size)
+        assertEquals("h-11", plan.items[0].handle)
+        assertEquals(listOf("h-11b", "h-11c"), plan.items[0].backupHandles)
+        assertEquals("720p", plan.items[0].band)
+    }
 }

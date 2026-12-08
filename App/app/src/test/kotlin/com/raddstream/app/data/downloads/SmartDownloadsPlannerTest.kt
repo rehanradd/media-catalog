@@ -332,4 +332,34 @@ class SmartDownloadsPlannerTest {
         assertTrue(downloadsForYouFits(usedBytes = 1_999_999_999L, candidateSizeBytes = null, capGb = 2))
         assertFalse(downloadsForYouFits(usedBytes = 2_000_000_000L, candidateSizeBytes = 1L, capGb = 2))
     }
+
+    // Defect C (8 Dec 2026): a Smart Downloads candidate carries the
+    // rung's other copies and its band, so it fails over and switches
+    // to a resumable copy like a single download does.
+
+    @Test
+    fun candidateCarriesTheRungsBackupsAndBand() {
+        val multi = RankedPrint(
+            releaseId = 11,
+            rawTitle = "720p copy",
+            descriptor = ReleaseLabelParsing.describe(releaseTitle = "A Show", quality = "720p"),
+            languages = emptyList(),
+            sizeBytes = 500_000_000L,
+            coverage = CoverageType.SINGLE_EPISODE,
+            season = null,
+            episodeFrom = null,
+            episodeTo = null,
+            links = listOf(link("h-11"), link("h-11b"), link("h-11c")),
+        )
+        val next = SmartDownloadsPlanner.nextEpisode(
+            seasons = listOf(season(1, listOf(episode(1, 1, listOf(multi))))),
+            watched = emptySet(),
+            keptHandles = emptySet(),
+            premiumAccess = false,
+            freeQualityCap = "720p",
+        )
+        assertEquals("h-11", next?.handle)
+        assertEquals(listOf("h-11b", "h-11c"), next?.backupHandles)
+        assertEquals("720p", next?.band)
+    }
 }

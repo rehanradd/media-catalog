@@ -454,6 +454,22 @@ data class SeasonKeepItem(
     val printLabel: String,
     val title: String,
     val sizeBytes: Long?,
+    /**
+     * Defect C (8 Dec 2026): the best print's other copies — the same
+     * rung's runner-ups — so a season episode fails over and switches
+     * to a resumable copy exactly like a single download does. Before
+     * this field a season episode enqueued with no backups at all, so a
+     * transport stall re-tried the same stalled copy and a
+     * non-resumable copy restarted from zero forever.
+     */
+    val backupHandles: List<String> = emptyList(),
+    /**
+     * Defect C (8 Dec 2026): the quality band the episode was planned
+     * for — the best print's resolution — so a resume can tell a
+     * same-quality substitution from a quality change. It is stored on
+     * the download row as its band (see DeviceDownloadEntity.band).
+     */
+    val band: String? = null,
 )
 
 /**
@@ -593,6 +609,16 @@ internal fun seasonKeepPlan(
             printLabel = best.qualityLabel.orEmpty(),
             title = episode.title ?: "Episode ${episode.numberWithinSeason}",
             sizeBytes = best.sizeBytes,
+            // Defect C (8 Dec 2026): the rung's other copies ride along,
+            // so the episode fails over and switches to a resumable copy
+            // like a single download does — same selection, same band.
+            // A page link is not a copy: it is filtered out, exactly as
+            // the chosen link is.
+            backupHandles = best.links
+                .filter { !it.isPageLink }
+                .map { it.streamId }
+                .filter { it.isNotBlank() && it != link.streamId },
+            band = best.resolution.wire,
         )
     }
     val sizes = items.mapNotNull { it.sizeBytes?.takeIf { size -> size > 0 } }
@@ -3403,8 +3429,11 @@ class DetailViewModel @Inject constructor(
                     is FreeSpaceVerdict.Ok -> Unit
                 }
                 // D10: the detail post's own poster rides along, so the
-                // device-file row paints real art.
-                when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl)) {
+                // device-file row paints real art. Defect C (8 Dec 2026):
+                // the rung's backups and band ride along too, so the
+                // episode fails over and switches to a resumable copy
+                // like a single download does.
+                when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl, item.backupHandles, band = item.band)) {
                     is DeviceDownloadResult.Enqueued -> {
                         started++
                         if (firstStarted == null) firstStarted = item.handle to item.printLabel
