@@ -3624,9 +3624,11 @@ internal fun EpisodeListRow(
     forceLoad: Boolean = false,
     /**
      * Season quality switch (Dec 2026): the band this episode will
-     * play ("720p", or "Auto · 720p" when Auto chose it). Null when
-     * the episode has no playable copy — the row shows "No copy"
-     * instead of a chip.
+     * play ("720p", or "Auto · 720p" when Auto chose it), or the
+     * plain text "No copy" when it has no playable copy. Null (the
+     * default) means the caller provides no quality info at all, and
+     * the row shows nothing here — so tests and previews that pass
+     * nothing keep their existing screenshots.
      */
     qualityLabel: String? = null,
     /**
@@ -3780,8 +3782,9 @@ internal fun EpisodeListRow(
         }
         // Season quality switch (Dec 2026): the band this episode
         // will play, as a small chip — tap it to pick a different
-        // one for this episode. No playable copy: plain "No copy"
-        // text instead, so the hole is visible, not a dead button.
+        // one for this episode. "No copy" (passed as the label) is
+        // plain text, not a button. Null means the caller provides
+        // no quality info, and the row shows nothing here.
         if (qualityLabel != null) {
             Box(
                 modifier = Modifier
@@ -3807,13 +3810,6 @@ internal fun EpisodeListRow(
                     maxLines = 1,
                 )
             }
-        } else {
-            Text(
-                text = "No copy",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                maxLines = 1,
-            )
         }
         IconButton(
             onClick = onDownload,
