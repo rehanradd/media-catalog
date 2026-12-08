@@ -243,7 +243,7 @@ class TestXprimeHubRegistry(unittest.TestCase):
         reg_path = Path(__file__).parent / "domain_registry.json"
         reg = json.loads(reg_path.read_text())
         entry = reg["sites"]["xprimehub"]
-        self.assertEqual(entry["active_base_url"], "https://xprimehub.pics")
+        self.assertEqual(entry["active_base_url"], "https://xprimehub.rest")
         self.assertEqual(entry["api_type"], "wp_rest_api")
         self.assertIn("/wp-json/wp/v2/posts", entry.get("api_endpoint", ""))
         self.assertIn("18+", entry.get("notes", ""))

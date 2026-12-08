@@ -77,6 +77,10 @@ git-askpass.sh
 .netrc
 *.pem
 *.key
+# Exception: the Let's Encrypt Y-hierarchy CA bundle is PUBLIC certificates
+# (intermediates + cross-signed roots), not a secret — committed deliberately
+# so the resolver verifies uploadever.in (YE1 chain, 2026-12-08).
+!Fast_Fetch/importers/certs/le-y-chain.pem
 
 # Admin panel v2 — live data/secrets must never reach git.
 # The live panel DB (sessions, TOTP secrets, tuning) lives in

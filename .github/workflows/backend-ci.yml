@@ -1041,6 +1041,14 @@ jobs:
       - name: 🧪 test_filepress_resolver.py
         run: python3 -S Fast_Fetch/importers/test_filepress_resolver.py
 
+      # Uploadever resolver (2026-12-08): the Joken chain (uploadever.com —
+      # shell -> ?ch=1 -> ww<N>, hop-2 401 is blocked/joken_challenge) and
+      # the ParkLogic chain (uploadever.in, a parked domain — fingerprint
+      # POST -> redirect to a news portal is dead). Offline: every fetch
+      # is scripted and the socket is a raiser, so no socket is ever opened.
+      - name: 🧪 test_uploadever_resolver.py
+        run: python3 -S Fast_Fetch/importers/test_uploadever_resolver.py
+
       # The documentation diet's guard (2026-10-30). The diet moved ~690 KB of LOG and SPEC out of
       # the files every agent auto-loads; this suite is what proves no LAW sentence was lost in the
       # move — it greps the trimmed AGENTS.md files for each invariant phrase, checks the rotated

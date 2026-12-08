@@ -287,6 +287,7 @@ import gzip
 import hashlib
 import http.client
 import json
+from pathlib import Path
 import re
 import ssl
 import sys
@@ -561,6 +562,7 @@ SERVICE_GDRIVE = "gdrive"
 SERVICE_ANIMAHD = "animahd-player"
 SERVICE_GOFILE = "gofile"
 SERVICE_FILEPRESS = "filepress"
+SERVICE_UPLOADEVER = "uploadever"
 SERVICE_STREAMTAPE = "streamtape"
 SERVICE_STREAM = "stream"
 SERVICE_STREAMWISH = "streamwish"
@@ -888,8 +890,29 @@ ANIMAHD_MIME = "video/x-matroska"
 # Fetch seams — one primitive, so tests can drive the real bodies offline
 # ---------------------------------------------------------------------------
 
+# Let's Encrypt "Y" hierarchy bundle (2026-12-08, uploadever fix): the
+# intermediates YE1/YR1 plus the cross-signed roots Root YE (by ISRG Root
+# X2) and Root YR (by ISRG Root X1). The uploadever.in leaf is signed by
+# YE1, whose chain runs leaf <- YE1 <- Root YE <- ISRG Root X2; the server
+# sends only leaf + YE1, and Root YE is not yet in the system CA store, so
+# the default context fails it with "unable to get local issuer
+# certificate" (verify code 20). Loading this bundle as additional trust
+# anchors (it ADDS to the system store, never replaces it) makes the
+# chain verify. Source: https://letsencrypt.org/certs/gen-y/ (public
+# certificates, not secrets). Valid until 2028-09-02; if LE rotates the
+# hierarchy, refresh this file from the same page.
+_LE_Y_CHAIN_PEM = Path(__file__).resolve().parent / "certs" / "le-y-chain.pem"
+
+
 def _build_ssl_context() -> ssl.SSLContext:
-    return ssl.create_default_context()
+    context = ssl.create_default_context()
+    try:
+        context.load_verify_locations(cafile=str(_LE_Y_CHAIN_PEM))
+    except Exception:
+        # The bundle is a best-effort addition: the system store alone
+        # still verifies the hosts it already covered.
+        pass
+    return context
 
 
 class _StopRedirect(urllib.request.HTTPRedirectHandler):
@@ -1381,15 +1404,23 @@ def _cookie_jar_fetch():
     checks the session cookie would refuse the POST; the jar makes the
     flow match the browser's. One jar per call — nothing persists between
     unwraps.
+
+    `follow=False` is honoured (the 3xx comes back with its Location in
+    `headers` instead of being followed): the Joken chain needs to read
+    the hop-1 302 Location without following it. Both openers share the
+    one jar, so a cookie set on a no-follow hop is still carried on the
+    next hop.
     """
     import http.cookiejar
 
+    jar = http.cookiejar.CookieJar()
     _handlers = [urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
-               urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())]
+                 urllib.request.HTTPCookieProcessor(jar)]
     _ph = _warp_proxy.urllib_proxy_handler()
     if _ph is not None:
         _handlers.append(_ph)
     opener = urllib.request.build_opener(*_handlers)
+    no_follow_opener = urllib.request.build_opener(*_handlers, _StopRedirect())
 
     def _fetch(url, headers=None, timeout=DEFAULT_TIMEOUT, method="GET",
                follow=True, data=None):
@@ -1398,8 +1429,9 @@ def _cookie_jar_fetch():
         request = urllib.request.Request(url, headers=fields, method=method,
                                          data=data)
         timeout = _cap_fetch_timeout(timeout)
+        _opener = opener if follow else no_follow_opener
         try:
-            with opener.open(request, timeout=timeout) as response:
+            with _opener.open(request, timeout=timeout) as response:
                 return (int(response.status), response.read(PROBE_READ_BYTES),
                         {k.lower(): v for k, v in response.getheaders()},
                         response.geturl())
@@ -4299,6 +4331,284 @@ def unwrap_filepress(url, fetch=None, verify=True,
 
 
 # ---------------------------------------------------------------------------
+# uploadever (Joken family)
+# ---------------------------------------------------------------------------
+
+#: Any uploadever.<TLD> host (the label rotates TLDs: .com, .in, ...),
+#: including its ww<N> hop hosts, which are subdomains of the same label.
+UPLOADEVER_HOST_RE = re.compile(r"""(?:^|\.)uploadever\.[a-z]{2,}$""", re.I)
+
+#: The Joken shell's only script: location.replace('https://<host>/?ch=1&js=<JWT>&sid=<uuid>').
+UPLOADEVER_CH1_RE = re.compile(
+    r"""location\.replace\(\s*['"](?P<url>https?://[^'"]*?[?&]ch=1[^'"]*)['"]\s*\)""",
+    re.I)
+
+#: A direct media URL on a page the ww<N> hop returns (best effort: the
+#: hop-2 page shape has not been observed live yet — see unwrap_uploadever).
+UPLOADEVER_FILE_LINK_RE = re.compile(
+    r"""(?P<url>https?://[^\s"'<>]+\.(?:mp4|mkv|webm|mov|avi)(?:\?[^\s"'<>]*)?)""",
+    re.I)
+
+#: The ww<N> hop's "this file is gone" wording, matched against the page
+#: text: when it hits, the verdict is "dead".
+UPLOADEVER_NOT_FOUND_RE = re.compile(
+    r"""(?:file\s+not\s+found|file\s+has\s+been\s+(?:removed|deleted)|no\s+such\s+file)""",
+    re.I)
+
+#: The ParkLogic "Redirecting..." page (uploadever.in): the fingerprint
+#: payload is a base64 JSON whose text starts with '{"parameters":...'.
+#: It is the first argument to the inner async function, not an atob()
+#: literal — atob(e) decodes the variable.
+UPLOADEVER_PARKLOGIC_PAYLOAD_RE = re.compile(
+    r"""["'](eyJwYXJhbWV0ZXJz[A-Za-z0-9+/=]{100,})["']""")
+
+#: The ParkLogic router POST target (the first argument to the XHR IIFE).
+UPLOADEVER_PARKLOGIC_ROUTER_RE = re.compile(
+    r"""(https://router\.parklogic\.com[^\s"'\)]+)""")
+
+
+def is_uploadever_url(url: str) -> bool:
+    """True for any uploadever.<TLD> URL (stored links are /d/<id>)."""
+    try:
+        host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    except Exception:
+        return False
+    return bool(host and UPLOADEVER_HOST_RE.search(host))
+
+
+def _uploadever_http_status(result: dict, status: int, hop: str) -> dict:
+    """Map one hop's HTTP status onto the result verdict (shared by hops 0-2)."""
+    if status in (404, 410):
+        result["status"] = "dead"
+    elif status in (401, 403, 429):
+        result["status"] = "blocked"
+    else:
+        result["status"] = "unknown"
+    result["notes"].append(f"uploadever {hop} HTTP {status}")
+    return result
+
+
+def _uploadever_joken_chain(fetch, result: dict, ch1_url: str,
+                            verify: bool) -> dict:
+    """The Joken chain from the ?ch=1 URL: 302 to ww<N>, then the file page.
+
+    Hop 2 (the ww<N> host) is the live blocker: it 401s a stdlib/curl
+    navigation even with the session cookie and full browser headers, on
+    HTTP/1.1 and HTTP/2. A 401 there is "blocked" with a joken_challenge
+    note — never "dead", never "no_unwrapper".
+    """
+    # Hop 1: the ?ch=1 URL, no redirect follow — the 302 Location is the ww hop.
+    status, _body, headers, _final = fetch(ch1_url, follow=False)
+    if status == 429:
+        result["status"] = "blocked"
+        result["notes"].append("uploadever hop 1 HTTP 429 (egress rate-limited)")
+        return result
+    if status not in (301, 302, 303, 307, 308):
+        return _uploadever_http_status(result, status, "hop 1")
+    ww_url = (headers or {}).get("location", "")
+    if not ww_url:
+        result["status"] = "unknown"
+        result["notes"].append("uploadever hop 1 redirect carries no Location")
+        return result
+
+    # Hop 2: the ww<N> URL (cookies carried by the jar).
+    status, body, _headers, _final = fetch(ww_url)
+    if status == 401:
+        result["status"] = "blocked"
+        result["notes"].append(
+            "joken_challenge: ww host refused the hop-2 request (401); "
+            "a browser capture of the hop-2 request is needed to unlock it")
+        return result
+    if status != 200:
+        return _uploadever_http_status(result, status, "hop 2")
+    page = _page_text(body)
+    link_match = UPLOADEVER_FILE_LINK_RE.search(page)
+    if not link_match:
+        if UPLOADEVER_NOT_FOUND_RE.search(page):
+            result["status"] = "dead"
+            result["notes"].append("uploadever ww page says the file cannot be found")
+        else:
+            result["status"] = "unknown"
+            result["notes"].append("uploadever ww page carries no file link")
+        return result
+    link = link_match.group("url")
+    result["final_url"] = link
+    result["sources"] = [{"url": link, "mime": "", "label": ""}]
+    _expires_at, result["expires_in"] = expiry_from_url(link)
+    result["signed_params"] = sorted(signature_params(link))
+    return _finish_media(result, fetch, verify)
+
+
+def _uploadever_parklogic_chain(fetch, result: dict, page: str,
+                                verify: bool) -> dict:
+    """The ParkLogic chain (uploadever.in): fingerprint POST, then the redirect.
+
+    The page is a ParkLogic "Redirecting..." page. Its JS builds a
+    fingerprint JSON (uuid, egress IP, geo, path, tenant, domain) plus
+    browser signals (ad-block, iframe, referrer, timezone, webdriver,
+    GPU) and POSTs it to router.parklogic.com/d/<id>. The router
+    answers with a redirect URL (starts with "http") or HTML. The
+    redirect is followed; a media link on the landing page is
+    Range-probed, and a landing page with no media link (a parked-domain
+    monetization portal, e.g. a news portal) is "dead" — the domain is
+    parked and serves no file. Measured live 2026-12-08: three .in file
+    ids all redirect to the same news portal.
+    """
+    payload_match = UPLOADEVER_PARKLOGIC_PAYLOAD_RE.search(page)
+    router_match = UPLOADEVER_PARKLOGIC_ROUTER_RE.search(page)
+    if not payload_match or not router_match:
+        result["status"] = "unknown"
+        result["notes"].append("uploadever ParkLogic page carries no payload or router")
+        return result
+    try:
+        payload = json.loads(base64.b64decode(payload_match.group(1)).decode("utf-8"))
+        params = payload.get("parameters", {})
+    except Exception:
+        result["status"] = "unknown"
+        result["notes"].append("uploadever ParkLogic payload is not valid JSON")
+        return result
+    # The browser signals the page's JS adds. A stdlib client has no
+    # webdriver/GPU/ad-block state, so these are the "not a bot" values
+    # the router accepted live (2026-12-08). The timezone comes from
+    # the payload's own geo so it stays consistent with the egress.
+    params["adBlockingDetected"] = False
+    params["isIframe"] = False
+    params["refererBrowser"] = ""
+    params["timezoneBrowser"] = params.get("timezoneGeo") or "UTC"
+    params["timezoneOffset"] = 0
+    params["webdriver"] = False
+    params["gpu"] = None
+    router_url = router_match.group(1)
+    status, body, _headers, _final = fetch(
+        router_url, method="POST",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "text/plain"})
+    if status != 200:
+        return _uploadever_http_status(result, status, "parklogic router")
+    answer = _page_text(body).strip()
+    if not answer.startswith("http"):
+        # The router answered HTML instead of a URL: it may itself
+        # carry a file link, otherwise the chain is unproven.
+        link_match = UPLOADEVER_FILE_LINK_RE.search(answer)
+        if not link_match:
+            result["status"] = "unknown"
+            result["notes"].append("uploadever ParkLogic router answered HTML with no file link")
+            return result
+        link = link_match.group("url")
+        result["final_url"] = link
+        result["sources"] = [{"url": link, "mime": "", "label": ""}]
+        _expires_at, result["expires_in"] = expiry_from_url(link)
+        result["signed_params"] = sorted(signature_params(link))
+        return _finish_media(result, fetch, verify)
+    redirect_url = answer.split()[0]
+    status, body, _headers, _final = fetch(redirect_url)
+    if status != 200:
+        return _uploadever_http_status(result, status, "parklogic redirect")
+    page = _page_text(body)
+    link_match = UPLOADEVER_FILE_LINK_RE.search(page)
+    if not link_match:
+        result["status"] = "dead"
+        result["notes"].append(
+            "parked domain: ParkLogic redirects to a monetization page "
+            "with no file (news portal, not a file host)")
+        return result
+    link = link_match.group("url")
+    result["final_url"] = link
+    result["sources"] = [{"url": link, "mime": "", "label": ""}]
+    _expires_at, result["expires_in"] = expiry_from_url(link)
+    result["signed_params"] = sorted(signature_params(link))
+    return _finish_media(result, fetch, verify)
+
+
+def unwrap_uploadever(url, fetch=None, verify=True) -> dict:
+    """Resolve an uploadever page URL to a direct file link.
+
+    Two live flows, measured 2026-12-08 (Frankfurt egress, clean; the
+    Mumbai egress is 429 rate-limited on this host). Hop 0 decides which
+    one a URL takes:
+
+    JOKEN (uploadever.com — the real file host):
+
+        hop 0  GET uploadever.com/d/<id>              200, a 482 B shell
+               (Server: Cowboy, title Loading...) whose only script is
+               location.replace('https://<host>/d/<id>?ch=1&js=<JWT>&sid=<uuid>')
+        hop 1  GET the ?ch=1 URL, no redirect follow
+                                                302 to ww<N>/?tkn=<8-char>
+        hop 2  GET the ww<N> URL (cookies carried)
+                                                the file page, or 401
+
+    Hop 2 is the live blocker: the ww<N> host (an Express server,
+    `vary: Origin` + `access-control-allow-credentials: true`) answers
+    401 Forbidden to a stdlib/curl navigation even with the session
+    cookie carried and a full browser header set + Referer, on both
+    HTTP/1.1 and HTTP/2; a sibling ww host times out. So a 401 here is
+    "blocked" with a joken_challenge note — NOT "dead" and NOT
+    "no_unwrapper": the host is up and the chain is real, it just
+    refuses a non-browser hop-2 request. Unlocking it needs a browser
+    capture of what the browser sends at hop 2 that stdlib does not.
+    Until then this resolver fails fast with that verdict instead of
+    burning the caller's budget on a host with no unwrapper.
+
+    PARKLOGIC (uploadever.in — a PARKED domain; this is where the
+    stored links live):
+
+        hop 0  GET uploadever.in/d/<id>               200, a 5,594 B
+               "Redirecting..." page (Server: openresty) whose JS
+               fingerprints the browser and POSTs it to
+               router.parklogic.com/d/<id>
+        hop 1  POST the fingerprint to the router    200, a redirect URL
+        hop 2  GET the redirect URL                  a news portal
+               (HeadlineLogic), not a file
+
+    Three .in file ids (3fAl, 3fAu, 3fAt) all redirect to the same
+    news portal, so a .in link is "dead" with a parked-domain note:
+    the domain serves monetization, not files. The fingerprint POST
+    itself works from stdlib (the router accepted a fabricated
+    fingerprint live), so the "dead" verdict is proven, not assumed.
+
+    TLS (2026-12-08): the stored links are on uploadever.in, whose leaf
+    is signed by the Let's Encrypt YE1 intermediate (chain leaf <- YE1
+    <- Root YE <- ISRG Root X2). The server sends only leaf + YE1 and
+    Root YE is not yet in the system CA store, so the default context
+    fails it (verify code 20, "unable to get local issuer certificate").
+    `_build_ssl_context` loads the bundled LE Y-hierarchy chain
+    (certs/le-y-chain.pem) as additional trust anchors, which makes
+    hop 0 verify. uploadever.com uses YR1 and already verified.
+
+    With verify=True a minted link is Range-probed and only a 206 with
+    real video bytes is "active". `fetch` defaults to the cookie-jar
+    fetch (one jar for the whole chain — the sid cookie set at hop 0
+    must ride hops 1 and 2); an injected fetch must honour
+    follow=False for hop 1 and method/data for the ParkLogic POST.
+    """
+    fetch = fetch or _cookie_jar_fetch()
+    result = _new_result(SERVICE_UPLOADEVER, url)
+    if not is_uploadever_url(url):
+        result["status"] = "unknown"
+        result["notes"].append("not an uploadever URL")
+        return result
+
+    # Hop 0: the file page. Its shape decides the flow.
+    status, body, _headers, _final = fetch(url)
+    if status != 200:
+        return _uploadever_http_status(result, status, "hop 0")
+    page = _page_text(body)
+    ch1_match = UPLOADEVER_CH1_RE.search(page)
+    if ch1_match:
+        return _uploadever_joken_chain(fetch, result, ch1_match.group("url"), verify)
+    if (UPLOADEVER_PARKLOGIC_PAYLOAD_RE.search(page)
+            and UPLOADEVER_PARKLOGIC_ROUTER_RE.search(page)):
+        return _uploadever_parklogic_chain(fetch, result, page, verify)
+    if UPLOADEVER_NOT_FOUND_RE.search(page):
+        result["status"] = "dead"
+        result["notes"].append("uploadever page says the file cannot be found")
+    else:
+        result["status"] = "unknown"
+        result["notes"].append("uploadever page carries no Joken challenge or ParkLogic payload")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # streamtape
 # ---------------------------------------------------------------------------
 
@@ -5902,6 +6212,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_CASTLE, is_castle_page, unwrap_castle),
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
+    (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
 
@@ -5929,6 +6240,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_MOVIEBOX: unwrap_moviebox,
     SERVICE_CASTLE: unwrap_castle,
     SERVICE_PHOTOJIN: unwrap_photojin,
+    SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,
     SERVICE_VIBUXER: unwrap_vibuxer,

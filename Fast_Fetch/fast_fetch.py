@@ -435,10 +435,21 @@ SITE_HOSTS = {
     "themoviebox.xyz": "themoviebox",
     "aryplus.tv": "aryplus",
     "multimovies.courses": "multimovies",
+    # Live 2026-12-08 (domain re-discovery): the 7 sites below moved;
+    # each new host was verified to serve its site (direct GET, correct
+    # title, live wp-json posts where applicable). The old hosts stay:
+    # they are rewrite history and may still redirect.
+    "multimovies.bar": "multimovies",
     "desicinemas.pk": "desicinemas",
     "bolly4uz.click": "bolly4u",
+    "bolly4u.fly": "bolly4u",
     "vegamovies.lease": "vegamovies",
+    "vegamoviez.cv": "vegamovies",
     "katmoviehd.top": "katmoviehd",
+    "7starhd.domains": "7starhd",
+    "9xmovie.deal": "9xmovies",
+    "filmyzilla95.com": "filmyzilla",
+    "xprimehub.rest": "xprimehub",
 }
 
 
