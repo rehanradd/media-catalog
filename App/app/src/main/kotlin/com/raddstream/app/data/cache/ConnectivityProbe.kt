@@ -26,6 +26,15 @@ class ConnectivityProbe @Inject constructor(
 
     fun current(): NetworkClass = current(context)
 
+    /**
+     * The platform's estimated first-hop downstream bandwidth in kbps, or 0
+     * when the platform does not know. The auto default reads this once at
+     * arm time: a slow link starts at 480p instead of stalling at 720p.
+     * It fails to 0 (unknown, never slow): a missing estimate must not
+     * penalise a link that might be fast.
+     */
+    fun downstreamBandwidthKbps(): Long = downstreamBandwidthKbps(context)
+
     companion object {
         /**
          * The same read, without injection — the player service is a plain
@@ -53,6 +62,21 @@ class ConnectivityProbe @Inject constructor(
                 }
             }
         }.getOrDefault(NetworkClass.MOBILE)
+
+        /**
+         * The same read, without injection — see [current]: the player
+         * ViewModel reads the estimate at arm time, next to the network
+         * class it already reads there. 0 when the platform does not know
+         * (pre-M has no active-network capabilities to read), or refuses.
+         */
+        fun downstreamBandwidthKbps(context: Context): Long = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return 0L
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0L
+            val network = cm.activeNetwork ?: return 0L
+            val caps = cm.getNetworkCapabilities(network) ?: return 0L
+            caps.linkDownstreamBandwidthKbps.toLong().coerceAtLeast(0L)
+        }.getOrDefault(0L)
     }
 
     /**
