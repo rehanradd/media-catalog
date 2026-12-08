@@ -38,6 +38,9 @@ import com.raddstream.app.network.models.EpisodeOffsetRequest
 import com.raddstream.app.network.models.EpisodeOffsetResponse
 import com.raddstream.app.network.models.LinkReportRequest
 import com.raddstream.app.network.models.LinkReportResponse
+import com.raddstream.app.network.models.ProbeAssignResponse
+import com.raddstream.app.network.models.ProbeReportRequest
+import com.raddstream.app.network.models.ProbeReportResponse
 import com.raddstream.app.network.models.WireBrowseResponse
 import com.raddstream.app.network.models.WirePlayRequest
 import com.raddstream.app.network.models.WirePlayResponse
@@ -584,6 +587,40 @@ interface RaddStreamApi {
         @Path("handle") handle: String,
         @Body body: LinkReportRequest,
     ): LinkReportResponse
+
+    // ── Device prober (design device-probe-ranking-design-20261208.md §2) ──
+    //
+    // The server half is already live. The token is a per-install random
+    // UUID (see DeviceTokenStore); the server stores only its SHA-256
+    // hash, so no hash is ever sent in a body — the header IS the auth.
+    // Assignment-only: the app probes only the handles assign returns,
+    // and reports only those handles, in ONE batch call per batch.
+
+    /**
+     * GET /api/v2/probes/assign — one leased batch of links to check.
+     * `limit` asks for at most this many; the server never hands out more
+     * than the remote-config `probe_batch_size` either way. An empty list
+     * is "no work yet" (kill switch off, frequency window, daily cap),
+     * not an error.
+     */
+    @GET("api/v2/probes/assign")
+    suspend fun getProbeAssignments(
+        @Header("X-Device-Token") deviceToken: String,
+        @Query("limit") limit: Int,
+    ): ProbeAssignResponse
+
+    /**
+     * POST /api/v2/probes/report — ONE batch call for a whole packet of
+     * probe results (owner hard rule: never one call per check). At most
+     * 100 results, at most 1 batch / 5 min, at most `probe_daily_cap` /
+     * day — past any of them the server answers 429 + `Retry-After`,
+     * which the caller obeys instead of retrying.
+     */
+    @POST("api/v2/probes/report")
+    suspend fun reportProbeResults(
+        @Header("X-Device-Token") deviceToken: String,
+        @Body body: ProbeReportRequest,
+    ): ProbeReportResponse
 
     /**
      * POST /api/v2/episodes/{episodeId}/offset — a learned pack offset

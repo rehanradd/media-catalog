@@ -141,6 +141,19 @@ internal fun DisclaimerDialog(
                                 "it only opens links that are already public, like a web browser.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        // Device prober (design §8): the disclosure viewers
+                        // actually read before "I understand" — one line in
+                        // the summary, in the app's own strings. The full
+                        // paragraph lives in the panel-served text and the
+                        // repo DISCLAIMER.md (owner-only); this line only
+                        // names the mechanism, it never rewrites the terms.
+                        Text(
+                            "${Brand.name} is free. While you use it, your phone quietly checks " +
+                                "a few video links (a few kilobytes each) so broken links get " +
+                                "replaced and the app keeps working for everyone. No personal " +
+                                "information is sent. You can turn this off in Settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         if (disclaimer.email.isNotBlank()) {
                             Text(
                                 "If you own content shown here, email ${disclaimer.email} — " +

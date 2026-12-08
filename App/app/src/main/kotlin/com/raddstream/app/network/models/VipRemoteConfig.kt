@@ -158,6 +158,42 @@ data class VipRemoteConfig(
      * what the app remembers having shown, so a new version is shown once more.
      */
     val disclaimer: PanelDisclaimer = PanelDisclaimer(),
+    /**
+     * The operator's device-prober block, published under `probe` on the
+     * same body (design §10.2). Null from a deployment that predates the
+     * prober keys — the watcher then leaves the stored config alone, so
+     * an old server never overwrites the operator's live values with
+     * shipped defaults. The server publishes the short key names
+     * (`enabled`, `frequency`, `batch_size`, … — see
+     * `Fast_Fetch/admin_panel.py::_probe_public`); the long
+     * `probe_*` spellings are accepted as alternates.
+     */
+    @SerializedName("probe")
+    val probe: VipRemoteProbe? = null,
+)
+
+/**
+ * The raw prober block exactly as the server publishes it. Every field is
+ * nullable because a partial block must read as "not said", never as a
+ * value — [com.raddstream.app.data.probe.ProbeConfig.resolve] applies the
+ * shipped defaults and the defensive clamps (§10.2). This class holds no
+ * rule of its own: a bad value is clamped at resolve time, never here.
+ */
+data class VipRemoteProbe(
+    @SerializedName(value = "enabled", alternate = ["probe_enabled"])
+    val enabled: Boolean? = null,
+    @SerializedName(value = "frequency", alternate = ["probe_frequency"])
+    val frequency: String? = null,
+    @SerializedName(value = "batch_size", alternate = ["probe_batch_size"])
+    val batchSize: Int? = null,
+    @SerializedName(value = "daily_cap", alternate = ["probe_daily_cap"])
+    val dailyCap: Int? = null,
+    @SerializedName(value = "assign_policy", alternate = ["probe_assign_policy"])
+    val assignPolicy: String? = null,
+    @SerializedName(value = "assign_target", alternate = ["probe_assign_target"])
+    val assignTarget: String? = null,
+    @SerializedName(value = "min_recheck_interval", alternate = ["probe_min_recheck_interval"])
+    val minRecheckInterval: Int? = null,
 )
 
 /**

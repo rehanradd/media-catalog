@@ -267,6 +267,7 @@ internal data class SettingsActions(
     val onSetDownloadsForYouCapGb: (Int) -> Unit = {},
     val onSetLanShareEnabled: (Boolean) -> Unit = {},
     val onSetAnalyticsConsent: (Boolean) -> Unit = {},
+    val onSetProbeEnabled: (Boolean) -> Unit = {},
     val onOpenContactForm: () -> Unit = {},
     val onCloseContactForm: () -> Unit = {},
     val onOpenDisclaimer: () -> Unit = {},
@@ -380,6 +381,7 @@ fun SettingsScreen(
             onSetDownloadsForYouCapGb = viewModel::setDownloadsForYouCapGb,
             onSetLanShareEnabled = viewModel::setLanShareEnabled,
             onSetAnalyticsConsent = viewModel::setAnalyticsConsent,
+            onSetProbeEnabled = viewModel::setProbeEnabled,
             onOpenContactForm = viewModel::openContactForm,
             onCloseContactForm = viewModel::closeContactForm,
             onOpenDisclaimer = viewModel::openDisclaimer,
@@ -554,11 +556,12 @@ internal fun SettingsContent(
     val showContact = settingsQueryMatches(searchQuery, "contact", "email", "write", "report", "problem", "payment", "takedown")
     val showDisclaimer = settingsQueryMatches(searchQuery, "disclaimer", "read", "legal")
     val showAnalytics = settingsQueryMatches(searchQuery, "anonymous", "usage totals", "analytics", "share", "plays", "crashes")
+    val showProbe = settingsQueryMatches(searchQuery, "links", "working", "broken links", "help keep", "probe", "checks")
     val showAbout = settingsQueryMatches(searchQuery, "about", "version", "build", "made for watching")
     val showAdvancedCard = settingsQueryMatches(searchQuery, "advanced", "catalog", "server", "address", "connected", "change", "save")
     val showPlaybackGroup = showContentPreference || showLanguages || showPlaybackDisplay || showAudio || showPlayer || showKidsLock || showWatchHistory
     val showDownloadsGroup = showOffline || showShare
-    val showAboutGroup = showHelp || showContact || showDisclaimer || showAnalytics || showAbout || showAdvancedCard
+    val showAboutGroup = showHelp || showContact || showDisclaimer || showAnalytics || showProbe || showAbout || showAdvancedCard
     val showAccountGroup = showVip || showAccount
     val anyCardVisible = showPlaybackGroup || showDownloadsGroup || showAboutGroup || showAccountGroup
 
@@ -1334,7 +1337,7 @@ internal fun SettingsContent(
                         // throughput — so Auto starts low. A fixed choice keeps its
                         // band exactly.
                         Text(
-                            "The quality a new title starts on. Auto starts low and steps up as your connection allows; a fixed choice starts there and stays.",
+                            "The quality a new title starts on. Auto starts at the best quality for your device and connection, and steps down if playback stalls; a fixed choice starts there and stays.",
                             style = settingsHelperStyle(),
                         )
 
@@ -1648,6 +1651,28 @@ internal fun SettingsContent(
                             checked = state.analyticsConsent == true,
                             onCheckedChange = actions.onSetAnalyticsConsent,
                             label = "Share anonymous totals",
+                        )
+                    }
+                }
+                // ── Help keep links working (device prober, design §5) ────────
+                // While the app is in use with internet on, the phone quietly
+                // checks a few video links (a few kilobytes each) so broken
+                // links get replaced. No personal information is sent. Off
+                // stops the checks and the reports; the app works the same
+                // without it. Default ON; the operator can also stop the
+                // whole fleet from the panel, with no app update.
+                if (showProbe) {
+                    SettingsCard(title = "Help keep links working") {
+                        Text(
+                            "While you use ${Brand.name}, your phone quietly checks a few video " +
+                                "links (a few kilobytes each) so broken links get replaced and " +
+                                "the app keeps working for everyone. No personal information is sent.",
+                            style = settingsHelperStyle(),
+                        )
+                        SwitchRow(
+                            checked = state.probeEnabled,
+                            onCheckedChange = actions.onSetProbeEnabled,
+                            label = "Help keep links working",
                         )
                     }
                 }
