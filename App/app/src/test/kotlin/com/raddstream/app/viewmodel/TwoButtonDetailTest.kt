@@ -1177,4 +1177,119 @@ class TwoButtonDetailTest {
         // The same percent twice in a row never publishes.
         assertFalse(shouldPublishDownloadProgress(at58, at58.copy(), lastPublishMs = 1_000L, nowMs = 5_000L))
     }
+
+    // ── Season quality switch (Dec 2026): one band per episode ──
+
+    /** A ladder of direct files only (no HLS), Auto pointing at 720p. */
+    private fun fileLadder(autoBand: String? = "720p") = LadderForScope(
+        options = listOf(
+            option("1080p", "1080p Full HD", sizeBytes = 1_073_741_824L, copies = 3),
+            option("720p", "720p HD"),
+            option("480p", "480p", sizeBytes = 800_000_000L),
+        ),
+        autoBand = autoBand,
+        downloadOnlyBands = emptyList(),
+    )
+
+    @Test
+    fun episodeBandPrefOutranksWorkPickAndAuto() {
+        val ladder = fileLadder()
+        // The episode's own pick wins over the work pick and Auto.
+        assertEquals("1080p", resolveEpisodePlayBand(ladder, "1080p", "720p", dataSaver = false, onWifi = true))
+        // The work pick wins over Auto when the episode has no pick.
+        assertEquals("480p", resolveEpisodePlayBand(ladder, null, "480p", dataSaver = false, onWifi = true))
+        // Auto resolves to its own pointer when nothing is picked.
+        assertEquals("720p", resolveEpisodePlayBand(ladder, null, LadderForScope.AUTO, dataSaver = false, onWifi = true))
+        assertEquals("720p", resolveEpisodePlayBand(ladder, null, null, dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun episodeBandStalePickFallsThroughToAuto() {
+        val ladder = fileLadder()
+        // A pick naming a band this episode has no copy in is ignored.
+        assertEquals("720p", resolveEpisodePlayBand(ladder, "2160p", null, dataSaver = false, onWifi = true))
+        // A stale work pick falls through the same way.
+        assertEquals("720p", resolveEpisodePlayBand(ladder, null, "2160p", dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun episodeBandDataSaverCapsAutoButNeverAnExplicitPick() {
+        val ladder = fileLadder()
+        // Mobile data + Data Saver: Auto starts at 480p.
+        assertEquals("480p", resolveEpisodePlayBand(ladder, null, null, dataSaver = true, onWifi = false))
+        // An explicit pick is the viewer's decision — never capped.
+        assertEquals("1080p", resolveEpisodePlayBand(ladder, "1080p", null, dataSaver = true, onWifi = false))
+        assertEquals("1080p", resolveEpisodePlayBand(ladder, null, "1080p", dataSaver = true, onWifi = false))
+        // On Wi-Fi, Data Saver does not cap Auto.
+        assertEquals("720p", resolveEpisodePlayBand(ladder, null, null, dataSaver = true, onWifi = true))
+        // Data Saver off: no cap on mobile data either.
+        assertEquals("720p", resolveEpisodePlayBand(ladder, null, null, dataSaver = false, onWifi = false))
+    }
+
+    @Test
+    fun episodeBandDataSaverKeepsItsBandWhenNo480pExists() {
+        val no480 = LadderForScope(
+            options = listOf(option("1080p", "1080p Full HD"), option("720p", "720p HD")),
+            autoBand = "720p",
+            downloadOnlyBands = emptyList(),
+        )
+        // No 480p rung to cap to: Auto keeps its own band.
+        assertEquals("720p", resolveEpisodePlayBand(no480, null, null, dataSaver = true, onWifi = false))
+    }
+
+    @Test
+    fun episodeBandResolvesAnHlsAutoPointer() {
+        // The test ladder's 480p rung is an HLS playlist; when Auto
+        // points at it, the band still resolves — the sheet can play
+        // it, and the chip names it.
+        assertEquals("480p", resolveEpisodePlayBand(ladder(autoBand = "480p"), null, null, dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun episodeBandIsNullWhenNothingCanPlay() {
+        assertNull(resolveEpisodePlayBand(LadderForScope.EMPTY, null, null, dataSaver = false, onWifi = true))
+        val providerOnly = LadderForScope(
+            options = listOf(option("720p", "720p HD", isProviderPage = true)),
+            autoBand = "720p",
+            downloadOnlyBands = emptyList(),
+        )
+        assertNull(resolveEpisodePlayBand(providerOnly, null, null, dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun episodeChipLabelNamesThePickOrAuto() {
+        val ladder = fileLadder()
+        assertEquals("1080p", episodePlayBandChipLabel(ladder, "1080p", null, dataSaver = false, onWifi = true))
+        assertEquals("Auto · 720p", episodePlayBandChipLabel(ladder, null, null, dataSaver = false, onWifi = true))
+        assertEquals("Auto · 480p", episodePlayBandChipLabel(ladder, null, null, dataSaver = true, onWifi = false))
+        assertNull(episodePlayBandChipLabel(LadderForScope.EMPTY, null, null, dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun batchRecommendedBandPrefers720pAndCapsOnMobileData() {
+        val bands = listOf("1080p", "720p", "480p")
+        assertEquals("720p", batchRecommendedBand(bands, dataSaver = false, onWifi = true))
+        // Mobile data + Data Saver: the season default drops to 480p.
+        assertEquals("480p", batchRecommendedBand(bands, dataSaver = true, onWifi = false))
+        // No 720p anywhere: the best band every episode shares.
+        assertEquals("1080p", batchRecommendedBand(listOf("1080p", "480p"), dataSaver = false, onWifi = true))
+        assertNull(batchRecommendedBand(emptyList(), dataSaver = false, onWifi = true))
+    }
+
+    @Test
+    fun nextEpisodeWithCopySkipsEpisodesWithoutOne() {
+        val hasCopy: (Int, Int) -> Boolean = { season, episode ->
+            // S1 E2 has no copy; every other episode does.
+            !(season == 1 && episode == 2)
+        }
+        assertEquals(1 to 3, nextEpisodeWithCopy(layout(), 1, 1, hasCopy))
+        // From S1 E3, the next copy is in season 2.
+        assertEquals(2 to 1, nextEpisodeWithCopy(layout(), 1, 3, hasCopy))
+        // Nothing after the last episode.
+        assertNull(nextEpisodeWithCopy(layout(), 2, 1, hasCopy))
+        // Nothing has a copy at all.
+        assertNull(nextEpisodeWithCopy(layout(), 1, 1) { _, _ -> false })
+        // No layout at all.
+        assertNull(nextEpisodeWithCopy(null, 1, 1, hasCopy))
+    }
 }

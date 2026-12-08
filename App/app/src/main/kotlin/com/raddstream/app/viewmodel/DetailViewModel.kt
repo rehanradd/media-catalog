@@ -208,6 +208,15 @@ data class DetailUiState(
     /** null / [LadderForScope.AUTO] = let the ladder's own pointer choose the rung. */
     val selectedBand: String? = LadderForScope.AUTO,
     /**
+     * Season quality switch (Dec 2026): the band this viewer picked
+     * for ONE episode (from its row chip or its play sheet), keyed by
+     * (season, episode). An episode's own pick outranks the
+     * whole-work [selectedBand]; Auto clears it (back to the work
+     * pick). Only the pick is stored — the ladder decides whether it
+     * still names a playable rung on that episode.
+     */
+    val episodeBandPrefs: Map<Pair<Int, Int>, String> = emptyMap(),
+    /**
      * APP-02 (Phase 4): the selector's chips, as playable options in
      * ladder order — one per verified-active band (locked bands included;
      * dead bands and provider pages omitted). Empty until the ladder
@@ -1739,7 +1748,7 @@ class DetailViewModel @Inject constructor(
                 _uiState.update { it.copy(actionMessage = "No working link right now. Try again later.") }
                 return
             }
-            playEpisodeDecision(next.first, next.second)
+            playEpisodeAtPreferredBand(next.first, next.second)
             return
         }
         val ladder = state.ladder
@@ -1794,18 +1803,20 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
-     * Play one episode: its best print, 1 tap, when it has no ladder or
-     * an HLS stream — or its first-tap rung through the ladder path when
-     * it has two or more direct files (APP-01, Phase 4): the picked rung,
-     * else the ladder's first-tap rung, so the in-player switch is armed
-     * for the episode actually playing. A series episode with no
-     * per-episode ladder at all still plays (the player picks the
+     * Season quality switch (Dec 2026): play one episode at the band
+     * it will play — its own pick, the whole-work pick, then Auto
+     * (see [episodePlayBand]). One tap, instant, and the in-player
+     * switch is armed with that episode's own rungs (the ladder
+     * handed to [playLadder] is the episode's, not the work's).
+     * When the episode has no ladder or an HLS stream, the print
+     * path plays instead, exactly as before. A series episode with
+     * no per-episode ladder at all still plays (the player picks the
      * picture); the in-player switch is armed from the episode ladder
-     * inside [playV2Bundle] when one exists, and stays unarmed when it
-     * does not — that gap is a known limitation, recorded in the Phase 1
-     * checkpoint.
+     * inside [playV2Bundle] when one exists, and stays unarmed when
+     * it does not — that gap is a known limitation, recorded in the
+     * Phase 1 checkpoint.
      */
-    private fun playEpisodeDecision(season: Int, episode: Int) {
+    fun playEpisodeAtPreferredBand(season: Int, episode: Int) {
         val ladder = ladderForEpisode(season, episode)
         val playable = ladder.options.filter { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
         if (playable.isEmpty() || playable.any { isHlsOption(it) }) {
@@ -1816,7 +1827,8 @@ class DetailViewModel @Inject constructor(
         // Same invariant as playPrimary (review RISK-c): `first` is
         // non-null whenever `playable` is non-empty; the null case falls
         // through to playEpisode below.
-        val first = selectedRungFor(ladder, _uiState.value.selectedBand) ?: firstTapOption(ladder)
+        val band = episodePlayBand(season, episode)
+        val first = band?.let { selectedRungFor(ladder, it) } ?: firstTapOption(ladder)
         if (first != null) {
             beginPlayResolve()
             playLadder(first, ladder = ladder, season = season, episode = episode)
@@ -1824,6 +1836,100 @@ class DetailViewModel @Inject constructor(
         }
         beginPlayResolve()
         playEpisode(season, episode)
+    }
+
+    /**
+     * Season quality switch (Dec 2026): the band one episode row
+     * will play — its own pick, the whole-work pick, then Auto.
+     * Null when the episode has no playable rung at all.
+     */
+    fun episodePlayBand(season: Int, episode: Int): String? {
+        val ladder = ladderForEpisode(season, episode)
+        return resolveEpisodePlayBand(
+            ladder,
+            _uiState.value.episodeBandPrefs[season to episode],
+            _uiState.value.selectedBand,
+            dataSaver,
+            onWifi,
+        )
+    }
+
+    /**
+     * Season quality switch (Dec 2026): the short label the episode
+     * row's quality chip shows — "720p", or "Auto · 720p" when Auto
+     * chose it. Null when the episode has no playable rung: the row
+     * shows "No copy" instead.
+     */
+    fun episodePlayBandLabel(season: Int, episode: Int): String? {
+        val ladder = ladderForEpisode(season, episode)
+        return episodePlayBandChipLabel(
+            ladder,
+            _uiState.value.episodeBandPrefs[season to episode],
+            _uiState.value.selectedBand,
+            dataSaver,
+            onWifi,
+        )
+    }
+
+    /**
+     * Season quality switch (Dec 2026): whether the episode has a
+     * copy that can be saved — the download icon is veiled when it
+     * has none, instead of opening a sheet with nothing in it.
+     */
+    fun episodeHasDownloadCopy(season: Int, episode: Int): Boolean {
+        val ladder = ladderForEpisode(season, episode)
+        return ladder.options.any { !it.isProviderPage && it.streamId.isNotBlank() }
+    }
+
+    /**
+     * Season quality switch (Dec 2026): open the quality sheet for
+     * ONE episode — every band that episode has a working link in.
+     * A tap on a band plays it and remembers it for that episode
+     * (see [playSheetOption]); the row chip then shows the pick.
+     * An episode with no playable copy says so and names the next
+     * episode that does have one, instead of opening an empty sheet.
+     */
+    fun openEpisodePlaySheet(season: Int, episode: Int) {
+        val ladder = ladderForEpisode(season, episode)
+        if (ladder.options.none { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }) {
+            _uiState.update { it.copy(actionMessage = noCopyMessage(season, episode, forDownload = false)) }
+            return
+        }
+        openSheet(QualitySheetMode.PLAY, ladder, season, episode)
+    }
+
+    /**
+     * Season quality switch (Dec 2026): the same sheet, for saving
+     * instead of playing — every band that episode has a file in.
+     * A tap on a band saves it at that band.
+     */
+    fun openEpisodeDownloadSheet(season: Int, episode: Int) {
+        val ladder = ladderForEpisode(season, episode)
+        if (ladder.options.none { !it.isProviderPage && it.streamId.isNotBlank() }) {
+            _uiState.update { it.copy(actionMessage = noCopyMessage(season, episode, forDownload = true)) }
+            return
+        }
+        openSheet(QualitySheetMode.DOWNLOAD, ladder, season, episode)
+    }
+
+    /**
+     * Season quality switch (Dec 2026): the message when an episode
+     * has no copy — it names the next episode that does, so the
+     * viewer is never left at a dead end.
+     */
+    private fun noCopyMessage(season: Int, episode: Int, forDownload: Boolean): String {
+        val next = nextEpisodeWithCopy(_uiState.value.layout, season, episode) { s, e ->
+            ladderForEpisode(s, e).options.any {
+                if (forDownload) !it.isProviderPage && it.streamId.isNotBlank()
+                else it.playsHere && !it.isProviderPage && it.streamId.isNotBlank()
+            }
+        }
+        val verb = if (forDownload) "Nothing to save for" else "Nothing playable on"
+        return if (next != null) {
+            "$verb S${season} E$episode yet — S${next.first} E${next.second} has a copy."
+        } else {
+            "$verb S${season} E$episode yet."
+        }
     }
 
     /** Open the quality sheet in one mode, for one ladder and scope. */
@@ -1909,6 +2015,19 @@ class DetailViewModel @Inject constructor(
     fun playSheetOption(option: QualityOption) {
         val sheet = _uiState.value.qualitySheet ?: return
         _uiState.update { it.copy(qualitySheet = null) }
+        // Season quality switch (Dec 2026): a band picked from an
+        // episode's own sheet is that episode's pick from now on —
+        // the row chip shows it, and the next row tap plays it. The
+        // PLAY sheet is only ever opened for one episode (see
+        // [openEpisodePlaySheet]), so the sheet always carries that
+        // episode's scope; a movie never opens a PLAY sheet.
+        val season = sheet.season
+        val episode = sheet.episode
+        if (season != null && episode != null) {
+            _uiState.update { state ->
+                state.copy(episodeBandPrefs = state.episodeBandPrefs + ((season to episode) to option.band))
+            }
+        }
         if (option.isProviderPage) {
             playLadder(option, ladder = sheet.ladder, season = sheet.season, episode = sheet.episode)
             return
@@ -2204,7 +2323,6 @@ class DetailViewModel @Inject constructor(
                         episode = next.second,
                         nextEpisodeRow = nextRow,
                         wholeSeasonRow = wholeRow,
-                        wholeSeasonPlan = plan,
                         wholeSeasonNumber = next.first,
                         title = state.post?.let { post -> post.cleanTitle ?: post.title },
                     ),
@@ -2229,43 +2347,35 @@ class DetailViewModel @Inject constructor(
         openSheet(QualitySheetMode.DOWNLOAD, ladder, null, null)
     }
 
-    /** A series row tapped in the Download sheet: next episode, or the whole season. */
+    /**
+     * Season quality switch (Dec 2026): a series row tapped in the
+     * Download sheet. Neither row downloads at once any more — each
+     * opens the band choice, so the viewer picks the quality instead
+     * of the app forcing one. "Next episode" opens the episode
+     * DOWNLOAD sheet on the sheet's own verified ladder (the prepare
+     * answer, not the episode's unverified ladder); "Whole season"
+     * opens the batch sheet for the season (one band for every
+     * episode, see [openDownloadSeasonSheet]).
+     */
     fun downloadSeriesRow(kind: SeriesDownloadKind) {
         val sheet = _uiState.value.qualitySheet ?: return
         _uiState.update { it.copy(qualitySheet = null) }
         when (kind) {
             SeriesDownloadKind.NEXT_EPISODE -> {
-                val option = sheet.recommendedBand?.let { sheet.ladder.optionFor(it) }
-                    ?: sheet.ladder.autoOption
-                if (option == null) {
+                val season = sheet.season ?: return
+                val episode = sheet.episode ?: return
+                if (sheet.ladder.options.none { !it.isProviderPage && it.streamId.isNotBlank() }) {
                     _uiState.update { it.copy(actionMessage = "Nothing to save for this episode.") }
                     return
                 }
-                keepRung(option)
+                openSheet(QualitySheetMode.DOWNLOAD, sheet.ladder, season, episode)
             }
             SeriesDownloadKind.WHOLE_SEASON -> {
-                val plan = sheet.wholeSeasonPlan
-                val number = sheet.wholeSeasonNumber
-                if (plan == null || number == null) return
-                startSeasonDownload(plan, number)
+                val number = sheet.wholeSeasonNumber ?: return
+                val season = _uiState.value.layout?.seasons?.firstOrNull { it.number == number } ?: return
+                openDownloadSeasonSheet(season)
             }
         }
-    }
-
-    /**
-     * The episode sheet's row tap: download that episode at once, at
-     * the recommended quality — the row IS the confirmation (2 taps
-     * total: "Download an episode", then the episode).
-     */
-    fun downloadEpisode(season: Int, episode: Int) {
-        val ladder = ladderForEpisode(season, episode)
-        val band = recommendedBandFor(ladder, QualitySheetMode.DOWNLOAD, premiumAccess, freeQualityCap)
-        val option = band?.let { ladder.optionFor(it) } ?: ladder.autoOption
-        if (option == null) {
-            _uiState.update { it.copy(actionMessage = "Nothing to save for this episode.") }
-            return
-        }
-        keepRung(option)
     }
 
     /**
@@ -2286,7 +2396,12 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "These episodes have no quality in common to save.") }
             return
         }
-        val recommended = if ("720p" in bands) "720p" else bands.first()
+        // Season quality switch (Dec 2026): the batch opens
+        // pre-selected on 720p — pulled down to 480p on mobile data
+        // with Data Saver on, because a multi-episode download is
+        // the heaviest thing the app does. The viewer can still pick
+        // any band in the sheet; this is only the default.
+        val recommended = batchRecommendedBand(bands, dataSaver, onWifi) ?: bands.first()
         _uiState.update {
             it.copy(
                 qualitySheet = QualitySheetState(
@@ -2431,7 +2546,7 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "No working link right now. Try again later.") }
             return
         }
-        playEpisodeDecision(next.first, next.second)
+        playEpisodeAtPreferredBand(next.first, next.second)
     }
 
     /** The season screen's Play Season label: the next episode's quality, when one is named. */
@@ -2470,8 +2585,19 @@ class DetailViewModel @Inject constructor(
     }
 
     /** A dimmed tile tapped: say so in plain words, instead of doing nothing. */
-    fun onUnplayableEpisodeTapped(episode: Int) {
-        _uiState.update { it.copy(actionMessage = "Episode $episode has no working copy.") }
+    /**
+     * Season quality switch (Dec 2026): a dimmed tile tap — the
+     * episode has no working copy. When the season is known, the
+     * message names the next episode that does have one, so the
+     * viewer is never left at a dead end.
+     */
+    fun onUnplayableEpisodeTapped(episode: Int, season: Int? = null) {
+        val message = if (season != null) {
+            noCopyMessage(season, episode, forDownload = false)
+        } else {
+            "Episode $episode has no working copy."
+        }
+        _uiState.update { it.copy(actionMessage = message) }
     }
 
     /** [Try again] on the dead end: reload this title. */
@@ -3471,10 +3597,16 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
-     * 2-button detail (Nov 2026): open the Download sheet for one
-     * season — one row, "Whole season", with the episode count and the
-     * total size in front of the viewer. The row IS the confirmation;
-     * [startSeasonDownload] starts it.
+     * Season quality switch (Dec 2026): open the Download sheet for
+     * one season — as a batch, so the viewer picks ONE quality for
+     * the whole season (not the highest copy per episode, as the old
+     * plan did). The sheet offers only the bands every episode has
+     * a copy in, pre-selected on the Data Saver-aware default (see
+     * [openBatchDownloadSheet]); each episode then downloads at that
+     * band, with per-episode progress in Downloads. Packed episodes
+     * are skipped here: their file is the season pack, kept from its
+     * own banner, and downloading it once per episode would fetch
+     * the same file many times.
      */
     fun openDownloadSeasonSheet(season: SeasonGroup) {
         // MX #7 — Kids Lock: downloads are a locked surface.
@@ -3482,150 +3614,19 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(actionMessage = "Downloads are locked in Kids Mode.") }
             return
         }
-        val plan = seasonKeepPlan(season, premiumAccess, freeQualityCap)
-        if (plan.items.isEmpty()) {
+        val targets = season.episodes
+            .filter { !it.onlyPacked }
+            .filter { episode ->
+                ladderForEpisode(season.number, episode.numberWithinSeason).options.any {
+                    !it.isProviderPage && it.streamId.isNotBlank()
+                }
+            }
+            .map { BatchEpisodeTarget(season.number, it.numberWithinSeason) }
+        if (targets.isEmpty()) {
             _uiState.update { it.copy(actionMessage = "Nothing to download in this season yet.") }
             return
         }
-        val row = SeriesDownloadRow(
-            kind = SeriesDownloadKind.WHOLE_SEASON,
-            label = "Whole season",
-            detail = seasonKeepConfirmLine(
-                PendingSeasonKeep(season.number, plan.items, plan.lockedCount, plan.totalSizeBytes),
-                wifiOnlyDownloads,
-            ),
-        )
-        _uiState.update {
-            it.copy(
-                qualitySheet = QualitySheetState(
-                    mode = QualitySheetMode.DOWNLOAD,
-                    ladder = LadderForScope.EMPTY,
-                    recommendedBand = null,
-                    season = season.number,
-                    wholeSeasonRow = row,
-                    wholeSeasonPlan = plan,
-                    wholeSeasonNumber = season.number,
-                    title = _uiState.value.post?.let { post -> post.cleanTitle ?: post.title },
-                ),
-            )
-        }
-    }
-
-    /**
-     * 2-button detail (Nov 2026): start a whole-season download. Each
-     * episode goes through the same keep routing a single download would
-     * (engine for HLS, device file otherwise), decided per handle from
-     * the one metadata ask — so a season of mixed files and playlists
-     * still lands in the right system. The Wi-Fi gate is checked at the
-     * moment bytes would actually start. One refusal never stops the
-     * rest: a refused episode is counted, and the message at the end
-     * says how many of the season actually started. The snackbar offers
-     * "See downloads" instead of navigating away.
-     */
-    fun startSeasonDownload(plan: SeasonKeepPlan, seasonNumber: Int) {
-        // Data Saver mode (Dec 2026): Wi-Fi preference — the season no
-        // longer refuses outright. The target (HLS engine vs device file)
-        // is only known per episode, after the metadata ask, and the two
-        // targets differ: an HLS episode still refuses on mobile data
-        // (the engine has no deferral), while a device-file episode is
-        // enqueued and the download service defers it to Wi-Fi. The
-        // per-episode gate lives in the loop below, after routing.
-        val deferring = DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)
-        viewModelScope.launch {
-            var started = 0
-            var refused = 0
-            var spaceBlocked: FreeSpaceVerdict.NotEnough? = null
-            // Frame-audit D1: the first download this season started, so
-            // the live banner can track it.
-            var firstStarted: Pair<String, String>? = null
-            for (item in plan.items) {
-                // The same one-ask decision keep() makes per copy:
-                // the metadata answer decides which system owns it.
-                val meta = runCatching { catalogRepository.resolveStream(item.handle) }.getOrNull()
-                val target = if (meta != null && meta.success) keepTargetFor(meta.mimeType, meta.kind, meta.fileSizeBytes) else KeepTarget.DeviceFile
-                if (target == KeepTarget.EngineHls) {
-                    // Data Saver mode (Dec 2026): an HLS episode still
-                    // refuses on mobile data — the engine has no deferral.
-                    if (deferring) {
-                        refused++
-                        continue
-                    }
-                    if (keepViaEngine(item.handle, item.printLabel, item.title, item.sizeBytes, meta?.resumable ?: false, quiet = true)) {
-                        started++
-                    } else {
-                        refused++
-                    }
-                    continue
-                }
-                when (val room = deviceFileRoom(item.sizeBytes)) {
-                    is FreeSpaceVerdict.NotEnough -> {
-                        if (spaceBlocked == null) spaceBlocked = room
-                        refused++
-                        continue
-                    }
-                    is FreeSpaceVerdict.Ok -> Unit
-                }
-                // D10: the detail post's own poster rides along, so the
-                // device-file row paints real art. Defect C (8 Dec 2026):
-                // the rung's backups and band ride along too, so the
-                // episode fails over and switches to a resumable copy
-                // like a single download does. Reuse-proven-play-link
-                // (Dec 2026): the descriptor the resolve above already
-                // fetched rides along, so the episode costs one metadata
-                // ask instead of two.
-                when (deviceDownloads.enqueue(item.handle, item.title, item.printLabel, _uiState.value.post?.posterUrl, item.backupHandles, band = item.band, resolvedMeta = meta)) {
-                    is DeviceDownloadResult.Enqueued -> {
-                        started++
-                        if (firstStarted == null) firstStarted = item.handle to item.printLabel
-                    }
-                    is DeviceDownloadResult.NeedsPermission -> {
-                        _navEvents.emit(DetailNavigationEvent.DownloadNeedsPermission)
-                        return@launch
-                    }
-                    is DeviceDownloadResult.Refused -> refused++
-                }
-            }
-            val blocked = spaceBlocked
-            when {
-                started > 0 -> {
-                    _uiState.update {
-                        it.copy(
-                            actionMessage = if (deferring) {
-                                // Data Saver mode (Dec 2026): the queued
-                                // episodes wait for Wi-Fi — they are queued,
-                                // not downloading yet.
-                                if (refused > 0) {
-                                    "Season $seasonNumber: $started of ${plan.items.size} episodes queued — will download on Wi-Fi."
-                                } else {
-                                    "Season $seasonNumber queued — will download on Wi-Fi."
-                                }
-                            } else if (refused > 0) {
-                                "Season $seasonNumber: $started of ${plan.items.size} episodes started downloading."
-                            } else {
-                                "Season $seasonNumber started downloading."
-                            },
-                            snackbarActionLabel = "See downloads",
-                            snackbarAction = SnackbarAction.SEE_DOWNLOADS,
-                        )
-                    }
-                    // Frame-audit D1: the live banner tracks the first
-                    // download of the season.
-                    firstStarted?.let { (handle, label) -> armDownloadBanner(handle, label) }
-                }
-                blocked != null -> {
-                    _uiState.update {
-                        it.copy(
-                            actionMessage = notEnoughSpaceMessage(blocked.neededBytes, blocked.freeBytes),
-                            snackbarActionLabel = "Free space",
-                            snackbarAction = SnackbarAction.SEE_DOWNLOADS,
-                        )
-                    }
-                }
-                refused > 0 -> {
-                    _uiState.update { it.copy(actionMessage = "Season $seasonNumber could not start downloading.") }
-                }
-            }
-        }
+        openBatchDownloadSheet(targets)
     }
 
     /**
@@ -3638,7 +3639,7 @@ class DetailViewModel @Inject constructor(
      * [quiet] is for the season/batch loops, which report one total at
      * the end instead of one message per episode. The engine path
      * already checks its own storage; the device-file path's free-space
-     * check lives in [startKeep] / [startSeasonDownload].
+     * check lives in [startKeep] / [startBatchDownload].
      */
     private suspend fun keepViaEngine(
         handle: String,
@@ -4365,7 +4366,10 @@ class DetailViewModel @Inject constructor(
     fun playEpisode(season: Int, episode: Int) {
         val print = episodePlayPrint(_uiState.value.layout, season, episode)
         if (print == null) {
-            _uiState.update { it.copy(actionMessage = "Nothing playable on this episode yet.") }
+            // Season quality switch (Dec 2026): name the next episode
+            // that does have a copy, so the viewer is never left at a
+            // dead end.
+            _uiState.update { it.copy(actionMessage = noCopyMessage(season, episode, forDownload = false)) }
             return
         }
         playPrint(print)

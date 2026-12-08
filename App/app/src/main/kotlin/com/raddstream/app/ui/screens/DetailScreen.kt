@@ -722,16 +722,21 @@ fun DetailScreen(
                 // P1-8 (Nov 2026): the season the dropdown shows — the
                 // ViewModel publishes the next unwatched season first,
                 // then the resume season, then Season 1; a tap in the
-                // dropdown re-publishes it. The download tap goes
-                // through the same storage-permission wrapper as the
-                // primary Download button.
+                // dropdown re-publishes it. The episode row plays at
+                // the episode's own band (its pick, the Video-row pick,
+                // then Auto); the download icon opens that episode's
+                // quality sheet instead of saving the recommended band
+                // silently. The sheet's own row taps go through the
+                // storage-permission wrapper (see the sheet wiring
+                // below), so opening the sheet needs none here.
                 episodeProgress = state.episodeProgress,
                 episodeRowSeason = state.episodeRowSeason,
                 nextEpisode = state.nextEpisode,
-                onPlayEpisode = viewModel::playEpisode,
-                onDownloadEpisode = { season, episode ->
-                    downloadWithStoragePermission { viewModel.downloadEpisode(season, episode) }
-                },
+                onPlayEpisode = viewModel::playEpisodeAtPreferredBand,
+                onDownloadEpisode = viewModel::openEpisodeDownloadSheet,
+                episodeQualityLabel = viewModel::episodePlayBandLabel,
+                onEpisodeQualityClick = viewModel::openEpisodePlaySheet,
+                episodeHasDownload = viewModel::episodeHasDownloadCopy,
                 // P1-8 (Nov 2026): a whole-season file is one video, not
                 // episodes — the inline pack row plays / keeps it through
                 // the same print calls the season sub-page used.
@@ -1156,6 +1161,20 @@ internal fun DetailContent(
     onPlayEpisode: (Int, Int) -> Unit = { _, _ -> },
     onDownloadEpisode: (Int, Int) -> Unit = { _, _ -> },
     /**
+     * Season quality switch (Dec 2026): the band one episode row
+     * will play ("720p", or "Auto · 720p"), or null when it has no
+     * playable copy — the row then shows "No copy". Null (the
+     * default) means the caller provides no quality info at all, and
+     * the row shows neither a chip nor "No copy" — so tests and
+     * previews that pass nothing keep their existing screenshots.
+     * The chip tap opens that episode's quality sheet;
+     * [episodeHasDownload] veils the download icon when the episode
+     * has no copy to save.
+     */
+    episodeQualityLabel: ((Int, Int) -> String?)? = null,
+    onEpisodeQualityClick: (Int, Int) -> Unit = { _, _ -> },
+    episodeHasDownload: (Int, Int) -> Boolean = { _, _ -> true },
+    /**
      * P1-8 (Nov 2026): a whole-season file's own Play / Download —
      * the pack row's taps. A season with episodes never calls these;
      * a pack-only season never calls the episode taps above.
@@ -1573,6 +1592,16 @@ internal fun DetailContent(
                         key = { "episode-${selectedSeason.number}-${it.numberWithinSeason}" },
                     ) { episode ->
                         Box(pageSides) {
+                            // Season quality switch (Dec 2026): the chip
+                            // shows the band this episode will play, or
+                            // "No copy" when it has none — but only when
+                            // the caller provides quality info at all
+                            // (episodeQualityLabel null = no chip, so
+                            // tests and previews keep their screenshots).
+                            val label = episodeQualityLabel?.invoke(
+                                selectedSeason.number,
+                                episode.numberWithinSeason,
+                            )
                             EpisodeListRow(
                                 episode = episode,
                                 isWatched = episodeProgress[selectedSeason.number to episode.numberWithinSeason]?.watched == true,
@@ -1580,6 +1609,14 @@ internal fun DetailContent(
                                 onPlay = { onPlayEpisode(selectedSeason.number, episode.numberWithinSeason) },
                                 onDownload = { onDownloadEpisode(selectedSeason.number, episode.numberWithinSeason) },
                                 posterUrl = post.posterUrl,
+                                qualityLabel = if (episodeQualityLabel == null) null else (label ?: "No copy"),
+                                onQualityClick = label?.let {
+                                    { onEpisodeQualityClick(selectedSeason.number, episode.numberWithinSeason) }
+                                },
+                                downloadEnabled = episodeHasDownload(
+                                    selectedSeason.number,
+                                    episode.numberWithinSeason,
+                                ),
                             )
                         }
                     }
@@ -3585,6 +3622,25 @@ internal fun EpisodeListRow(
     imageLoader: ImageLoader? = null,
     /** Test-only seam, like [CatalogImage]'s own: force past the metered-data gate. */
     forceLoad: Boolean = false,
+    /**
+     * Season quality switch (Dec 2026): the band this episode will
+     * play ("720p", or "Auto · 720p" when Auto chose it). Null when
+     * the episode has no playable copy — the row shows "No copy"
+     * instead of a chip.
+     */
+    qualityLabel: String? = null,
+    /**
+     * Season quality switch (Dec 2026): tap the chip to open this
+     * episode's quality sheet. Null when there is no copy to choose
+     * from — the chip is then plain text, not a button.
+     */
+    onQualityClick: (() -> Unit)? = null,
+    /**
+     * Season quality switch (Dec 2026): false when the episode has
+     * no copy that can be saved — the download icon is veiled
+     * instead of opening a sheet with nothing in it.
+     */
+    downloadEnabled: Boolean = true,
 ) {
     // P1-8: EpisodeGroup carries no playable flag of its own — the
     // same derivation SeasonScreen's seasonTiles uses: any print that
@@ -3722,8 +3778,46 @@ internal fun EpisodeListRow(
                 )
             }
         }
+        // Season quality switch (Dec 2026): the band this episode
+        // will play, as a small chip — tap it to pick a different
+        // one for this episode. No playable copy: plain "No copy"
+        // text instead, so the hole is visible, not a dead button.
+        if (qualityLabel != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .then(
+                        if (onQualityClick != null) {
+                            Modifier.clickable(
+                                onClick = onQualityClick,
+                                role = Role.Button,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = qualityLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Text(
+                text = "No copy",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                maxLines = 1,
+            )
+        }
         IconButton(
             onClick = onDownload,
+            enabled = downloadEnabled,
             modifier = Modifier.size(48.dp),
         ) {
             Icon(

@@ -441,7 +441,7 @@ fun SeasonScreen(
                                 }
                                 latestPlayable?.let { latest ->
                                     TextButton(
-                                        onClick = { viewModel.playEpisode(season.number, latest) },
+                                        onClick = { viewModel.playEpisodeAtPreferredBand(season.number, latest) },
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
                                         Text(stringResource(R.string.detail_latest_episode))
@@ -488,12 +488,18 @@ fun SeasonScreen(
                                     tile = tile,
                                     onClick = {
                                         if (tile.playable) {
-                                            viewModel.playEpisode(season.number, tile.number)
+                                            // Season quality switch (Dec
+                                            // 2026): a tile plays at the
+                                            // episode's own band — its
+                                            // pick, the Video-row pick,
+                                            // then Auto — not always the
+                                            // best print.
+                                            viewModel.playEpisodeAtPreferredBand(season.number, tile.number)
                                         } else {
                                             // 2-button detail (Nov 2026): a
                                             // dimmed tile says so instead of
                                             // doing nothing.
-                                            viewModel.onUnplayableEpisodeTapped(tile.number)
+                                            viewModel.onUnplayableEpisodeTapped(tile.number, season.number)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -552,10 +558,14 @@ fun SeasonScreen(
                             }
                         },
                         onDownloadOne = { row ->
+                            // Season quality switch (Dec 2026): one
+                            // episode's download opens its quality sheet
+                            // (pick the band) instead of saving the
+                            // recommended band silently. The sheet's own
+                            // row taps go through the storage-permission
+                            // wrapper, so opening the sheet needs none.
                             showEpisodeSheet = false
-                            downloadWithStoragePermission {
-                                viewModel.downloadEpisode(row.season, row.episode)
-                            }
+                            viewModel.openEpisodeDownloadSheet(row.season, row.episode)
                         },
                         onDownloadSelected = {
                             val targets = selectedEpisodes

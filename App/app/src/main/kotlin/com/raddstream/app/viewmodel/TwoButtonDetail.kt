@@ -4,6 +4,7 @@ import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.network.models.OptionGroup
 import com.raddstream.app.network.models.VerifiedDownloadQuality
+import com.raddstream.app.player.DataSaver
 import com.raddstream.app.player.LadderForScope
 import com.raddstream.app.player.QualityLadder
 import com.raddstream.app.player.QualityOption
@@ -115,7 +116,6 @@ data class QualitySheetState(
     val episode: Int? = null,
     val nextEpisodeRow: SeriesDownloadRow? = null,
     val wholeSeasonRow: SeriesDownloadRow? = null,
-    val wholeSeasonPlan: SeasonKeepPlan? = null,
     val wholeSeasonNumber: Int? = null,
     val batchEpisodes: List<BatchEpisodeTarget>? = null,
     /** Batch download (Phase 1): the bands every ticked episode has a copy in, best first. */
@@ -556,6 +556,106 @@ fun firstTapOption(ladder: LadderForScope): QualityOption? {
 fun selectedRungFor(ladder: LadderForScope, band: String?): QualityOption? {
     val option = ladder.optionFor(band) ?: return null
     return option.takeIf { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
+}
+
+// ── Season quality switch (Dec 2026): one band per episode ──
+
+/**
+ * Season quality switch (Dec 2026): the band one episode row will
+ * play. Precedence: the episode's own pick (set from its row chip or
+ * its play sheet) → the whole-work pick (the Video row) → Auto.
+ * A pick only counts when it names a playable rung on THIS episode's
+ * ladder — a stale pick (the scope changed) or a band this episode
+ * has no copy in falls through, never strands the tap. An explicit
+ * pick is the viewer's decision and is never capped; only Auto starts
+ * low on mobile data with Data Saver on. Null when the ladder has no
+ * playable rung at all — the caller then falls back to the print path.
+ */
+fun resolveEpisodePlayBand(
+    ladder: LadderForScope,
+    episodeBand: String?,
+    selectedBand: String?,
+    dataSaver: Boolean,
+    onWifi: Boolean,
+): String? {
+    val playable = ladder.options.filter { it.playsHere && !it.isProviderPage && it.streamId.isNotBlank() }
+    if (playable.isEmpty()) return null
+    val bands = playable.map { it.band }
+    val pick = listOf(episodeBand, selectedBand).firstNotNullOfOrNull { band ->
+        if (band == null || band == LadderForScope.AUTO) null
+        else bands.firstOrNull { it.equals(band, ignoreCase = true) }
+    }
+    if (pick != null) return pick
+    val autoBand = ladder.effectiveAutoBand ?: bands.first()
+    return DataSaver.capBand(autoBand, bands, dataSaver, onWifi)
+}
+
+/**
+ * Season quality switch (Dec 2026): the short label the episode
+ * row's quality chip shows — the band it will play ("720p"), or
+ * "Auto · 720p" when Auto chose it. Null when the episode has no
+ * playable rung: the row shows "No copy" instead.
+ */
+fun episodePlayBandChipLabel(
+    ladder: LadderForScope,
+    episodeBand: String?,
+    selectedBand: String?,
+    dataSaver: Boolean,
+    onWifi: Boolean,
+): String? {
+    val band = resolveEpisodePlayBand(ladder, episodeBand, selectedBand, dataSaver, onWifi) ?: return null
+    val explicit = listOf(episodeBand, selectedBand).any { pick ->
+        pick != null && pick != LadderForScope.AUTO && pick.equals(band, ignoreCase = true)
+    }
+    return if (explicit) band else "Auto · $band"
+}
+
+/**
+ * Season quality switch (Dec 2026): the band a batch / whole-season
+ * download opens pre-selected on — 720p when every episode has it,
+ * pulled down to 480p on mobile data with Data Saver on (a season
+ * download is the heaviest thing the app does, so the default saves
+ * data first), else the best band every episode shares. Null when
+ * there is no band to offer.
+ */
+fun batchRecommendedBand(
+    bands: List<String>,
+    dataSaver: Boolean,
+    onWifi: Boolean,
+): String? {
+    if (bands.isEmpty()) return null
+    val preferred = if (bands.any { it.equals("720p", ignoreCase = true) }) "720p" else bands.first()
+    return DataSaver.capBand(preferred, bands, dataSaver, onWifi)
+}
+
+/**
+ * Season quality switch (Dec 2026): the next episode after the given
+ * one (same season first, then later seasons) that has a copy, or null
+ * when none does. [hasCopy] is the caller's ladder check, so this
+ * stays pure and testable. The no-copy message names this episode, so
+ * the viewer is never left at a dead end.
+ */
+fun nextEpisodeWithCopy(
+    layout: ReleaseLayout?,
+    season: Int,
+    episode: Int,
+    hasCopy: (Int, Int) -> Boolean,
+): Pair<Int, Int>? {
+    val seasons = layout?.seasons ?: return null
+    seasons.firstOrNull { it.number == season }
+        ?.episodes
+        ?.filter { it.numberWithinSeason > episode }
+        ?.sortedBy { it.numberWithinSeason }
+        ?.firstOrNull { hasCopy(season, it.numberWithinSeason) }
+        ?.let { return season to it.numberWithinSeason }
+    seasons.filter { it.number > season }
+        .sortedBy { it.number }
+        .forEach { later ->
+            later.episodes.sortedBy { it.numberWithinSeason }
+                .firstOrNull { hasCopy(later.number, it.numberWithinSeason) }
+                ?.let { return later.number to it.numberWithinSeason }
+        }
+    return null
 }
 
 /** One chip of the detail quality selector: a playable band, and whether this viewer may take it. */
