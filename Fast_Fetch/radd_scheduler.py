@@ -1151,7 +1151,17 @@ class Daemon:
                         sample_dict, link_id=link_id, link_url=link_url)
                         for _sample, sample_dict in foldable]
                     try:
-                        catalog_v2.apply_evidence(conn, evidence)
+                        # Restrict the write-back to this link. Without
+                        # link_ids, apply_evidence re-folds EVERY link
+                        # that has evidence (its queue is the whole
+                        # journal join) once per link in this batch —
+                        # O(batch x catalog). On the live DB that is
+                        # 19,776 links x 450 links in the batch: the
+                        # blitz fold ran 9+ min at 80% CPU for 200 rows
+                        # and fell 2.7x behind ingest. With link_ids
+                        # the fold is O(batch) and keeps up.
+                        catalog_v2.apply_evidence(
+                            conn, evidence, link_ids=[link_id])
                     except Exception:  # noqa: BLE001 — one link must not
                         continue       # eat the batch; the rows stay 0/2
                     folded += len(foldable)

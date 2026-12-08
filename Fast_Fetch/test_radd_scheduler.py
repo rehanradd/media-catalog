@@ -759,7 +759,8 @@ class DeviceProbeFoldTests(SchedulerTestCase):
     devices failing the same link on different days flip it dead.
     """
 
-    def _ledger_with_link(self, *, link_id=7, ledger_id=70):
+    def _ledger_with_link(self, *, link_id=7, ledger_id=70,
+                          url='https://hub.example/f'):
         import catalog_v2
         conn = sqlite3.connect(self.ledger)
         # `ensure_schema` owns the projection tables: a hand-made
@@ -775,9 +776,9 @@ class DeviceProbeFoldTests(SchedulerTestCase):
         conn.execute(
             "INSERT INTO cat_links (id, release_id, ledger_link_id,"
             " work_id, url, final_url, state, rank_score)"
-            " VALUES (?, 1, ?, 1, 'https://hub.example/f', '',"
+            " VALUES (?, 1, ?, 1, ?, '',"
             " 'active', 500)",
-            (link_id, ledger_id))
+            (link_id, ledger_id, url))
         conn.commit()
         conn.close()
         return link_id, ledger_id
@@ -842,6 +843,34 @@ class DeviceProbeFoldTests(SchedulerTestCase):
         self.assertEqual(state, "active")
         self.assertIsNotNone(checked_at)
         self.assertNotEqual(rank, 500)
+
+    def test_the_fold_is_scoped_to_the_batch_not_the_whole_catalog(self):
+        # The blitz fold fell 2.7x behind ingest because each
+        # apply_evidence call re-folded EVERY link that has evidence
+        # (its queue is the whole journal join) once per link in the
+        # batch — O(batch x catalog), 19,776 links x 450 on live.
+        # The fix passes link_ids=[link_id]. Prove the scope: link 8
+        # has a journal row and a deliberately wrong rank; folding a
+        # batch that holds only link 7 must leave link 8 untouched.
+        self._ledger_with_link(link_id=7, ledger_id=70)
+        self._ledger_with_link(link_id=8, ledger_id=80,
+                               url='https://hub.example/g')
+        self._report_row(link_id=8, ledger_id=80)
+        self._run_fold()
+        _state, _checked, rank8 = self._link_state(link_id=8)
+        self.assertNotEqual(rank8, 500)
+        conn = sqlite3.connect(self.ledger)
+        conn.execute("UPDATE cat_links SET rank_score = 123 WHERE id = 8")
+        conn.commit()
+        conn.close()
+        self._report_row(link_id=7, ledger_id=70)
+        result = self._run_fold()
+        self.assertEqual(result["jobs_completed"], 1, result)
+        self.assertEqual(self._folded_flag(link_id=7), 1)
+        _state, _checked, rank7 = self._link_state(link_id=7)
+        self.assertNotEqual(rank7, 500)  # link 7 folded
+        _state, _checked, rank8_after = self._link_state(link_id=8)
+        self.assertEqual(rank8_after, 123)  # link 8 NOT re-folded
 
     def test_a_single_device_failure_is_held(self):
         link_id, _ledger_id = self._ledger_with_link()
