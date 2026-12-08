@@ -1,6 +1,6 @@
 package com.raddstream.app.di
 
-import com.raddstream.app.data.DeviceTokenStore
+import com.raddstream.app.data.probe.DeviceTokenStore
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.probe.AndroidProbeEnvironment
 import com.raddstream.app.data.probe.ProbeApiGateway
