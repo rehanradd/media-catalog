@@ -141,6 +141,25 @@ def dead(tag):
             "is_temporary": 0, "status": "dead"}
 
 
+def _tamper_middle(value):
+    """Flip one middle character of an unpadded base64url handle.
+
+    The tail of an unpadded base64url string can carry unused low bits, so
+    changing the last character(s) is occasionally a no-op on decode: the
+    tampered string decodes to the same bytes and a test that expects
+    rejection passes (or fails) for the wrong reason. A middle character
+    always encodes real payload bits, so flipping it always changes the
+    decoded value. The assert makes a no-op tamper fail loudly instead of
+    letting the rejection below prove nothing.
+    """
+    mid = len(value) // 2
+    replacement = "A" if value[mid] != "A" else "B"
+    tampered = value[:mid] + replacement + value[mid + 1:]
+    assert redact._unb64(tampered) != redact._unb64(value), (
+        "tamper did not change the decoded value")
+    return tampered
+
+
 # ── the recorded reply ───────────────────────────────────────────────────────
 
 class FakeHandler:
@@ -3407,8 +3426,11 @@ class V2OpaqueHandleTests(V2WireFixture):
             self.assertEqual(redact.parse_token(handle, self.secret, signed_only=True),
                              expected_id, "a handle names the wrong link")
         # Tampering with a handle fails instead of resolving somebody else's row.
+        # The tamper hits the middle, not the tail: the tail of an unpadded
+        # base64url handle can carry unused low bits, so a tail change is
+        # occasionally a no-op on decode.
         good = own_handle
-        for mutation in (good[:-2] + ("AA" if not good.endswith("AA") else "BB"),
+        for mutation in (_tamper_middle(good),
                          good[2:], good[::-1]):
             with self.subTest(mutation=mutation):
                 self.assert_problem(self.get(f"/api/v2/resolve/{mutation}",

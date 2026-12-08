@@ -51,6 +51,25 @@ import title_clean          # noqa: E402
 import viewer               # noqa: E402
 
 
+def _tamper_middle(value):
+    """Flip one middle character of an unpadded base64url token.
+
+    The tail of an unpadded base64url string can carry unused low bits, so
+    changing the last character(s) is occasionally a no-op on decode: the
+    tampered string decodes to the same bytes and a test that expects
+    rejection passes (or fails) for the wrong reason. A middle character
+    always encodes real payload bits, so flipping it always changes the
+    decoded value. The assert makes a no-op tamper fail loudly instead of
+    letting the rejection below prove nothing.
+    """
+    mid = len(value) // 2
+    replacement = "A" if value[mid] != "A" else "B"
+    tampered = value[:mid] + replacement + value[mid + 1:]
+    assert redact._unb64(tampered) != redact._unb64(value), (
+        "tamper did not change the decoded value")
+    return tampered
+
+
 def setUpModule():
     """Branch 2: ``record_resolved_cache`` now probes the URL at bank
     time. This suite presses through a live in-process server that
@@ -807,7 +826,7 @@ class HandleTests(unittest.TestCase):
                 number,
                 "the minted handle must parse where a plain id may not")
         forged = redact.mint_token(42, self.SECRET)
-        self.assertIsNone(redact.parse_token(forged[:-2] + "xx", self.SECRET))
+        self.assertIsNone(redact.parse_token(_tamper_middle(forged), self.SECRET))
         self.assertIsNone(redact.parse_token(forged, "another-secret"))
         self.assertIsNone(redact.parse_token("not-a-token", self.SECRET))
         self.assertIsNone(redact.parse_token("", self.SECRET))
@@ -827,7 +846,7 @@ class HandleTests(unittest.TestCase):
         token = redact.mint_text(value, self.SECRET)
         self.assertNotIn("hdhub4u", token)
         self.assertEqual(redact.parse_text(token, self.SECRET), value)
-        self.assertIsNone(redact.parse_text(token[:-1] + "A", self.SECRET))
+        self.assertIsNone(redact.parse_text(_tamper_middle(token), self.SECRET))
 
     def test_download_credit_token_round_trip_and_no_pass_confusion(self):
         """A credit token is a different capability from a VIP pass: it signs a
@@ -836,7 +855,7 @@ class HandleTests(unittest.TestCase):
         even though both are signed the same way."""
         token = redact.mint_download_credit(42, self.SECRET)
         self.assertEqual(redact.parse_download_credit(token, self.SECRET), 42)
-        self.assertIsNone(redact.parse_download_credit(token[:-2] + "xx", self.SECRET))
+        self.assertIsNone(redact.parse_download_credit(_tamper_middle(token), self.SECRET))
         self.assertIsNone(redact.parse_download_credit(token, "another-secret"))
         self.assertIsNone(redact.parse_download_credit("not-a-token", self.SECRET))
         self.assertIsNone(redact.parse_download_credit("", self.SECRET))
@@ -858,7 +877,7 @@ class HandleTests(unittest.TestCase):
         self.assertEqual(redact.parse_live_tv_handle(
             token, self.SECRET, now=1_700_000_100.0), 7)
         self.assertIsNone(redact.parse_live_tv_handle(
-            token[:-2] + "xx", self.SECRET, now=1_700_000_100.0))
+            _tamper_middle(token), self.SECRET, now=1_700_000_100.0))
         self.assertIsNone(redact.parse_live_tv_handle(
             token, "another-secret", now=1_700_000_100.0))
         self.assertIsNone(redact.parse_live_tv_handle(
@@ -906,7 +925,7 @@ class HandleTests(unittest.TestCase):
                            hashlib.sha256).digest()[:4]
         token = redact._b64(bytes([redact._TOKEN_VERSION]) + body + tag)
         self.assertEqual(redact.parse_token(token, self.SECRET), 77)
-        self.assertIsNone(redact.parse_token(token[:-2] + "xx", self.SECRET))
+        self.assertIsNone(redact.parse_token(_tamper_middle(token), self.SECRET))
 
     def test_stream_secret_is_stable_and_persisted_outside_the_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:

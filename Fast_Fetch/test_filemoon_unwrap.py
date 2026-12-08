@@ -35,6 +35,29 @@ def _b64u(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+def _tamper_middle(value):
+    """Flip one middle character of an unpadded base64url payload.
+
+    The tail of an unpadded base64url string can carry unused low bits, so
+    changing the last character(s) is occasionally a no-op on decode: the
+    tampered string decodes to the same bytes and a test that expects
+    rejection passes (or fails) for the wrong reason. A middle character
+    always encodes real payload bits, so flipping it always changes the
+    decoded value. The assert makes a no-op tamper fail loudly instead of
+    letting the rejection below prove nothing.
+    """
+    mid = len(value) // 2
+    replacement = "A" if value[mid] != "A" else "B"
+    tampered = value[:mid] + replacement + value[mid + 1:]
+    assert _unb64u(tampered) != _unb64u(value), (
+        "tamper did not change the decoded value")
+    return tampered
+
+
+def _unb64u(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
 def _make_playback(key, sources, *, version="12", nparts=30, iv=None,
                    tracks=None, expires_at=None):
     """A canned encrypted `playback` object in the live shape: version v
@@ -125,7 +148,7 @@ class _FakeFilemoon:
                                        tracks=TRACKS)
         if tamper:
             payload = self.playback["payload"]
-            self.playback["payload"] = payload[:-2] + ("AA" if payload[-2:] != "AA" else "BB")
+            self.playback["payload"] = _tamper_middle(payload)
         self.captcha_token = "test-captcha-token"
 
     def __call__(self, method, url, headers, data, timeout_s=15,
