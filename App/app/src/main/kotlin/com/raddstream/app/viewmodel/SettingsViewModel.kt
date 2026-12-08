@@ -203,6 +203,13 @@ data class SettingsUiState(
      * viewer made.
      */
     val analyticsConsent: Boolean? = null,
+    /**
+     * Device prober (design §5): the viewer's own "Help keep links
+     * working" switch. Defaults ON — the prober runs unless the viewer
+     * turns it off. Turning it off stops assignments and reports; it
+     * changes nothing else about the app.
+     */
+    val probeEnabled: Boolean = true,
 )
 
 /**
@@ -572,6 +579,13 @@ class SettingsViewModel @Inject constructor(
                             _uiState.update { it.copy(analyticsConsent = consent) }
                         }
                     }
+                    // Device prober: the "Help keep links working" switch shows
+                    // the viewer's own stored answer.
+                    launch {
+                        settingsRepository.probeUserEnabled.collect { enabled ->
+                            _uiState.update { it.copy(probeEnabled = enabled) }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -592,8 +606,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     /** Open the disclaimer text this install has on file. */
-    fun openDisclaimer() {
-        _uiState.update { it.copy(showDisclaimer = true) }
+    fun openDisclaimer() {        _uiState.update { it.copy(showDisclaimer = true) }
     }
 
     /** Close the disclaimer dialog. Reading it here does not accept it: acceptance happens only on the first-run dialog, once per version. */
@@ -611,6 +624,20 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.saveAnalyticsConsent(accepted)
             Telemetry.refresh(settingsRepository)
+        }
+    }
+
+    /**
+     * Device prober: the viewer's own "Help keep links working" switch.
+     * Turning it off stops assignments and reports — the coordinator
+     * reads this flow on every run — and changes nothing else. The
+     * state update is optimistic; the store is the source of truth and
+     * the collector below corrects it on the next emission.
+     */
+    fun setProbeEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(probeEnabled = enabled) }
+        viewModelScope.launch {
+            settingsRepository.saveProbeUserEnabled(enabled)
         }
     }
 

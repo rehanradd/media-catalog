@@ -30,6 +30,7 @@ import com.raddstream.app.brand.Brand
 import com.raddstream.app.data.PlaybackBeaconErrors
 import com.raddstream.app.data.PlaybackBeacons
 import com.raddstream.app.data.Telemetry
+import com.raddstream.app.data.probe.ProbePlaybackGate
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.MediaDownloadCache
 import com.raddstream.app.diagnostics.DiagnosticsBus
@@ -1473,6 +1474,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val playerListener = object : Player.Listener {
+        // Device prober yield (design §5: "never compete with playback"):
+        // the prober reads ProbePlaybackGate between probes and stops the
+        // moment this is true. `isPlaying` is false while buffering, so
+        // BUFFERING sets it too — a stall is exactly when the network is
+        // busiest. IDLE / ENDED clear it; onDestroy clears it last.
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            ProbePlaybackGate.isPlaybackActive = isPlaying
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_READY -> {
@@ -1503,9 +1513,14 @@ class PlaybackService : MediaSessionService() {
                     // Buffering after the first frame is a stall; buffering
                     // before it is the start, and the recorder ignores that.
                     beaconRecorder.noteBufferingStarted()
+                    ProbePlaybackGate.isPlaybackActive = true
                 }
 
                 Player.STATE_ENDED -> handleEnded()
+
+                Player.STATE_IDLE -> {
+                    ProbePlaybackGate.isPlaybackActive = false
+                }
 
                 else -> Unit
             }
@@ -1771,6 +1786,9 @@ class PlaybackService : MediaSessionService() {
         mediaSession = null
         player = null
         localPlayer = null
+        // The prober's yield gate dies with the service: a dead player
+        // must never keep the prober parked.
+        ProbePlaybackGate.isPlaybackActive = false
         super.onDestroy()
     }
 

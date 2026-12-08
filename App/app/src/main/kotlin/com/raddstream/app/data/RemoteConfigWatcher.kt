@@ -1,5 +1,6 @@
 package com.raddstream.app.data
 
+import com.raddstream.app.data.probe.ProbeConfig
 import com.raddstream.app.di.CacheScope
 import com.raddstream.app.network.DynamicServerDiscovery
 import com.raddstream.app.player.AdCadenceGovernor
@@ -143,6 +144,14 @@ class RemoteConfigWatcher @Inject constructor(
         // failed poll leaves the last good cap in place, and a body that
         // carries no cap (an older deployment) stores the shipped "480p".
         settings.saveFreeQualityCap(config.freeQualityCap)
+        // The prober block rides the same body, under the same rule — but
+        // only when the body actually carried one. An older deployment
+        // that never publishes `probe` must leave the stored config
+        // alone: saving shipped defaults over it would silently re-enable
+        // a prober the operator turned off, or reset a batch size they set.
+        // A malformed block reads as the shipped defaults at resolve time
+        // (see ProbeConfig.resolve), never as a crash.
+        config.probe?.let { settings.saveProbeConfig(ProbeConfig.resolve(it)) }
         // The caps travel with the switch, and only a body that carries them overrides what this
         // build already enforces — a partial body leaves the shipped 25/12/4 windows in force
         // rather than resetting them to something the operator never asked for.

@@ -14,6 +14,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.probe.ProbeConfig
+import com.raddstream.app.data.probe.ProbeFrequency
+import com.raddstream.app.data.probe.ProbeSettingsSource
 import com.raddstream.app.network.models.AccountEntitlement
 import com.raddstream.app.network.models.PanelDisclaimer
 import com.raddstream.app.network.models.PanelTheme
@@ -58,7 +61,7 @@ private val Context.serverSettingsDataStore by preferencesDataStore(
 @Singleton
 class ServerSettingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
-) {
+) : ProbeSettingsSource {
     private val dataStore: DataStore<Preferences> = context.serverSettingsDataStore
 
     /**
@@ -829,6 +832,58 @@ class ServerSettingsRepository @Inject constructor(
         }
     }
 
+    // ── The device prober's remote config + the viewer's own switch ─────────
+    //
+    // Mirrored from the `probe` block of the same successful remote-config
+    // body as the switches above: the last body actually received is what
+    // the prober obeys, so a dead server on launch leaves the previous
+    // config in force. Every field defaults to the shipped behaviour
+    // (on, daily, 10 per batch, 100 per day). The watcher writes only
+    // when the body actually carried a `probe` block — an older
+    // deployment must never overwrite the operator's live values with
+    // shipped defaults. The viewer's switch is separate and defaults ON:
+    // turning it off stops assignments and reports, and changes nothing
+    // else about the app.
+
+    /** The operator's prober config, as last received (or the shipped defaults). */
+    override val probeConfig: Flow<ProbeConfig> = dataStore.data.map { preferences ->
+        ProbeConfig(
+            enabled = preferences[PROBE_ENABLED_KEY] ?: true,
+            frequency = ProbeFrequency.entries.firstOrNull {
+                it.wire == preferences[PROBE_FREQUENCY_KEY]
+            } ?: ProbeFrequency.DAILY,
+            batchSize = preferences[PROBE_BATCH_SIZE_KEY] ?: ProbeConfig.DEFAULT_BATCH_SIZE,
+            dailyCap = preferences[PROBE_DAILY_CAP_KEY] ?: ProbeConfig.DEFAULT_DAILY_CAP,
+            assignPolicy = preferences[PROBE_ASSIGN_POLICY_KEY]
+                ?: ProbeConfig.DEFAULT_ASSIGN_POLICY,
+            assignTarget = preferences[PROBE_ASSIGN_TARGET_KEY] ?: "",
+            minRecheckIntervalSeconds = preferences[PROBE_MIN_RECHECK_KEY]
+                ?: ProbeConfig.DEFAULT_MIN_RECHECK_INTERVAL_S,
+        )
+    }
+
+    /** Record one received prober block, from the same successful poll as [saveRemoteFlags]. */
+    suspend fun saveProbeConfig(config: ProbeConfig) {
+        dataStore.edit { preferences ->
+            preferences[PROBE_ENABLED_KEY] = config.enabled
+            preferences[PROBE_FREQUENCY_KEY] = config.frequency.wire
+            preferences[PROBE_BATCH_SIZE_KEY] = config.batchSize
+            preferences[PROBE_DAILY_CAP_KEY] = config.dailyCap
+            preferences[PROBE_ASSIGN_POLICY_KEY] = config.assignPolicy
+            preferences[PROBE_ASSIGN_TARGET_KEY] = config.assignTarget
+            preferences[PROBE_MIN_RECHECK_KEY] = config.minRecheckIntervalSeconds
+        }
+    }
+
+    /** The viewer's own "Help keep links working" switch; ON unless they turned it off. */
+    override val probeUserEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PROBE_USER_ENABLED_KEY] ?: true
+    }
+
+    suspend fun saveProbeUserEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[PROBE_USER_ENABLED_KEY] = enabled }
+    }
+
     /**
      * The last entitlement the ledger confirmed, mirrored here so a restart does not have to
      * wait for a round trip before it knows what this account may play. It is a CACHE of the
@@ -1285,6 +1340,14 @@ class ServerSettingsRepository @Inject constructor(
         private val FEATURE_CAST_KEY = booleanPreferencesKey("feature_cast")
         private val FEATURE_QUALITY_GATE_KEY = booleanPreferencesKey("feature_quality_gate")
         private val FEATURE_ADS_KEY = booleanPreferencesKey("feature_ads")
+        private val PROBE_ENABLED_KEY = booleanPreferencesKey("probe_enabled")
+        private val PROBE_FREQUENCY_KEY = stringPreferencesKey("probe_frequency")
+        private val PROBE_BATCH_SIZE_KEY = intPreferencesKey("probe_batch_size")
+        private val PROBE_DAILY_CAP_KEY = intPreferencesKey("probe_daily_cap")
+        private val PROBE_ASSIGN_POLICY_KEY = stringPreferencesKey("probe_assign_policy")
+        private val PROBE_ASSIGN_TARGET_KEY = stringPreferencesKey("probe_assign_target")
+        private val PROBE_MIN_RECHECK_KEY = intPreferencesKey("probe_min_recheck_interval")
+        private val PROBE_USER_ENABLED_KEY = booleanPreferencesKey("probe_user_enabled")
         private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         private val DISCLAIMER_TEXT_KEY = stringPreferencesKey("disclaimer_text")
         private val DISCLAIMER_VERSION_KEY = intPreferencesKey("disclaimer_version")

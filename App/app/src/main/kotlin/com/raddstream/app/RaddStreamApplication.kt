@@ -21,8 +21,10 @@ import com.raddstream.app.data.cache.CacheEngineRunner
 import com.raddstream.app.data.cache.CacheSweepWorker
 import com.raddstream.app.data.cache.KeepTtlHolder
 import com.raddstream.app.data.follow.FollowSeriesWorker
+import com.raddstream.app.data.probe.ProbeCoordinator
 import com.raddstream.app.work.CatalogIndexSyncWorker
 import com.raddstream.app.work.CatalogWarmWorker
+import com.raddstream.app.work.ProbeWorker
 import com.raddstream.app.data.downloads.DeviceDownloadsRepository
 import com.raddstream.app.diagnostics.Diagnostics
 import com.raddstream.app.diagnostics.DiagnosticsBus
@@ -68,6 +70,9 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
 
     @Inject
     lateinit var deviceDownloadsRepository: DeviceDownloadsRepository
+
+    @Inject
+    lateinit var probeCoordinator: ProbeCoordinator
 
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
@@ -141,6 +146,18 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
             { syncAccountRepository.startEntitlementWatch() },
             { syncAccountRepository.ensureDeviceTrialAtLaunch { DeviceIdentity.trialDeviceId(this) } },
             { deviceDownloadsRepository.autoResumeInterrupted() },
+            // Device prober, foreground slice (design §5): the app is open
+            // and in use, so this is where most of the work happens — one
+            // small batch per session, yielding to playback and downloads.
+            // A launch scope, not a blocking step: the slice is a network
+            // round-trip on a background thread, and a slow server must
+            // never hold up the frame. Failures are silent; the worker
+            // below and the next launch cover them.
+            {
+                applicationScope.launch {
+                    runCatching { probeCoordinator.runSessionSlice() }
+                }
+            },
         ),
     )
 
@@ -277,6 +294,16 @@ class RaddStreamApplication : Application(), Configuration.Provider, SingletonIm
             CatalogIndexSyncWorker.UNIQUE_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
             CatalogIndexSyncWorker.request(),
+        )
+        // Device prober, background slice (design §5): every 6 hours with
+        // any internet — no Wi-Fi-only and no charging constraint, by
+        // owner order. KEEP means a reinstall of this line never
+        // duplicates the work; a failure never retries, the next run or
+        // the next launch covers it.
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            ProbeWorker.UNIQUE_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            ProbeWorker.request(),
         )
         // Feel-instant S7 fallback: a process that never draws a frame —
         // started for `PlaybackService`, a worker, or an activity that dies
