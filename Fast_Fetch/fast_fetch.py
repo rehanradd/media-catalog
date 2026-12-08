@@ -8724,6 +8724,66 @@ def _post_type_matches(post, content_type: str) -> bool:
     return not existing_type or existing_type == incoming_type
 
 
+#: Same-work fuzzy resolutions this process attached instead of refusing.
+#: When the fuzzy fallback finds >1 candidate and every candidate resolves
+#: to the SAME work under the projector's work_key_for, _find_fuzzy_title_year_match
+#: attaches to one winner instead of raising — and appends the choice here.
+#: merge_catalogs.merge_site_db drains this after each save so the choice is
+#: journalled in merge_conflicts (error fuzzy-ambiguous-resolved-to-<id>) and
+#: counted in stats["posts_fuzzy_resolved"] — never in posts_conflicted.
+#: Forward-looking only: the one historical "Fuzzy title+year match is
+#: ambiguous" row (hindilinks4u) stays exactly as recorded; this list only
+#: ever holds resolutions made after the fix landed.
+FUZZY_AMBIGUOUS_RESOLUTIONS: list[dict] = []
+
+
+def take_fuzzy_ambiguous_resolutions() -> list[dict]:
+    """Return and clear the pending same-work fuzzy resolutions."""
+    out = list(FUZZY_AMBIGUOUS_RESOLUTIONS)
+    del FUZZY_AMBIGUOUS_RESOLUTIONS[:]
+    return out
+
+
+def _resolve_same_work_fuzzy(candidates, clean_title, year_int):
+    """Return the winner when every fuzzy candidate is the same work, else None.
+
+    Same work means every candidate resolves to one work key under the
+    projector's work_key_for (same IMDb/TMDb id, or same normalized
+    title+year with no conflicting ids). Different work keys mean genuinely
+    different works — return None so the caller still raises instead of
+    merging two movies. The winner is deterministic: an id-carrying
+    candidate first (stable external identity), then the lowest id (oldest
+    row). All candidates share one work key, so the projector groups them
+    into one work either way; the choice only decides which post row
+    accumulates the links, and it is journalled by the caller.
+    """
+    try:
+        from catalog_v2 import work_key_for, work_type_for
+    except ImportError:
+        return None
+    keys = []
+    for row in candidates:
+        title = row["clean_title"] or row["title"] or "Unknown"
+        wtype = work_type_for(
+            row["content_type"] or "movie",
+            int(row["is_animated"] or 0),
+            title,
+        )
+        keys.append(work_key_for(
+            title, row["year"], wtype,
+            row["imdb_id"] or "", row["tmdb_id"],
+        ))
+    if len(set(keys)) != 1:
+        return None
+
+    def _winner_rank(row):
+        has_id = bool((row["imdb_id"] or "")
+                      or (row["tmdb_id"] not in (None, "", 0)))
+        return (0 if has_id else 1, int(row["id"]))
+
+    return sorted(candidates, key=_winner_rank)[0]
+
+
 def _fuzzy_key_base(canonical_key) -> str:
     """The title half of a key with every spelling difference flattened.
 
@@ -8790,10 +8850,31 @@ def _find_fuzzy_title_year_match(conn: sqlite3.Connection, *, clean_title, year,
              or int(row["is_18_plus"] or 0) == int(is_18_plus or 0))
     ]
     if len(candidates) > 1:
-        raise ValueError(
-            f"Fuzzy title+year match is ambiguous: {clean_title!r} ({year_int}) matches "
-            f"{len(candidates)} existing records; refusing an arbitrary merge"
-        )
+        # Same work under two key spellings: attach to one winner instead of
+        # raising and dropping the post — that raise is how new twins were
+        # minted (the refused post came back as a third row). Only when every
+        # candidate resolves to the SAME work under the projector's
+        # work_key_for; genuinely different works still refuse, because
+        # merging two movies is worse than dropping one. The choice is
+        # journalled (not counted as a conflict) by the merge driver.
+        winner = _resolve_same_work_fuzzy(candidates, clean_title, year_int)
+        if winner is None:
+            raise ValueError(
+                f"Fuzzy title+year match is ambiguous: {clean_title!r} ({year_int}) matches "
+                f"{len(candidates)} existing records; refusing an arbitrary merge"
+            )
+        loser_ids = [row["id"] for row in candidates if row["id"] != winner["id"]]
+        FUZZY_AMBIGUOUS_RESOLUTIONS.append({
+            "winner_id": winner["id"],
+            "loser_ids": loser_ids,
+            "clean_title": clean_title,
+            "year": year_int,
+            "error": (
+                f"fuzzy-ambiguous-resolved-to-{winner['id']} "
+                f"(candidates {sorted(row['id'] for row in candidates)})"
+            ),
+        })
+        return winner
     return candidates[0] if candidates else None
 
 

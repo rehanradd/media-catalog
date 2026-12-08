@@ -332,6 +332,17 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
     if not source_db_path.exists():
         raise FileNotFoundError(f"Source database not found: {source_db_path}")
 
+    # Empty-source guard: never merge a 0-byte file or a source with no
+    # posts. A 0-byte file is not a database at all (sqlite3 would open it
+    # as an empty shell and fail confusingly on the missing posts table),
+    # and a source with no posts is a broken/empty scrape, not a successful
+    # merge — surfacing it as an error means the fleet driver records it and
+    # retries next cycle instead of storing a fingerprint and skipping the
+    # site forever. The fleet driver catches this (one site must not abandon
+    # the fleet) and records {"error": ...} for the site.
+    if source_db_path.stat().st_size == 0:
+        raise ValueError(f"Source database is empty (0 bytes): {source_db_path}")
+
     default_site = "".join(c for c in source_db_path.stem.casefold() if c.isalnum()) or "unknown"
 
     stats = {
@@ -340,6 +351,7 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
         "releases_merged": 0,
         "sources_merged": 0,
         "posts_conflicted": 0,
+        "posts_fuzzy_resolved": 0,
         "adult_rows_folded": 0,
         "adult_exposures_remaining": 0,
         "adult_fold_skipped": 0,
@@ -356,11 +368,15 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
     try:
         # Fetch all master posts from source DB
         post_cols = {r[1] for r in src_conn.execute("PRAGMA table_info(posts)")}
+        if not post_cols:
+            raise ValueError(f"Source database has no posts table: {source_db_path}")
         if "id" in post_cols:
             src_posts = src_conn.execute("SELECT * FROM posts ORDER BY id").fetchall()
         else:
             src_posts = src_conn.execute("SELECT rowid AS id, * FROM posts ORDER BY rowid").fetchall()
         total = len(src_posts)
+        if total == 0:
+            raise ValueError(f"Source database has no posts to merge: {source_db_path}")
         if verbose:
             print(
                 f"[*] Found {total} posts in source database {source_db_path.name} "
@@ -370,6 +386,10 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
 
         key_to_post: dict[str, dict] = {}
         conflicts: list[tuple[str, str, str]] = []
+        # Same-work fuzzy resolutions (winner + losers) journalled here, not
+        # in conflicts: they attached a post instead of dropping it, so they
+        # are counted in posts_fuzzy_resolved, never in posts_conflicted.
+        resolved: list[tuple[str, str, str]] = []
         for idx, post in enumerate(src_posts, 1):
             if family == "staging":
                 post_data = _collect_staging_post(src_conn, post, default_site)
@@ -437,11 +457,21 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
                     ensure_db=False,
                 )
             except (ValueError, sqlite3.Error) as exc:
+                # A resolution recorded inside the failed save never resulted
+                # in a merge — discard it so it cannot be mis-attributed to
+                # the next post.
+                fast_fetch.take_fuzzy_ambiguous_resolutions()
                 # One bad identity must not abandon the rest of the site.
                 conflicts.append((post_data.get("url", ""), key or "", str(exc)[:300]))
                 if verbose:
                     print(f"[!] conflict @ {idx}: {post_data.get('url', '')} — {exc}", flush=True)
                 continue
+
+            # A same-work fuzzy ambiguity resolved inside save_scraped_data
+            # (winner + losers) is journalled here, not counted as a
+            # conflict: the post attached instead of being dropped.
+            for _res in fast_fetch.take_fuzzy_ambiguous_resolutions():
+                resolved.append((post_data.get("url", ""), key or "", _res["error"]))
 
             # Record post sources
             with fast_fetch.get_db() as conn:
@@ -469,7 +499,7 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
             if verbose and (idx % 100 == 0 or idx == total):
                 print(f"[{idx}/{total}] Merged: posts={stats['posts_merged']}, releases={stats['releases_merged']}, sources={stats['sources_merged']}", flush=True)
 
-        if conflicts:
+        if conflicts or resolved:
             with fast_fetch.get_db() as conn:
                 _ensure_conflict_table(conn)
                 for url, key, err in conflicts:
@@ -477,10 +507,21 @@ def merge_site_db(source_db_path: Path, target_db_path: Path, verbose: bool = Tr
                         "INSERT INTO merge_conflicts (source_db, url, canonical_key, error) VALUES (?, ?, ?, ?)",
                         (str(source_db_path), url, key, err),
                     )
+                # Resolved ambiguities go in the same audit table with their
+                # own error prefix, so the choice stays greppable — but they
+                # are NOT conflicts: the post attached instead of dropping.
+                for url, key, err in resolved:
+                    conn.execute(
+                        "INSERT INTO merge_conflicts (source_db, url, canonical_key, error) VALUES (?, ?, ?, ?)",
+                        (str(source_db_path), url, key, err),
+                    )
                 conn.commit()
         stats["posts_conflicted"] = len(conflicts)
+        stats["posts_fuzzy_resolved"] = len(resolved)
         if verbose and conflicts:
             print(f"[!] {len(conflicts)} identity conflict(s) recorded in merge_conflicts", flush=True)
+        if verbose and resolved:
+            print(f"[i] {len(resolved)} ambiguous fuzzy match(es) resolved to a same-work winner", flush=True)
 
         if adult_fold:
             with fast_fetch.get_db() as conn:

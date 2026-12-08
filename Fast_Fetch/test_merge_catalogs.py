@@ -618,8 +618,10 @@ class IngestDedupMergeTests(unittest.TestCase):
 
     def test_ambiguous_fuzzy_match_is_recorded_and_merge_continues(self):
         """Two legacy slug rows normalize to one title+year: the incoming row
-        must be journalled in merge_conflicts, not guessed onto either — and
-        the clean post beside it still merges."""
+        attaches to the same-work winner (dedup plan §4 — the ambiguous
+        fuzzy no longer refuses when every candidate is the same work under
+        work_key_for) and the choice is journalled in merge_conflicts, not
+        guessed silently — and the clean post beside it still merges."""
         with tempfile.TemporaryDirectory() as td:
             src_db = Path(td) / "filmyzilla.db"
             tgt_db = Path(td) / "unified.db"
@@ -653,8 +655,13 @@ class IngestDedupMergeTests(unittest.TestCase):
                         (url, url.rstrip("/").split("/")[-1], title, clean, year, key))
 
             stats = merge_catalogs.merge_site_db(src_db, tgt_db, verbose=False)
-            self.assertEqual(stats["posts_conflicted"], 1)
-            self.assertEqual(stats["posts_merged"], 1)
+            # Both twins are the same work (movie:puli:2015), so the incoming
+            # Puli attaches to the winner instead of being refused — and the
+            # clean Other film merges beside it. The resolution is counted
+            # separately from conflicts, never as one.
+            self.assertEqual(stats["posts_conflicted"], 0)
+            self.assertEqual(stats["posts_fuzzy_resolved"], 1)
+            self.assertEqual(stats["posts_merged"], 2)
 
             with sqlite3.connect(tgt_db) as db:
                 db.row_factory = sqlite3.Row
@@ -662,12 +669,14 @@ class IngestDedupMergeTests(unittest.TestCase):
                     "SELECT url, error FROM merge_conflicts").fetchone()
                 self.assertIsNotNone(conflict)
                 self.assertIn("puli-2015", conflict["url"])
-                self.assertIn("ambiguous", conflict["error"])
+                self.assertTrue(
+                    conflict["error"].startswith("fuzzy-ambiguous-resolved-to-"),
+                    conflict["error"])
                 titles = {r[0] for r in db.execute("SELECT clean_title FROM posts")}
                 self.assertIn("Other", titles)
                 self.assertEqual(
                     len([t for t in titles if t == "Puli"]), 1,
-                    "no third Puli twin was created by the refused merge")
+                    "no third Puli twin was created by the resolved merge")
 
     def test_batch_episode_arrives_as_null_at_merge(self):
         """A unified source whose release carries episode 'Batch' merges with a

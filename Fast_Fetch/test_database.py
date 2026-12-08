@@ -552,10 +552,13 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertEqual(fast_fetch.save_scraped_data(incoming), legacy_id)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM posts")[0][0], 1)
 
-    def test_ambiguous_fuzzy_match_raises_and_creates_nothing(self):
-        """Two legacy rows normalize to the same title+year: attaching to either
-        would be a guess, so the ingest refuses and leaves both rows alone."""
-        self._insert_legacy_row(
+    def test_ambiguous_fuzzy_same_work_resolves_and_creates_nothing(self):
+        """Two legacy rows normalize to the same title+year and the same work
+        (dedup plan §4): the ingest attaches to the same-work winner instead
+        of refusing — refusing is what minted the third twin. The choice is
+        journalled, and no third row is created. (Genuinely different works
+        still refuse: see test_merge_union.test_ambiguous_fuzzy_different_works_still_raises.)"""
+        first_id = self._insert_legacy_row(
             "https://site-a.example/puli-2015/", "Puli", 2015, "puli-2015")
         self._insert_legacy_row(
             "https://site-b.example/puli.2015/", "Puli", 2015, "puli.2015",
@@ -564,9 +567,17 @@ class DatabaseSaveTests(unittest.TestCase):
             "site_c", "https://site-c.example/puli-2015/",
             title="Puli (2015)", clean_title="Puli", year=2015,
         )
-        with self.assertRaisesRegex(ValueError, "Fuzzy title\\+year match is ambiguous"):
-            fast_fetch.save_scraped_data(incoming)
+        fast_fetch.take_fuzzy_ambiguous_resolutions()
+        winner_id = fast_fetch.save_scraped_data(incoming)
+        self.assertEqual(winner_id, first_id)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM posts")[0][0], 2)
+        resolutions = fast_fetch.take_fuzzy_ambiguous_resolutions()
+        self.assertEqual(len(resolutions), 1)
+        self.assertEqual(resolutions[0]["winner_id"], first_id)
+        self.assertTrue(
+            resolutions[0]["error"].startswith(
+                f"fuzzy-ambiguous-resolved-to-{first_id}"),
+            resolutions[0]["error"])
 
     def test_fuzzy_match_does_not_merge_different_year(self):
         self._insert_legacy_row(

@@ -38,6 +38,10 @@ name: 🐍 Backend CI — Stdlib Python Tests
 #     - Fast_Fetch/test_bundle_handles.py    (Session 111: bundle handles name ledger rows)
 #     - Fast_Fetch/test_provenance_stamping.py(ingest-time provenance)
 #     - Fast_Fetch/test_merge_catalogs.py    (staging → unified merge)
+#     - Fast_Fetch/test_merge_union.py       (merge-code twin fix, dedup §4:
+#                                             same-work fuzzy resolves +
+#                                             journals, different works raise,
+#                                             0-byte/empty source guard)
 #     - Fast_Fetch/test_source_site_helper.py (audit 2026-11-23 item 1b:
 #                                             insert helper attributes a
 #                                             payload from its page URL,
@@ -599,6 +603,13 @@ jobs:
 
       - name: 🧪 test_merge_catalogs.py
         run: python3 -S Fast_Fetch/test_merge_catalogs.py
+
+      # Merge-code twin fix (dedup plan §4, 2026-12-08): ambiguous fuzzy
+      # with same-work candidates resolves to one winner + journals it;
+      # different works still raise; 0-byte/empty source never merges.
+      # Offline — temp SQLite files, no network.
+      - name: 🧪 test_merge_union.py
+        run: python3 -S Fast_Fetch/test_merge_union.py
 
       # Scraper-improvement lane, audit item 1b (2026-11-23): the shared
       # insert helper attributes a payload from its page URL instead of
