@@ -423,6 +423,13 @@ private fun NavHostController.navigateToPost(post: Post, autoplay: Boolean = fal
     // then lands on the same detail instead of the list. Same rule as the
     // player route (Session 114): a different title is a different route,
     // so related titles still open.
+    // Speed audit P0-1 (Dec 2026): the same rule now covers every tap
+    // navigate in this file — Browse/Search/Settings/Live TV and every
+    // other push destination all carry launchSingleTop, so a double-tap
+    // on any row is a no-op at the controller level instead of a second
+    // copy on the stack. The two onboarding navigates (Setup/Region) are
+    // the only exception: their popUpTo(inclusive) already leaves the
+    // source off the stack, so there is nothing to stack.
     navigate(route) {
         launchSingleTop = true
     }
@@ -798,11 +805,11 @@ fun RaddStreamNavGraph(
                     // P1-2: the header glyph deep-links into a focused
                     // search field — keyboard up, field focused on entry.
                     // The tab tap keeps the plain route (unfocused).
-                    onSearchClick = { navController.navigate(Screen.Search.createRoute(focusOnEntry = true)) },
+                    onSearchClick = { navController.navigate(Screen.Search.createRoute(focusOnEntry = true)) { launchSingleTop = true } },
                     // Audit #17: the search bar's submit carries the typed query
                     // into Search, so the viewer never retypes it there.
                     onSearchQuery = { query ->
-                        navController.navigate(Screen.Search.createRoute(query))
+                        navController.navigate(Screen.Search.createRoute(query)) { launchSingleTop = true }
                     },
                     onPostClick = { post -> navController.navigateToPost(post) },
                     // 2-button detail (Nov 2026): the hero's Watch Now
@@ -822,21 +829,21 @@ fun RaddStreamNavGraph(
                     onPlaySomethingClick = { post ->
                         navController.navigateToPost(post)
                     },
-                    onBrowseType = { type, sort -> navController.navigate(Screen.Browse.createRoute(type, sort)) },
+                    onBrowseType = { type, sort -> navController.navigate(Screen.Browse.createRoute(type, sort)) { launchSingleTop = true } },
                     // A facet chip on Home lands on Search with the filter
                     // already applied — the same tab, not a pushed copy.
                     onFacetSelected = { genre, industry, language ->
-                        navController.navigate(Screen.Search.createRoute(genre = genre, industry = industry, language = language))
+                        navController.navigate(Screen.Search.createRoute(genre = genre, industry = industry, language = language)) { launchSingleTop = true }
                     },
-                    onSetupServerClick = { navController.navigate(Screen.Setup.route) },
+                    onSetupServerClick = { navController.navigate(Screen.Setup.route) { launchSingleTop = true } },
                     // P0-2/P0-4: the Live TV rail opens Live TV and the header
                     // avatar opens the Profile hub (was: rail no-op, avatar → Settings).
-                    onLiveTvClick = { navController.navigate(Screen.LiveTv.route) },
+                    onLiveTvClick = { navController.navigate(Screen.LiveTv.route) { launchSingleTop = true } },
                     // NV-1 (Dec 2026): the Home My List strip's "See all".
-                    onMyListClick = { navController.navigate(Screen.MyList.route) },
-                    onProfileClick = { navController.navigate(Screen.Profile.route) },
+                    onMyListClick = { navController.navigate(Screen.MyList.route) { launchSingleTop = true } },
+                    onProfileClick = { navController.navigate(Screen.Profile.route) { launchSingleTop = true } },
                     // S4(c): the fatal error's "Open Settings" action.
-                    onOpenSettingsClick = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },
+                    onOpenSettingsClick = { navController.navigate(Screen.Settings.PLAIN_ROUTE) { launchSingleTop = true } },
                     heroMax = theme.heroMax,
                     heroAutoplay = theme.heroAutoplay && autoplayPreviews,
                     heroIntervalMs = theme.heroIntervalS * 1_000L,
@@ -919,9 +926,9 @@ fun RaddStreamNavGraph(
                     initialLanguage = backStackEntry.arguments?.getString(Screen.Search.ARG_LANGUAGE)?.takeIf { it.isNotBlank() },
                     focusOnEntry = backStackEntry.arguments?.getString(Screen.Search.ARG_FOCUS) == Screen.Search.FOCUS_ON_ENTRY,
                     onPostClick = { post -> navController.navigateToPost(post) },
-                    onBrowse = { type -> navController.navigate(Screen.Browse.createRoute(type)) },
+                    onBrowse = { type -> navController.navigate(Screen.Browse.createRoute(type)) { launchSingleTop = true } },
                     // Audit Search #3: the error state offers "Open Settings".
-                    onOpenSettings = { navController.navigate(Screen.Settings.route) },
+                    onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
                     // Round 6 motion infra: the shared-transition scopes —
                     // Search's posters animate into Detail's hero on this key.
                     sharedTransitionScope = sharedTransitionScope,
@@ -954,7 +961,7 @@ fun RaddStreamNavGraph(
                     // My List's posters animate into Detail's hero on this key.
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = this,
-                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
+                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) { launchSingleTop = true } },
                     // L4 (round 2): the brief's "Browse" goes to Home, not
                     // Search — Home is the catalog's front door, and the
                     // empty state's way out should land on it. Same
@@ -983,7 +990,7 @@ fun RaddStreamNavGraph(
                         // The same player route a movie uses, addressed by
                         // the server's opaque stream handle — the player
                         // itself is untouched by Live TV.
-                        navController.navigate(Screen.Player.createRoute(streamId, title))
+                        navController.navigate(Screen.Player.createRoute(streamId, title)) { launchSingleTop = true }
                     },
                 )
             }
@@ -1021,19 +1028,19 @@ fun RaddStreamNavGraph(
                     // P0-1: Settings is a push destination from the Profile
                     // hub now, not a tab — it needs a way back.
                     onBackClick = { navController.popBackStack() },
-                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) },
-                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) },
-                    onOpenRegionChoice = { navController.navigate(Screen.Region.route) },
-                    onOpenDashboard = { navController.navigate(Screen.Dashboard.route) },
-                    onOpenProfile = { navController.navigate(Screen.Profile.route) },
-                    onOpenHelp = { navController.navigate(Screen.Help.route) },
-                    onOpenLanguages = { navController.navigate(Screen.Languages.route) },
-                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
-                    onOpenResolveTest = { navController.navigate(Screen.ResolveTest.route) },
-                    onOpenPressTest = { navController.navigate(Screen.PressTest.route) },
+                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) { launchSingleTop = true } },
+                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) { launchSingleTop = true } },
+                    onOpenRegionChoice = { navController.navigate(Screen.Region.route) { launchSingleTop = true } },
+                    onOpenDashboard = { navController.navigate(Screen.Dashboard.route) { launchSingleTop = true } },
+                    onOpenProfile = { navController.navigate(Screen.Profile.route) { launchSingleTop = true } },
+                    onOpenHelp = { navController.navigate(Screen.Help.route) { launchSingleTop = true } },
+                    onOpenLanguages = { navController.navigate(Screen.Languages.route) { launchSingleTop = true } },
+                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) { launchSingleTop = true } },
+                    onOpenResolveTest = { navController.navigate(Screen.ResolveTest.route) { launchSingleTop = true } },
+                    onOpenPressTest = { navController.navigate(Screen.PressTest.route) { launchSingleTop = true } },
                     onOpenDiagnostics = {
                         if (DiagnosticsBus.isEnabled()) {
-                            navController.navigate(Screen.Diagnostics.route)
+                            navController.navigate(Screen.Diagnostics.route) { launchSingleTop = true }
                         }
                     },
                     showDiagnostics = DiagnosticsBus.isEnabled(),
@@ -1049,7 +1056,7 @@ fun RaddStreamNavGraph(
                 composable(Screen.ResolveTest.route) {
                     ResolveTestScreen(
                         onBackClick = { navController.popBackStack() },
-                        onOpenPressTest = { navController.navigate(Screen.PressTest.route) },
+                        onOpenPressTest = { navController.navigate(Screen.PressTest.route) { launchSingleTop = true } },
                     )
                 }
                 composable(Screen.PressTest.route) {
@@ -1072,7 +1079,7 @@ fun RaddStreamNavGraph(
                     // Settings review (Nov 2026, D2): the Contact row sends
                     // the viewer to the contact card in Settings with it
                     // already in view — not to the top of the screen.
-                    onContactClick = { navController.navigate(Screen.Settings.createRoute(Screen.Settings.SCROLL_TO_CONTACT)) },
+                    onContactClick = { navController.navigate(Screen.Settings.createRoute(Screen.Settings.SCROLL_TO_CONTACT)) { launchSingleTop = true } },
                 )
             }
 
@@ -1083,7 +1090,7 @@ fun RaddStreamNavGraph(
             composable(Screen.WatchHistory.route) {
                 WatchHistoryScreen(
                     onBackClick = { navController.popBackStack() },
-                    onPostClick = { postId -> navController.navigate(Screen.Detail.createRoute(postId)) },
+                    onPostClick = { postId -> navController.navigate(Screen.Detail.createRoute(postId)) { launchSingleTop = true } },
                 )
             }
 
@@ -1102,14 +1109,14 @@ fun RaddStreamNavGraph(
             composable(Screen.Dashboard.route) {
                 DashboardScreen(
                     onBackClick = { navController.popBackStack() },
-                    onOpenProfile = { navController.navigate(Screen.Profile.route) },
-                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) },
+                    onOpenProfile = { navController.navigate(Screen.Profile.route) { launchSingleTop = true } },
+                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) { launchSingleTop = true } },
                     // Screenshot pass 2, issue 10 (30 Nov 2026): the
                     // Dashboard's My List section needs out to the full
                     // list, into a saved title, and — when the list is
                     // empty — to the catalog. Browse goes to Home, the
                     // same pop-up block My List's own empty state uses.
-                    onOpenMyList = { navController.navigate(Screen.MyList.route) },
+                    onOpenMyList = { navController.navigate(Screen.MyList.route) { launchSingleTop = true } },
                     onPostClick = { post -> navController.navigateToPost(post) },
                     onBrowseClick = {
                         navController.navigate(Screen.Home.route) {
@@ -1134,7 +1141,7 @@ fun RaddStreamNavGraph(
                             restoreState = true
                         }
                     },
-                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
+                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) { launchSingleTop = true } },
                 )
             }
 
@@ -1146,8 +1153,8 @@ fun RaddStreamNavGraph(
                 val isTab = navController.previousBackStackEntry?.destination?.route == Screen.Home.route
                 ProfileScreen(
                     onBackClick = { navController.popBackStack() },
-                    onOpenDashboard = { navController.navigate(Screen.Dashboard.route) },
-                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) },
+                    onOpenDashboard = { navController.navigate(Screen.Dashboard.route) { launchSingleTop = true } },
+                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) { launchSingleTop = true } },
                     onOpenDownloads = {
                         // The hub's Downloads row switches to the Downloads
                         // tab — the same block as a bottom-bar tap, so the
@@ -1163,15 +1170,15 @@ fun RaddStreamNavGraph(
                     // Audit Q12 (Dec 2026): the hub's My List row opens the
                     // full list — the same destination the Dashboard's My
                     // List door already navigates to.
-                    onOpenMyList = { navController.navigate(Screen.MyList.route) },
-                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) },
-                    onOpenSettings = { navController.navigate(Screen.Settings.PLAIN_ROUTE) },
-                    onOpenHelp = { navController.navigate(Screen.Help.route) },
+                    onOpenMyList = { navController.navigate(Screen.MyList.route) { launchSingleTop = true } },
+                    onOpenWatchHistory = { navController.navigate(Screen.WatchHistory.route) { launchSingleTop = true } },
+                    onOpenSettings = { navController.navigate(Screen.Settings.PLAIN_ROUTE) { launchSingleTop = true } },
+                    onOpenHelp = { navController.navigate(Screen.Help.route) { launchSingleTop = true } },
                     // Kids Lock lives in Settings (its card is in the
                     // Playback group); the hub row opens Settings, where
                     // the PIN flow already is — and lands on the card
                     // itself (ST-5), not the top of the screen.
-                    onOpenKidsLock = { navController.navigate(Screen.Settings.createRoute(Screen.Settings.SCROLL_TO_KIDS_LOCK)) },
+                    onOpenKidsLock = { navController.navigate(Screen.Settings.createRoute(Screen.Settings.SCROLL_TO_KIDS_LOCK)) { launchSingleTop = true } },
                     // Audit Q13 (Dec 2026): the hub's Browse Titles row
                     // switches to the Home tab — the same block as the
                     // Downloads row, so the tab is selected and no second
@@ -1205,11 +1212,11 @@ fun RaddStreamNavGraph(
                             launchSingleTop = true
                         }
                     },
-                    onOpenLocalFiles = { navController.navigate(Screen.LocalFiles.route) },
+                    onOpenLocalFiles = { navController.navigate(Screen.LocalFiles.route) { launchSingleTop = true } },
                     // Phase 4 (Downloads #4/#14): a gated keep offers the
                     // VIP upgrade; the empty state's action goes to Search.
-                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) },
-                    onBrowseClick = { navController.navigate(Screen.Search.PLAIN_ROUTE) },
+                    onOpenVipUpgrade = { navController.navigate(Screen.VipUpgrade.route) { launchSingleTop = true } },
+                    onBrowseClick = { navController.navigate(Screen.Search.PLAIN_ROUTE) { launchSingleTop = true } },
                 )
             }
 
@@ -1263,7 +1270,7 @@ fun RaddStreamNavGraph(
                             launchSingleTop = true
                         }
                     },
-                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) },
+                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) { launchSingleTop = true } },
                     // 2-button detail (Nov 2026): play a file already on
                     // this device ("✓ Downloaded" on the Download button).
                     onPlayLocal = { uri, title ->
@@ -1282,13 +1289,13 @@ fun RaddStreamNavGraph(
                         } else {
                             Screen.DetailSeason.createRoute(postId, season, workId)
                         }
-                        navController.navigate(route)
+                        navController.navigate(route) { launchSingleTop = true }
                     },
                     onActorClick = { actor ->
-                        navController.navigate(Screen.Actor.createRoute(actor))
+                        navController.navigate(Screen.Actor.createRoute(actor)) { launchSingleTop = true }
                     },
                     onPostClick = { similar -> navController.navigateToPost(similar) },
-                    onOpenLanguages = { navController.navigate(Screen.Languages.route) },
+                    onOpenLanguages = { navController.navigate(Screen.Languages.route) { launchSingleTop = true } },
                     // Round 6 motion infra: the shared-transition scopes —
                     // the hero carries the same poster key as its source.
                     sharedTransitionScope = sharedTransitionScope,
@@ -1316,7 +1323,7 @@ fun RaddStreamNavGraph(
                     onBackClick = { navController.popBackStack() },
                     onPostClick = { post -> navController.navigateToPost(post) },
                     onOpenSearch = { query ->
-                        navController.navigate(Screen.Search.createRoute(query))
+                        navController.navigate(Screen.Search.createRoute(query)) { launchSingleTop = true }
                     },
                 )
             }
@@ -1356,7 +1363,7 @@ fun RaddStreamNavGraph(
                             launchSingleTop = true
                         }
                     },
-                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) },
+                    onOpenDownloads = { navController.navigate(Screen.Downloads.route) { launchSingleTop = true } },
                     // 2-button detail (Nov 2026): play a file already on
                     // this device ("✓ Downloaded" on the Download button).
                     onPlayLocal = { uri, title ->
@@ -1375,7 +1382,7 @@ fun RaddStreamNavGraph(
                         } else {
                             Screen.DetailSeason.createRoute(postId, season, workId)
                         }
-                        navController.navigate(route)
+                        navController.navigate(route) { launchSingleTop = true }
                     },
                     viewModel = hiltViewModel(parentEntry),
                 )

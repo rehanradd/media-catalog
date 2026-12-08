@@ -1,6 +1,7 @@
 package com.raddstream.app.ui.components
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
@@ -307,6 +308,21 @@ fun PosterCard(
     val favoritePressSource = remember { MutableInteractionSource() }
     PressHaptics(favoritePressSource)
 
+    // Speed audit P0-1 (Dec 2026): tap debounce — the tile's own tap
+    // drops a repeat within POSTER_TAP_DEBOUNCE_MS of the last accepted
+    // one. The long-press is untouched, and the play button / heart keep
+    // their own handlers (their routes already carry launchSingleTop).
+    var lastTileTapMs by remember { mutableStateOf(0L) }
+    val debouncedOnClick: (() -> Unit)? = onClick?.let { click ->
+        {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastTileTapMs >= POSTER_TAP_DEBOUNCE_MS) {
+                lastTileTapMs = now
+                click()
+            }
+        }
+    }
+
     // Home fix (Nov 2026): D-pad / remote focus. The tile is focusable by
     // default (combinedClickable), but a focused tile painted nothing — a
     // remote user could not see which tile was selected. A focused tile
@@ -330,7 +346,7 @@ fun PosterCard(
             .onFocusChanged { isFocused = it.isFocused }
             .then(
                 when {
-                    onClick != null && onLongClick != null ->
+                    debouncedOnClick != null && onLongClick != null ->
                         Modifier.combinedClickable(
                             interactionSource = pressSource,
                             // P1-4 (B-11): no indication override — the
@@ -339,13 +355,13 @@ fun PosterCard(
                             // `indication = null` (pressScale as the only
                             // feedback) is gone; scale is the secondary cue
                             // now, at 0.96, and the ripple is the primary one.
-                            onClick = onClick,
+                            onClick = debouncedOnClick,
                             onLongClick = onLongClick,
                         )
-                    onClick != null ->
+                    debouncedOnClick != null ->
                         Modifier.combinedClickable(
                             interactionSource = pressSource,
-                            onClick = onClick,
+                            onClick = debouncedOnClick,
                         )
                     else -> Modifier
                 }
@@ -822,6 +838,15 @@ fun PosterCard(
  * ripple is the primary feedback. Other controls keep the shared token.
  */
 private const val TILE_PRESS_SCALE = 0.96f
+
+/**
+ * Speed audit P0-1 (Dec 2026): tap debounce — a second tap on the same
+ * tile within this window is dropped before the navigation even fires.
+ * launchSingleTop in the graph is the backstop for the same route; this
+ * stops the duplicate navigation work (and the duplicate Detail load)
+ * from starting at all.
+ */
+private const val POSTER_TAP_DEBOUNCE_MS = 500L
 
 /**
  * S2 (2027 Home fix): word-safe trim for the meta line. When the line
