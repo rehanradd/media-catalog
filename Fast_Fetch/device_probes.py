@@ -127,6 +127,56 @@ FRANKFURT_DIRECT_KINDS = ("cdn_direct", "hls_manifest", "dash_manifest",
 FRANKFURT_UNRELIABLE_HOSTS = ("vidbolt.xyz", "vidbolt.pro", "1fichier.com",
                               "filepress.", "filebee.")
 
+#: The ranked-work cache for the Frankfurt queue (assign-cache fix,
+#: Dec 2026): `select_priority_works_live(1000)` is a ~14-31 s GROUP BY
+#: over the whole catalog, and the assign endpoint calls it on every
+#: batch — at 15 s the Nginx read timeout 504s the worker, and at
+#: ~30 s per assign the blitz runs at a third of its planning rate.
+#: The ranked list is a popularity proxy, not a correctness input
+#: (a work that is new or newly popular joins the queue at most one
+#: TTL late, and the unchecked/stale tiers need no rank at all), so a
+#: 10-minute in-process cache is safe. The API is a single long-running
+#: process, so a module-level cache is the store; a restart clears it.
+#: TTL is a module constant (not a remote-config key): a correctness
+#: bound on staleness, not a policy dial. The cache is keyed by the
+#: ledger file path (`PRAGMA database_list`), so a test temp DB never
+#: shares the live DB's entry.
+FRANKFURT_RANK_TTL_S = 600
+_FRANKFURT_RANK_CACHE: dict = {}
+
+
+def _frankfurt_ranked_ids(ledger_conn, *, now: float | None = None) -> list[int]:
+    """Top-1000 ranked live work ids, cached for `FRANKFURT_RANK_TTL_S`.
+
+    Returns the warmer's own pick (`prefetch_worker.
+    select_priority_works_live`, top 1000). On a cache hit the stored
+    list is returned (a copy, so callers cannot mutate the cache). On
+    a miss the pick runs and the cache is refreshed. A failed pick
+    returns the last good list when one exists (stale rank beats no
+    rank — the unchecked/stale tiers still work), else [].
+    """
+    import prefetch_worker
+
+    moment = time.time() if now is None else float(now)
+    try:
+        rows = ledger_conn.execute("PRAGMA database_list").fetchall()
+        db_path = next((str(row[2]) for row in rows
+                        if row[1] == "main" and row[2]), "")
+    except sqlite3.Error:
+        db_path = ""
+    entry = _FRANKFURT_RANK_CACHE.get(db_path)
+    if entry and entry["ids"] \
+            and moment - entry["at"] < FRANKFURT_RANK_TTL_S:
+        return list(entry["ids"])
+    try:
+        ranked = prefetch_worker.select_priority_works_live(ledger_conn, 1000)
+        ids = [int(row[0]) for row in ranked]
+    except sqlite3.Error:
+        return list(entry["ids"]) if entry else []
+    if ids:
+        _FRANKFURT_RANK_CACHE[db_path] = {"at": moment, "ids": list(ids)}
+    return list(ids) if ids else (list(entry["ids"]) if entry else [])
+
 
 def frankfurt_blocked_host(url: str) -> bool:
     """True when this URL's host needs WARP or a residential IP.
@@ -677,15 +727,9 @@ def pick_frankfurt_candidates(ledger_conn, *, config: dict,
     (`quality_label`, else `resolution`) when the release row exists,
     else "" — the checker must never depend on it.
     """
-    import prefetch_worker
-
     moment = time.time() if now is None else float(now)
     cutoff = moment - float(config["probe_min_recheck_interval"])
-    try:
-        ranked = prefetch_worker.select_priority_works_live(ledger_conn, 1000)
-        ranked_ids = [int(row[0]) for row in ranked]
-    except sqlite3.Error:
-        ranked_ids = []
+    ranked_ids = _frankfurt_ranked_ids(ledger_conn, now=moment)
     warm_ids = ranked_ids[:200]
     demanded_ids = ranked_ids
     params: list = []

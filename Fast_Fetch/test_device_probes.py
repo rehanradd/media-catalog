@@ -482,6 +482,35 @@ class FrankfurtQueueTests(unittest.TestCase):
             self.conn, config=self._config(), now=self.now, limit=5)
         self.assertEqual([row["link_id"] for row in rows], [2, 3, 4, 5, 6])
 
+    def test_ranked_works_are_cached_for_the_ttl_then_recomputed(self):
+        # The ranked pick is a ~14-31 s GROUP BY; the assign endpoint
+        # calls it on every batch, so the queue caches it for
+        # FRANKFURT_RANK_TTL_S. Prove the cache holds within the TTL
+        # and recomputes after it, by promoting work 250 to the top
+        # of the rank between calls. (The rank decides tier membership
+        # — top-200 vs demanded — not the order inside a tier, so the
+        # assertion is on the tier, not the position.)
+        first = device_probes._frankfurt_ranked_ids(self.conn, now=self.now)
+        self.assertEqual(first[0], 1)  # best_quality_score 999
+        self.assertEqual(first[199], 200)
+        self.conn.execute(
+            "UPDATE cat_works SET best_quality_score = 9999 WHERE id = 250")
+        self.conn.commit()
+        cached = device_probes._frankfurt_ranked_ids(
+            self.conn, now=self.now + 10)
+        self.assertEqual(cached, first)  # within TTL: the stale rank holds
+        recomputed = device_probes._frankfurt_ranked_ids(
+            self.conn, now=self.now + device_probes.FRANKFURT_RANK_TTL_S + 1)
+        self.assertEqual(recomputed[0], 250)  # past TTL: the new rank wins
+        # The queue itself follows the same rule: after the TTL the
+        # promoted work moves from the demanded tier (2) to the warm
+        # tier (1).
+        rows = {row["link_id"]: row for row in
+                device_probes.pick_frankfurt_candidates(
+                    self.conn, config=self._config(),
+                    now=self.now + device_probes.FRANKFURT_RANK_TTL_S + 1)}
+        self.assertEqual(rows[250]["tier"], 1)
+
 
 class FrankfurtIssueTests(FrankfurtQueueTests):
     """Leasing real rows to Frankfurt (design §3.4)."""
