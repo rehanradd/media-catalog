@@ -5253,7 +5253,7 @@ fun resumePointFor(rows: List<WatchHistoryEntity>): ResumePoint? {
  * URI is not a file.
  */
 fun localUriForHandle(downloadedLocalUris: Map<String, String>, streamId: String): String? =
-    downloadedLocalUris[streamId].takeUnless { it.isBlank() }
+    downloadedLocalUris[streamId]?.takeUnless { it.isBlank() }
 
 /**
  * Reverse reuse (8 Dec 2026): the resume position a local play must
