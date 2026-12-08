@@ -6998,5 +6998,172 @@ class RepairImplausibleSizesTests(unittest.TestCase):
         self.assertEqual(second["stats"]["nulled"], 0)
 
 
+class TestVidmolyTrembed(unittest.TestCase):
+    """Vidmoly via trembed (hindidubbedmovies, trace §1.2.27, lane-G).
+
+    Live chain proved 2026-12-09 on the fresh Orijinal post (postid 7837):
+    post HTML -> `/?trembed=0&trid=7837&trtype=1` (200, 992 B) -> iframe
+    `vidmoly.org/embed-5gtvmhdkdem4.html` (200) -> master m3u8 (200, valid
+    #EXTM3U, 1280x534 + 864x360, Hindi `hi` default + Malayalam `ml`,
+    12 h expiry). The fixtures below are that shape with the signed token
+    shortened; every fetch is mocked, nothing here touches the network.
+    """
+
+    POST_URL = "https://hindidubbedmovies.pk/movies/orijinal/"
+    TREMBED_URL = "https://hindidubbedmovies.pk/?trembed=0&trid=7837&trtype=1"
+    EMBED_URL = "https://vidmoly.org/embed-5gtvmhdkdem4.html"
+    MASTER_URL = ("https://prx-am-s-1.vmpx.online/hls2/04/03125/"
+                  "5gtvmhdkdem4_,n,l,.urlset/master.m3u8"
+                  "?t=TOKEN&s=1796773486&e=43200")
+
+    POST_HTML = """
+    <html><body>
+    <article id="post-7837" class="postid-7837" data-id="7837">
+    <h1>Orijinal (2026) Hindi Dubbed</h1>
+    <iframe data-litespeed-src="/?trembed=0&trid=7837&trtype=1"></iframe>
+    </article>
+    </body></html>
+    """
+
+    TREMBED_HTML = """
+    <html><body>
+    <iframe src="https://vidmoly.org/embed-5gtvmhdkdem4.html"
+            frameborder="0" allowfullscreen></iframe>
+    </body></html>
+    """
+
+    EMBED_HTML = """
+    <html><body><script>
+    jwplayer("player").setup({sources: [{ file:
+    'https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_,n,l,.urlset/master.m3u8?t=TOKEN&s=1796773486&e=43200'
+    }]});
+    </script></body></html>
+    """
+
+    MASTER_PLAYLIST = """#EXTM3U
+
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="हिन्दी",LANGUAGE="hi",AUTOSELECT=YES,DEFAULT=YES,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a1.m3u8?t=TOKEN&s=1796773486&e=43200"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="മലയാളം",LANGUAGE="ml",AUTOSELECT=NO,DEFAULT=NO,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a2.m3u8?t=TOKEN&s=1796773486&e=43200"
+
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1259352,RESOLUTION=1280x534,FRAME-RATE=24.390,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio0"
+https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-v1-a1.m3u8?t=TOKEN&s=1796773486&e=43200
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=484392,RESOLUTION=864x360,FRAME-RATE=24.000,CODECS="avc1.4d401f,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio0"
+https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_l/index-v1-a1.m3u8?t=TOKEN&s=1796773486&e=43200
+"""
+
+    def _fake_fetch(self, pages):
+        def fetch(url, timeout=15, max_retries=0):
+            body = pages.get(url)
+            if body is None:
+                return 404, url, ""
+            return 200, url, body
+        return fetch
+
+    def _fake_probe(self, url, referer):
+        return {"status": "active", "http_status": 200,
+                "content_type": "application/vnd.apple.mpegurl",
+                "size_bytes": len(self.MASTER_PLAYLIST),
+                "is_playlist": True,
+                "audio_tracks": fast_fetch.vidmoly_audio_tracks(
+                    self.MASTER_PLAYLIST),
+                "reason": "HLS master playlist"}
+
+    def _chain_pages(self, post_html=None, trembed_html=None):
+        return {
+            self.POST_URL: post_html if post_html is not None else self.POST_HTML,
+            self.TREMBED_URL: (trembed_html if trembed_html is not None
+                               else self.TREMBED_HTML),
+            self.EMBED_URL: self.EMBED_HTML,
+        }
+
+    def test_full_chain_reaches_the_master_with_post_id_and_audio(self):
+        result = fast_fetch.unwrap_vidmoly_trembed(
+            self.POST_URL, _fetch=self._fake_fetch(self._chain_pages()),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(result["post_id"], "7837", result)
+        self.assertEqual(result["trembed_url"], self.TREMBED_URL, result)
+        self.assertEqual(result["embed_url"], self.EMBED_URL, result)
+        self.assertGreater(result["expires_in"], 0, result)
+        self.assertLessEqual(result["expires_in"], 43200, result)
+        tracks = result["audio_tracks"]
+        self.assertEqual([t["language"] for t in tracks], ["hi", "ml"])
+        self.assertTrue(tracks[0]["default"])
+        self.assertFalse(tracks[1]["default"])
+        self.assertIn("index-a1.m3u8", tracks[0]["uri"])
+        self.assertIn("index-a2.m3u8", tracks[1]["uri"])
+
+    def test_audio_tracks_are_parsed_from_the_live_shaped_master(self):
+        tracks = fast_fetch.vidmoly_audio_tracks(self.MASTER_PLAYLIST)
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(tracks[0]["language"], "hi")
+        self.assertEqual(tracks[0]["name"], "हिन्दी")
+        self.assertTrue(tracks[0]["default"])
+        self.assertEqual(tracks[1]["language"], "ml")
+        self.assertEqual(tracks[1]["name"], "മലയാളം")
+        self.assertFalse(tracks[1]["default"])
+        self.assertEqual(fast_fetch.vidmoly_audio_tracks(""), [])
+        self.assertEqual(
+            fast_fetch.vidmoly_audio_tracks("#EXTM3U\n#EXT-X-VERSION:3\n"),
+            [])
+
+    def test_post_id_is_read_from_data_id_when_no_postid_class(self):
+        post_html = ('<html><body><article data-id="4348">'
+                     '<h1>Sitaare Zameen Par</h1></article></body></html>')
+        pages = {
+            self.POST_URL: post_html,
+            "https://hindidubbedmovies.pk/?trembed=0&trid=4348&trtype=1":
+                self.TREMBED_HTML,
+            self.EMBED_URL: self.EMBED_HTML,
+        }
+        result = fast_fetch.unwrap_vidmoly_trembed(
+            self.POST_URL, _fetch=self._fake_fetch(pages),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["post_id"], "4348", result)
+        self.assertEqual(
+            result["trembed_url"],
+            "https://hindidubbedmovies.pk/?trembed=0&trid=4348&trtype=1",
+            result)
+
+    def test_trembed_page_without_vidmoly_is_unknown_not_a_guess(self):
+        movieshub_html = """
+        <html><body>
+        <iframe src="https://movieshub.rpmplay.xyz/#ba5gt"></iframe>
+        </body></html>
+        """
+        result = fast_fetch.unwrap_vidmoly_trembed(
+            self.POST_URL,
+            _fetch=self._fake_fetch(
+                self._chain_pages(trembed_html=movieshub_html)),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(result["final_url"], "", result)
+        self.assertTrue(any("Movieshub" in n for n in result["notes"]),
+                        result["notes"])
+
+    def test_post_without_an_id_is_unknown(self):
+        result = fast_fetch.unwrap_vidmoly_trembed(
+            self.POST_URL,
+            _fetch=self._fake_fetch(
+                self._chain_pages(
+                    post_html="<html><body><h1>No id here</h1></body></html>")),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertTrue(any("no post id" in n for n in result["notes"]),
+                        result["notes"])
+
+    def test_embed_without_an_m3u8_is_unknown(self):
+        pages = self._chain_pages()
+        pages[self.EMBED_URL] = "<html><body>no player here</body></html>"
+        result = fast_fetch.unwrap_vidmoly_trembed(
+            self.POST_URL, _fetch=self._fake_fetch(pages),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertTrue(any("no .m3u8" in n for n in result["notes"]),
+                        result["notes"])
+
+
 if __name__ == "__main__":
     unittest.main()

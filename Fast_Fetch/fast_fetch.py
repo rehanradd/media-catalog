@@ -6762,10 +6762,13 @@ def _vidmoly_probe_playlist(url: str, referer: str, timeout: int = 10) -> dict:
 
     Returns the `_probe_playlist_or_file` verdict subset this unwrapper
     needs: {status, http_status, content_type, size_bytes, is_playlist,
-    reason}. A 200/206 whose Content-Type is mpegurl, or whose first bytes
+    audio_tracks, reason}. A 200/206 whose Content-Type is mpegurl, or whose first bytes
     are #EXTM3U, is a live playlist. The live master answers 200 (not
-    206) with the whole ~1.2 KB manifest, so the read is capped at 1 KB
-    and the body is never a download. No Referer is required on the live
+    206) with the whole ~1.2 KB manifest, so the read is capped at 4 KB
+    and the body is never a download. The cap is 4 KB, not 1 KB, because
+    the multi-audio renditions sit at the top of the ~1.9 KB master
+    (hindidubbedmovies, 2026-12-09: Hindi `hi` default + Malayalam `ml`);
+    `vidmoly_audio_tracks` reads them off the same body. No Referer is required on the live
     host (proven with and without), but it is sent anyway — it is the
     embed page, and an edge that starts checking it then still passes.
     """
@@ -6774,7 +6777,7 @@ def _vidmoly_probe_playlist(url: str, referer: str, timeout: int = 10) -> dict:
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read(1025)
+            body = resp.read(4097)
             status = resp.status
             content_type = (resp.headers.get("Content-Type") or ""
                             ).split(";")[0].strip().lower()
@@ -6784,27 +6787,67 @@ def _vidmoly_probe_playlist(url: str, referer: str, timeout: int = 10) -> dict:
                            else "unknown"),
                 "http_status": exc.code, "content_type": "",
                 "size_bytes": None, "is_playlist": False,
+                "audio_tracks": [],
                 "reason": f"HTTP {exc.code}"}
     except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
         return {"status": "unknown", "http_status": 0, "content_type": "",
                 "size_bytes": None, "is_playlist": False,
+                "audio_tracks": [],
                 "reason": f"{type(exc).__name__}: {str(exc)[:80]}"}
     is_playlist = ("mpegurl" in content_type or "m3u8" in content_type
                    or body[:7] == b"#EXTM3U")
+    audio_tracks = (vidmoly_audio_tracks(body.decode("utf-8", "ignore"))
+                    if is_playlist else [])
     if status in (200, 206) and is_playlist:
         return {"status": "active", "http_status": status,
                 "content_type": content_type, "size_bytes": len(body),
-                "is_playlist": True, "reason": "HLS master playlist"}
+                "is_playlist": True, "audio_tracks": audio_tracks,
+                "reason": "HLS master playlist"}
     if status in (200, 206):
         return {"status": "unknown", "http_status": status,
                 "content_type": content_type, "size_bytes": len(body),
-                "is_playlist": False,
+                "is_playlist": False, "audio_tracks": [],
                 "reason": f"{status} {content_type or 'no content-type'}"}
     return {"status": ("blocked" if status in (401, 403, 429)
                        else "dead" if status in (404, 410) else "unknown"),
             "http_status": status, "content_type": content_type,
             "size_bytes": len(body), "is_playlist": False,
+            "audio_tracks": [],
             "reason": f"HTTP {status}"}
+
+
+VIDMOLY_MEDIA_ATTR_RE = re.compile(r"""([A-Z0-9-]+)=("[^"]*"|[^,"]+)""")
+
+
+def vidmoly_audio_tracks(playlist_text: str) -> list[dict]:
+    """The #EXT-X-MEDIA TYPE=AUDIO renditions of a vidmoly master playlist.
+
+    Each entry is {language, name, default, uri}: the audio choice the
+    master publishes (hindidubbedmovies live master, 2026-12-09: Hindi
+    `hi`, DEFAULT=YES, and Malayalam `ml`, DEFAULT=NO — the NAME is in
+    the language's own script). An audio-only variant playlist is not a
+    playable stream on its own, so the tracks ride beside the master in
+    the unwrapper result instead of becoming sources. A line with no URI
+    names no playable rendition and is skipped, never invented.
+    """
+    tracks: list[dict] = []
+    for line in (playlist_text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("#EXT-X-MEDIA:") or "TYPE=AUDIO" not in line:
+            continue
+        attrs: dict[str, str] = {}
+        for match in VIDMOLY_MEDIA_ATTR_RE.finditer(line):
+            attrs[match.group(1)] = match.group(2).strip('"')
+        uri = attrs.get("URI", "")
+        if not uri:
+            continue
+        tracks.append({
+            "language": attrs.get("LANGUAGE", ""),
+            "name": attrs.get("NAME", ""),
+            "default": attrs.get("DEFAULT", "NO").upper() == "YES",
+            "uri": uri,
+        })
+    return tracks
 
 
 def unwrap_vidmoly(embed_url: str, verify: bool = True, *, _fetch=None,
@@ -6839,6 +6882,7 @@ def unwrap_vidmoly(embed_url: str, verify: bool = True, *, _fetch=None,
     result = {"service": "vidmoly", "embed_url": embed_url or "",
               "final_url": "", "is_temporary": True, "expires_in": None,
               "status": "unverified", "notes": [], "sources": [],
+              "audio_tracks": [],
               "http_status": None, "content_type": "", "size_bytes": None}
     if not embed_url or "vidmoly" not in (embed_url or "").lower():
         result["status"] = "unknown"
@@ -6895,9 +6939,123 @@ def unwrap_vidmoly(embed_url: str, verify: bool = True, *, _fetch=None,
     result["content_type"] = verdict["content_type"]
     result["size_bytes"] = verdict["size_bytes"]
     result["status"] = verdict["status"]
+    result["audio_tracks"] = verdict.get("audio_tracks") or []
     if verdict.get("reason"):
         result["notes"].append(verdict["reason"])
     return result
+
+
+#: hindidubbedmovies (trace §1.2.27, lane-G, 2026-12-09): the post HTML
+#: carries the WordPress post id (`postid-<id>` / `data-id="<id>"`) and the
+#: watch option is a trembed hop — `?trembed=0&trid=<id>&trtype=1` — whose
+#: page holds one iframe to the real player (vidmoly on the traced posts;
+#: Movieshub and short.ink on others, which this resolver does NOT claim —
+#: a trembed page with no vidmoly iframe answers "unknown", never a guess).
+HDM_POSTID_RE = re.compile(r"""postid-(\d{1,10})""")
+HDM_DATA_ID_RE = re.compile(r"""data-id=["'](\d{1,10})["']""")
+HDM_TREMBED_HREF_RE = re.compile(
+    r"""\?trembed=0&trid=(\d{1,10})&trtype=(\d{1,10})""")
+VIDMOLY_IFRAME_RE = re.compile(
+    r"""<iframe\b[^>]*?\bsrc=["']([^"']*vidmoly[^"']*)["']""", re.I)
+
+
+def hindidubbedmovies_trembed_url(post_url: str, post_id: str) -> str:
+    """The ?trembed= hop for a hindidubbedmovies post id, on the post's own host."""
+    parts = urllib.parse.urlsplit(post_url or "")
+    host = parts.netloc or "hindidubbedmovies.pk"
+    scheme = parts.scheme or "https"
+    return f"{scheme}://{host}/?trembed=0&trid={post_id}&trtype=1"
+
+
+def extract_vidmoly_embed_from_trembed(trembed_html: str) -> str:
+    """The vidmoly iframe src on a trembed page, or "" when it names another player."""
+    match = VIDMOLY_IFRAME_RE.search(trembed_html or "")
+    if not match:
+        return ""
+    url = match.group(1).replace("\\/", "/").strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    return url
+
+
+def unwrap_vidmoly_trembed(post_url: str, post_html: str | None = None,
+                           verify: bool = True, *, _fetch=None,
+                           _probe=None) -> dict:
+    """hindidubbedmovies post -> trembed -> vidmoly embed -> m3u8 master.
+
+    The chain the trace proved live on a fresh post (2026-12-09, orijinal,
+    postid 7837): post HTML -> `/?trembed=0&trid=7837&trtype=1` (200, 992 B)
+    -> iframe `vidmoly.org/embed-5gtvmhdkdem4.html` (200) -> master m3u8
+    (200, valid #EXTM3U, 1280x534 + 864x360, Hindi + Malayalam audio,
+    12 h expiry). The post id is read from the post HTML first as a
+    literal trembed href, then as `postid-<id>`, then as `data-id` — the
+    trembed URL is built, never clicked. Returns unwrap_vidmoly's verdict
+    with `post_id` and `trembed_url` added; a post with no id, a trembed
+    page with no vidmoly iframe, or a failed fetch answers "unknown".
+
+    `_fetch` / `_probe` are the same injectable network edges
+    unwrap_vidmoly takes, so the whole chain is testable offline.
+    """
+    fetch = _fetch or http_get
+    result = {"service": "vidmoly", "embed_url": "",
+              "final_url": "", "is_temporary": True, "expires_in": None,
+              "status": "unknown", "notes": [], "sources": [],
+              "audio_tracks": [],
+              "http_status": None, "content_type": "", "size_bytes": None,
+              "post_id": "", "trembed_url": ""}
+    page = post_html
+    if page is None:
+        try:
+            status, _final, page = fetch(post_url, timeout=15, max_retries=0)
+        except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+            result["notes"].append(f"post fetch failed: {type(exc).__name__}")
+            return result
+        if status != 200:
+            result["http_status"] = status
+            result["notes"].append(f"post page HTTP {status}")
+            return result
+    html = page if isinstance(page, str) else (page or b"").decode(
+        "utf-8", "ignore")
+    href_match = HDM_TREMBED_HREF_RE.search(html)
+    if href_match:
+        post_id = href_match.group(1)
+        trembed_url = urllib.parse.urljoin(
+            post_url or "https://hindidubbedmovies.pk/",
+            f"/?trembed=0&trid={href_match.group(1)}"
+            f"&trtype={href_match.group(2)}")
+    else:
+        id_match = HDM_POSTID_RE.search(html) or HDM_DATA_ID_RE.search(html)
+        if not id_match:
+            result["notes"].append("post HTML carries no post id")
+            return result
+        post_id = id_match.group(1)
+        trembed_url = hindidubbedmovies_trembed_url(post_url, post_id)
+    result["post_id"] = post_id
+    result["trembed_url"] = trembed_url
+    try:
+        status, _final, trembed_page = fetch(trembed_url, timeout=15,
+                                             max_retries=0)
+    except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+        result["notes"].append(f"trembed fetch failed: {type(exc).__name__}")
+        return result
+    result["http_status"] = status
+    if status != 200:
+        result["notes"].append(f"trembed page HTTP {status}")
+        return result
+    trembed_html = (trembed_page if isinstance(trembed_page, str)
+                    else (trembed_page or b"").decode("utf-8", "ignore"))
+    embed_url = extract_vidmoly_embed_from_trembed(trembed_html)
+    if not embed_url:
+        result["notes"].append(
+            "trembed page names no vidmoly player "
+            "(Movieshub/short.ink posts route elsewhere)")
+        return result
+    verdict = unwrap_vidmoly(embed_url, verify=verify,
+                             _fetch=fetch, _probe=_probe)
+    verdict["post_id"] = post_id
+    verdict["trembed_url"] = trembed_url
+    return verdict
+
 
 def unwrap_greenmotors(greenmotors_url: str, timeout: int = 10) -> list[dict]:
     """
