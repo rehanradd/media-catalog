@@ -225,7 +225,8 @@ sealed class Screen(val route: String) {
         const val ARG_START_MS = "startMs"
 
         fun createRoute(uri: String, title: String, startMs: Long = 0L): String =
-            "player_local/${encodeRouteArg(uri)}/${encodeRouteArg(title)}?startMs=$startMs"
+            "player_local/${encodeRouteArg(uri)}/${encodeRouteArg(title)}" +
+                if (startMs != 0L) "?startMs=$startMs" else ""
 
         fun decode(encoded: String): String = decodeRouteArg(encoded)
     }
