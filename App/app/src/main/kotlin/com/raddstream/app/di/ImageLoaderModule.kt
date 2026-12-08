@@ -31,6 +31,9 @@ import okio.Path.Companion.toPath
  * - disk reads/writes are explicitly enabled ([CachePolicy.ENABLED]) — the
  *   default today, pinned so a request-level override somewhere cannot
  *   silently turn the disk cache off for the whole app.
+ * - crossfade is on by default (speed audit S-7/P2-9, Dec 2026) — art fades
+ *   in instead of popping over the shimmer. A request that sets its own
+ *   crossfade still wins; this is the default for requests that never set one.
  *
  * The disk directory is Coil's own default (`image_cache` under the app
  * cache dir), named explicitly so the posters already on disk stay cached
@@ -93,6 +96,14 @@ object ImageLoaderModule {
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
+            // Speed audit S-7/P2-9 (Dec 2026): the loader crossfades by
+            // default, so art fades in instead of popping over the
+            // shimmer on a fast scroll. A request that sets its own
+            // crossfade — [com.raddstream.app.ui.components.CatalogImage]
+            // passes 200 ms, or 0 for reduced motion — still wins over
+            // this default; this covers every other AsyncImage that
+            // never sets one.
+            .crossfade(true)
             .components { add(WsrvFallbackInterceptor()) }
             .build()
 }

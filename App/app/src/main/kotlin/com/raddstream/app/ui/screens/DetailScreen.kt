@@ -126,6 +126,7 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.raddstream.app.R
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.PostDetail
 import com.raddstream.app.network.models.WireText
@@ -357,7 +358,22 @@ fun DetailScreen(
     // load that lands after the title warms its own rows.
     LaunchedEffect(state.post?.id, state.similarTitles) {
         val urls = detailPrefetchUrls(state.post, state.similarTitles)
-        if (urls.isNotEmpty()) prefetchPosterArt(context, urls)
+        if (urls.isNotEmpty()) {
+            // Speed audit S-7 (Dec 2026): each URL warms at the size its
+            // own tile requests — the first URL is the backdrop (hero
+            // size) when the title has one, else the header poster
+            // (detail-poster size); the rest are similar-rail posters.
+            // One call at one size would warm the wrong copy for two of
+            // the three.
+            val first = urls.first()
+            val firstSurface = if (state.post?.backdropList?.firstOrNull() == first) {
+                ImageSurface.Hero
+            } else {
+                ImageSurface.DetailPoster
+            }
+            prefetchPosterArt(context, listOf(first), surface = firstSurface)
+            prefetchPosterArt(context, urls.drop(1))
+        }
     }
 
     var showReportDialog by remember { mutableStateOf(false) }
@@ -1039,6 +1055,8 @@ private fun DetailErrorHeader(post: Post, modifier: Modifier = Modifier) {
                 .width(72.dp)
                 .aspectRatio(CardGeometry.POSTER_ASPECT)
                 .clip(RoundedCornerShape(8.dp)),
+            // Speed audit S-7 (Dec 2026): a 72 dp row thumb, not a rail tile.
+            surface = ImageSurface.Thumb,
             fallbackLabel = null, // mark-only: the title beside it already says which title this is
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1956,6 +1974,9 @@ private fun DetailHeroSection(
                 // into this frame. A no-op until the infra lands.
                 modifier = Modifier.fillMaxSize().then(heroSharedElement),
                 contentScale = ContentScale.Crop,
+                // Speed audit S-7 (Dec 2026): the detail hero is a
+                // full-width 16:9 backdrop — 1080x608, never a square.
+                surface = ImageSurface.Hero,
                 // Video-audit #32 class (Nov 2026, same fix as
                 // SearchResultRow): no monogram on a failed backdrop
                 // load — the title block over the scrim already
@@ -2200,6 +2221,9 @@ private fun PosterHeader(
                     url = post.posterUrl,
                     contentDescription = "${detailDisplayTitle(post)} poster",
                     modifier = Modifier.fillMaxSize(),
+                    // Speed audit S-7 (Dec 2026): the detail header poster
+                    // is the screen's focal poster — 720 px wide.
+                    surface = ImageSurface.DetailPoster,
                     // Video-audit #32 class (Nov 2026, same fix as
                     // SearchResultRow): no monogram — the title block
                     // beside the poster already carries the title, so
@@ -3684,6 +3708,8 @@ internal fun EpisodeListRow(
                     url = episode.stillUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
+                    // Speed audit S-7 (Dec 2026): an 80 dp 16:9 still.
+                    surface = ImageSurface.Still,
                     fallbackLabel = "E${episode.numberWithinSeason}",
                     // Screenshot pass 3 (30 Nov 2026): episode stills
                     // are focal art like the hero — an 8 s loading
@@ -3709,6 +3735,9 @@ internal fun EpisodeListRow(
                     url = posterUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
+                    // Speed audit S-7 (Dec 2026): the poster in the 80 dp
+                    // 16:9 still slot, same size as the still it replaces.
+                    surface = ImageSurface.Still,
                     fallbackLabel = "E${episode.numberWithinSeason}",
                     loadingDeadlineMs = 8_000L,
                     imageLoader = imageLoader,

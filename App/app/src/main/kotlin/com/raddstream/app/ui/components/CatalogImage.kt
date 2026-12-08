@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import com.raddstream.app.images.ArtUrlPolicy
 import com.raddstream.app.images.ImageSizing
 import com.raddstream.app.images.ImageSizingHolder
 import com.raddstream.app.images.ImageSizingPolicy
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.images.PosterUrlPolicy
 import com.raddstream.app.ui.theme.RaddHeroPlaceholderHigh
 import com.raddstream.app.ui.theme.RaddHeroPlaceholderLow
@@ -63,7 +65,10 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The ONE place a catalog image turns a stored preference into a Coil request. Home, Browse, Search,
@@ -125,6 +130,16 @@ fun CatalogImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    /**
+     * Speed audit S-7 (Dec 2026): which surface this image paints into. The request size comes
+     * from the surface, not from the quality cap alone — a rail asks for 360 px, the detail
+     * header poster 720 px, a hero backdrop 1080x608 — so rails stop over-fetching ~2x and the
+     * hero stops decoding a square it then crops. Defaults to [ImageSurface.Rail]: most call
+     * sites are poster tiles, and a tile that never names its surface still gets the rail size
+     * instead of the old 640 px square. The quality cap still applies to poster-class surfaces
+     * (see [ImageSurface]); only the hero's 1080 px target stands above it.
+     */
+    surface: ImageSurface = ImageSurface.Rail,
     fallbackLabel: String? = null,
     onBitmap: ((Bitmap?) -> Unit)? = null,
     /**
@@ -304,9 +319,10 @@ fun CatalogImage(
     // re-issues the fetch instead of re-showing the same failure.
     var attempt by remember(url) { mutableIntStateOf(0) }
 
-    val request = remember(url, sizing, metered, serverHost, allowAnyHost, attempt, crossfadeMs) {
-        val decision = ImageSizingPolicy.decide(
-            widthPx = sizing.posterMaxWidthPx,
+    val request = remember(url, sizing, metered, serverHost, allowAnyHost, attempt, crossfadeMs, surface) {
+        val decision = ImageSizingPolicy.decideForSurface(
+            surface = surface,
+            qualityWidthPx = sizing.posterMaxWidthPx,
             imagesAllowedOnMobileData = sizing.imagesAllowedOnMobileData,
             metered = metered,
             dataSaver = sizing.dataSaver,
@@ -331,7 +347,12 @@ fun CatalogImage(
         if (clean != null && loadable && allowed) {
             ImageRequest.Builder(context)
                 .data(clean)
-                .size(decision.widthPx, decision.widthPx)
+                // Speed audit S-7 (Dec 2026): the decode size is the
+                // surface's size, not a square at the quality cap — a
+                // rail decodes 360x540, a hero 1080x608, so the bytes
+                // match the pixels on screen and the hero is never a
+                // square cropped to wide.
+                .size(decision.widthPx, decision.heightPx)
                 .crossfade(crossfadeMs)
                 .build()
         } else {
@@ -443,6 +464,12 @@ fun CatalogImage(
         blurredFillBitmap(bitmap, aspect).asImageBitmap()
     }
 
+    // Speed audit P1-10 (Dec 2026): the scope the success bitmap is
+    // converted on — Dispatchers.Default, not the main thread (see
+    // onSuccess below). Bound to this composition, so a tile that
+    // leaves the screen cancels a conversion nobody will see.
+    val bitmapScope = rememberCoroutineScope()
+
     SubcomposeAsyncImage(
         model = request,
         contentDescription = contentDescription,
@@ -543,19 +570,37 @@ fun CatalogImage(
         // The artwork-accent hook: only a caller that passed onBitmap pays the
         // decode-to-bitmap, and only on a real success — a gated or failed load
         // reports nothing, so the caller keeps its fallback colour.
+        // Speed audit P1-10 (Dec 2026): the drawable-to-bitmap copy used to
+        // run here, on the success callback's thread — the main thread —
+        // and dropped frames when a Detail poster landed. It runs on
+        // Dispatchers.Default now; the caller hook and the wide-art fit
+        // still land back on the main thread. A conversion failure reports
+        // nothing (the caller keeps its fallback colour, as on a gated
+        // load), and a caller that passed neither onBitmap nor fitWideArt
+        // launches nothing at all.
         onSuccess = { state ->
             loaded = true
             failed = false
-            val bitmap = state.result.image.asDrawable(context.resources).toBitmap()
-            onBitmap?.invoke(bitmap)
-            // Video audit issue 27: the bitmap's own aspect decides the
-            // fit. A poster slot is 2:3; art more than 20% wider or taller
-            // than the slot is a backdrop or a banner filed as a poster,
-            // and centre-cropping it would ship a fragment.
-            if (fitWideArt && slotAspect != null && bitmap.height > 0) {
-                val wide = isWideArtForSlot(bitmap.width, bitmap.height, slotAspect)
-                wideArt = wide
-                wideBitmap = if (wide) bitmap else null
+            if (onBitmap != null || fitWideArt) {
+                bitmapScope.launch(Dispatchers.Default) {
+                    val bitmap = runCatching {
+                        state.result.image.asDrawable(context.resources).toBitmap()
+                    }.getOrNull()
+                    if (bitmap != null) {
+                        withContext(Dispatchers.Main) {
+                            onBitmap?.invoke(bitmap)
+                            // Video audit issue 27: the bitmap's own aspect decides the
+                            // fit. A poster slot is 2:3; art more than 20% wider or taller
+                            // than the slot is a backdrop or a banner filed as a poster,
+                            // and centre-cropping it would ship a fragment.
+                            if (fitWideArt && slotAspect != null && bitmap.height > 0) {
+                                val wide = isWideArtForSlot(bitmap.width, bitmap.height, slotAspect)
+                                wideArt = wide
+                                wideBitmap = if (wide) bitmap else null
+                            }
+                        }
+                    }
+                }
             }
         },
         // A transient failure re-requests at once, bounded by

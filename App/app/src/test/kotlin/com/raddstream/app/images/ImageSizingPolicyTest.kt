@@ -78,4 +78,77 @@ class ImageSizingPolicyTest {
         // ...and still skips when the viewer never opted in.
         assertFalse(ImageSizingPolicy.decide(640, imagesAllowedOnMobileData = false, metered = true, dataSaver = true).shouldLoad)
     }
+
+    // Speed audit S-7 (Dec 2026): per-surface sizing — the request size
+    // comes from the surface, and the quality cap still governs
+    // poster-class art only.
+
+    @Test
+    fun `rail asks for 360 wide and is capped by the quality row`() {
+        // HIGH (640): the rail target stands — 360x540, not a 640 square.
+        val high = ImageSizingPolicy.decideForSurface(ImageSurface.Rail, 640, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(360, high.widthPx)
+        assertEquals(540, high.heightPx)
+        assertTrue(high.shouldLoad)
+        // MEDIUM (400): the rail target still stands — 360 is under the cap.
+        val medium = ImageSizingPolicy.decideForSurface(ImageSurface.Rail, 400, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(360, medium.widthPx)
+        assertEquals(540, medium.heightPx)
+        // LOW (240): the cap wins — the rail shrinks to 240x360, keeping 2:3.
+        val low = ImageSizingPolicy.decideForSurface(ImageSurface.Rail, 240, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(240, low.widthPx)
+        assertEquals(360, low.heightPx)
+    }
+
+    @Test
+    fun `detail poster asks for 720 wide and is capped by the quality row`() {
+        val high = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, 640, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(720, high.widthPx)
+        assertEquals(1080, high.heightPx)
+        val low = ImageSizingPolicy.decideForSurface(ImageSurface.DetailPoster, 240, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(240, low.widthPx)
+        assertEquals(360, low.heightPx)
+    }
+
+    @Test
+    fun `hero asks for 1080x608 on every quality tier, never a square`() {
+        // A backdrop is not a poster: the quality cap never shrinks it,
+        // so the hero is never the blurry 640 px square it used to be.
+        // LOW included — the cap governs posters, not backdrops.
+        for (qualityWidth in listOf(640, 400, 240)) {
+            val hero = ImageSizingPolicy.decideForSurface(ImageSurface.Hero, qualityWidth, imagesAllowedOnMobileData = false, metered = false)
+            assertEquals(1080, hero.widthPx)
+            assertEquals(608, hero.heightPx)
+            assertTrue(hero.shouldLoad)
+        }
+    }
+
+    @Test
+    fun `stills and thumbs ask for their slot size, capped by quality`() {
+        val still = ImageSizingPolicy.decideForSurface(ImageSurface.Still, 640, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(360, still.widthPx)
+        assertEquals(203, still.heightPx)
+        val thumb = ImageSizingPolicy.decideForSurface(ImageSurface.Thumb, 640, imagesAllowedOnMobileData = false, metered = false)
+        assertEquals(240, thumb.widthPx)
+        assertEquals(360, thumb.heightPx)
+    }
+
+    @Test
+    fun `data saver shrinks every surface including the hero on metered data`() {
+        val hero = ImageSizingPolicy.decideForSurface(ImageSurface.Hero, 640, imagesAllowedOnMobileData = true, metered = true, dataSaver = true)
+        assertEquals(240, hero.widthPx)
+        assertEquals(135, hero.heightPx)
+        assertTrue(hero.shouldLoad)
+        // Wi-Fi: Data Saver changes nothing, even for the hero.
+        val wifi = ImageSizingPolicy.decideForSurface(ImageSurface.Hero, 640, imagesAllowedOnMobileData = true, metered = false, dataSaver = true)
+        assertEquals(1080, wifi.widthPx)
+    }
+
+    @Test
+    fun `the metered gate still applies per surface`() {
+        val hero = ImageSizingPolicy.decideForSurface(ImageSurface.Hero, 640, imagesAllowedOnMobileData = false, metered = true)
+        assertFalse(hero.shouldLoad)
+        val rail = ImageSizingPolicy.decideForSurface(ImageSurface.Rail, 640, imagesAllowedOnMobileData = false, metered = true)
+        assertFalse(rail.shouldLoad)
+    }
 }

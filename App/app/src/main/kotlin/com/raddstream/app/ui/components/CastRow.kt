@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.ui.theme.brandSp
 
 /**
@@ -96,6 +97,8 @@ private fun CastPerson(actor: String, photoUrl: String?, onClick: () -> Unit) {
             CatalogImage(
                 url = photoUrl,
                 contentDescription = null,
+                // Speed audit S-7 (Dec 2026): a 48 dp circle, not a rail tile.
+                surface = ImageSurface.Thumb,
                 fallbackLabel = null,
                 modifier = Modifier.size(48.dp).clip(CircleShape),
             )

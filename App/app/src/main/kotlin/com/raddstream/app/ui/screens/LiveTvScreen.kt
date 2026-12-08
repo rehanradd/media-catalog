@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.raddstream.app.R
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.network.models.WireText
 import com.raddstream.app.ui.components.CatalogGridColumns
@@ -506,7 +507,9 @@ internal fun LiveTvChannelGrid(
     val prefetchContext = LocalContext.current
     LaunchedEffect(channels) {
         val urls = liveTvLogoPrefetchUrls(channels)
-        if (urls.isNotEmpty()) prefetchPosterArt(prefetchContext, urls, bypassResizeProxy = true)
+        // Speed audit S-7 (Dec 2026): logos warm at the logo plate's
+        // size (16:9), the size the tile itself requests.
+        if (urls.isNotEmpty()) prefetchPosterArt(prefetchContext, urls, bypassResizeProxy = true, surface = ImageSurface.Still)
     }
     val showBackToTop by remember {
         derivedStateOf {
@@ -872,6 +875,9 @@ internal fun LiveTvChannelCard(
                 CatalogImage(
                     url = channel.logoUrl,
                     contentDescription = null, // the card sentence says the name
+                    // Speed audit S-7 (Dec 2026): the logo plate is a 16:9
+                    // slot, not a poster tile.
+                    surface = ImageSurface.Still,
                     fallbackLabel = channel.name,
                     // Phase 7 (M4): channel logos come from the operator-curated
                     // channel registry, not the catalog — their hosts are the

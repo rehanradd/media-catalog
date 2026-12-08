@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.raddstream.app.R
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.WireText
 import com.raddstream.app.ui.theme.RaddHeroPlaceholderHigh
@@ -270,6 +271,9 @@ fun HeroCarousel(
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                // Speed audit S-7 (Dec 2026): the hero's last art is a
+                // full-width 16:9 backdrop — 1080x608, never a square.
+                surface = ImageSurface.Hero,
                 fallbackLabel = null,
                 fallbackTone = FallbackTone.Hero,
             )
@@ -404,7 +408,10 @@ internal fun heroTitle(post: Post): String =
  * per slide, via [heroArtUrls]) and the call site untouched.
  */
 internal suspend fun prefetchHeroArt(context: Context, posts: List<Post>) {
-    prefetchPosterArt(context, heroArtUrls(posts))
+    // Speed audit S-7 (Dec 2026): hero art warms at the hero's size
+    // (1080x608), the size the slide itself requests — a rail-sized warm
+    // would be a second, smaller copy, not a hit.
+    prefetchPosterArt(context, heroArtUrls(posts), surface = ImageSurface.Hero)
 }
 
 /**
@@ -594,6 +601,9 @@ private fun HeroSlide(
                 modifier = Modifier.fillMaxSize()
                     .then(sharedPosterModifier(post, sharedTransitionScope, animatedVisibilityScope)),
                 contentScale = ContentScale.Crop,
+                // Speed audit S-7 (Dec 2026): the hero slide is a
+                // full-width 16:9 backdrop — 1080x608, never a square.
+                surface = ImageSurface.Hero,
                 // Home review (Nov 2026, M1): no fallback label here. When this
                 // image fails or is gated, a printed title in the middle of
                 // the slide would be the only words on a hero that carries

@@ -83,6 +83,7 @@ import com.raddstream.app.data.downloads.DeviceDownload
 import com.raddstream.app.data.downloads.DeviceDownloadPauseKind
 import com.raddstream.app.data.downloads.DeviceDownloadState
 import com.raddstream.app.data.downloads.DownloadSpeed
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.ui.components.CatalogImage
 import com.raddstream.app.ui.components.DownloadsSkeleton
 import com.raddstream.app.ui.components.EmptyState
@@ -1716,6 +1717,8 @@ private fun DownloadThumb(posterUrl: String?) {
             CatalogImage(
                 url = posterUrl,
                 contentDescription = null,
+                // Speed audit S-7 (Dec 2026): a 48x72 dp row thumb, not a rail tile.
+                surface = ImageSurface.Thumb,
                 // Video audit issue 32: no monogram on the error slot either —
                 // a dead poster URL paints the branded placeholder, never the
                 // title twice (the text column beside the thumb already

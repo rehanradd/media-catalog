@@ -5,6 +5,7 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import com.raddstream.app.images.ArtUrlPolicy
 import com.raddstream.app.images.ImageSizingPolicy
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.images.PosterUrlPolicy
 import com.raddstream.app.network.models.LiveTvChannel
 import com.raddstream.app.network.models.Post
@@ -67,6 +68,16 @@ internal suspend fun prefetchPosterArt(
     urls: List<String>,
     max: Int = 20,
     bypassResizeProxy: Boolean = false,
+    /**
+     * Speed audit S-7 (Dec 2026): the surface the warmed URLs will paint
+     * into — the prefetch builds the request exactly like the tile's own,
+     * so the warmed bytes are the bytes the tile shows. Defaults to the
+     * rail: most callers warm poster tiles. The hero passes
+     * [ImageSurface.Hero] (see [prefetchHeroArt]); the detail header
+     * warms its backdrop at hero size and its similar posters at rail
+     * size in two calls.
+     */
+    surface: ImageSurface = ImageSurface.Rail,
 ) {
     val clean = urls.mapNotNull { it.takeIf { url -> url.isNotBlank() } }.distinct().take(max)
     if (clean.isEmpty()) return
@@ -78,8 +89,9 @@ internal suspend fun prefetchPosterArt(
         // so a prefetched poster is the size the tile will ask for, never
         // a second, larger copy. On a metered connection with Data Saver
         // on, that width is the LOW 240px.
-        val decision = ImageSizingPolicy.decide(
-            widthPx = sizing.posterMaxWidthPx,
+        val decision = ImageSizingPolicy.decideForSurface(
+            surface = surface,
+            qualityWidthPx = sizing.posterMaxWidthPx,
             imagesAllowedOnMobileData = sizing.imagesAllowedOnMobileData,
             metered = holder.isMetered(),
             dataSaver = sizing.dataSaver,
@@ -97,7 +109,7 @@ internal suspend fun prefetchPosterArt(
             loader.enqueue(
                 ImageRequest.Builder(context)
                     .data(sized)
-                    .size(widthPx, widthPx)
+                    .size(widthPx, decision.heightPx)
                     .build(),
             )
         }

@@ -20,8 +20,53 @@ data class ImageSizing(
     val dataSaver: Boolean = false,
 )
 
-/** The answer a Coil call site acts on: the width to request, and whether to bother at all. */
-data class ImageRequestDecision(val widthPx: Int, val shouldLoad: Boolean)
+/** The answer a Coil call site acts on: the width and height to request, and whether to bother at all. */
+data class ImageRequestDecision(
+    val widthPx: Int,
+    val shouldLoad: Boolean,
+    /** The decode height for the request — the width for a square request, the slot's height otherwise. */
+    val heightPx: Int = widthPx,
+)
+
+/**
+ * The surfaces a catalog image can paint into, each with the pixel size the slot actually needs.
+ *
+ * Speed audit S-7 (Dec 2026): every surface used to request one square 640 px image — rail cards
+ * (~350 px wide) over-fetched ~2x, while the full-width hero under-fetched a 16:9 backdrop as a
+ * square and cropped it. The target is the size the slot displays at, at the densest phone the
+ * app runs on; the height follows the slot's aspect (2:3 posters, 16:9 backdrops/stills), so the
+ * decoder never spends pixels the crop throws away. Heights are stored beside widths (not as a
+ * float aspect) so a quality-capped width still derives the right height by integer ratio.
+ *
+ * [cappedByQuality] is the one place the Settings "Image quality" row still governs: poster-class
+ * art never requests wider than the stored cap (HIGH/AUTO 640, MEDIUM 400, LOW 240) — the cap is
+ * the promise the row makes, and a surface target above it only means "do not ask for more than
+ * the slot needs". [Hero] is the exception: a backdrop is not a poster, and a 640 px cap is what
+ * made it blurry — its 1080 px target stands on every quality tier, so the hero is never
+ * under-fetched. Data Saver on a metered connection still shrinks every surface to the LOW width
+ * (see [ImageSizingPolicy.decideForSurface]); that is the data-saving switch's job, not the
+ * quality row's.
+ */
+enum class ImageSurface(
+    val targetWidthPx: Int,
+    val targetHeightPx: Int,
+    val cappedByQuality: Boolean,
+) {
+    /** Poster tiles: home rails, browse/search grids, search rows, Continue Watching. Rail cards run ~100-132 dp wide (≈350 px @xhdpi); 360 px covers the slot through xxhdpi. */
+    Rail(360, 540, true),
+
+    /** The detail header's poster column: the screen's focal poster, also the accent sampler. */
+    DetailPoster(720, 1080, true),
+
+    /** Full-width 16:9 backdrops: the home hero slides and the detail hero. Never square, never capped. */
+    Hero(1080, 608, false),
+
+    /** 16:9 episode stills, Live TV logo plates, player up-next thumbs. */
+    Still(360, 203, true),
+
+    /** Small 2:3 row thumbs (48–72 dp): downloads, history, detail related rows, cast circles. */
+    Thumb(240, 360, true),
+}
 
 /**
  * The pure rules behind [ImageSizing] and the load gate. Deliberately free of Android and Coil
@@ -70,5 +115,42 @@ object ImageSizingPolicy {
             widthPx
         }
         return ImageRequestDecision(effectiveWidth, shouldLoad(imagesAllowedOnMobileData, metered))
+    }
+
+    /**
+     * Speed audit S-7 (Dec 2026): the per-surface form of [decide]. The surface's target is the
+     * size the slot displays at; a poster-class surface ([ImageSurface.cappedByQuality]) never
+     * requests wider than the stored quality cap, so HIGH/MEDIUM/LOW still mean what the Settings
+     * row promises — a rail asks for 360 px on HIGH, 240 px on LOW. The hero's 1080 px target is
+     * not capped (a backdrop is not a poster); Data Saver on a metered connection still shrinks
+     * every surface to the LOW width, hero included. The height follows the surface's aspect at
+     * the effective width, so a capped rail decodes 240x360, not 240x540.
+     */
+    fun decideForSurface(
+        surface: ImageSurface,
+        qualityWidthPx: Int,
+        imagesAllowedOnMobileData: Boolean,
+        metered: Boolean,
+        dataSaver: Boolean = false,
+    ): ImageRequestDecision {
+        val baseWidth = if (surface.cappedByQuality) {
+            minOf(surface.targetWidthPx, qualityWidthPx)
+        } else {
+            surface.targetWidthPx
+        }
+        // Data Saver mode (Dec 2026): same rule as [decide] — on a metered
+        // connection it drops every surface to the LOW width, never blocks.
+        val effectiveWidth = if (dataSaver && metered) {
+            minOf(baseWidth, widthPxFor(ImageQuality.LOW.name, imagesAllowedOnMobileData))
+        } else {
+            baseWidth
+        }
+        val effectiveHeight = (effectiveWidth * surface.targetHeightPx / surface.targetWidthPx)
+            .coerceAtLeast(1)
+        return ImageRequestDecision(
+            effectiveWidth,
+            shouldLoad(imagesAllowedOnMobileData, metered),
+            effectiveHeight,
+        )
     }
 }

@@ -126,6 +126,7 @@ import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import kotlinx.coroutines.delay
 import com.raddstream.app.R
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.network.friendlyNetworkError
 import com.raddstream.app.network.models.Post
 import com.raddstream.app.network.models.currentCalendarYear
@@ -1666,6 +1667,8 @@ internal fun LocalSearchResults(
                         .width(44.dp)
                         .aspectRatio(CardGeometry.POSTER_ASPECT)
                         .clip(RoundedCornerShape(6.dp)),
+                    // Speed audit S-7 (Dec 2026): a 44 dp row thumb, not a rail tile.
+                    surface = ImageSurface.Thumb,
                     fallbackLabel = result.title,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

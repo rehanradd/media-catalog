@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.raddstream.app.R
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.ui.components.CatalogImage
 import com.raddstream.app.ui.components.EmptyState
 import com.raddstream.app.viewmodel.HistoryRow
@@ -214,6 +215,8 @@ internal fun HistoryRowItem(
                     url = row.posterUrl,
                     contentDescription = row.title,
                     modifier = Modifier.size(width = 56.dp, height = 84.dp),
+                    // Speed audit S-7 (Dec 2026): a 56 dp row thumb, not a rail tile.
+                    surface = ImageSurface.Thumb,
                     fallbackLabel = row.title,
                 )
                 // The bar belongs to the poster, not the text: it is only

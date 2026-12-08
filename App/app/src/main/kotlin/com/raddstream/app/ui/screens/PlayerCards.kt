@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.raddstream.app.R
+import com.raddstream.app.images.ImageSurface
 import com.raddstream.app.player.AUTOPLAY_COUNTDOWN_SECONDS
 import com.raddstream.app.player.PlayerGlass
 import com.raddstream.app.player.PostPlayPreview
@@ -113,6 +114,9 @@ internal fun EndedButtons(
                                 CatalogImage(
                                     url = nextEpisodePosterUrl,
                                     contentDescription = null,
+                                    // Speed audit S-7 (Dec 2026): a 56x32 dp
+                                    // 16:9 thumb, not a poster tile.
+                                    surface = ImageSurface.Still,
                                     modifier = Modifier.size(56.dp, 32.dp),
                                 )
                                 Spacer(Modifier.width(10.dp))
