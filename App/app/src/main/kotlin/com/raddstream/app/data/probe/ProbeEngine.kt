@@ -14,7 +14,7 @@ import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.ProtocolException
+import java.net.ProtocolException
 import okhttp3.Request
 import okhttp3.Response
 
