@@ -1,5 +1,7 @@
 package com.raddstream.app.player
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
@@ -26,6 +28,7 @@ import dagger.hilt.components.SingletonComponent
  * methods here (no error callback), so a failed transfer simply
  * stops reporting bytes.
  */
+@OptIn(UnstableApi::class)
 class DataUsageTransferListener(
     private val tracker: DataUsageTracker,
 ) : TransferListener {

@@ -82,16 +82,18 @@ class DataUsageTrackerTest {
         // nothing is lost when playback ends or a download completes.
         // (The 1 MB threshold only gates the hot-path auto-flush; flush
         // itself persists whatever is pending. CI 47964420780 caught a
-        // test that asserted the opposite.)
+        // test that asserted the opposite.) The 30 s waits are the
+        // async DataStore flush landing under CI load — 5 s timed out
+        // in CI 47966823562 even though the write itself is correct.
         tracker.recordStreamed(1_500_000L)
         tracker.recordDownloaded(500_000L)
         tracker.flush()
 
-        withTimeout(5_000L) {
+        withTimeout(30_000L) {
             settings.dataUsageStreamedBytes.first { it >= streamedBaseline + 1_500_000L }
         }
         assertEquals(streamedBaseline + 1_500_000L, settings.dataUsageStreamedBytes.first())
-        withTimeout(5_000L) {
+        withTimeout(30_000L) {
             settings.dataUsageDownloadedBytes.first { it >= downloadedBaseline + 500_000L }
         }
         assertEquals(downloadedBaseline + 500_000L, settings.dataUsageDownloadedBytes.first())
@@ -101,7 +103,7 @@ class DataUsageTrackerTest {
         tracker.recordDownloaded(600_000L)
         tracker.flush()
 
-        withTimeout(5_000L) {
+        withTimeout(30_000L) {
             settings.dataUsageDownloadedBytes.first { it >= downloadedBaseline + 1_100_000L }
         }
         assertEquals(downloadedBaseline + 1_100_000L, settings.dataUsageDownloadedBytes.first())
