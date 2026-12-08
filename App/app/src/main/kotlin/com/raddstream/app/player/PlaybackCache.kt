@@ -95,6 +95,17 @@ object PlaybackCache {
 
     private fun create(appContext: Context): SimpleCache {
         val cacheDir = File(appContext.cacheDir, CACHE_DIR_NAME)
+        // Create the directory eagerly and synchronously: SimpleCache
+        // builds it on a background init thread, so without this the
+        // directory does not exist when get() returns — and any caller
+        // that assumes "after get(), the cache lives in its own
+        // directory" (the directory test, a wipe) would race the init
+        // thread. That race failed once on main (a8e4c661, run
+        // 48110974791) while the identical code passed on the branch
+        // and on the next tip. mkdirs() on an existing directory is a
+        // no-op, and SimpleCache's own init recreates the directory if
+        // it is deleted later, so this changes nothing else.
+        cacheDir.mkdirs()
         return SimpleCache(
             cacheDir,
             LeastRecentlyUsedCacheEvictor(MAX_BYTES),
