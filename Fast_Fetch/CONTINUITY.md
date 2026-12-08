@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 342 session files (339 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 344 session files (341 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Host-priority table — `checkpoints/20261209-host-priority-table.md`.
 - **2026-12-08:** Phase 3 prepare — `checkpoints/20261208-prepare-phase3.md`.
 - **2026-12-08:** Uploadever unwrapper + ParkLogic + domain re-discovery — `checkpoints/20261208-uploadever-unwrapper-parklogic.md`.
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
@@ -82,9 +83,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-06 — rotated out:** the oldest session entry (Prepare [] on press-verified works) — verbatim in `checkpoints/20261206-continuity-rotation-prepare-empty-qualities.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Phase 0 gates G1.2-G1.4) — verbatim in `checkpoints/20261206-continuity-rotation-adult-g12-g14.md`.
 - **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
-- **2026-12-05 — rotated out:** the oldest session entries (Vidout test isolation + Projection carry-over fix) — verbatim in `checkpoints/20261205-continuity-rotation-download-verified-links.md`.
-- **2026-12-05 — rotated out:** the oldest session entry (Phase-2 backfill speed-ups) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-projection-carryover.md`.
-- **2026-12-05 — rotated out:** the oldest session entry (Site-pass date validation) + the three oldest rotation pointers — verbatim in `checkpoints/20261205-continuity-rotation-phase2-speedups.md`.
+- **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

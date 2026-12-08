@@ -1987,9 +1987,12 @@ class V2DownloadPrepareTests(V2WireFixture):
 
     def _hedge_twins(self):
         """A work with two 1080p prints on DIFFERENT hosts (best on
-        gdtot, fallback on googleusercontent), Inception's shape with
+        googleusercontent, fallback on gdtot), Inception's shape with
         the hosts split: the best print's host hangs while the
-        fallback's host answers at once. Built inline (not in
+        fallback's host answers at once. The best is first by both
+        quality score and the download host-priority table (Google
+        user-content outranks an unknown host for download), so the
+        hedge still runs best-first. Built inline (not in
         build_corpus) so the shared corpus is untouched. Returns
         (best, sibling, work_id), best-first by quality score."""
         self.add_post("vegamovies",
@@ -1997,10 +2000,10 @@ class V2DownloadPrepareTests(V2WireFixture):
                       clean_title="Hedge Twins", year=2024, releases=[
                           {"release_title":
                            "Hedge Twins (2024) 1080p WEB-DL",
-                           "sources": [hoster_page("HG-BEST")]},
+                           "sources": [cdn("HG-BEST")]},
                           {"release_title":
                            "Hedge Twins (2024) 1080p HDTV",
-                           "sources": [cdn("HG-FALLBACK")]}])
+                           "sources": [hoster_page("HG-FALLBACK")]}])
         self.project(rev=2)
         best, sibling = self._twin_prints("Hedge Twins")
         work_id = self._one(

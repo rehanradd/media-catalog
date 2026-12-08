@@ -3480,7 +3480,100 @@ def _bundle_is_gated(conn, bundle: dict, *, is_vip: bool, operator: bool) -> boo
     return band in GATED_QUALITY_BANDS
 
 
-def _print_host_ranks(conn, release_ids):
+# Host-priority table (2026-12-09, AirFlix §3 + host re-crack — our own
+# table, written from the technique descriptions, no copied code): which
+# final host serves first, per job. This is a SERVING-ORDER tie-breaker
+# only — it never changes `tiers.score` (design doc §7.3: the score
+# formula does not change) and it never overrides measured evidence:
+# `_band_order` applies it after the measured host rank, and the
+# verified/banked preference in `_play_first_playable` still dominates
+# the walk. A host the table does not know ranks "unknown", between the
+# known mid-tier and the known-worst for the job — a new good host must
+# not be demoted below a host that is known to be download-only for play
+# (Google user-content) or worker-only for download.
+#
+# Buckets, by the host of the FINAL file URL (a resolved copy's
+# `final_url`, else its `source_url`): "cloud" is direct object storage
+# (public R2, presigned R2); "worker" is a Cloudflare Workers file
+# (`*.workers.dev`, e.g. the filmyzilla /verified/ hop); "direct_ip" is
+# a bare-IPv4 file host (the vsembed pool — no hostname to match, the
+# URL itself is the file); "hls" is an adaptive-manifest host (Vidmoly
+# `*.vmpx.online`, tlnob `*.tlnob.com`); the rest are named file hosts.
+# The AirFlix orderings are preserved as subsequences: play keeps
+# cloud < worker < gofile < pixeldrain < fastdl < hubcdn < gdrive, and
+# download keeps cloud < gdrive < pixeldrain < gofile < fastdl < hubcdn
+# < worker — the re-crack hosts slot in around them (direct_ip and hls
+# are fast to play; megaup is a direct file, good to download).
+_HOST_PRIORITY_RANK = {
+    "play": {
+        "cloud": 1, "worker": 2, "direct_ip": 3, "gofile": 4, "hls": 5,
+        "pixeldrain": 6, "streamtape": 7, "fastdl": 8, "hubcdn": 9,
+        "megaup": 10, "unknown": 11, "gdrive": 12,
+    },
+    "download": {
+        "cloud": 1, "gdrive": 2, "pixeldrain": 3, "direct_ip": 4,
+        "megaup": 5, "gofile": 6, "streamtape": 7, "fastdl": 8,
+        "hubcdn": 9, "hls": 10, "worker": 11, "unknown": 12,
+    },
+}
+
+
+def _host_priority_bucket(host: str) -> str:
+    """Final-host bucket for the host-priority table, from a netloc.
+
+    Pure string matching on the host `serve_verify._host_of` returns —
+    no network, no table reads. An empty or unparseable host is
+    "unknown". A bare IPv4 address is the vsembed pool ("direct_ip");
+    an IPv6 netloc is not a host we serve from and stays "unknown".
+    """
+    h = str(host or "").strip().lower()
+    if not h:
+        return "unknown"
+    if h.endswith(".r2.dev") or "cloudflarestorage.com" in h:
+        return "cloud"
+    if h.endswith(".workers.dev"):
+        return "worker"
+    bare = h.split(":", 1)[0].strip("[]")
+    try:
+        import ipaddress
+        if isinstance(ipaddress.ip_address(bare), ipaddress.IPv4Address):
+            return "direct_ip"
+    except ValueError:
+        pass
+    if h == "gofile.io" or h.endswith(".gofile.io"):
+        return "gofile"
+    if "vmpx.online" in h or "tlnob.com" in h:
+        return "hls"
+    if "pixeldrain.com" in h:
+        return "pixeldrain"
+    if "streamtape." in h:
+        return "streamtape"
+    if "fastdl." in h or h.startswith("fsl."):
+        return "fastdl"
+    if h.startswith("hubcdn."):
+        return "hubcdn"
+    if "megaup.net" in h:
+        return "megaup"
+    if "googleusercontent.com" in h or h == "drive.google.com":
+        return "gdrive"
+    return "unknown"
+
+
+def host_priority_rank(host: str, job: str = "play") -> int:
+    """Serving-order rank of a final host for one job (lower is better).
+
+    `job` is "play" or "download"; anything else answers the play
+    table (fail-open — a bad job name must never break the walk).
+    The rank is only a tie-breaker: `_band_order` applies it after
+    the measured host rank and before the projection score.
+    """
+    table = _HOST_PRIORITY_RANK.get(
+        str(job or "").strip().lower() or "play",
+        _HOST_PRIORITY_RANK["play"])
+    return table[_host_priority_bucket(host)]
+
+
+def _print_host_ranks(conn, release_ids, job: str = "play"):
     """R1 (2026-11-18): per-print host rank — the best measured host
     among the print's playable copies, for the band-walk key.
 
@@ -3495,11 +3588,20 @@ def _print_host_ranks(conn, release_ids):
     sorts by score exactly as before. Fail-open everywhere: a missing
     table, an unreadable row or a host_health miss returns 0.5, never
     an exception — the walk must never fail for want of a ranking.
+
+    Returns `(ranks, priorities)`: `priorities` is the print's best
+    host-priority rank for `job` ("play" or "download") — the lowest
+    `host_priority_rank` among the print's playable copies, read off
+    the FINAL host (a resolved copy's `final_url`, else its
+    `source_url`, because the table ranks where the file actually
+    sits, not the bridge that led to it). `_band_order` applies it
+    after the measured rank, before the projection score.
     """
     ids = [int(r) for r in (release_ids or [])]
     ranks = {rid: serve_verify.HOST_UNMEASURED_RANK for rid in ids}
+    priorities = {rid: host_priority_rank("", job) for rid in ids}
     if not ids:
-        return ranks
+        return ranks, priorities
     try:
         has_links = conn.execute(
             "SELECT 1 FROM sqlite_master"
@@ -3508,7 +3610,7 @@ def _print_host_ranks(conn, release_ids):
             "SELECT 1 FROM sqlite_master"
             " WHERE type = 'table' AND name = 'download_sources'").fetchone()
         if has_links is None or has_sources is None:
-            return ranks
+            return ranks, priorities
         marks = ", ".join("?" for _ in ids)
         rows = conn.execute(
             f"SELECT cl.release_id, cl.ledger_link_id, cl.kind, cl.url,"
@@ -3518,7 +3620,7 @@ def _print_host_ranks(conn, release_ids):
             f" WHERE cl.release_id IN ({marks})",
             ids).fetchall()
     except sqlite3.Error:
-        return ranks
+        return ranks, priorities
 
     def _playable(row) -> bool:
         # Playable-unify (Doraemon 2026, 2026-12-01): the same rule the
@@ -3570,10 +3672,24 @@ def _print_host_ranks(conn, release_ids):
             continue
         if host in hosts and rid in ranks and hosts[host] > ranks[rid]:
             ranks[rid] = hosts[host]
-    return ranks
+        # Host-priority table (2026-12-09): the print's best final
+        # host for this job. The final URL names where the file sits;
+        # a bridge hostname (hubcdn.club) would misrank a copy whose
+        # file is already on permanent R2, so it is only the fallback
+        # for a copy with no resolved final URL yet.
+        try:
+            final_host = serve_verify._host_of(row["final_url"])
+        except (TypeError, ValueError):
+            final_host = ""
+        best_host = final_host or host
+        if rid in priorities:
+            rank = host_priority_rank(best_host, job)
+            if rank < priorities[rid]:
+                priorities[rid] = rank
+    return ranks, priorities
 
 
-def _band_order(conn, release_ids):
+def _band_order(conn, release_ids, job: str = "play"):
     """Order candidate prints best-band first (B1 cursor pagination).
 
     `quality_score` is a composite prior — resolution ladder plus
@@ -3582,12 +3698,20 @@ def _band_order(conn, release_ids):
     score order is NOT band order. The walk tries the best band
     first; inside a band the print whose copies sit on the healthiest
     measured host goes first (R1, 2026-11-18 — the decayed host rank
-    from `_print_host_ranks`, between band and score), then the score,
-    then id for stability. A print the projection never described (no
-    row) sorts last, never first. This only orders the TRIES: the
-    verified preference in `_play_first_playable` is untouched — a
-    verified lower-band print still wins over an unverified
-    higher-band one — and the banked-resolution semantics never change.
+    from `_print_host_ranks`, between band and score), then the print
+    whose best final host ranks highest for `job` (2026-12-09 — the
+    host-priority table, after the measured rank, before the score),
+    then the score, then id for stability. A print the projection
+    never described (no row) sorts last, never first. This only orders
+    the TRIES: the verified preference in `_play_first_playable` is
+    untouched — a verified lower-band print still wins over an
+    unverified higher-band one — and the banked-resolution semantics
+    never change.
+
+    `job` is "play" (default — the play walk and the sibling walk) or
+    "download" (the prepare path, where Google user-content outranks
+    worker links instead of trailing them). A bad job name answers
+    the play table (fail-open, see `host_priority_rank`).
     """
     ids = [int(r) for r in (release_ids or [])]
     if not ids:
@@ -3607,16 +3731,17 @@ def _band_order(conn, release_ids):
         f" FROM cat_releases WHERE id IN ({marks})",
         ids).fetchall()
     info = {int(r["id"]): r for r in rows}
-    ranks = _print_host_ranks(conn, ids)
+    ranks, priorities = _print_host_ranks(conn, ids, job)
 
     def key(rid):
         row = info.get(int(rid))
         if row is None:
-            return (len(tiers.BANDS) + 1, 0, 0, int(rid))
+            return (len(tiers.BANDS) + 1, 0, 0, 0, int(rid))
         band = tiers.band_of(row["quality_label"], row["codec"],
                              row["resolution"])
         return (tiers.band_rank(band),
                 -ranks.get(int(rid), serve_verify.HOST_UNMEASURED_RANK),
+                priorities.get(int(rid), host_priority_rank("", job)),
                 -int(row["quality_score"] or 0), int(rid))
 
     return sorted(ids, key=key)
@@ -4401,7 +4526,11 @@ def _prepare_candidate_prints(conn, *, release_id, work_id, operator,
             return None
         ids = [int(named)] + _same_coverage_sibling_prints(
             conn, int(named), operator=operator)
-        return _band_order(conn, ids)
+        # Download job: the prepare path serves the download picker, so
+        # the first print per band should sit on the best DOWNLOAD host
+        # (Google user-content outranks worker links here, the reverse
+        # of the play table) — see `host_priority_rank`.
+        return _band_order(conn, ids, job="download")
     where = "" if operator else f" AND {adult_scope('w')}"
     row = conn.execute(
         f"SELECT id FROM cat_works w WHERE w.id = ?{where}",
@@ -4460,7 +4589,8 @@ def _prepare_candidate_prints(conn, *, release_id, work_id, operator,
             selected.append(int(r["id"]))
             selected_set.add(int(r["id"]))
             extra += 1
-    return _band_order(conn, selected)
+    # Download job, same as the named-release branch above.
+    return _band_order(conn, selected, job="download")
 
 
 def _prepare_quality_slots(conn, print_ids, *, operator, is_vip, secret):

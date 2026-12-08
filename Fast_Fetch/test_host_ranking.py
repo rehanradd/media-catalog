@@ -372,6 +372,131 @@ class BandOrderHostRankTests(HostRankingFixture):
         self.assertEqual(bundle["release_id"], r3)
 
 
+# ── Host-priority table (2026-12-09) ─────────────────────────────────────
+
+class HostPriorityClassifierTests(unittest.TestCase):
+    def test_play_table_preserves_airflix_order(self):
+        play = api_v2.host_priority_rank
+        self.assertLess(play("pub-abc.r2.dev"), play("a.b.workers.dev"))
+        self.assertLess(play("a.b.workers.dev"), play("gofile.io"))
+        self.assertLess(play("gofile.io"), play("pixeldrain.com"))
+        self.assertLess(play("pixeldrain.com"), play("fastdl.beer"))
+        self.assertLess(play("fastdl.beer"), play("hubcdn.club"))
+        self.assertLess(play("hubcdn.club"),
+                        play("video-downloads.googleusercontent.com"))
+
+    def test_download_table_reverses_gdrive_and_worker(self):
+        dl = lambda h: api_v2.host_priority_rank(h, "download")
+        self.assertLess(dl("pub-abc.r2.dev"),
+                        dl("video-downloads.googleusercontent.com"))
+        self.assertLess(dl("video-downloads.googleusercontent.com"),
+                        dl("pixeldrain.com"))
+        self.assertLess(dl("pixeldrain.com"), dl("gofile.io"))
+        self.assertLess(dl("gofile.io"), dl("fastdl.beer"))
+        self.assertLess(dl("fastdl.beer"), dl("hubcdn.club"))
+        self.assertLess(dl("hubcdn.club"), dl("a.b.workers.dev"))
+
+    def test_unknown_ranks_between_mid_tier_and_worst(self):
+        self.assertLess(api_v2.host_priority_rank("hubcdn.club"),
+                        api_v2.host_priority_rank("example.com", "play"))
+        self.assertLess(api_v2.host_priority_rank("example.com", "play"),
+                        api_v2.host_priority_rank(
+                            "video-downloads.googleusercontent.com", "play"))
+        self.assertLess(api_v2.host_priority_rank("a.b.workers.dev",
+                                                  "download"),
+                        api_v2.host_priority_rank("example.com", "download"))
+
+    def test_bare_ipv4_is_direct_ip_and_bad_job_fails_open(self):
+        self.assertEqual(api_v2._host_priority_bucket("217.147.172.109"),
+                         "direct_ip")
+        self.assertEqual(api_v2.host_priority_rank("217.147.172.109"),
+                         api_v2.host_priority_rank("217.147.172.109", "play"))
+        self.assertEqual(api_v2.host_priority_rank("gofile.io", "bogus"),
+                         api_v2.host_priority_rank("gofile.io", "play"))
+        self.assertEqual(api_v2.host_priority_rank("", "play"),
+                         api_v2.host_priority_rank("example.com", "play"))
+
+
+class BandOrderHostPriorityTests(HostRankingFixture):
+    def _ingest_priority_work(self):
+        """Two 1080p prints (620 vs 400 — same band, score order [1, 2]):
+        print 1 on Google user-content, print 2 on Pixeldrain."""
+        fast_fetch.save_scraped_data(_work_data("Priority Probe", [
+            _rel("Priority Probe 1080p BluRay", "1080p",
+                 [_src("prio-a",
+                       "video-downloads.googleusercontent.com")]),
+            _rel("Priority Probe 1080p", "1080p",
+                 [_src("prio-b", "pixeldrain.com")]),
+        ]), enrich_metadata=False, ensure_db=False)
+        self.conn.commit()
+        self._project()
+        releases = self.conn.execute(
+            "SELECT id, resolution, quality_score FROM cat_releases"
+            " ORDER BY id").fetchall()
+        self.assertEqual(len(releases), 2)
+        self.assertEqual([int(r["quality_score"]) for r in releases],
+                         [620, 400])
+        return [int(r["id"]) for r in releases]
+
+    def test_priority_breaks_host_rank_tie_for_play(self):
+        r1, r2 = self._ingest_priority_work()
+        # Both hosts unmeasured (0.5 tie): the Pixeldrain print wins for
+        # play despite the lower score — Google user-content is
+        # download-only for play (rank 12 vs 6).
+        self.assertEqual(api_v2._band_order(self.conn, [r1, r2]), [r2, r1])
+
+    def test_download_job_prefers_gdrive_over_pixeldrain(self):
+        r1, r2 = self._ingest_priority_work()
+        # Same tie, download job: Google user-content (rank 2) beats
+        # Pixeldrain (rank 3) — the table reverses for download, so a
+        # play-table implementation would fail this test.
+        self.assertEqual(api_v2._band_order(self.conn, [r1, r2],
+                                            job="download"), [r1, r2])
+
+    def test_measured_host_rank_still_beats_priority(self):
+        r1, r2 = self._ingest_priority_work()
+        self._seed_ops([
+            {"host": "video-downloads.googleusercontent.com",
+             "probes": 20, "successes": 19},
+            {"host": "pixeldrain.com", "probes": 63, "successes": 6},
+        ])
+        # Measured rank (0.95 vs 0.095) decides before the table: the
+        # healthy GDrive print wins for play despite the worst priority.
+        self.assertEqual(api_v2._band_order(self.conn, [r1, r2]), [r1, r2])
+
+    def _ingest_final_url_work(self):
+        """Two 1080p prints (620 vs 400): print 1 on Pixeldrain,
+        print 2 on HubCDN."""
+        fast_fetch.save_scraped_data(_work_data("Final Url Probe", [
+            _rel("Final Url Probe 1080p BluRay", "1080p",
+                 [_src("fin-a", "pixeldrain.com")]),
+            _rel("Final Url Probe 1080p", "1080p",
+                 [_src("fin-b", "hubcdn.club")]),
+        ]), enrich_metadata=False, ensure_db=False)
+        self.conn.commit()
+        self._project()
+        releases = self.conn.execute(
+            "SELECT id, resolution, quality_score FROM cat_releases"
+            " ORDER BY id").fetchall()
+        self.assertEqual(len(releases), 2)
+        self.assertEqual([int(r["quality_score"]) for r in releases],
+                         [620, 400])
+        return [int(r["id"]) for r in releases]
+
+    def test_final_url_host_beats_bridge_host(self):
+        r1, r2 = self._ingest_final_url_work()
+        # HubCDN (rank 9) loses to Pixeldrain (6) on the source host.
+        self.assertEqual(api_v2._band_order(self.conn, [r1, r2]), [r1, r2])
+        # Point print 2's final URL at permanent R2: the file sits on
+        # cloud storage (rank 1) even though its source is hubcdn.club.
+        self.conn.execute(
+            "UPDATE cat_links SET final_url = ? WHERE release_id = ?",
+            ("https://pub-473152b005b04008bfed486a9106e129.r2.dev/abc",
+             r2))
+        self.conn.commit()
+        self.assertEqual(api_v2._band_order(self.conn, [r1, r2]), [r2, r1])
+
+
 # ── R1: the v1 detail ladder ─────────────────────────────────────────────
 
 class DetailLadderHostRankTests(HostRankingFixture):
