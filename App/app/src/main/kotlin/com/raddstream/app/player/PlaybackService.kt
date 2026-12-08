@@ -365,9 +365,20 @@ class PlaybackService : MediaSessionService() {
         // (read-only — playback never writes to the download store), so a
         // completed HLS keep plays offline from the same bytes its download
         // wrote, with no second fetch of the same segments.
+        // C-6 (8 Dec 2026): UNDER that read-only layer sits the
+        // persistent playback cache ([PlaybackCache]) — a separate,
+        // LRU-bounded SimpleCache the player DOES write, so a re-watch, a
+        // seek back or a rung hop reuses bytes instead of re-streaming
+        // from byte 0. The nesting order matters: a kept segment is
+        // served by the download cache first and never duplicated into
+        // the playback cache, and playback still never writes to the
+        // download store (its factory still has no write sink).
         val dataFactory = DefaultDataSource.Factory(
             this,
-            MediaDownloadCache.playbackFactory(this, httpFactory),
+            MediaDownloadCache.playbackFactory(
+                this,
+                PlaybackCache.cachingFactory(this, httpFactory),
+            ),
         )
         dataUsageListener?.let { dataFactory.setTransferListener(it) }
 
