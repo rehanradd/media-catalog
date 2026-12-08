@@ -586,6 +586,7 @@ SERVICE_ARYZAP_VOD = "aryzap-vod"
 SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
 SERVICE_MEDIAFIRE = "mediafire"
+SERVICE_BFDL = "bfdl"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -5499,6 +5500,131 @@ def unwrap_mediafire(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# bfdl.link — Bollyflix bridge: download page -> /go/ tokens -> moviesdl file
+# ---------------------------------------------------------------------------
+
+#: A signed redirect token on a bfdl.link download page or /go/ link:
+#: base64("<slug>:<server>:<n>") + "." + signature.
+BFDL_GO_RE = re.compile(r"""bfdl\.link/go/([A-Za-z0-9+/=_.-]+)""")
+#: Redirect hops followed for one /go/ token; the live chain is two
+#: (bfdl -> go.moviesdl.site -> dl1.moviesdl.site).
+BFDL_MAX_HOPS = 5
+
+
+def is_bfdl_url(url: str) -> bool:
+    """True for a bfdl.link download page or /go/ link."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except Exception:
+        return False
+    host = (parts.hostname or "").lower()
+    if host != "bfdl.link":
+        return False
+    path = parts.path or ""
+    return path.startswith("/download/") or path.startswith("/go/")
+
+
+def _bfdl_follow(fetch, go_url: str) -> str | None:
+    """Follow one /go/ link's redirect chain to its file URL, or None.
+
+    Every hop is a redirect-disabled request carrying a Range header,
+    so a hop that answers the file itself (no further redirect) comes
+    back 206 with a header-sized slice — the chain never downloads a
+    body. The fetch layer additionally caps every body at
+    ``PROBE_READ_BYTES``.
+    """
+    url = go_url
+    for _ in range(BFDL_MAX_HOPS):
+        status, _body, headers, _final = fetch(
+            url, headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT},
+            follow=False)
+        if status in (301, 302, 303, 307, 308):
+            loc = {str(k).lower(): v for k, v in (headers or {}).items()}.get(
+                "location", "")
+            if not isinstance(loc, str) or not loc.strip():
+                return None
+            url = urllib.parse.urljoin(url, loc.strip())
+            continue
+        if status in (200, 206):
+            return url
+        return None
+    return None
+
+
+def unwrap_bfdl(url: str, fetch=None, verify: bool = True,
+                referer: str | None = None) -> dict:
+    """
+    bfdl.link URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (verified live 2026-12-09 from HATCH, Bollyflix Gunmaaster G9
+    chain, report §11): GET the download page, read its /go/ tokens in
+    page order (Server 1 first), follow each token's redirect chain —
+    ``bfdl.link/go/<token>`` 302s to ``go.moviesdl.site/d/<slug>/<file>``
+    which 302s to ``dl1.moviesdl.site/dl/<slug>/<file>?md5=…&expires=…``
+    — and Range-probe the landing URL. The live file: HTTP 206
+    video/x-matroska, 1,186,193,011 B, matching the page's "1.10 GB".
+    The final URL is signed (md5 + expires), so the link is a result,
+    never stored durably; the resolver re-unwraps on every press. A
+    /go/ link given directly skips the page fetch.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_BFDL, url)
+    _withheld_referrer(result, referer)
+    if not is_bfdl_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a bfdl.link URL")
+        return result
+    tokens: list[str] = []
+    if "/go/" in urllib.parse.urlsplit(result["embed_url"]).path:
+        tokens = [urllib.parse.urlsplit(result["embed_url"]).path.split("/go/")[-1]]
+    else:
+        status, body, _headers, _final = fetch(result["embed_url"])
+        if status != 200:
+            result["status"] = ("dead" if status in (404, 410)
+                                else "blocked" if status in (401, 403, 429)
+                                else "unknown")
+            result["notes"].append(f"download page HTTP {status}")
+            return result
+        seen: set[str] = set()
+        for token in BFDL_GO_RE.findall(_page_text(body)):
+            if token not in seen:
+                seen.add(token)
+                tokens.append(token)
+        if not tokens:
+            result["status"] = "unknown"
+            result["notes"].append("download page carries no server link")
+            return result
+    for token in tokens:
+        final = _bfdl_follow(fetch, f"https://bfdl.link/go/{token}")
+        if not final:
+            result["notes"].append(f"server {token[:12]}… did not redirect")
+            continue
+        result["final_url"] = final
+        _expires_at, expires_in = expiry_from_url(final)
+        result["expires_in"] = expires_in
+        if not verify:
+            result["notes"].append("unpacked only; the byte endpoint was not probed")
+            return result
+        probe = probe_range(final, fetch=fetch)
+        result["http_status"] = probe["http_status"]
+        result["content_type"] = probe["content_type"]
+        result["size_bytes"] = probe["size_bytes"]
+        result["status"] = probe["status"]
+        if probe["status"] == "active":
+            result["sources"] = [{"url": final, "mime": "", "label": ""}]
+            if probe["reason"]:
+                result["notes"].append(probe["reason"])
+            return result
+        result["notes"].append(
+            f"server {token[:12]}… probed {probe['status']}: "
+            f"{probe['reason'] or probe['http_status']}")
+    result["status"] = "unknown"
+    result["notes"].append("no server link resolved to a live file")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
 # ---------------------------------------------------------------------------
 
@@ -6309,6 +6435,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
+    (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
@@ -6338,6 +6465,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_CASTLE: unwrap_castle,
     SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
+    SERVICE_BFDL: unwrap_bfdl,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

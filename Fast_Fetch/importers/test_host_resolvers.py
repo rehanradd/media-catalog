@@ -2258,6 +2258,63 @@ class TestUnwrapMediafire(unittest.TestCase):
         script.update(over)
         return scripted_fetch(script)
 
+
+# ---------------------------------------------------------------------------
+# bfdl.link (2026-12-09, re-crack report §11): Bollyflix bridge.
+# Download page -> /go/ tokens -> go.moviesdl.site -> dl1.moviesdl.site.
+# The tokens, hosts, and final file below are the live Gunmaaster G9
+# chain; the md5/expires on the server-2 final URL are invented
+# (server 2 was traced only to its go.moviesdl.site hop).
+# ---------------------------------------------------------------------------
+
+BFDL_PAGE = ("https://bfdl.link/download/"
+             "watch-gunmaaster-g9-2026-hindi-hd?v=0")
+BFDL_TOKEN_1 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MA.N06afbn4T5da"
+BFDL_TOKEN_2 = "Z3VubWFhc3Rlci1nOS0yMDI2OjA6MQ.dqyZhDfVcbxn"
+BFDL_GO_1 = f"https://bfdl.link/go/{BFDL_TOKEN_1}"
+BFDL_GO_2 = f"https://bfdl.link/go/{BFDL_TOKEN_2}"
+BFDL_MID_1 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
+              "gunmaaster-g9-2026-720p-v2.mkv")
+BFDL_MID_2 = ("https://go.moviesdl.site/d/gunmaaster-g9-2026/"
+              "gunmaaster-g9-2026-720p.mkv")
+BFDL_FINAL_1 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
+                "gunmaaster-g9-2026-720p-v2.mkv"
+                "?md5=yI6r9mvONDZ5j3L1N3O5Iw&expires=1796789095")
+BFDL_FINAL_2 = ("https://dl1.moviesdl.site/dl/gunmaaster-g9-2026/"
+                "gunmaaster-g9-2026-720p.mkv"
+                "?md5=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&expires=1796789095")
+BFDL_PAGE_HTML = (
+    '<html><body><h1>Gunmaaster G9 (2026) Hindi - 720p.mkv</h1>'
+    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_1}">Download</a>'
+    f'<a data-go="bfdl.link/go/{BFDL_TOKEN_2}">Download</a>'
+    '</body></html>')
+
+
+class TestBfdlRecognition(unittest.TestCase):
+    def test_download_page_and_go_link_recognised(self):
+        self.assertTrue(hr.is_bfdl_url(BFDL_PAGE))
+        self.assertTrue(hr.is_bfdl_url(BFDL_GO_1))
+        self.assertFalse(hr.is_bfdl_url("https://go.moviesdl.site/d/x/y.mkv"))
+        self.assertFalse(hr.is_bfdl_url("https://bfdl.link/other"))
+        self.assertFalse(hr.is_bfdl_url("https://example.com/go/abc"))
+
+
+class TestUnwrapBfdl(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "bfdl.link/download/": (200, BFDL_PAGE_HTML, {"content-type": "text/html"}),
+            BFDL_TOKEN_1: (302, b"", {"location": BFDL_MID_1}),
+            BFDL_TOKEN_2: (302, b"", {"location": BFDL_MID_2}),
+            BFDL_MID_1: (302, b"", {"location": BFDL_FINAL_1}),
+            BFDL_MID_2: (302, b"", {"location": BFDL_FINAL_2}),
+            "dl1.moviesdl.site": (
+                206, b"\x1a\x45\xdf\xa3",
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/1186193011"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
     def test_full_chain_active_from_the_file_page(self):
         fetch = self.scripted()
         verdict = hr.unwrap_mediafire(MF_FILE, fetch=fetch)
@@ -2319,6 +2376,73 @@ class TestUnwrapMediafire(unittest.TestCase):
                          hr.unwrap_mediafire)
         self.assertTrue(any(
             pred(MF_FILE) and fn is hr.unwrap_mediafire
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+    def test_full_chain_active_from_the_download_page(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "bfdl")
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_1)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["size_bytes"], 1186193011)
+        self.assertIsNotNone(verdict["expires_in"])
+        # The signed URL's expires= epoch is read as-is: ~6 h from the
+        # live trace, so pin the arithmetic, not the remaining window.
+        self.assertAlmostEqual(
+            verdict["expires_in"], 1796789095 - int(time.time()), delta=5)
+
+    def test_a_go_link_skips_the_page_fetch(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_bfdl(BFDL_GO_1, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_1)
+        self.assertFalse(any("download/" in u for u, _h, _m in fetch.calls))
+
+    def test_server1_failure_falls_through_to_server2(self):
+        fetch = self.scripted(**{BFDL_MID_1: (404, b"", {})})
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_2)
+
+    def test_a_download_page_with_no_server_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "bfdl.link/download/": (200, "<html><body>no links</body></html>", {})})
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no server link", json.dumps(verdict["notes"]))
+
+    def test_download_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"), (403, "blocked"),
+                                 (429, "blocked"), (500, "unknown")):
+            fetch = self.scripted(**{"bfdl.link/download/": (status, b"", {})})
+            verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"download page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_the_redirect_chain(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_bfdl(BFDL_PAGE, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], BFDL_FINAL_1)
+        # Page + go hop + mid hop + final-URL confirm (the follow loop
+        # fetches the landing URL once to confirm the chain ended);
+        # no probe call after that.
+        self.assertEqual(len(fetch.calls), 4)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_a_non_bfdl_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_bfdl("https://example.com/download/x", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a bfdl.link URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("bfdl"), hr.unwrap_bfdl)
+        self.assertTrue(any(
+            pred(BFDL_PAGE) and fn is hr.unwrap_bfdl
             for _svc, pred, fn in hr.SERVICE_RESOLVERS))
 
 
