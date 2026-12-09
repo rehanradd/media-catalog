@@ -369,8 +369,5 @@ object AudioTrackMatcher {
         "deu" to "German", "ara" to "Arabic", "tur" to "Turkish",
     )
 
-    /** The 2-letter form of each known language, for the BCP-47 tag Media3 wants. */
-    private val THREE_TO_TWO = TWO_TO_THREE.entries.associate { it.value to it.key }
-
     private val NAME_TO_CODE = CODE_TO_NAME.entries.associate { it.value.lowercase() to it.key }
 }
