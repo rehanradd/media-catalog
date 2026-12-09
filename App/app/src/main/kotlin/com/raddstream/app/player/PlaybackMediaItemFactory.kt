@@ -17,6 +17,14 @@ data class ExternalSubtitle(
     val formatHint: String, // "srt" | "vtt" | "ass" | "ttml" ...
     /** true → rendered by our overlay (delay-capable); false → handed to Media3 natively. */
     val customRendered: Boolean,
+    /**
+     * G7: the language tag handed to Media3 ([MediaItem.SubtitleConfiguration.language]).
+     * Canonical 3-letter code ([AudioTrackMatcher.canonicalLanguageCode]) when the server
+     * declared one, null when it did not — without it Media3 reports the track with no
+     * language, so the Captions sheet cannot name it and the preference policy cannot
+     * match it. A SAF-picked file has no declared language, so it stays null.
+     */
+    val language: String? = null,
 )
 
 /**
@@ -156,6 +164,9 @@ object PlaybackMediaItemFactory {
         MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
             .setMimeType(mimeForFormat(formatHint))
             .setLabel(label)
+            // G7: the language tag — without it Media3 reports the track
+            // language-less and the sheet/policy cannot name or match it.
+            .apply { language?.let { setLanguage(it) } }
             .build()
 
     fun mimeForFormat(format: String?): String = when (format?.lowercase()) {
@@ -189,6 +200,9 @@ object PlaybackMediaItemFactory {
                 label = AudioTrackMatcher.displayableLanguageTag(track.language) ?: "Subtitles",
                 formatHint = track.format.orEmpty(),
                 customRendered = isCustomRenderable(track.format),
+                // G7: the declared language, canonicalised so "hi", "hin"
+                // and "Hindi" all arrive at Media3 as the same tag.
+                language = AudioTrackMatcher.canonicalLanguageCode(track.language),
             )
         }
 }

@@ -463,6 +463,13 @@ data class PlayerUiState(
     // tracks
     val audioTracks: List<TrackUiOption> = emptyList(),
     val subtitleTracks: List<TrackUiOption> = emptyList(),
+    /**
+     * G7: the bundle's own overlay subtitle tracks (SRT/VTT/ASS), one row
+     * per language — the Captions menu over the tracks Media3 cannot list,
+     * because they ride our overlay instead of the MediaItem. A pick here
+     * swaps the overlay file; it never rebuilds the media item.
+     */
+    val bundleSubtitleTracks: List<BundleSubtitleOption> = emptyList(),
     val selectedAudioId: String? = null,
     val selectedSubtitleId: String? = null,
     val subtitle: SubtitleUiSettings = SubtitleUiSettings(),

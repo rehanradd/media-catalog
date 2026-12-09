@@ -478,6 +478,7 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
             // track that does not exist. The size/position/style controls
             // below only appear once a track is loaded.
             val hasTrack = state.subtitleTracks.isNotEmpty() ||
+                state.bundleSubtitleTracks.isNotEmpty() ||
                 state.customSubtitleLoaded != null || state.nativeExternals.isNotEmpty()
             if (!hasTrack) {
                 Text(
@@ -510,6 +511,19 @@ internal fun SubtitleSettingsSheet(state: PlayerUiState, vm: PlayerViewModel) {
                     selected = track.id == state.selectedSubtitleId,
                 ) {
                     vm.selectSubtitleTrack(track, announce = true); vm.hideSubtitleSheet()
+                }
+            }
+            // G7: the bundle's overlay languages (SRT/VTT/ASS) — Media3
+            // cannot list them, because they ride our overlay instead of
+            // the MediaItem. A pick swaps the overlay file; playback never
+            // restarts and the position never moves.
+            state.bundleSubtitleTracks.forEach { track ->
+                SheetRow(
+                    label = AudioTrackMatcher.displayAudioName(track.language, track.label)
+                        ?: track.label,
+                    selected = track.id == state.selectedSubtitleId,
+                ) {
+                    vm.selectBundleSubtitle(track, announce = true); vm.hideSubtitleSheet()
                 }
             }
             if (state.selectedSubtitleId != null) {

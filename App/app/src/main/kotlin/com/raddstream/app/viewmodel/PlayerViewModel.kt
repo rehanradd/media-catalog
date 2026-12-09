@@ -35,6 +35,10 @@ import com.raddstream.app.player.AutoDefaultQuality
 import com.raddstream.app.player.AutoplayCountdown
 import com.raddstream.app.player.BingePrefetchPlanner
 import com.raddstream.app.player.BingePreloadDecision
+import com.raddstream.app.player.BundleSubtitleFiles
+import com.raddstream.app.player.BundleSubtitleOption
+import com.raddstream.app.player.SubtitleHeaderProvider
+import com.raddstream.app.player.bundleSubtitleOptions
 import com.raddstream.app.player.CacheAffordance
 import com.raddstream.app.player.CacheSessionKey
 import com.raddstream.app.player.PreviewRequest
@@ -186,6 +190,31 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val store: PlayerSessionStore = PlayerSessionStore.Instance
+
+    /**
+     * G7 — SEAM: the headers subtitle fetches send. Default: the active
+     * rendition's PlaybackInfo.httpHeaders — the same source #1 uses, and
+     * the ONLY source (see [SubtitleHeaderProvider]). #1 has merged, so
+     * the default is live; a caller may still swap in a different
+     * provider with one line:
+     * `subtitleHeaderProvider = <the provider #1 built>`.
+     * `internal` (not private) so a test can swap in a fake provider.
+     */
+    internal var subtitleHeaderProvider: SubtitleHeaderProvider =
+        SubtitleHeaderProvider { store.activeRendition()?.playback?.httpHeaders.orEmpty() }
+
+    /**
+     * G7: one parsed overlay file per bundle subtitle URL, for the life of
+     * this ViewModel — switching languages reuses the loaded file instead
+     * of re-fetching, and never touches the MediaItem. Cleared when a new
+     * bundle retires the old files (see [applyBundleCustomSubtitle]).
+     */
+    private val bundleSubtitleFiles = BundleSubtitleFiles { option ->
+        val text = fetchSubtitleText(option.url) ?: return@BundleSubtitleFiles null
+        runCatching {
+            SubtitleParser.parseOverlay(text, SubtitleFormat.fromFileNameOrMime(option.formatHint))
+        }.getOrNull()
+    }
 
     // MX #9 — Cast: the server's chromecast switch and whether the Cast
     // framework can initialise on this device, as the ViewModel last saw
@@ -3273,9 +3302,22 @@ class PlayerViewModel @Inject constructor(
      * discipline as [selectAudioTrack]; a sheet pick says "Subtitles:
      * English" (or "Subtitles off") while the load-time honoring
      * ([applyPreferredSubtitleTrack]) stays silent. null → subtitles off.
+     *
+     * G7: an explicit pick (persist = true — the sheet, never the
+     * load-time policy re-application) also retires the overlay file: one
+     * subtitle at a time, so a native pick never renders on top of a
+     * bundle/SAF subtitle. The policy path (persist = false) never clears
+     * — it runs before the overlay loads, and a failover re-report must
+     * not silence a bundle subtitle the viewer hand-picked.
      */
-    fun selectSubtitleTrack(option: TrackUiOption?, persist: Boolean = true, announce: Boolean = false) =
+    fun selectSubtitleTrack(option: TrackUiOption?, persist: Boolean = true, announce: Boolean = false) {
+        if (persist) {
+            customSubtitleFile = null
+            customSubtitleFromBundle = false
+            _ui.update { it.copy(customSubtitleLoaded = null) }
+        }
         selectTrack(C.TRACK_TYPE_TEXT, option, persist, announce)
+    }
 
     /**
      * PL-15 (7 Dec 2026): the language of the viewer's latest hand pick
@@ -3373,24 +3415,32 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * Load the bundle's own custom-rendered (SRT/VTT) subtitle track into
-     * the overlay (Gap A3). Native tracks reach the Media3 picker through
-     * the factory; SRT/VTT are filtered out there by design — the overlay
-     * renders them — so without this the bundle's most common subtitle
-     * format would arrive and then never display. The pick follows the
-     * same policy as the native row ([SubtitleTrackPolicy.decide]): the
-     * viewer's language, and nothing when it matches none — never a
-     * guess, and Off loads nothing. Fire-once per bundle + preference on
-     * its own gate, so a failover hop or a sheet selection never
-     * re-fetches under the viewer. A new bundle retires the previous
-     * bundle's file; a viewer-picked SAF file is theirs and stays.
+     * Load the bundle's own custom-rendered (SRT/VTT) subtitle tracks into
+     * the overlay (Gap A3 / G7). Native tracks reach the Media3 picker
+     * through the factory; SRT/VTT are filtered out there by design — the
+     * overlay renders them — so without this the bundle's most common
+     * subtitle format would arrive and then never display.
+     *
+     * G7: ALL of the bundle's overlay tracks are published as picker rows
+     * ([bundleSubtitleOptions]) — the viewer switches languages from the
+     * Captions menu ([selectBundleSubtitle]), and a switch is an overlay
+     * file swap, never a media-item rebuild. The auto-pick below only
+     * chooses the FIRST language: it follows the same policy as the
+     * native row ([SubtitleTrackPolicy.decide]) — the viewer's language,
+     * and nothing when it matches none — never a guess, and Off loads
+     * nothing. Fire-once per bundle + preference on its own gate, so a
+     * failover hop or a sheet selection never re-fetches under the viewer.
+     * A new bundle retires the previous bundle's file and its cache; a
+     * viewer-picked SAF file is theirs and stays.
      */
     private fun applyBundleCustomSubtitle() {
         val bundle = store.bundle.value ?: return
         val rendition = store.activeRendition() ?: bundle.renditions.firstOrNull() ?: return
-        val custom = rendition.tracks.subtitles.filter {
-            PlaybackMediaItemFactory.isCustomRenderable(it.format) && !it.url.isNullOrBlank()
-        }
+        // Publish every language first, before the fire-once gate: the
+        // rows are what the sheet lists, and a hop that re-reports tracks
+        // must not un-publish them by returning early below.
+        val options = bundleSubtitleOptions(rendition.tracks)
+        _ui.update { it.copy(bundleSubtitleTracks = options) }
         val state = _ui.value
         val key = bingeBundleKey(bundle).orEmpty() to state.preferredSubtitleLanguage
         if (key == bundleCustomSubtitleHonouredFor) return
@@ -3398,31 +3448,89 @@ class PlayerViewModel @Inject constructor(
         if (customSubtitleFromBundle) {
             customSubtitleFile = null
             customSubtitleFromBundle = false
-            _ui.update { it.copy(customSubtitleLoaded = null) }
+            bundleSubtitleFiles.clear()
+            // The checkmark belongs to the old bundle's rows: bundle ids
+            // repeat per bundle ("bundle-sub-0"), so a stale one would
+            // checkmark a row of the new bundle that never loaded.
+            _ui.update { state ->
+                state.copy(
+                    customSubtitleLoaded = null,
+                    selectedSubtitleId = state.selectedSubtitleId
+                        ?.takeUnless { it.startsWith("bundle-sub-") },
+                )
+            }
         }
-        if (custom.isEmpty()) return
-        val rows = custom.mapIndexed { index, track ->
+        if (options.isEmpty()) return
+        // One subtitle at a time: when the preferred language already has
+        // a native track, the native row owns it and the overlay does not
+        // also load one — decided from the same policy over the same rows
+        // the native apply just ran, not from a selected id that could be
+        // stale from the previous bundle. The viewer can still switch to
+        // any bundle language from the sheet.
+        val nativeDecision = SubtitleTrackPolicy.decide(state.subtitleTrackRows(), state.preferredSubtitleLanguage)
+        if (nativeDecision is SubtitleTrackDecision.Select) return
+        val rows = options.map { option ->
             AudioTrackRow(
-                id = "bundle-sub-$index",
-                language = track.language,
-                label = AudioTrackMatcher.displayableLanguageTag(track.language) ?: "Subtitles",
+                id = option.id,
+                language = option.language,
+                label = option.label,
                 selected = false,
                 supported = true,
             )
         }
         val picked = when (val decision = SubtitleTrackPolicy.decide(rows, state.preferredSubtitleLanguage)) {
-            is SubtitleTrackDecision.Select -> custom.getOrNull(rows.indexOfFirst { it.id == decision.id })
+            is SubtitleTrackDecision.Select -> options.firstOrNull { it.id == decision.id }
             else -> null
         } ?: return
-        val url = picked.url ?: return
         viewModelScope.launch {
-            val text = fetchSubtitleText(url)
-            if (text == null) return@launch
-            customSubtitleFile = SubtitleParser.parseOverlay(text, SubtitleFormat.fromFileNameOrMime(picked.format ?: ""))
+            val file = bundleSubtitleFiles.fileFor(picked) ?: return@launch
+            // The preferred language is the overlay now, so a native track
+            // Media3 default-selected in another language goes quiet —
+            // otherwise two languages would render on top of each other.
+            selectTrack(C.TRACK_TYPE_TEXT, null, persist = false)
+            customSubtitleFile = file
             customSubtitleFromBundle = true
             val label = AudioTrackPolicy.nameFor(picked.language)
                 ?: AudioTrackMatcher.displayableLanguageTag(picked.language) ?: "Subtitles"
-            _ui.update { it.copy(customSubtitleLoaded = label) }
+            _ui.update { it.copy(customSubtitleLoaded = label, selectedSubtitleId = picked.id) }
+        }
+    }
+
+    /**
+     * G7: the Captions menu's pick among the bundle's overlay languages.
+     * A switch is a cache lookup + overlay swap ([bundleSubtitleFiles]) —
+     * the file for a language is fetched at most once per viewing, and no
+     * pick ever rebuilds the media item, so playback never restarts and
+     * the position never moves. The native text track goes quiet once the
+     * new file is in hand, so the overlay is the only subtitle on screen;
+     * the old overlay file stays up until then, so a slow fetch never
+     * blanks the subtitles mid-line. A failed fetch says so out loud and
+     * leaves the previous subtitle playing. The pick is remembered like
+     * any other subtitle pick: the next episode auto-applies this language.
+     */
+    fun selectBundleSubtitle(option: BundleSubtitleOption, announce: Boolean = false) {
+        viewModelScope.launch {
+            val file = bundleSubtitleFiles.fileFor(option)
+            if (file == null) {
+                _events.emit(PlayerEvent.Message("Could not load subtitle file: ${option.label}"))
+                return@launch
+            }
+            // Only now — after the new file is in hand — does the native
+            // text track go quiet: a failed fetch leaves the previous
+            // subtitle playing instead of silence.
+            selectTrack(C.TRACK_TYPE_TEXT, null, persist = false)
+            customSubtitleFile = file
+            customSubtitleFromBundle = true
+            val label = AudioTrackPolicy.nameFor(option.language)
+                ?: AudioTrackMatcher.displayableLanguageTag(option.language) ?: option.label
+            _ui.update { it.copy(customSubtitleLoaded = label, selectedSubtitleId = option.id) }
+            if (announce) {
+                _events.emit(PlayerEvent.Message("Subtitles: $label"))
+            }
+            val language = option.language?.trim()?.takeIf { it.isNotEmpty() }
+            if (language != null) {
+                settingsRepository.savePreferredSubtitleLanguage(language)
+            }
         }
     }
 
@@ -3592,7 +3700,17 @@ class PlayerViewModel @Inject constructor(
     fun removeCustomSubtitle() {
         customSubtitleFile = null
         customSubtitleFromBundle = false
-        _ui.update { it.copy(customSubtitleLoaded = null) }
+        // G7: removing a bundle subtitle also drops its checkmark — the
+        // id belongs to this bundle's rows, and a stale one would checkmark
+        // a row that is no longer playing. A SAF file never sets the id,
+        // so it is untouched here.
+        _ui.update { state ->
+            state.copy(
+                customSubtitleLoaded = null,
+                selectedSubtitleId = state.selectedSubtitleId
+                    ?.takeUnless { it.startsWith("bundle-sub-") },
+            )
+        }
     }
 
     /**
@@ -3628,7 +3746,13 @@ class PlayerViewModel @Inject constructor(
                         stream.bufferedReader().readText().takeIf { it.length < MAX_SUBTITLE_BYTES }
                     }
                 url.startsWith("http://") || url.startsWith("https://") -> {
-                    val headers = store.activeRendition()?.playback?.httpHeaders.orEmpty()
+                    // G7 + #1: headers come from the subtitleHeaderProvider
+                    // seam (default: the active rendition's
+                    // PlaybackInfo.httpHeaders, the same source #1 uses) and
+                    // are applied via #1's applyPerItemHeaders (sanitised,
+                    // session-cookie aware) — a header-gated subtitle host
+                    // fails without them.
+                    val headers = subtitleHeaderProvider.headersFor(url)
                     val request = okhttp3.Request.Builder().url(url)
                         .applyPerItemHeaders(headers, url)
                         .build()
