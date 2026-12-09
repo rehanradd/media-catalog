@@ -4459,6 +4459,211 @@ class TestSession104bHelpers(unittest.TestCase):
         self.assertEqual(picked["url"], "https://cdn.example/b.mp4")
         self.assertIsNone(hr._moviebox_pick_stream(streams[:1]))
 
+    def test_moviebox_resolution_reads_both_field_names(self):
+        self.assertEqual(hr._moviebox_resolution({"resolution": 480}), 480)
+        self.assertEqual(hr._moviebox_resolution({"resolutions": "1080"}), 1080)
+        self.assertEqual(hr._moviebox_resolution({"resolution": "360",
+                                                  "resolutions": "480"}), 360)
+        self.assertEqual(hr._moviebox_resolution({}), 0)
+        self.assertEqual(hr._moviebox_resolution({"resolutions": "x"}), 0)
+
+
+# ---------------------------------------------------------------------------
+# MovieBox — /subject/play client (netcap rollout 2026-12-09)
+# ---------------------------------------------------------------------------
+
+MOVIEBOX_DETAIL_BODY = json.dumps({
+    "data": {"subject": {
+        "subjectId": "1050173597374890184", "subjectType": 1,
+        "title": "Street Fighter",
+        "cover": {"url": "https://cover.example/s.jpg"},
+        "trailer": {"videoAddress": {
+            "url": "https://macdn.example/t.mp4", "duration": 90,
+            "width": 640, "height": 360}},
+    }},
+}).encode("utf-8")
+
+MOVIEBOX_DETAIL_TV_BODY = json.dumps({
+    "data": {"subject": {
+        "subjectId": "2040", "subjectType": 2, "title": "Show",
+        "resource": {"seasons": [{"se": 1, "maxEp": 8}]},
+    }},
+}).encode("utf-8")
+
+
+def _moviebox_play_body(streams):
+    return json.dumps({"code": 0, "data": {
+        "streams": streams, "freeNum": 999, "limited": False,
+        "limitedCode": "", "dash": [], "hls": [], "hasResource": True,
+        "vipLocked": True, "codecPriority": ["h264"], "playConfig": {},
+        "shareUnlocked": False,
+    }}).encode("utf-8")
+
+
+def _moviebox_stream(res, locked, path):
+    return {"codecName": "h264", "duration": 7458, "format": "MP4",
+            "id": f"id-{res}", "resolutions": res,
+            "signCookie": "", "signHeaderKey": "",
+            "size": 1000 * res,
+            "url": (f"https://cdn.example/{path}"
+                    if not locked else ""),
+            "vipLocked": locked}
+
+
+MOVIEBOX_DOWNLOAD_BODY = json.dumps({"code": 0, "data": {
+    "captions": [
+        {"delay": 0, "id": "c1", "lan": "en", "lanName": "English",
+         "size": 1234, "url": "https://cacdn.example/en.srt"},
+        {"delay": 0, "id": "c2", "lan": "ar", "lanName": "Arabic",
+         "size": 2345, "url": "https://cacdn.example/ar.srt"},
+    ],
+    "downloads": [
+        {"codecName": "h264", "duration": 7458, "format": "MP4", "id": "d360",
+         "resolution": 360, "size": 345080914,
+         "url": "https://cdn.example/bt/360.mp4?sign=fake&t=1", "vipLocked": False},
+        {"codecName": "h264", "duration": 7458, "format": "MP4", "id": "d480",
+         "resolution": 480, "size": 538604346,
+         "url": "https://cdn.example/bt/480.mp4?sign=fake&t=1", "vipLocked": False},
+        {"codecName": "h264", "duration": 7458, "format": "MP4", "id": "d1080",
+         "resolution": 1080, "size": 2205964602, "url": "",
+         "vipLocked": True},
+    ],
+    "freeNum": 999, "hasResource": True, "limited": False,
+    "limitedCode": "", "vipLocked": True,
+}}).encode("utf-8")
+
+MOVIEBOX_URL = ("https://themoviebox.xyz/movies/"
+                "street-fighter-2DhSc6ZNzf1"
+                "?id=1050173597374890184&type=/movie/detail&lang=en")
+MOVIEBOX_REFERER = ("https://themoviebox.xyz/movies/"
+                    "street-fighter-2DhSc6ZNzf1"
+                    "?id=1050173597374890184&type=/movie/detail"
+                    "&detailSe=&detailEp=&lang=en")
+
+
+class TestUnwrapMovieboxSubjectPlay(unittest.TestCase):
+    def _fetch(self, play_streams, download_body=MOVIEBOX_DOWNLOAD_BODY,
+               detail_body=MOVIEBOX_DETAIL_BODY, probe_1080=206):
+        script = {
+            "wefeed-h5api-bff/detail": (200, detail_body, {}),
+            "subject/play": (200, _moviebox_play_body(play_streams), {}),
+            "subject/download": (200, download_body, {}),
+            "bt/360.mp4": (206, b"\x00\x00\x00\x18ftyp",
+                           {"content-type": "video/mp4",
+                            "content-range": "bytes 0-511/345080914"}),
+            "bt/480.mp4": (206, b"\x00\x00\x00\x18ftyp",
+                           {"content-type": "video/mp4",
+                            "content-range": "bytes 0-511/538604346"}),
+            "cms/1080.mp4": (probe_1080, b"\x00\x00\x00\x18ftyp",
+                             {"content-type": "video/mp4",
+                              "content-range": "bytes 0-511/2205964602"}),
+        }
+        return scripted_fetch(script)
+
+    def test_full_chain_picks_480_with_captions_downloads_trailer(self):
+        streams = [_moviebox_stream(360, False, "bt/360.mp4?sign=fake&t=1"),
+                   _moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1"),
+                   _moviebox_stream(1080, True, "cms/1080.mp4?sign=fake&t=1")]
+        verdict = hr.unwrap_moviebox(MOVIEBOX_URL, fetch=self._fetch(streams))
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "moviebox")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/bt/480.mp4?sign=fake&t=1")
+        self.assertEqual([s["label"] for s in verdict["sources"]],
+                         ["480p", "360p"])
+        self.assertEqual([(s["language"], s["url"]) for s in verdict["subtitles"]],
+                         [("en", "https://cacdn.example/en.srt"),
+                          ("ar", "https://cacdn.example/ar.srt")])
+        self.assertEqual(verdict["subtitles"][0]["language_name"], "English")
+        self.assertEqual([d["label"] for d in verdict["downloads"]],
+                         ["480p", "360p"])
+        self.assertEqual(verdict["downloads"][0]["size_bytes"], 538604346)
+        self.assertEqual(verdict["trailer"]["url"],
+                         "https://macdn.example/t.mp4")
+        self.assertEqual(verdict["trailer"]["cover_url"],
+                         "https://cover.example/s.jpg")
+        fetch = self._fetch(streams)
+        hr.unwrap_moviebox(MOVIEBOX_URL, fetch=fetch)
+        play_calls = [c for c in fetch.calls if "subject/play" in c[0]]
+        dl_calls = [c for c in fetch.calls if "subject/download" in c[0]]
+        self.assertEqual(len(play_calls), 1)
+        self.assertEqual(play_calls[0][1].get("Referer"), MOVIEBOX_REFERER)
+        self.assertEqual(len(dl_calls), 1)
+        self.assertEqual(dl_calls[0][1].get("Referer"), MOVIEBOX_REFERER)
+
+    def test_play_1080_free_when_endpoint_says_so(self):
+        streams = [_moviebox_stream(360, False, "bt/360.mp4?sign=fake&t=1"),
+                   _moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1"),
+                   _moviebox_stream(1080, False, "cms/1080.mp4?sign=fake&t=1")]
+        verdict = hr.unwrap_moviebox(MOVIEBOX_URL, fetch=self._fetch(streams))
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/cms/1080.mp4?sign=fake&t=1")
+
+    def test_top_tier_refusal_falls_through_to_next_free_tier(self):
+        streams = [_moviebox_stream(360, False, "bt/360.mp4?sign=fake&t=1"),
+                   _moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1"),
+                   _moviebox_stream(1080, False, "cms/1080.mp4?sign=fake&t=1")]
+        verdict = hr.unwrap_moviebox(
+            MOVIEBOX_URL, fetch=self._fetch(streams, probe_1080=403))
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/bt/480.mp4?sign=fake&t=1")
+        self.assertIn("1080p refused", json.dumps(verdict["notes"]))
+
+    def test_all_tiers_refused_reports_top_tier_verdict(self):
+        fetch = scripted_fetch({
+            "wefeed-h5api-bff/detail": (200, MOVIEBOX_DETAIL_BODY, {}),
+            "subject/play": (200, _moviebox_play_body(
+                [_moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1")]), {}),
+            "subject/download": (200, MOVIEBOX_DOWNLOAD_BODY, {}),
+            "bt/480.mp4": (403, b"", {"content-type": "text/html"}),
+        })
+        verdict = hr.unwrap_moviebox(MOVIEBOX_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "blocked")
+        self.assertEqual(verdict["http_status"], 403)
+
+    def test_tv_without_se_ep_defaults_to_s1e1(self):
+        fetch = scripted_fetch({
+            "wefeed-h5api-bff/detail": (200, MOVIEBOX_DETAIL_TV_BODY, {}),
+            "subject/play": (200, _moviebox_play_body(
+                [_moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1")]), {}),
+            "subject/download": (200, MOVIEBOX_DOWNLOAD_BODY, {}),
+            "bt/480.mp4": (206, b"\x00\x00\x00\x18ftyp",
+                           {"content-type": "video/mp4",
+                            "content-range": "bytes 0-511/538604346"}),
+        })
+        verdict = hr.unwrap_moviebox(
+            "https://themoviebox.xyz/movies/show-abc?id=2040&type=/movie/detail",
+            fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        play_calls = [c for c in fetch.calls if "subject/play" in c[0]]
+        self.assertIn("se=1&ep=1", play_calls[0][0])
+
+    def test_download_failure_costs_extras_only(self):
+        fetch = scripted_fetch({
+            "wefeed-h5api-bff/detail": (200, MOVIEBOX_DETAIL_BODY, {}),
+            "subject/play": (200, _moviebox_play_body(
+                [_moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1")]), {}),
+            "subject/download": (500, b"", {"content-type": "text/html"}),
+            "bt/480.mp4": (206, b"\x00\x00\x00\x18ftyp",
+                           {"content-type": "video/mp4",
+                            "content-range": "bytes 0-511/538604346"}),
+        })
+        verdict = hr.unwrap_moviebox(MOVIEBOX_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["subtitles"], [])
+        self.assertEqual(verdict.get("downloads", []), [])
+        self.assertIn("download API HTTP 500", json.dumps(verdict["notes"]))
+
+    def test_verify_off_returns_unverified_without_probing(self):
+        fetch = self._fetch([_moviebox_stream(480, False, "bt/480.mp4?sign=fake&t=1")])
+        verdict = hr.unwrap_moviebox(MOVIEBOX_URL, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/bt/480.mp4?sign=fake&t=1")
+        self.assertEqual(len(fetch.calls), 3)  # detail + play + download
+
 
 # ---------------------------------------------------------------------------
 # Castle (bulwik.com) — signed tlnob re-extraction
