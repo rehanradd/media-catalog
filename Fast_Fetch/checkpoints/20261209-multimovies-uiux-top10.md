@@ -164,3 +164,23 @@ on `paparazzi-*` branches):
   is marked `// token-exempt:` with reason, the mechanism the test itself
   sanctions; the defaults test now expects 3. Ratchet scans re-run locally over
   the touched files: 0 `Color(0x` and 0 raw `.sp` remain.
+
+- Round 3 — Android CI run 48212105399 (rebased tip e23f27e2) FAILED
+  `:app:testDebugUnitTest` on exactly 1 of 3,938 tests:
+  `TypeScaleTest.noOffScaleBrandSpSizes` — `brandSp(15)` is not on the M3
+  scale (13/15/18 banned; use 12/14/16). Fix (commit cd9c0a31): the Play
+  label uses on-scale `brandSp(14)`; the reference is 15px, the comment says
+  so. Local scan confirms no `brandSp(13|15|18)` remains in `ui/`.
+- Round 4 — Android CI run 48216267381 (tip cd9c0a31): lint SUCCESS, all 3,938
+  unit tests PASS. The explicit Paparazzi verify gate fails on exactly 3
+  goldens, all legitimate image diffs from this lane's UI changes:
+  `PaparazziPreviewTest.detailMovieHeroActionsResolving` (diff 3.71%),
+  `PaparazziPreviewTest.detailMovieHeroActions` (diff 1.44%),
+  `PaparazziPreviewTest.searchLoading` (diff 1.31%). No golden was refreshed —
+  a record run (`paparazzi.yml`, `paparazzi-*` branches only) is a separate
+  parent decision. Notably the home-rail goldens PASSED (poster-only rails did
+  not trip a golden — the home golden does not render the rail rows), and no
+  quality-sheet or discovery goldens failed.
+- Rebase: main advanced dbc8a899 -> 78f2dd1d while CI ran; branch rebased onto
+  the new main before the next push (parent instruction), count recounted,
+  invariants re-verified (see commit message).
