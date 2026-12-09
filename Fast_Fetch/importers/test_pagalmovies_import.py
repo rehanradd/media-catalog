@@ -85,7 +85,7 @@ PLACEHOLDER_GENRE_FIXTURE = FIXTURE.replace(
     '<div class="Fun"><b>Genre:</b> <a href="https://www.pagalmovies.fit/genre/Erotic/1.html">'
     '<i>Erotic</i></a>, <a href="https://www.pagalmovies.fit/genre/Romance/1.html">'
     '<i>Romance</i></a></div>',
-    '<div class="Fun"><b>Genre:</b> <a href="https://www.pagalmovies.casa/genre/N/A/1.html">'
+    '<div class="Fun"><b>Genre:</b> <a href="https://www.pagalmovies.garden/genre/N/A/1.html">'
     '<i><font color="#7B68EE"><b>N/A</b></font></i></a></div>')
 
 
@@ -178,9 +178,9 @@ class TestAuditHygiene(unittest.TestCase):
         self.assertNotIn("20012", got["clean_title"])
 
     def test_the_live_origin_is_queued_and_the_old_one_still_belongs(self):
-        self.assertTrue(pm.BASE_URL.endswith(".casa"), pm.BASE_URL)
+        self.assertTrue(pm.BASE_URL.endswith(".garden"), pm.BASE_URL)
         self.assertTrue(pm.SITEMAP_URL.startswith(pm.BASE_URL))
-        for host in ("https://www.pagalmovies.casa/movie/1/x.html",
+        for host in ("https://www.pagalmovies.garden/movie/1/x.html",
                      "https://www.pagalmovies.fit/movie/1/x.html"):
             self.assertTrue(pm._is_site_url(host), host)
         self.assertFalse(pm._is_site_url("https://pagalmovies-copy.example.com/movie/1/x.html"))
@@ -252,6 +252,17 @@ class TestLinkHarvesting(unittest.TestCase):
     def test_mirrors_are_not_duplicated(self):
         mirrors = pm.harvest_mirrors(MIRROR_PAGE + MIRROR_PAGE)
         self.assertEqual(len(mirrors), 8)
+
+    def test_pmfiles_direct_mp4_links_are_harvested(self):
+        page = ('<a href="https://flash.pmfiles.vip/dl/AbC123/Eyes_2026_720p.mp4">'
+                'Download 720p</a>'
+                '<a href="https://five.vidcloud.quest/d/TOK123/watch_online">'
+                'Watch Online</a>')
+        mirrors = pm.harvest_mirrors(page)
+        by_provider = {m["provider"]: m for m in mirrors}
+        self.assertIn("pmfiles", by_provider)
+        self.assertEqual(by_provider["pmfiles"]["token"], "Eyes_2026_720p.mp4")
+        self.assertIn("watch_online", by_provider)
 
 
 class TestParsePage(unittest.TestCase):
@@ -473,6 +484,28 @@ class TestResolveLinks(unittest.TestCase):
         self.assertIn("five.vidcloud.quest/s/RHdOYGhi", page)
         self.assertIn("skydrop", body)
 
+    def test_server_page_pmfiles_are_merged_with_the_walk_mirrors(self):
+        """The /file/ -> /server/ hop carries pmfiles direct MP4s the walk
+        never sees; both sets land on the release, deduped by URL."""
+        server_page = ('<a href="https://flash.pmfiles.vip/dl/AbC123/Eyes_2026_720p.mp4">'
+                       'Download 720p</a>')
+
+        def chain(url, referer=None, timeout=25):
+            if "/server/" in url:
+                return 200, None, server_page
+            return fake_download_chain(url, referer, timeout)
+
+        with mock.patch.object(pm, "http_get_once", side_effect=chain):
+            post = pm.resolve_links(self._post(), probe=True)
+        services = [s["service"] for s in post["releases"][0]["sources"]]
+        self.assertIn("pmfiles", services)
+        self.assertIn("skydrop", services)
+        pmfiles = [s for s in post["releases"][0]["sources"]
+                   if s["service"] == "pmfiles"][0]
+        self.assertEqual(pmfiles["playback_type"], "download")
+        self.assertEqual(pmfiles["final_url"],
+                         "https://flash.pmfiles.vip/dl/AbC123/Eyes_2026_720p.mp4")
+
 
 class TestStagingDatabase(unittest.TestCase):
     def setUp(self):
@@ -646,7 +679,7 @@ class TestSyncCatalog(unittest.TestCase):
                                (200, u, self.INDEX if u.endswith("/sitemap.xml")
                                 else self.URLSET)):
             pm.sync_catalog(db_path=tmp)
-        rotated = self.URLSET.replace("pagalmovies.fit", "pagalmovies.casa")
+        rotated = self.URLSET.replace("pagalmovies.fit", "pagalmovies.garden")
         with mock.patch.object(pm, "http_get", side_effect=lambda u, **k:
                                (200, u, self.INDEX if u.endswith("/sitemap.xml")
                                 else rotated)):
@@ -721,7 +754,7 @@ class TestCrawlQueue(unittest.TestCase):
         db = self._db_with([queued])
         with mock.patch.object(pm, "http_get", return_value=(200, MOVIE_URL, FIXTURE)):
             post = pm.parse_page(MOVIE_URL)
-        post["url"] = "https://www.pagalmovies.casa" + MOVIE_URL.split(
+        post["url"] = "https://www.pagalmovies.garden" + MOVIE_URL.split(
             "pagalmovies.fit", 1)[1]
         with mock.patch.object(pm, "_parse_page", return_value=(post, "ok")):
             totals = pm.crawl_pending(db_path=db, workers=1, verbose=False)

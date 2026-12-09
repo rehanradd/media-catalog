@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-import_pagalmovies.py — isolated staging importer for https://www.pagalmovies.fit
+import_pagalmovies.py — isolated staging importer for https://www.pagalmovies.garden
 
 Writes ONLY to /home/ubuntu/radd-stream-data/pagalmovies.db. Never touches the
 production catalog; merge with Fast_Fetch/merge_catalogs.py after operator review.
@@ -28,6 +28,16 @@ R2 object URL in its `videoUrl=` redirect (resumable, token-free) and skydrop
 lands on a signed Google CDN attachment. Those are stored as `stream` /
 `download` sources with the honest `is_temporary` flag; goFile and buzzheavier
 need an account or a JS challenge and are kept as bridges, never dropped.
+
+Two direct routes are captured per quality (B1, 2026-12-09): the pmfiles
+direct MP4 (`flash.pmfiles.vip`, harvested from any page that carries it) and
+the VidCloud chain (`/download/<id>` -> vidcloud `/d/<TOKEN>/<provider>` ->
+md2stream public R2). Live note 9 Dec 2026: `/download/3` and `/download/4`
+both answered 503 (site-side error page) and the sampled `/server/` pages
+carried no pmfiles/vidcloud links at all, so neither route could be
+re-verified live that day — the capture below is defensive and the 503 is
+recorded as `blocked`/`dead` on the bridge source, never silently dropped.
+The base moved `.casa` -> `.garden` (301); `.fit` 301s there too.
 """
 
 from __future__ import annotations
@@ -55,7 +65,7 @@ from pathlib import Path
 
 # The origin moves between country TLDs and 301s the old one to the new; both
 # shapes stay accepted by SITE_HOST_RE, which is what decides site membership.
-BASE_URL = "https://www.pagalmovies.casa"
+BASE_URL = "https://www.pagalmovies.garden"
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/pagalmovies.db")
 USER_AGENT = (
@@ -219,6 +229,11 @@ FILE_URL_RE = re.compile(r"""/file/(\d{1,9})/([^"'<>\s]+?)\.html?""", re.I)
 PROVIDER_URL_RE = re.compile(
     r"""(?P<base>https?://[^"'\s<>]*?vidcloud\.[a-z]{2,})/d/(?P<token>[A-Za-z0-9_\-]+)/"""
     r"""(?P<provider>[a-z_][a-z0-9_\-]*)""", re.I)
+# The pmfiles direct-MP4 route (audit lane H traced `flash.pmfiles.vip` to a
+# verified file). It appears on the /server/ page or the mirror page, not on
+# the post page, so harvest_mirrors picks it up wherever it is found.
+PMFILES_URL_RE = re.compile(
+    r"""https?://[^"'\s<>]*?pmfiles\.[a-z]{2,}[^"'\s<>]*""", re.I)
 BADGE_RE = re.compile(r"""pm-q-badge["']\s*>\s*(?P<q>[\dxpP]{2,6})\s*<""", re.I)
 FILE_ANCHOR_RE = re.compile(
     r"""<a\b[^>]*?class=["'][^"']*fileName[^"']*["'][^>]*?href=["'](?P<href>[^"']+?)["']"""
@@ -786,6 +801,24 @@ def harvest_mirrors(html: str) -> list[dict]:
             "provider": provider,
             "label": _clean_text(m.group("inner")) or PROVIDER_LABELS.get(provider, provider),
         })
+    # pmfiles direct MP4 links are not vidcloud /d/ links, so they need their
+    # own pass: same shape (url/token/provider/label), token = last path part.
+    for m in re.finditer(r"""<a\b[^>]*?href=["'](?P<href>[^"']+?)["'][^>]*>(?P<inner>.*?)</a>""",
+                         html or "", re.S | re.I):
+        url = _unescape(m.group("href")).strip()
+        if _is_tracker(url):
+            continue
+        pmf = PMFILES_URL_RE.search(url)
+        if not pmf or url in seen:
+            continue
+        seen.add(url)
+        token = urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1] or url
+        out.append({
+            "url": url,
+            "token": token,
+            "provider": "pmfiles",
+            "label": _clean_text(m.group("inner")) or "pmfiles",
+        })
     return out
 
 
@@ -1099,6 +1132,20 @@ def resolve_links(post_data: dict, probe: bool = True, deep: bool = False) -> di
             continue
         outcome, page_url, body = _walk_download(file_id, referer)
         mirrors = harvest_mirrors(body) if outcome == "ok" else []
+        # The /server/<id> page is the download page itself: it carries the
+        # /download/<id> link and, when the site serves them, the pmfiles
+        # direct MP4s. Fetch it with the post as Referer and merge whatever
+        # mirrors it lists (deduped by URL below).
+        server_url = None
+        bridge = release.get("bridge_url") or ""
+        if "/file/" in bridge:
+            server_url = bridge.replace("/file/", "/server/", 1)
+        if server_url:
+            s_status, _s_location, s_body = http_get_once(server_url, referer=referer)
+            if s_status == 200 and s_body:
+                have = {m["url"] for m in mirrors}
+                mirrors.extend(m for m in harvest_mirrors(s_body)
+                               if m["url"] not in have)
         sources: list[dict] = []
         for mirror in mirrors:
             provider = mirror["provider"]
