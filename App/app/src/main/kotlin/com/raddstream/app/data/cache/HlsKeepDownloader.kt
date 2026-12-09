@@ -132,19 +132,41 @@ class HlsKeepDownloader(private val context: Context) {
      */
     fun enqueue(sourceKey: String, manifestUrl: String, mimeType: String = MimeTypes.APPLICATION_M3U8): Boolean {
         val request = downloadRequestFor(sourceKey, manifestUrl, mimeType)
-        return try {
+        runCatching {
             DownloadService.sendAddDownload(
                 appContext,
                 Media3HlsDownloadService::class.java,
                 request,
                 /* foreground = */ true,
             )
-            true
-        } catch (_: Exception) {
-            // The foreground service could not start (background limits) —
-            // queue it in the manager directly; it runs while the app lives.
-            runCatching { manager.addDownload(request); true }.getOrDefault(false)
         }
+        // The service intent is fire-and-forget: it is only *sent* here,
+        // and the manager sees the request only when the service's
+        // onStartCommand runs. Under Robolectric the intent is recorded
+        // but never delivered (ShadowInstrumentation.startService never
+        // creates the service), so the download never lands in the index
+        // and drive() polls NOT_STARTED until it times out — CI
+        // 48212674158 sat 30 s on manifest_enqueue_failed in both drive
+        // tests, with no compile error at all. Verify the download
+        // landed; if not, add it to the manager directly — the same call
+        // the service makes in onStartCommand. A second add for an id the
+        // service already added merges instead of duplicating
+        // (DownloadManager merges by id), so the direct add is safe on a
+        // device where the service was merely slow.
+        return runCatching {
+            if (manager.downloadIndex.getDownload(sourceKey) == null) {
+                manager.addDownload(request)
+            }
+            // The manager starts paused and only the service's onCreate
+            // resumes it — which never runs when the intent was dropped.
+            // A keep that was explicitly enqueued must run, so resume
+            // here. This is a no-op when the service already resumed it,
+            // and it touches no per-download stop reason (a user-paused
+            // keep stays paused); nothing in the app ever pauses the
+            // manager, so there is no pause to override.
+            manager.resumeDownloads()
+            true
+        }.getOrDefault(false)
     }
 
     /** Current state of one keep's Media3 download, or NOT_STARTED when there is none. */

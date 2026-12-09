@@ -1,6 +1,9 @@
 package com.raddstream.app.data.cache
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Util
@@ -16,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 /**
  * 9 Dec 2026 (G4): the DASH keep path, proved against a real Media3
@@ -51,8 +55,37 @@ class DashManifestKeepTest {
 
     private fun context(): Context = ApplicationProvider.getApplicationContext()
 
+    /**
+     * Make Robolectric's network look real enough for Media3's
+     * DownloadManager to run. The manager requires a network
+     * (DEFAULT_REQUIREMENTS = NETWORK) and refuses to start any download
+     * while the requirement is unmet — but Robolectric 4.14 defaults the
+     * active network to a CONNECTED mobile network whose capabilities
+     * carry only TRANSPORT_CELLULAR, with no NET_CAPABILITY_VALIDATED,
+     * so the keep would sit QUEUED forever. Mark the active network
+     * validated before the manager is first created (its
+     * RequirementsWatcher reads the capabilities synchronously at
+     * construction); the setDefaultNetworkActive nudge + main-looper
+     * idle re-checks the requirement if a manager already exists from
+     * an earlier test in this process (the watcher's recheck posts to
+     * the main looper, which is paused in PAUSED mode until idled).
+     */
+    private fun validateTestNetwork() {
+        val connectivity =
+            context().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        connectivity.activeNetwork?.let { network ->
+            connectivity.getNetworkCapabilities(network)?.let { caps ->
+                shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+        }
+        shadowOf(connectivity).setDefaultNetworkActive(true)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     @Before
     fun serveFakeDash() {
+        validateTestNetwork()
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val port = server.address.port
         baseUrl = "http://127.0.0.1:$port"
