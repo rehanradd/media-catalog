@@ -91,8 +91,12 @@ FLEET_SITES = (
 )
 
 #: Importer sites: importers/import_<site>.py takes `sync --limit N` for both modes.
+#: moviesflix is the exception: its sync subcommand takes `--pages`, not
+#: `--limit` — fleet_command special-cases it below (sync --pages N,
+#: crawl --limit N).
 IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons",
-                            "themoviebox", "missav"})
+                            "themoviebox", "missav",
+                            "5movierulz", "pagalmovies", "moviesflix"})
 
 #: wp_family sites (B3): one shared importer, one command per site.
 #: `import_wp_family.py <site> sync` enumerates + stages; `<site> crawl
@@ -101,8 +105,8 @@ IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons",
 WP_FAMILY_SITES = frozenset({"moviehax", "animeworld",
                              "hindidubbedmovies", "hindianimeszone"})
 
-#: Sites the worker can run: the 21 fleet sites plus the 5 importers plus
-#: the 4 wp_family sites — 30.
+#: Sites the worker can run: the 21 fleet sites plus the 8 importers plus
+#: the 4 wp_family sites — 33.
 RUNNABLE_SITES = frozenset(FLEET_SITES) | IMPORTER_SITES | WP_FAMILY_SITES
 
 #: Engine-sync sites take `fast_fetch.py sync --site <site>` in sync mode.
@@ -202,6 +206,13 @@ def fleet_command(site, mode, limit, *, python="python3", base_dir=None):
         raise ValueError("unknown mode: %s" % mode)
     base = Path(base_dir) if base_dir else Path(config.BASE_DIR)
     if site in IMPORTER_SITES:
+        if site == "moviesflix":
+            # moviesflix sync takes --pages, not --limit; crawl takes --limit.
+            if mode == "sync":
+                return [python, str(base / "importers" / "import_moviesflix.py"),
+                        "sync", "--pages", str(int(limit))]
+            return [python, str(base / "importers" / "import_moviesflix.py"),
+                    "crawl", "--limit", str(int(limit))]
         # importers/ modules take `sync --limit N` for both modes.
         return [python, str(base / "importers" / ("import_%s.py" % site)),
                 "sync", "--limit", str(int(limit))]

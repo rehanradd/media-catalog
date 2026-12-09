@@ -17941,6 +17941,7 @@ def main():
                     "dramadog", "megacartoons", "missav", "castle",
                     "themoviebox", "moviehax", "bollyflix", "animeworld",
                     "hindidubbedmovies", "hindianimeszone",
+                    "5movierulz", "moviesflix", "pagalmovies",
                     "bollyshares", "all"]
     SITE_INDIVIDUAL = ["vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd", "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla"]
 

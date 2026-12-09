@@ -127,10 +127,10 @@ class FleetCommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fw.fleet_command("rogmovies", "bogus", 10, base_dir=self.BASE)
 
-    def test_runnable_set_is_30_sites(self):
-        self.assertEqual(len(fw.RUNNABLE_SITES), 30)
+    def test_runnable_set_is_33_sites(self):
+        self.assertEqual(len(fw.RUNNABLE_SITES), 33)
         self.assertEqual(len(fw.FLEET_SITES), 21)
-        self.assertEqual(len(fw.IMPORTER_SITES), 5)
+        self.assertEqual(len(fw.IMPORTER_SITES), 8)
         self.assertEqual(len(fw.WP_FAMILY_SITES), 4)
         self.assertEqual(fw.UNRUNNABLE_SITES, {"moviesdrive", "bollyflix"})
 

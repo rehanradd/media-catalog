@@ -573,6 +573,33 @@ class TestLiveRemoteConfigDomainsFleet(LiveBase):
             fleet_command("desicinemas", "crawl", 25),
             ["python3", "/opt/radd-stream/Fast_Fetch/import_desicinemas.py", "--limit", "25"])
 
+    def test_fleet_command_covers_the_b3_sites(self):
+        # B3: the panel lists 31 crawlers; a Sync press on any of the new
+        # ones used to raise KeyError (no SCRIPT_SYNC_FLAGS entry) or
+        # spawn a missing root importer. The command now comes from the
+        # single fleet_worker table, and harpalgeo takes the Google
+        # sitemaps enumeration, not the old --sync-programs homepage list.
+        self.assertEqual(
+            fleet_command("harpalgeo", "sync", 25),
+            ["python3", "/opt/radd-stream/Fast_Fetch/import_harpalgeo.py",
+             "--sync-google-sitemaps"])
+        self.assertEqual(
+            fleet_command("themoviebox", "sync", 25),
+            ["python3", "/opt/radd-stream/Fast_Fetch/importers/import_themoviebox.py",
+             "sync", "--limit", "25"])
+        self.assertEqual(
+            fleet_command("moviehax", "sync", 25),
+            ["python3", "/opt/radd-stream/Fast_Fetch/importers/import_wp_family.py",
+             "moviehax", "sync"])
+        self.assertEqual(
+            fleet_command("animeworld", "crawl", 25),
+            ["python3", "/opt/radd-stream/Fast_Fetch/importers/import_wp_family.py",
+             "animeworld", "crawl", "--limit", "25"])
+        for site in ("moviesdrive", "bollyflix", "javmost"):
+            with self.subTest(site=site):
+                with self.assertRaises(ValueError):
+                    fleet_command(site, "sync", 25)
+
     def test_fleet_run_writes_audit_and_spawns_mock_only(self):
         res = self.svc.run_fleet(self.owner, {"crawler": "vegamovies", "mode": "sync", "limit": 25})
         self.assertEqual(res["status"], "running")
@@ -790,7 +817,9 @@ class TestDataHealthViews(LiveBase):
         self.assertEqual(d["adult"], {"posts": 1, "works": 0})
         # Coins removed (PNL-03): no coin ledger key at all.
         self.assertNotIn("coins", d)
-        self.assertEqual(len(d["fleet"]), 25)
+        # B3: store.FLEET_SITES grew 25 -> 31 (themoviebox, missav, the
+        # four wp_family sites).
+        self.assertEqual(len(d["fleet"]), 31)
         # Session 107: drift rides along — the fixture projection is
         # 5 h old with no `posts` key, so it is fresh and the drift is unknown.
         self.assertFalse(d["drift"]["stale"])

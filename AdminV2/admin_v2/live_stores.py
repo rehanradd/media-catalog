@@ -235,23 +235,9 @@ _REMOTE_CONFIG_INT_FIELDS = frozenset({
     "coin_redeem_day", "coin_redeem_weekend", "coin_redeem_monthly",
     "coin_redeem_download", "coin_redeem_request", "coin_redeem_theme",
 })
-ENGINE_SYNC_SITES = frozenset({
-    "vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd",
-    "multimovies", "10xflix", "hdhub4u", "filmyzilla",
-})
-SCRIPT_SYNC_FLAGS = {
-    "9xmovies": "--sync-api", "bolly4u": "--sync-api",
-    "desicinemas": "--sync-sitemaps", "hdtvb": "--sync-sitemap",
-    "hindilinks4u": "--sync-sitemap", "moviezguru": "--sync-api",
-    "rareanimes": "--sync-api", "toonworld4all": "--sync-api",
-    "world4ufree": "--sync-api",
-    "harpalgeo": "--sync-programs", "movienestbd": "--sync-search",
-    "moviesdrive": "--sync-posts", "xprimehub": "--sync-sitemap",
-}
-
-# New-sites importers live in importers/ (not Fast_Fetch/): their only
-# operation is `sync --limit N`, used for both fleet modes.
-IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons"})
+# B3 (2026-12-09): the ENGINE_SYNC_SITES / SCRIPT_SYNC_FLAGS /
+# IMPORTER_SITES copies that used to live here are gone — fleet_command
+# delegates to fleet_worker.fleet_command, the single table of truth.
 FLEET_MODES = ("sync", "crawl")
 
 CERT_PATH_DEFAULT = "/etc/letsencrypt/live/raddstream.duckdns.org/fullchain.pem"
@@ -280,27 +266,36 @@ def fleet_command(site, mode, limit, python="python3",
     Every piece is a literal or an integer; the site must be in
     FLEET_SITES, so a request body can never add an argument, a path,
     or a shell word. No shell is ever used to run it.
+
+    Delegates to fleet_worker.fleet_command — the single table of truth
+    for command shapes (B3, 2026-12-09). The duplicated ENGINE_SYNC_SITES
+    / SCRIPT_SYNC_FLAGS / IMPORTER_SITES copies that used to live here
+    drifted from the worker (they still listed harpalgeo's old
+    --sync-programs flag and had no entry at all for themoviebox, missav
+    or the wp_family sites — a panel Sync on any of those raised
+    KeyError or spawned a missing file) and are gone.
     """
     if site not in FLEET_SITES:
         raise ValueError("unknown crawler")
     if mode not in FLEET_MODES:
         raise ValueError("unknown mode")
-    if site in IMPORTER_SITES:
-        # importers/ modules take `sync --limit N` for both modes.
-        return [python, os.path.join(base_dir, "importers", "import_%s.py" % site),
-                "sync", "--limit", str(int(limit))]
-    if mode == "sync":
-        if site in ENGINE_SYNC_SITES:
-            return [python, os.path.join(base_dir, "fast_fetch.py"),
-                    "sync", "--site", site]
-        return [python, os.path.join(base_dir, "import_%s.py" % site),
-                SCRIPT_SYNC_FLAGS[site]]
-    limit = int(limit)
-    if site == "multimovies":
-        return [python, os.path.join(base_dir, "import_%s.py" % site),
-                "--limit-roots", str(limit)]
-    return [python, os.path.join(base_dir, "import_%s.py" % site),
-            "--limit", str(limit)]
+    # fleet_worker lives in Fast_Fetch, next to this repo's AdminV2 — but
+    # the panel's base_dir is the LIVE tree (/opt/radd-stream/Fast_Fetch),
+    # which is a different checkout from the one serving this module, and
+    # in CI neither is /opt/radd-stream. Resolve the import from the
+    # passed base_dir first, then from this repo's own Fast_Fetch; the
+    # argv itself is always built from base_dir, so the asserted shapes
+    # never change with the checkout layout.
+    from pathlib import Path as _Path
+    candidates = [base_dir,
+                  str(_Path(__file__).resolve().parent.parent.parent
+                      / "Fast_Fetch")]
+    for candidate in candidates:
+        if candidate not in sys.path:
+            sys.path.insert(0, candidate)
+    import fleet_worker
+    return fleet_worker.fleet_command(
+        site, mode, limit, python=python, base_dir=base_dir)
 
 
 def _row(d):
