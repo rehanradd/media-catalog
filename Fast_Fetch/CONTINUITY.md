@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 421 session files (418 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 422 session files (419 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
 - **2026-12-09:** xprimehub fastdl hop-skip — `checkpoints/20261209-xprimehub-fastdl-hopskip.md`.
 - **2026-12-09:** MovieBox /subject/play client — `checkpoints/20261209-moviebox-subject-play.md`.
 - **2026-12-09:** imostatic do NOT soft-delete (host alive: fresh live pages carry bigf.imostatic.com, bare host 204) — `checkpoints/20261209-imostatic-not-dead.md`.

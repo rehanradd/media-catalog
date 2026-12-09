@@ -548,6 +548,8 @@ def classify_backend(url_a: str = "", url_b: str = "") -> str:
             return "vidrift"
         if host == "vidbolt.xyz":
             return "vidbolt"
+        if _is_movieshub_host(host):
+            return "movieshub"
         # hubcdn: the hdhub4u/hdtvb gateway. Only /cloud/<token> pages
         # unwrap on hubcdn.io; an /l.php hop URL on its own is not a
         # saved shape (the importer banks the cloud link), so it stays
@@ -1526,6 +1528,91 @@ def _unwrap_fastdl(saved_url: str, fetch) -> tuple:
                             "kind_hint": "file"}], None
 
 
+def _is_movieshub_host(host: str) -> bool:
+    """True for the movieshub rpmplay host (exact + subdomains only, so
+    lookalikes such as notmovieshub.rpmplay.xyz stay unknown)."""
+    host = (host or "").lower()
+    return host == "movieshub.rpmplay.xyz" or host.endswith(
+        ".movieshub.rpmplay.xyz")
+
+
+#: movieshub (netcap rollout §6, 2026-12-09): the watch option lives on
+#: movieshub.rpmplay.xyz as ``/#<file-hash>``; the page JS calls
+#: ``GET /api/public/resolve?file1=<hash>&host=<host>`` with
+#: ``X-Forwarded-Host: <host>`` + the page as Referer, after a page load
+#: in the same session (cookies the page load set, if any). A bare curl
+#: of the same endpoint 404s — the hash is NOT stale (the Lane G hash
+#: still resolved ~2.5 h later in-page), the call is session-bound, so
+#: the page load is part of the resolve, never skipped. The resolve
+#: answers ``{"ok": true, "url": "https://turboembed.com/<code>",
+#: "host1": ..., "file1": ..., "host2": "turbovio", "file2": ...}``.
+#: The turboembed file-URL source is still UNPROVEN (no file URL in its
+#: /api/stream), so this resolver stops at the embed address: the
+#: candidate carries kind_hint "embed" and no media probe ever runs on
+#: it — resolve_copy reports it "embed_only" with the address preserved
+#: for the follow-up capture, never as a playable copy.
+def _unwrap_movieshub(saved_url: str, fetch) -> tuple:
+    cleaned = clean_url(saved_url)
+    split = urllib.parse.urlsplit(cleaned)
+    host = _host_of(cleaned)
+    file_hash = (split.fragment or "").strip()
+    if not _is_movieshub_host(host) or not file_hash:
+        return "movieshub", [], "movieshub_unverified"
+    page = fetch(cleaned)
+    if page.status != 200:
+        return "movieshub", [], ("blocked" if page.status == 403 else
+                                 "transport" if page.status == 0 else
+                                 "movieshub_unverified")
+    jar = _cookies_from_set_cookie(page.set_cookies)
+    resolve_url = (f"{split.scheme or 'https'}://{host}/api/public/resolve?"
+                   f"file1={urllib.parse.quote(file_hash, safe='')}"
+                   f"&host={urllib.parse.quote(host, safe='')}")
+    referer = f"{split.scheme or 'https'}://{host}/#{file_hash}"
+    resp = fetch(resolve_url, referer=referer,
+                 headers={"X-Forwarded-Host": host},
+                 cookies=jar or None)
+    if resp.status != 200:
+        return "movieshub", [], ("blocked" if resp.status == 403 else
+                                 "transport" if resp.status == 0 else
+                                 "movieshub_unverified")
+    try:
+        payload = json.loads(resp.text())
+    except (ValueError, TypeError):
+        return "movieshub", [], "movieshub_unverified"
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return "movieshub", [], "movieshub_unverified"
+    url = (payload.get("url") or "").strip()
+    if not url:
+        return "movieshub", [], "movieshub_unverified"
+    cand = {"url": url, "referer": referer, "kind_hint": "embed"}
+    if payload.get("host2"):
+        cand["host2"] = str(payload["host2"])
+    if payload.get("file2"):
+        cand["file2"] = str(payload["file2"])
+    return "movieshub", [cand], None
+
+
+def resolve_movieshub_page(saved_url: str, fetch=default_fetch) -> dict:
+    """Session-bound movieshub resolve to the turboembed embed address.
+
+    Returns {"ok", "url", "host2", "file2", "failure"} — the resolve
+    step only. The turboembed player page is an embed address, not
+    media: no probe runs here, and the follow-up capture that finds the
+    file URL inside turboembed consumes "url" from this result. The
+    address is minted per resolve and temporary; never bank it.
+    """
+    backend, candidates, failure = _unwrap_movieshub(saved_url, fetch)
+    if failure or not candidates:
+        return {"ok": False, "backend": backend, "url": None,
+                "host2": None, "file2": None,
+                "failure": failure or "movieshub_unverified",
+                "temporary": True}
+    cand = candidates[0]
+    return {"ok": True, "backend": backend, "url": cand["url"],
+            "host2": cand.get("host2"), "file2": cand.get("file2"),
+            "failure": None, "temporary": True}
+
+
 #: HubDrive's direct-download ajax only answers for a logged-in session:
 #: the HUBDRIVE_CRYPT cookie is minted by a browser login, never by this
 #: module, and never stored here. The operator supplies it as
@@ -1781,10 +1868,22 @@ def resolve_copy(saved_url: str, fetch=default_fetch, probe=None) -> dict:
         # at dispatch; a password-protected file fails "needs_password".
         backend, candidates, failure = _unwrap_1fichier(saved_url, fetch,
                                                         password=None)
+    elif backend0 == "movieshub":
+        backend, candidates, failure = _unwrap_movieshub(saved_url, fetch)
     else:
         return _fail_result(backend0, "unknown_backend")
     if failure:
         return _fail_result(backend, failure)
+    if backend0 == "movieshub":
+        # The resolve lands on a turboembed player page, not media: the
+        # file-URL source inside turboembed is still unproven (netcap
+        # rollout §6), so no media probe runs and the copy cannot win
+        # watch/download. The resolved embed address is preserved for
+        # the follow-up capture; the failure class names the state.
+        result = _fail_result(backend, "embed_only")
+        result["kind"] = "embed"
+        result["embed_url"] = candidates[0]["url"] if candidates else None
+        return result
     expanded = []
     for cand in candidates:
         if "_hanerix_page" in cand:

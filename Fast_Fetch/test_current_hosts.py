@@ -76,6 +76,14 @@ the reurl and no redirect). Either way the dl.php landing page is never
 fetched. Fixture googleusercontent addresses are obvious fakes, not live
 mints; the minted URL itself is never fetched in any test (the host
 ignores Range and answers 200 with the whole file).
+movieshub session-bound resolve (2026-12-09, netcap rollout §6): the
+page JS calls ``GET /api/public/resolve?file1=<hash>&host=<host>`` with
+``X-Forwarded-Host`` + the page as Referer, after a page load in the
+same session. A bare curl of the same endpoint 404s — the hash is NOT
+stale, the call is session-bound. The resolve lands on a turboembed
+player page, not media, so no probe ever runs on it: resolve_copy
+reports "embed_only" with the address preserved. Fixture hashes and
+turboembed codes are obvious fakes, never live values.
 """
 
 from __future__ import annotations
@@ -816,6 +824,139 @@ class FastdlHopskipTests(unittest.TestCase):
         self.assertEqual(result.get("url"), self.GU)
         self.assertEqual(probed, [(self.GU, "file")])
         self.assertEqual(len(fetch.calls), 1)
+class MovieshubSessionResolveTests(unittest.TestCase):
+    """movieshub session-bound resolve (netcap rollout §6, 2026-12-09).
+
+    The page JS calls ``GET /api/public/resolve?file1=<hash>&host=<host>``
+    with ``X-Forwarded-Host`` + the page as Referer, after a page load
+    in the same session. A bare curl of the same endpoint 404s — the
+    hash is NOT stale, the call is session-bound. The resolve lands on
+    a turboembed player page, not media, so no probe ever runs on it:
+    resolve_copy reports "embed_only" with the address preserved.
+    Fixture hashes and turboembed codes are obvious fakes, never live
+    values."""
+
+    PAGE = "https://movieshub.rpmplay.xyz/#f4k3h4sh9"
+    RESOLVE = ("https://movieshub.rpmplay.xyz/api/public/resolve"
+               "?file1=f4k3h4sh9&host=movieshub.rpmplay.xyz")
+    TURBO = "https://turboembed.com/t3stc0de"
+
+    def _resolve_json(self, url=TURBO):
+        return json.dumps({"ok": True, "url": url, "host1": "rpm",
+                           "file1": "f4k3h4sh9", "host2": "turbovio",
+                           "file2": "t3stc0de"})
+
+    def _fetch(self, resolve_body=None, resolve_status=200,
+               page_status=200, page_cookies=None):
+        mapping = {
+            self.PAGE: _html("", status=page_status,
+                            set_cookies=page_cookies),
+            self.RESOLVE: _html(resolve_body if resolve_body is not None
+                                else self._resolve_json(),
+                                status=resolve_status),
+        }
+        return StubFetch(mapping)
+
+    def test_happy_path_carries_session_and_headers(self):
+        fetch = self._fetch(page_cookies=["sess=abc123; Path=/"])
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            self.PAGE, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(backend, "movieshub")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["url"], self.TURBO)
+        self.assertEqual(cands[0]["kind_hint"], "embed")
+        self.assertEqual(cands[0]["referer"], self.PAGE)
+        self.assertEqual(cands[0]["host2"], "turbovio")
+        self.assertEqual(cands[0]["file2"], "t3stc0de")
+        # Page load first, then the resolve — the session is the point.
+        self.assertEqual([c[0] for c in fetch.calls],
+                         [self.PAGE, self.RESOLVE])
+        resolve_call = fetch.calls[1][1]
+        self.assertEqual(resolve_call["cookies"], {"sess": "abc123"})
+        self.assertEqual(resolve_call["headers"],
+                         {"X-Forwarded-Host": "movieshub.rpmplay.xyz"})
+        self.assertEqual(resolve_call["referer"], self.PAGE)
+
+    def test_resolve_ok_false_is_unverified(self):
+        fetch = self._fetch(resolve_body=json.dumps({"ok": False}))
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            self.PAGE, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("movieshub", [], "movieshub_unverified"))
+
+    def test_bare_curl_shape_404_is_unverified_not_dead(self):
+        # The bare-curl 404 is a session issue, never a dead file.
+        fetch = self._fetch(resolve_status=404, resolve_body="Not Found")
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            self.PAGE, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("movieshub", [], "movieshub_unverified"))
+
+    def test_page_403_is_blocked(self):
+        fetch = self._fetch(page_status=403)
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            self.PAGE, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("movieshub", [], "blocked"))
+
+    def test_page_transport_failure(self):
+        fetch = StubFetch({self.PAGE: FetchResult(status=0)})
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            self.PAGE, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("movieshub", [], "transport"))
+
+    def test_missing_fragment_is_unverified_without_fetch(self):
+        fetch = self._fetch()
+        backend, cands, failure = current_hosts._unwrap_movieshub(
+            "https://movieshub.rpmplay.xyz/", fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("movieshub", [], "movieshub_unverified"))
+        self.assertEqual(fetch.calls, [])
+
+    def test_host_classification(self):
+        self.assertEqual(
+            current_hosts.classify_backend(self.PAGE), "movieshub")
+        self.assertEqual(
+            current_hosts.classify_backend(
+                "https://www.movieshub.rpmplay.xyz/#f4k3h4sh9"),
+            "movieshub")
+        self.assertEqual(
+            current_hosts.classify_backend(
+                "https://notmovieshub.rpmplay.xyz/#f4k3h4sh9"),
+            "unknown")
+        self.assertEqual(
+            current_hosts.classify_backend(
+                "https://movieshub.rpmplay.xyz.evil.com/#f4k3h4sh9"),
+            "unknown")
+
+    def test_resolve_movieshub_page_wrapper(self):
+        result = current_hosts.resolve_movieshub_page(
+            self.PAGE, fetch=self._fetch())
+        self.assertEqual(result, {"ok": True, "backend": "movieshub",
+                                  "url": self.TURBO, "host2": "turbovio",
+                                  "file2": "t3stc0de", "failure": None,
+                                  "temporary": True})
+        failed = current_hosts.resolve_movieshub_page(
+            self.PAGE, fetch=self._fetch(resolve_status=404,
+                                         resolve_body="Not Found"))
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["failure"], "movieshub_unverified")
+        self.assertIsNone(failed["url"])
+
+    def test_resolve_copy_reports_embed_only_without_probing(self):
+        def probe(url, referer, kind):
+            raise AssertionError("an embed page must never be probed")
+
+        result = current_hosts.resolve_copy(self.PAGE,
+                                            fetch=self._fetch(), probe=probe)
+        self.assertFalse(result.get("ok"), result)
+        self.assertEqual(result.get("failure"), "embed_only")
+        self.assertEqual(result.get("kind"), "embed")
+        self.assertEqual(result.get("embed_url"), self.TURBO)
+        self.assertIsNone(result.get("url"))
+        self.assertTrue(result.get("temporary"))
 
 
 class HubdriveMegaupRegistryTests(unittest.TestCase):
