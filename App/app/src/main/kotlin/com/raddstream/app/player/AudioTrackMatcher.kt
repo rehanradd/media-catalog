@@ -188,7 +188,6 @@ object AudioTrackMatcher {
         // longer than a code is not a language and stays null.
         return canonical.takeIf { it.length in 2..3 }
     }
-    }
 
     /**
      * A language tag a screen may PRINT, trimmed — null when there is nothing
