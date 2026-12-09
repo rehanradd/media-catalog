@@ -27,7 +27,7 @@ tracks reported.
   at the top of the function, before the empty-tracks return, so the
   preference is in force for the next item too, not only for a file that
   happens to carry text tracks. The write is change-gated against the current
-  `preferredTextLanguage` — rebuilding the parameters re-runs selection, so
+  `preferredTextLanguages` list — rebuilding the parameters re-runs selection, so
   an unchanged tag is not rewritten on every tracks report. A null tag clears
   a tag an earlier preference wrote. The explicit track override the policy
   sets afterwards still wins over the parameter, and `selectTrack` /

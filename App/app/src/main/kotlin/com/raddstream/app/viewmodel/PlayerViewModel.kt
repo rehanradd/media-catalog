@@ -3409,7 +3409,7 @@ class PlayerViewModel @Inject constructor(
         // every tracks report. A null tag (Off / Player default / never set) clears a
         // tag an earlier preference wrote.
         val textLanguage = AudioTrackMatcher.preferredTextLanguageTag(state.preferredSubtitleLanguage)
-        if (c.trackSelectionParameters.preferredTextLanguage != textLanguage) {
+        if (c.trackSelectionParameters.preferredTextLanguages != listOfNotNull(textLanguage)) {
             c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
                 .setPreferredTextLanguage(textLanguage)
                 .build()

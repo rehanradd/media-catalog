@@ -69,9 +69,9 @@ class PreferredSubtitleLanguageTest {
     fun `the write is change-gated so it does not rebuild parameters on every tracks report`() {
         val body = applyPreferredSubtitleTrackBody()
         assertTrue(
-            "the write must compare against the current preferredTextLanguage first — " +
+            "the write must compare against the current preferredTextLanguages first — " +
                 "rebuilding the parameters re-runs selection",
-            body.contains("c.trackSelectionParameters.preferredTextLanguage != textLanguage"),
+            body.contains("c.trackSelectionParameters.preferredTextLanguages != listOfNotNull(textLanguage)"),
         )
     }
 
