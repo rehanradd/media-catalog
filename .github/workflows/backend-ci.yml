@@ -1478,6 +1478,8 @@ jobs:
         run: python3 -S Fast_Fetch/importers/test_kisskh_import.py
       - name: 🧪 importers/test_kuttymovies_import.py
         run: python3 -S Fast_Fetch/importers/test_kuttymovies_import.py
+      - name: 🧪 importers/test_moviesmod_import.py
+        run: python3 -S Fast_Fetch/importers/test_moviesmod_import.py
       - name: 🧪 importers/test_levidia_import.py
         run: python3 -S Fast_Fetch/importers/test_levidia_import.py
       - name: 🧪 importers/test_moviecok_import.py
