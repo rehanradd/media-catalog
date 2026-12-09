@@ -563,3 +563,14 @@ to bring the index back under its 12,000-byte budget.
 - **2026-12-09:** fastxmp4 720p Dark Feathers exclude — `checkpoints/20261209-fastxmp4-dark-feathers-exclude.md`.
 - **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
 - **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.
+
+## Rotation while logging the ModPro/LeechPro archives bridge session (2026-12-09)
+
+The four oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the ModPro/LeechPro archives bridge session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Dramadog /search as CF-free search/enumeration — `checkpoints/20261209-dramadog-search-client.md`.
+- **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
+- **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
+- **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.

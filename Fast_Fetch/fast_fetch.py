@@ -6544,6 +6544,158 @@ def unwrap_linkszilla(lz_url: str) -> list[dict]:
     return results
 
 
+#: ModPro / LeechPro archives bridges (get-everything §2B items 1–2,
+#: 2026-12-09, live on the Mumbai VM): a MoviesMod post carries one
+#: ``links.modpro.blog/archives/<id>`` link per quality (4 on the
+#: 2026-12-09 "How to Rob a Bank" post) and a TopMovies/MoviesLeech
+#: post carries ``leechpro.blog/archives/<id>`` links (3 on the
+#: "Vakeel Saab" post). The archives page is a plain WordPress page
+#: whose content anchors are the next hop: ``en.thenaukriadda.in``
+#: shortener links (``?sid=<double-base64>``, 3 on the fresh post —
+#: 2 server links titled "Fast Google Drive Links" + 1 report-broken
+#: link), plus on older posts ``urlflix.xyz/gets/<code>`` (protector)
+#: and ``gdrivepro.xyz/r.php?id=`` / ``ro.php?id=`` (GDrive
+#: redirector). The two sites are sisters (same theme, same
+#: shortener, same "Please Do Not Use VPN" notice), so one resolver
+#: covers both. Ad-network script URLs on the page (pubonrace,
+#: adsboosters) are never anchors, so anchor-only extraction skips
+#: them; same-host and wp-admin/feed links are excluded too.
+MODPRO_ARCHIVES_RE = re.compile(
+    r"""https?://(?:links\.modpro\.blog|leechpro\.blog)/archives/\d+""")
+MODPRO_NEXT_HOP_HOSTS = ("thenaukriadda.in", "urlflix.xyz", "gdrivepro.xyz")
+_MODPRO_SERVICE_BY_HOST = {
+    "thenaukriadda.in": "thenaukriadda",
+    "urlflix.xyz": "urlflix",
+    "gdrivepro.xyz": "gdrivepro",
+}
+
+
+def extract_modpro_archives_urls(html: str) -> list:
+    """ModPro/LeechPro ``/archives/<id>`` URLs on a MoviesMod/TopMovies
+    post page, deduped in first-seen order."""
+    if not html:
+        return []
+    return list(dict.fromkeys(MODPRO_ARCHIVES_RE.findall(html)))
+
+
+def _modpro_next_hop_service(url: str) -> str | None:
+    """Service name for a next-hop URL, or None when the host is not one
+    of the archives page's known shortener/protector families."""
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower()
+    except ValueError:
+        return None
+    host = host[4:] if host.startswith("www.") else host
+    for suffix, service in _MODPRO_SERVICE_BY_HOST.items():
+        if host == suffix or host.endswith("." + suffix):
+            return service
+    return None
+
+
+def extract_archives_outbound_links(html: str) -> list:
+    """Next-hop links on a ModPro/LeechPro archives page.
+
+    Returns ``[{url, service, title}]`` in page order, deduped by URL.
+    Only anchors whose host is a known next-hop family
+    (thenaukriadda / urlflix / gdrivepro) are kept — the page's
+    internal links, feeds, and ad scripts are not download links.
+    ``title`` is the anchor's ``title`` attribute (the live pages
+    label the server links "Fast Google Drive Links ..."), falling
+    back to the stripped anchor text.
+    """
+    if not html:
+        return []
+    out = []
+    seen = set()
+    for attrs, href, inner in re.findall(
+            r"""<a([^>]*)href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>""",
+            html, re.S):
+        href = html_module.unescape(href.strip())
+        if not href.startswith("http") or href in seen:
+            continue
+        service = _modpro_next_hop_service(href)
+        if service is None:
+            continue
+        seen.add(href)
+        title_m = re.search(r"""title=[\"']([^\"']+)[\"']""", attrs)
+        title = ""
+        if title_m:
+            title = html_module.unescape(title_m.group(1)).strip()
+        if not title:
+            title = re.sub(r"<[^>]+>", "", inner).strip()
+        out.append({"url": href, "service": service, "title": title})
+    return out
+
+
+def _modpro_resource_id(url: str) -> str:
+    """Short stable id for a next-hop URL: the /gets/<code> code, the
+    r.php/ro.php ``id`` prefix, or the ``sid`` prefix (both are long
+    opaque tokens — the first 12 characters identify the link)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return url.rstrip("/").split("/")[-1][:12]
+    path = parsed.path.rstrip("/")
+    if "/gets/" in path:
+        return path.split("/gets/")[-1][:24]
+    qs = urllib.parse.parse_qs(parsed.query)
+    for key in ("id", "sid"):
+        if qs.get(key):
+            return qs[key][0][:12]
+    return path.split("/")[-1][:24] or url[:24]
+
+
+def _modpro_bridge_row(archives_url: str) -> dict:
+    return {
+        "source_name": "ModPro Archives Bridge",
+        "service": "modpro",
+        "resource_id": archives_url.rstrip("/").split("/")[-1],
+        "source_url": archives_url,
+        "final_url": archives_url,
+        "is_temporary": 0,
+    }
+
+
+def unwrap_modpro_archives(archives_url: str, timeout: int = 10,
+                           *, _fetch=None) -> list:
+    """``links.modpro.blog`` / ``leechpro.blog`` ``/archives/<id>`` page
+    -> its next-hop shortener/protector links, one dict per link
+    (``source_name`` / ``service`` / ``resource_id`` / ``source_url`` /
+    ``final_url`` / ``is_temporary``), in page order.
+
+    The next hops are returned as links, not followed: the archives
+    page is a bridge, and each hop has its own resolver (urlflix's
+    is proven live; thenaukriadda and gdrivepro do not resolve from
+    the VM — thenaukriadda's POST answers the jobs homepage and
+    gdrivepro.xyz is a parked domain whose first-visit JS lands in
+    an ad-network loop — both BLOCKED live 2026-12-09, see the
+    session note). A page that does not answer 200, or carries no
+    next-hop link, yields the single bridge row — the linkszilla
+    fallback shape — so the importer still banks the bridge instead
+    of dropping the release.
+    """
+    fetch = _fetch or (lambda u, **kw: http_get(
+        u, timeout=timeout, max_retries=RESOLVE_UNWRAP_MAX_RETRIES))
+    try:
+        code, _final, html = fetch(archives_url, timeout=timeout,
+                                   max_retries=RESOLVE_UNWRAP_MAX_RETRIES)
+    except Exception:
+        return [_modpro_bridge_row(archives_url)]
+    if code != 200 or not html:
+        return [_modpro_bridge_row(archives_url)]
+    results = []
+    for link in extract_archives_outbound_links(html):
+        results.append({
+            "source_name": f"⚡ ModPro [{link['service'].title()}]",
+            "service": link["service"],
+            "resource_id": _modpro_resource_id(link["url"]),
+            "source_url": archives_url,
+            "final_url": link["url"],
+            "is_temporary": 0,
+        })
+    return results or [_modpro_bridge_row(archives_url)]
+
+
 def unwrap_direct_cloud(direct_cloud_url: str, timeout: int = 10,
                         clearance=None) -> tuple[str, str, int]:
     """

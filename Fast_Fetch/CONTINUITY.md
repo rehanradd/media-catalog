@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 422 session files (419 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 423 session files (420 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** ModPro/LeechPro archives bridge resolver — `checkpoints/20261209-modpro-leechpro-archives.md`.
 - **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
 - **2026-12-09:** xprimehub fastdl hop-skip — `checkpoints/20261209-xprimehub-fastdl-hopskip.md`.
 - **2026-12-09:** MovieBox /subject/play client — `checkpoints/20261209-moviebox-subject-play.md`.
@@ -86,11 +87,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** MultiMovies sitemap full-pull: episodes + lastmod incremental — `checkpoints/20261209-multimovies-sitemap-fullpull.md`.
 - **2026-12-09:** MultiMovies /api/discover client — `checkpoints/20261209-multimovies-api-discover.md`.
 - **2026-12-09:** MultiMovies /api/history_art + /api/comments.php clients — `checkpoints/20261209-multimovies-api-history-comments.md`.
-- **2026-12-09:** Dramadog /search as CF-free search/enumeration — `checkpoints/20261209-dramadog-search-client.md`.
-- **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
-- **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
-- **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.
-- **2026-12-09 — rotated out:** the four oldest session entries and the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the oldest session entries (most recently: Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

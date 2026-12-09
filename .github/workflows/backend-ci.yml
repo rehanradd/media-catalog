@@ -1341,6 +1341,13 @@ jobs:
       # needs a real browser (cookie-bound CSRF 419s headless replays).
       - name: 🧪 test_vidxone.py
         run: python3 -S Fast_Fetch/test_vidxone.py
+      # ModPro/LeechPro archives bridge (get-everything §2B items 1–2,
+      # 2026-12-09): post page -> /archives/<id> bridge page -> next-hop
+      # shortener/protector links (thenaukriadda / urlflix / gdrivepro),
+      # one resolver for both sister sites. Offline — live-shaped
+      # fixtures with fake tokens via the _fetch seam, no network.
+      - name: 🧪 test_modpro_archives.py
+        run: python3 -S Fast_Fetch/test_modpro_archives.py
       # kmhd bridge wiring (2026-11-23): resolve_live_source routes
       # links.kmhd.me/file/<id> rows through fetch_kmhd_bridge, with the
       # hubcloud mirror re-resolved via verified hr.unwrap_hubcloud.
