@@ -3265,6 +3265,7 @@ class TestDispatcher(unittest.TestCase):
             "cineverse": hr.unwrap_cineverse,
             "vidout": hr.unwrap_vidout,
             "doodstream": hr.unwrap_doodstream,
+            "vidara": hr.unwrap_vidara,
         }
         for service, fn in expected.items():
             self.assertIs(hr.resolver_for_service(service), fn, service)
@@ -4213,6 +4214,221 @@ class TestMegaVerify(unittest.TestCase):
             raise ConnectionError("reset")
         self.assertEqual(hr.verify_mega_live("x", fetch=raising),
                          {"ok": False, "reason": "network"})
+
+
+# ---------------------------------------------------------------------------
+# Vidara: POST /api/stream -> HLS master (Multimovies §2.3.1a)
+#
+# Fixtures are the live answers measured 2026-12-09 from the VM: the
+# /api/stream JSON for filecode dd1e14a6bcc6 (token replaced with a
+# placeholder — only the URL shape matters) and the master playlist
+# fetched from it (5 variants, Hindi default), verbatim. A second,
+# synthetic master pins the per-title rule the double-verify proved
+# (fresh titles carry 3 variants, no 240p/360p): rungs and audio are
+# read from the master, never assumed.
+# ---------------------------------------------------------------------------
+
+VIDARA_API = json.dumps({
+    "filecode": "dd1e14a6bcc6",
+    "streaming_url": "https://s11-s1001604.97bf1.com/hls/hVri3ruOsC86Zl1ZeDxVZwrljOj5VWXO/master.m3u8?token=TOKEN",
+    "title": "How to Rob a Bank 2026 1080p AMZN WEB-DL Hindi-English DDP5 1 H 265",
+    "thumbnail": "https://m996yefd.s1q2105.com/thumbnail/iNGXBcaPca/dd1e14a6bcc6.jpg",
+    "subtitles": None,
+    "default_sub_lang": "English",
+    "vast_ads": "",
+    "vast_provider": "",
+})
+
+VIDARA_MASTER = """#EXTM3U
+#EXT-X-VERSION:6
+
+# Audio Track 1: English (EAC3 5.1)
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English (EAC3 5.1)",DEFAULT=NO,AUTOSELECT=YES,LANGUAGE="english-(eac3-5.1)",URI="https://m996yefd.s1q2105.com//audio/3jiBABUTHG/index.m3u8"
+# Audio Track 2: Hindi (EAC3 5.1)
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi (EAC3 5.1)",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="hindi-(eac3-5.1)",URI="https://m996yefd.s1q2105.com//audio/9J0098WAlQ/index.m3u8"
+
+#EXT-X-STREAM-INF:BANDWIDTH=325000,AVERAGE-BANDWIDTH=250000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=428x240,FRAME-RATE=30.000,AUDIO="audio"
+index_428x240.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=520000,AVERAGE-BANDWIDTH=400000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=640x360,FRAME-RATE=30.000,AUDIO="audio"
+index_640x360.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=910000,AVERAGE-BANDWIDTH=700000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=854x480,FRAME-RATE=30.000,AUDIO="audio"
+index_854x480.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1560000,AVERAGE-BANDWIDTH=1200000,CODECS="avc1.640020,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=30.000,AUDIO="audio"
+index_1280x720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2600000,AVERAGE-BANDWIDTH=2000000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=30.000,AUDIO="audio"
+index_1920x1080.m3u8
+"""
+
+VIDARA_VARIANT_1080 = """#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:6
+#EXTINF:6.0,
+seg_1080_000.ts
+#EXTINF:6.0,
+seg_1080_001.ts
+"""
+
+# Synthetic fresh-title shape (double-verify: 3 variants, no 240p/360p,
+# AAC audio): the resolver must read rungs + audio from the master, so a
+# title with a different rung set must still resolve to its own top.
+VIDARA_MASTER_3_VARIANTS = """#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=NO,AUTOSELECT=YES,LANGUAGE="english",URI="https://audio.example.com/en/index.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="hindi",URI="https://audio.example.com/hi/index.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=910000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=854x480,FRAME-RATE=30.000,AUDIO="audio"
+index_854x480.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1560000,CODECS="avc1.640020,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=30.000,AUDIO="audio"
+index_1280x720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=30.000,AUDIO="audio"
+index_1920x1080.m3u8
+"""
+
+VIDARA_SEGMENT = b"\x47" + b"\x00" * 187 + b"\x47" + b"\x00" * 800
+
+
+class TestVidaraRecognition(unittest.TestCase):
+    def test_embed_parses(self):
+        self.assertEqual(hr.vidara_parse_url("https://vidara.to/e/dd1e14a6bcc6"),
+                         {"code": "dd1e14a6bcc6"})
+
+    def test_mirror_hosts_parse(self):
+        self.assertEqual(hr.vidara_parse_url("https://vabiou.com/e/dd1e14a6bcc6"),
+                         {"code": "dd1e14a6bcc6"})
+        self.assertEqual(hr.vidara_parse_url("https://vidara.so/e/a6a6e007e69b"),
+                         {"code": "a6a6e007e69b"})
+
+    def test_other_shapes_rejected(self):
+        self.assertIsNone(hr.vidara_parse_url("https://vidara.to/movie/123"))
+        self.assertIsNone(hr.vidara_parse_url("https://vidara.to/e/"))
+        self.assertIsNone(hr.vidara_parse_url("https://example.com/e/dd1e14a6bcc6"))
+        self.assertTrue(hr.is_vidara_embed("https://vidara.to/e/dd1e14a6bcc6"))
+        self.assertFalse(hr.is_vidara_embed("https://vidara.to/api/stream"))
+
+
+class TestUnwrapVidara(unittest.TestCase):
+    def _fetch(self, api_body=VIDARA_API):
+        return scripted_fetch({
+            "api/stream": (200, api_body, {"content-type": "application/json"}),
+            "master.m3u8": (200, VIDARA_MASTER, {"content-type": "application/vnd.apple.mpegurl"}),
+            "index_1920x1080": (200, VIDARA_VARIANT_1080, {"content-type": "application/vnd.apple.mpegurl"}),
+            "seg_1080_000": (206, VIDARA_SEGMENT, {"content-type": "video/mp2t"}),
+        })
+
+    def test_active_1080p_with_audio_languages(self):
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6",
+                                   fetch=self._fetch())
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "vidara")
+        self.assertEqual(
+            verdict["final_url"],
+            "https://s11-s1001604.97bf1.com/hls/hVri3ruOsC86Zl1ZeDxVZwrljOj5VWXO/master.m3u8?token=TOKEN")
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertEqual(verdict["audio_languages"],
+                         ["english-(eac3-5.1)", "hindi-(eac3-5.1)"])
+        self.assertIn("default hindi-(eac3-5.1)", json.dumps(verdict["notes"]))
+        self.assertIn("re-mint per /api/stream call", json.dumps(verdict["notes"]))
+        self.assertIn("subtitles default: English", json.dumps(verdict["notes"]))
+
+    def test_post_body_is_json_with_device_desktop(self):
+        seen = {}
+
+        def recording_fetch(url, headers=None, timeout=None, method="GET",
+                            follow=True, data=None, transport_retries=None):
+            inner = self._fetch()
+            result = inner(url, headers=headers, timeout=timeout, method=method,
+                           follow=follow, data=data,
+                           transport_retries=transport_retries)
+            if "api/stream" in url:
+                seen["url"] = url
+                seen["method"] = method
+                seen["data"] = data
+                seen["headers"] = headers or {}
+            return result
+
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6",
+                                   fetch=recording_fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(json.loads(seen["data"].decode("utf-8")),
+                         {"filecode": "dd1e14a6bcc6", "device": "desktop"})
+        self.assertEqual(seen["headers"].get("Content-Type"), "application/json")
+        self.assertEqual(seen["headers"].get("Referer"),
+                         "https://vidara.to/e/dd1e14a6bcc6")
+
+    def test_subtitle_tracks_land_in_subtitles(self):
+        api = json.loads(VIDARA_API)
+        api["subtitles"] = [
+            {"label": "English", "file": "https://sub.example.com/en.vtt"},
+            {"label": "Hindi", "file": "https://sub.example.com/hi.vtt"},
+        ]
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6",
+                                   fetch=self._fetch(json.dumps(api)))
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(
+            [(s["language"], s["url"]) for s in verdict["subtitles"]],
+            [("English", "https://sub.example.com/en.vtt"),
+             ("Hindi", "https://sub.example.com/hi.vtt")])
+
+    def test_verify_false_returns_unverified_with_master(self):
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6",
+                                   fetch=self._fetch(), verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertTrue(verdict["final_url"].endswith("master.m3u8?token=TOKEN"))
+
+    def test_three_variant_master_reads_its_own_rungs(self):
+        # Double-verify correction: variant rungs are per-title (fresh
+        # titles carry 3, no 240p/360p) — the top rung and the audio list
+        # must come from this title's master, not from the 5-rung capture.
+        fetch = scripted_fetch({
+            "api/stream": (200, VIDARA_API, {"content-type": "application/json"}),
+            "master.m3u8": (200, VIDARA_MASTER_3_VARIANTS,
+                            {"content-type": "application/vnd.apple.mpegurl"}),
+            "index_1920x1080": (200, VIDARA_VARIANT_1080,
+                                {"content-type": "application/vnd.apple.mpegurl"}),
+            "seg_1080_000": (206, VIDARA_SEGMENT, {"content-type": "video/mp2t"}),
+        })
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertEqual(verdict["audio_languages"], ["english", "hindi"])
+
+    def test_api_404_is_dead_and_403_is_blocked(self):
+        fetch = scripted_fetch({
+            "api/stream": (404, b"not found", {"content-type": "text/html"}),
+        })
+        self.assertEqual(
+            hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6", fetch=fetch)["status"],
+            "dead")
+        fetch = scripted_fetch({
+            "api/stream": (403, b"forbidden", {"content-type": "text/html"}),
+        })
+        self.assertEqual(
+            hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6", fetch=fetch)["status"],
+            "blocked")
+
+    def test_api_without_streaming_url_is_unknown(self):
+        fetch = scripted_fetch({
+            "api/stream": (200, json.dumps({"filecode": "dd1e14a6bcc6"}),
+                           {"content-type": "application/json"}),
+        })
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no streaming_url", json.dumps(verdict["notes"]))
+
+    def test_master_that_is_not_a_playlist_is_unknown(self):
+        fetch = scripted_fetch({
+            "api/stream": (200, VIDARA_API, {"content-type": "application/json"}),
+            "master.m3u8": (200, b"<html>not a playlist</html>",
+                            {"content-type": "text/html"}),
+        })
+        verdict = hr.unwrap_vidara("https://vidara.to/e/dd1e14a6bcc6", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_not_a_vidara_url_is_unknown(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_vidara("https://example.com/e/dd1e14a6bcc6", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(fetch.calls, [])
 
 
 if __name__ == "__main__":

@@ -587,6 +587,7 @@ SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
+SERVICE_VIDARA = "vidara"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -1965,6 +1966,30 @@ def cineverse_parse_url(url: str) -> dict | None:
 
 def is_cineverse_embed(url: str) -> bool:
     return cineverse_parse_url(url) is not None
+
+
+def vidara_parse_url(url: str) -> dict | None:
+    """
+    Parse a Vidara embed URL: returns {"code": str} or None.
+
+    The embed is ``vidara.to/e/<filecode>``; the report's mirror domains
+    (``vidara.so``, ``vabiou.com``) carry the same ``/e/<code>`` shape.
+    """
+    clean = (url or "").strip()
+    parts = urllib.parse.urlsplit(clean if "://" in clean else f"https:{clean}")
+    host = (parts.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in ("vidara.to", "vidara.so", "vabiou.com"):
+        return None
+    segments = [seg for seg in (parts.path or "/").split("/") if seg]
+    if len(segments) == 2 and segments[0] == "e" and segments[1]:
+        return {"code": segments[1]}
+    return None
+
+
+def is_vidara_embed(url: str) -> bool:
+    return vidara_parse_url(url) is not None
 
 
 # HubCloud's drive page — and its /video/<id> twin. The TLD is not pinned:
@@ -3575,6 +3600,195 @@ def unwrap_cineverse(url: str, fetch=None, verify: bool = True,
     result["notes"].append("cineverse proxy page carries no vidrift stream, vidrift "
                            "embed, or supported fallback embed")
     return result
+
+
+def _hls_audio_languages(master_body: str) -> tuple[list[str], str | None]:
+    """(audio languages, default language) from an HLS master playlist.
+
+    Reads the ``#EXT-X-MEDIA:TYPE=AUDIO`` lines: ``LANGUAGE="…"`` is the
+    track, ``DEFAULT=YES`` marks the default. The ranker needs this —
+    a master whose only audio is Russian sits below one with English.
+    """
+    languages: list[str] = []
+    default: str | None = None
+    for line in (master_body or "").splitlines():
+        line = line.strip()
+        if not line.startswith("#EXT-X-MEDIA:") or "TYPE=AUDIO" not in line:
+            continue
+        match = re.search(r'LANGUAGE="([^"]+)"', line)
+        if not match:
+            continue
+        language = match.group(1)
+        if language not in languages:
+            languages.append(language)
+        if default is None and "DEFAULT=YES" in line:
+            default = language
+    return languages, default
+
+
+def _verify_hls(result: dict, fetch, master_url: str, referer: str,
+                req_headers: dict | None = None) -> dict:
+    """Master playlist -> tallest variant -> first segment probe.
+
+    The shared verify step for the HLS resolvers (Vidara, insertunit,
+    vidrock — same shape as unwrap_vidout's inline steps 3–4, factored
+    out so the three do not drift). The master is fetched whole (these
+    playlists are a few KB; a Range cut once truncated Vidara's 1080p
+    line off the end of its 1,283 B master). Sets `quality` from the
+    tallest variant, `audio_languages` (+ a note naming the default)
+    from the master's audio groups, and `status` "active" only when a
+    segment of the tallest variant answers 200/206 as real media.
+    `req_headers` (e.g. vidrock's Origin) rides on every hop.
+    """
+    headers = dict(req_headers or {})
+    if referer and "Referer" not in headers:
+        headers["Referer"] = referer
+    status, body, resp_headers, _final = fetch(
+        master_url, headers=headers, method="GET")
+    if status not in (200, 206):
+        result["status"] = ("unknown" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"master playlist HTTP {status}")
+        return result
+    master_body = _page_text(body)
+    if not master_body.startswith("#EXTM3U"):
+        result["status"] = "unknown"
+        result["notes"].append("master answer is not a playlist")
+        return result
+    result["http_status"] = status
+    result["content_type"] = (resp_headers.get("content-type") or "").split(";")[0].strip().lower()
+    result["size_bytes"] = len(body) if isinstance(body, bytes) else None
+    languages, default_language = _hls_audio_languages(master_body)
+    if languages:
+        result["audio_languages"] = languages
+        result["notes"].append(
+            "audio: " + ", ".join(languages)
+            + (f" (default {default_language})" if default_language else ""))
+    variants = _m3u8_variants(master_body, master_url)
+    if not variants:
+        status, body, _headers, _final = fetch(
+            master_url, headers=headers, method="GET")
+        if status == 200 and _page_text(body).startswith("#EXTM3U"):
+            variants = _m3u8_variants(_page_text(body), master_url)
+    if not variants:
+        result["status"] = "unknown"
+        result["notes"].append("master playlist names no variant")
+        return result
+    height, variant_url = max(variants, key=lambda item: item[0])
+    if height > 0:
+        result["quality"] = f"{height}p"
+    status, body, _headers, _final = fetch(
+        variant_url, headers=headers, method="GET")
+    if status != 200:
+        result["status"] = ("unknown" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"variant playlist HTTP {status}")
+        return result
+    segment_url = _first_media_segment(_page_text(body), variant_url)
+    if not segment_url:
+        result["status"] = "unknown"
+        result["notes"].append("variant playlist names no segment")
+        return result
+    status, body, seg_headers, _final = fetch(
+        segment_url,
+        headers={**headers, "Range": f"bytes=0-{RANGE_PROBE_BYTES - 1}"},
+        method="GET")
+    content_type = (seg_headers.get("content-type") or "").split(";")[0].strip().lower()
+    if status in (200, 206) and (_ts_segment_ok(body, content_type)
+                                 or _is_fmp4_segment(body)):
+        result["status"] = "active"
+        return result
+    result["status"] = ("unknown" if status in (404, 410)
+                        else "blocked" if status in (401, 403, 429)
+                        else "unknown")
+    result["notes"].append(
+        f"segment probe HTTP {status} {content_type or 'no content-type'}")
+    return result
+
+
+def unwrap_vidara(url: str, fetch=None, verify: bool = True,
+                  referer: str | None = None) -> dict:
+    """
+    Vidara embed URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09, Multimovies §2.3.1a, filecode
+    ``dd1e14a6bcc6``): ``POST https://vidara.to/api/stream`` with a JSON
+    body ``{"filecode": code, "device": "desktop"}`` (a form-encoded body
+    answers 400 — the JSON body is required) answers 200 with
+    ``streaming_url`` — a signed HLS master with Hindi-default + English
+    audio. No auth; plain curl works. Variant rungs vary per title (the
+    2026-12-09 master carried 5; a fresh double-verify probe carried 3
+    with no 240p/360p) and the master audio is AAC, not EAC3 — both are
+    read from the master per title, never assumed. The token
+    in the master URL is opaque, so the master is re-minted per
+    ``/api/stream`` call and never cached. Subtitle tracks, when the API
+    returns them, land in `subtitles`; `default_sub_lang` is noted.
+    """
+    fetch = fetch or http_request
+    clean_url = (url or "").strip()
+    result = _new_result(SERVICE_VIDARA, clean_url)
+    _withheld_referrer(result, referer)
+    parsed = vidara_parse_url(clean_url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("not a vidara URL")
+        return result
+
+    code = parsed["code"]
+    page_url = f"https://vidara.to/e/{code}"
+    api_url = "https://vidara.to/api/stream"
+    payload = json.dumps({"filecode": code, "device": "desktop"}).encode("utf-8")
+    status, body, _headers, _final = fetch(
+        api_url,
+        headers={"Content-Type": "application/json", "Referer": page_url},
+        method="POST", data=payload)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"vidara api HTTP {status}")
+        return result
+    try:
+        data = json.loads(_page_text(body))
+    except Exception as e:
+        result["status"] = "unknown"
+        result["notes"].append(f"vidara api JSON parse error: {e}")
+        return result
+    if not isinstance(data, dict):
+        result["status"] = "unknown"
+        result["notes"].append("vidara api answer is not a JSON object")
+        return result
+    master = str(data.get("streaming_url") or "").strip()
+    if not master.startswith("http"):
+        result["status"] = "unknown"
+        result["notes"].append("vidara api returned no streaming_url")
+        return result
+    result["final_url"] = master
+    result["sources"] = [{"url": master, "mime": "application/vnd.apple.mpegurl",
+                          "label": "HLS"}]
+    subtitles = data.get("subtitles")
+    if isinstance(subtitles, list):
+        for track in subtitles:
+            if not isinstance(track, dict):
+                continue
+            track_url = str(track.get("file") or track.get("url") or "").strip()
+            if track_url:
+                result["subtitles"].append({
+                    "language": str(track.get("label") or track.get("lang")
+                                    or track.get("language") or "subtitle"),
+                    "url": track_url,
+                })
+    default_sub = data.get("default_sub_lang")
+    if default_sub:
+        result["notes"].append(f"subtitles default: {default_sub}")
+    result["notes"].append(
+        "token is opaque; re-mint per /api/stream call, never cache the master URL")
+    if not verify:
+        result["notes"].append("master only; the byte endpoint was not probed")
+        return result
+    return _verify_hls(result, fetch, master, page_url)
 
 
 def _gofile_website_token(account_token: str, window_offset: int = 0) -> str:
@@ -6432,6 +6646,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_IQSMART, is_iqsmart_embed, unwrap_iqsmart),
     (SERVICE_FILMU, is_filmu_embed, unwrap_filmu),
     (SERVICE_CINEVERSE, is_cineverse_embed, unwrap_cineverse),
+    (SERVICE_VIDARA, is_vidara_embed, unwrap_vidara),
     (SERVICE_DOODSTREAM, is_doodstream_url, unwrap_doodstream),
     (SERVICE_GDRIVE, is_gdrive_link, unwrap_gdrive),
     (SERVICE_ANIMAHD, is_animahd_player, unwrap_animahd),
@@ -6478,6 +6693,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_IQSMART: unwrap_iqsmart,
     SERVICE_FILMU: unwrap_filmu,
     SERVICE_CINEVERSE: unwrap_cineverse,
+    SERVICE_VIDARA: unwrap_vidara,
     SERVICE_DOODSTREAM: unwrap_doodstream,
     SERVICE_VIDOUT: unwrap_vidout,
     # Phase 5 (2026-11-29): direct-media identity rows — the stored URL
