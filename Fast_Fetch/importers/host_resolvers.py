@@ -285,6 +285,7 @@ from datetime import datetime, timezone
 import functools
 import gzip
 import hashlib
+import html
 import http.client
 import json
 from pathlib import Path
@@ -594,6 +595,7 @@ SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
 SERVICE_LPLAYGO = "lplaygo"
+SERVICE_FASTILINKS = "fastilinks"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -3197,6 +3199,45 @@ def is_photolinx_url(url: str) -> bool:
         return False
     return bool(host and PHOTOLINX_HOST_RE.search(host)
                 and PHOTOLINX_PATH_RE.search(parts.path or ""))
+
+
+# fastilinks (repo-learnings item 4, 2026-12-09): a mirror-hub bridge
+# that rotates TLDs like photojin/photolinx, so the host match is any
+# TLD on the fastilinks label and the unlock POST goes to the form
+# action resolved against the FINAL origin, never the input one. The
+# "Unlock Links" click opens only ad tabs; the session form POST is the
+# real path (world4ufree Jailer 2 chain, verified live 2026-11-08:
+# unlock POST 200, 14 anchors).
+FASTILINKS_HOST_RE = re.compile(r"""(?:^|\.)fastilinks\.[a-z]{2,}$""", re.I)
+#: The unlock form on a fastilinks view page: its action is the unlock
+#: endpoint and its hidden inputs carry the session token.
+FASTILINKS_FORM_RE = re.compile(
+    r"""<form\s+[^>]*action=["']([^"']*)["'][^>]*>(.*?)</form>""",
+    re.I | re.S)
+#: Hidden inputs of that form, name before value (the shape the live
+#: pages carry).
+FASTILINKS_INPUT_RE = re.compile(
+    r"""<input\s+[^>]*name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""",
+    re.I)
+#: Every anchor on the unlocked mirror page, in page order.
+FASTILINKS_ANCHOR_RE = re.compile(
+    r"""<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", re.I | re.S)
+#: Mirror-page anchors that are site furniture, not mirrors.
+FASTILINKS_JUNK_MARKERS = (
+    "/money", "/faqs", "/contact", "/page/", "/login", "/register",
+    "fastilinks",
+)
+
+
+def is_fastilinks_url(url: str) -> bool:
+    """True for a fastilinks view URL on any front: /view/<id>."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+        host = (parts.hostname or "").lower()
+    except Exception:
+        return False
+    return bool(host and FASTILINKS_HOST_RE.search(host)
+                and (parts.path or "").startswith("/view/"))
 
 
 #: MediaFire file-page URL: ``/file/<id>/`` with an optional filename tail.
@@ -5983,6 +6024,141 @@ def unwrap_photolinx(url: str, fetch=None, verify: bool = True,
     if probe["reason"]:
         result["notes"].append(probe["reason"])
     return result
+
+
+# ---------------------------------------------------------------------------
+# fastilinks — session-form bridge: view page -> mirror list
+# ---------------------------------------------------------------------------
+
+def unwrap_fastilinks(url: str, fetch=None, verify: bool = True,
+                      referer: str | None = None) -> list[dict]:
+    """
+    fastilinks.<any-TLD>/view/<id> -> the mirror rows behind it.
+
+    Chain (world4ufree Jailer 2 chain, verified live 2026-11-08; the
+    "Unlock Links" click opens only ad tabs, the form POST is the real
+    path): GET the view page with a cookie jar — the landing sets the
+    session cookie the unlock POST must carry — read the page's form
+    action and its hidden inputs (the session token among them), POST
+    them back to the action, and parse the mirror anchors the answer
+    carries (GDFlix, GoFile, MediaFire, DriveHub, 1fichier, BuzzHeavier,
+    Send.now / UsersDrive / VikingFile, and photolinx, which is expanded
+    here into its direct Cloudflare Workers file).
+
+    This is the standalone promotion of
+    ``World4uFreeClient.unwrap_fastilinks`` (import_world4ufree): the
+    same technique, rewritten for this module — that method is bound to
+    the world4ufree client (its opener, its base URL) and reachable only
+    from world4ufree posts, so a fastilinks URL from any other site
+    answered no_unwrapper at serve time. This one takes any view URL.
+
+    Returns a LIST of source rows in page order, like
+    ``fast_fetch.unwrap_linkszilla``: the mirrors still need their own
+    resolvers, so the caller resolves each row further and serves the
+    first mirror that proves a direct file. A view page that does not
+    answer, carries no form, or lists no mirrors returns [] — never a
+    bridge row: a caller that needs the bridge banked must do so itself.
+    A photolinx row carries its unwrapper's verdict under "verdict", so
+    the caller can take the already-probed file as gate evidence instead
+    of re-probing a Workers URL bare.
+    """
+    fetch = fetch or _cookie_jar_fetch()
+    if not is_fastilinks_url(url):
+        return []
+    origin = _origin_of(url)
+    status, body, _headers, final_url = fetch(
+        url, headers={"Referer": referer or origin})
+    if status != 200:
+        return []
+    landing = _page_text(body)
+    form_m = FASTILINKS_FORM_RE.search(landing)
+    if not form_m:
+        return []
+    action, form_body = form_m.groups()
+    inputs = dict(FASTILINKS_INPUT_RE.findall(form_body))
+    if not inputs:
+        return []
+    post_url = urllib.parse.urljoin(final_url or url, action)
+    payload = urllib.parse.urlencode(inputs).encode("utf-8")
+    status, body, _headers, _final = fetch(
+        post_url,
+        headers={"Origin": _origin_of(final_url or url),
+                 "Referer": final_url or url,
+                 "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST", data=payload)
+    if status != 200:
+        return []
+    page = _page_text(body)
+    results: list[dict] = []
+
+    def _row(service, name, href, resource_id=None):
+        return {
+            "source_name": name,
+            "service": service,
+            "resource_id": (resource_id
+                            or href.rstrip("/").split("/")[-1]),
+            "source_url": href,
+            "final_url": href,
+            "is_temporary": 0,
+        }
+
+    for href, _text in FASTILINKS_ANCHOR_RE.findall(page):
+        href = html.unescape((href or "").strip())
+        if not href:
+            continue
+        low = href.lower()
+        # A fragment-only href or a javascript: href is furniture; a real
+        # link that merely carries a fragment stays a link (the Mega
+        # lesson from unwrap_linkszilla: the key rides after "#").
+        if (low.startswith(("#", "javascript:"))
+                or any(mark in low for mark in FASTILINKS_JUNK_MARKERS)):
+            continue
+        if "photolinx." in low:
+            verdict = unwrap_photolinx(href, verify=verify,
+                                       referer=final_url or url)
+            direct = (verdict.get("final_url") or ""
+                      if verdict.get("status") in ("active", "unverified")
+                      else "")
+            if direct:
+                row = _row("cloudflare_worker",
+                           "⚡ Cloudflare Worker [10Gbps Direct Stream]",
+                           direct, href.rstrip("/").split("/")[-1])
+                row["source_url"] = href
+                row["is_temporary"] = 1
+                row["verdict"] = verdict
+                results.append(row)
+            continue
+        if "mediafire.com" in low:
+            results.append(_row(
+                "mediafire", "⚡ Mediafire [Direct Download]", href,
+                href.rstrip("/").split("/")[-2]
+                if "/file/" in href else None))
+        elif "gdflix" in low:
+            results.append(_row(
+                "gdflix", "⚡ GDFlix [Google Drive Fast Server]", href))
+        elif "gofile.io" in low:
+            results.append(_row(
+                "gofile", "⚡ GoFile [Cloud High-Speed]", href))
+        elif "drivehub" in low:
+            results.append(_row(
+                "drivehub", "⚡ DriveHub [Fast Mirror]", href))
+        elif "1fichier.com" in low:
+            results.append(_row(
+                "1fichier", "⚡ 1fichier [High-Speed]", href,
+                href.split("?")[-1].replace("3n0", "")
+                if "?" in href else None))
+        elif "buzzheavier" in low:
+            results.append(_row(
+                "buzzheavier", "⚡ BuzzHeavier [Direct Stream]", href))
+        elif "send.now" in low or "usersdrive" in low or "vikingfile" in low:
+            svc = ("usersdrive" if "usersdrive" in low
+                   else "vikingfile" if "vikingfile" in low else "sendnow")
+            results.append(_row(
+                svc, f"⚡ {svc.title()} [Mirror]", href))
+        # Any other host is left out: a mirror with no resolver behind it
+        # is not a source row, it is a dead end the caller would serve as
+        # a page.
+    return results
 
 
 # ---------------------------------------------------------------------------

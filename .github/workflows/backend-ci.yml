@@ -1302,6 +1302,14 @@ jobs:
       - name: 🧪 test_multiup_unwrap.py
         run: python3 -S Fast_Fetch/test_multiup_unwrap.py
 
+      # Fastilinks bridge (repo-learnings item 4, 2026-12-09): standalone
+      # promotion of World4uFreeClient.unwrap_fastilinks — GET view page
+      # with a cookie jar, POST the session form, parse the mirror list;
+      # the serve dispatcher resolves the mirrors further. Offline —
+      # canned pages via the fetch seam, stub photolinx, temp-DB dispatch.
+      - name: 🧪 test_fastilinks_unwrap.py
+        run: python3 -S Fast_Fetch/test_fastilinks_unwrap.py
+
       # VCloud _cy-first (sweep H1, 2026-11-23): when the api page has no
       # atob(atob()), fetch the _cy page first and decode there; old
       # first-page path kept as fallback. Offline - mocked http_get.

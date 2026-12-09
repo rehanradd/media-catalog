@@ -5638,7 +5638,7 @@ _DIRECT_MEDIA_MARKERS = ("pixeldrain.com/api/file/",)
 #: here to prevent.
 _BRIDGE_HOST_MARKERS = (
     "nexdrive", "vcloud", "vegadrive", "linkszilla", "greenmotors",
-    "mobilejsr", "10moviesz",
+    "mobilejsr", "10moviesz", "fastilinks",
     # Both packer hosts answer with an HTML page that holds a signed media URL;
     # only `importers/host_resolvers.py` may turn one into a stream, and a failed
     # attempt must therefore be refused in the v1 contract too.
@@ -14495,6 +14495,62 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = _mu_temp
                     embed_verdict = _mu_verdict
                     _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_FASTILINKS
+                         or "fastilinks" in source_u.lower()
+                         or "fastilinks" in cached_u.lower()):
+                # Fastilinks bridge (repo-learnings item 4, 2026-12-09):
+                # the bridge is a mirror hub, not a file host — the
+                # world4ufree importer already unwraps it at ingest, but
+                # a stored fastilinks row (or a bridge that failed at
+                # ingest and was banked as a fallback row) answered
+                # no_unwrapper at serve time. The standalone unwrapper
+                # in host_resolvers GETs the view page with a cookie jar,
+                # POSTs the session form, and returns the mirror list;
+                # this branch resolves each mirror further (gofile /
+                # mediafire via resolve_service, gdflix via the local
+                # unwrapper, photolinx rows already carry their probed
+                # Workers file) and serves the first mirror that proves
+                # a direct file. A mirror with no resolver behind it is
+                # skipped, never served as a stream.
+                _unwrap_branch_taken = True
+                for _fl_row in hr.unwrap_fastilinks(
+                        hoster_input("fastilinks")):
+                    _fl_url = (_fl_row.get("final_url")
+                               or _fl_row.get("source_url") or "")
+                    if not _fl_url:
+                        continue
+                    _fl_verdict = _fl_row.get("verdict")
+                    if (isinstance(_fl_verdict, dict)
+                            and _fl_verdict.get("status") == "active"):
+                        _fl_direct = embed_from_verdict(_fl_verdict)
+                        if _fl_direct and not is_bridge_url(_fl_direct):
+                            fresh_url = _fl_direct
+                            fresh_temp = 1
+                            embed_verdict = _fl_verdict
+                            _gate_from_verdict = True
+                            break
+                        continue
+                    _fl_svc = (_fl_row.get("service") or "").strip().lower()
+                    if _fl_svc == "gdflix":
+                        _fl_direct, _fl_id, _fl_temp = unwrap_gdflix(_fl_url)
+                        if (_fl_direct and _fl_direct != _fl_url
+                                and not is_bridge_url(_fl_direct)):
+                            fresh_url = _fl_direct
+                            fresh_temp = _fl_temp
+                            break
+                        continue
+                    if is_direct_media_url(_fl_url):
+                        fresh_url = _fl_url
+                        fresh_temp = _fl_row.get("is_temporary", fresh_temp)
+                        break
+                    _fl_verdict = hr.resolve_service(_fl_svc, _fl_url)
+                    _fl_direct = embed_from_verdict(_fl_verdict)
+                    if _fl_direct and not is_bridge_url(_fl_direct):
+                        fresh_url = _fl_direct
+                        fresh_temp = 1
+                        embed_verdict = _fl_verdict
+                        _gate_from_verdict = True
+                        break
             elif hr and (service == hr.SERVICE_FILEPRESS
                          or "filepress" in source_u.lower()
                          or "filepress" in cached_u.lower()
