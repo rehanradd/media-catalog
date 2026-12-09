@@ -535,6 +535,105 @@ def parse_moviezguru_content(
     return imdb_id, poster_url, releases
 
 
+# --- WP-JSON harvester (robots re-check §2 F5 / §4 Q7) -----------------------
+# WP-JSON alone yields discovery + bridge: content.rendered holds the
+# per-quality Download button <a href="https://mzgserver.sbs/file/<code>">
+# (verified live 2026-12-09: newest post 34663, X-WP-Total 3,460; 5/5
+# sampled posts carry mzgserver bridge links). No post-HTML scrape is
+# needed to get the bridge — this corrects the earlier blanket claim
+# that content.rendered never holds the link. The file itself is still
+# behind the mzgserver -> vikingfile bridge; the harvester yields the
+# bridge links and hands them to that resolver (fix/mzgserver-bridge),
+# it does not unwrap them here.
+
+
+def fetch_wpjson_page(client: MoviezGuruClient, page: int, per_page: int = 100,
+                      search: str | None = None, slug: str | None = None
+                      ) -> tuple[list, int, int]:
+    """Fetches one WP-JSON posts page.
+
+    ``GET /wp-json/wp/v2/posts?per_page=<n>&page=<p>`` (+ ``&search=`` /
+    ``&slug=`` when given). Returns ``(posts, x_wp_total, x_wp_totalpages)``;
+    a non-200 page or an unparsable body returns ``([], 0, 0)``.
+    """
+    params = {"per_page": max(1, per_page), "page": max(1, page)}
+    if search:
+        params["search"] = search
+    if slug:
+        params["slug"] = slug
+    url = f"{_wp_api_url()}?{urllib.parse.urlencode(params)}"
+    code, posts, headers = client.get_json(url, timeout=15.0)
+    if code != 200 or not isinstance(posts, list):
+        return [], 0, 0
+    total = int(headers.get("x-wp-total", 0) or 0)
+    total_pages = int(headers.get("x-wp-totalpages", 0) or 0)
+    return posts, total, total_pages
+
+
+def iter_wpjson_posts(client: MoviezGuruClient, per_page: int = 100,
+                      search: str | None = None, slug: str | None = None,
+                      max_pages: int | None = None):
+    """Yields WP-JSON posts across pages, stopping at the end of pagination.
+
+    Stops on an empty page, a non-200 page (fetch_wpjson_page returns
+    ``[]`` there, which covers the WP 400 past the last page), or
+    ``max_pages``. The total (3,460 live) comes from the X-WP-Total
+    header of the first page, not from counting.
+    """
+    page = 1
+    while True:
+        if STOP_REQUESTED:
+            return
+        if max_pages is not None and page > max_pages:
+            return
+        posts, _total, _total_pages = fetch_wpjson_page(
+            client, page, per_page=per_page, search=search, slug=slug)
+        if not posts:
+            return
+        yield from posts
+        page += 1
+
+
+def harvest_bridges_from_post(post: dict) -> list[dict]:
+    """Extracts the mzgserver bridge links of one WP-JSON post.
+
+    Returns one dict per release found in ``content.rendered``:
+    ``{post_id, slug, title, date, bridge_url, quality, size_bytes,
+    label}``. A post with no mzgserver link yields ``[]`` — discovery
+    still happened, there is simply no bridge to hand off.
+    """
+    title = post.get("title", {}).get("rendered", "")
+    content_html = post.get("content", {}).get("rendered", "")
+    if not title or not content_html:
+        return []
+    _imdb_id, _poster_url, releases = parse_moviezguru_content(content_html, title)
+    return [{
+        "post_id": post.get("id"),
+        "slug": post.get("slug"),
+        "title": html.unescape(title),
+        "date": post.get("date"),
+        "bridge_url": rel.get("bridge_url"),
+        "quality": rel.get("quality"),
+        "size_bytes": rel.get("size_bytes"),
+        "label": rel.get("label"),
+    } for rel in releases if rel.get("bridge_url")]
+
+
+def harvest_bridges(client: MoviezGuruClient, max_pages: int | None = None,
+                    search: str | None = None, slug: str | None = None) -> list[dict]:
+    """Harvests every mzgserver bridge link from WP-JSON (discovery + bridge).
+
+    Walks ``iter_wpjson_posts`` and flattens ``harvest_bridges_from_post``
+    per post. The returned bridge URLs are the handoff to the
+    mzgserver-bridge resolver; nothing here fetches a post page or
+    unwraps a bridge.
+    """
+    bridges: list[dict] = []
+    for post in iter_wpjson_posts(client, search=search, slug=slug, max_pages=max_pages):
+        bridges.extend(harvest_bridges_from_post(post))
+    return bridges
+
+
 # --- Database Layer ---
 @contextlib.contextmanager
 def get_db_connection(db_path: Path, timeout: float = 60.0):
@@ -834,11 +933,14 @@ def scrape_post_item(
 
 # --- Bulk API Ingestion ---
 def sync_api_catalog(
-    client: MoviezGuruClient, db_path: Path, max_pages: int | None = None
+    client: MoviezGuruClient, db_path: Path, max_pages: int | None = None,
+    search: str | None = None, slug: str | None = None
 ) -> int:
     """
     Syncs full MoviezGuru catalog into staging SQLite database via WordPress REST API.
     Uses per_page=100 bulk ingestion (~3.4k titles in ~34 requests).
+    ``search`` / ``slug`` narrow the sync to matching posts (WP-JSON
+    ``?search=`` / ``?slug=``); unset means the whole catalog.
     """
     init_staging_db(db_path)
     print(f"[*] Starting MoviezGuru API sync (per_page=100) -> {db_path}...", flush=True)
@@ -856,6 +958,10 @@ def sync_api_catalog(
             break
 
         url = f"{_wp_api_url()}?per_page=100&page={page}&_embed=1"
+        if search:
+            url += f"&search={urllib.parse.quote(search)}"
+        if slug:
+            url += f"&slug={urllib.parse.quote(slug)}"
         code, posts, headers = client.get_json(url, timeout=15.0)
 
         if code != 200 or not posts or not isinstance(posts, list):
@@ -1009,6 +1115,17 @@ def main():
         "--max-pages", type=int, default=None, help="Max API pages to ingest during sync"
     )
     parser.add_argument(
+        "--search", type=str, default=None, help="WP-JSON ?search= filter (sync / harvest)"
+    )
+    parser.add_argument(
+        "--slug", type=str, default=None, help="WP-JSON ?slug= filter (sync / harvest)"
+    )
+    parser.add_argument(
+        "--harvest-bridges",
+        action="store_true",
+        help="Print mzgserver bridge links from WP-JSON (discovery + bridge, no DB write, no unwrap)",
+    )
+    parser.add_argument(
         "--no-unwrap",
         action="store_true",
         help="Store bridge URLs without immediately unwrapping via HTTP GET",
@@ -1018,8 +1135,17 @@ def main():
 
     client = MoviezGuruClient(request_interval=args.delay)
 
+    if args.harvest_bridges:
+        bridges = harvest_bridges(
+            client, max_pages=args.max_pages, search=args.search, slug=args.slug)
+        for b in bridges:
+            print(f"{b['post_id']}\t{b['slug']}\t{b['quality']}\t{b['bridge_url']}", flush=True)
+        print(f"[✓] Harvested {len(bridges):,} mzgserver bridge links from WP-JSON.", flush=True)
+        return
+
     if args.sync_api:
-        count = sync_api_catalog(client, args.db_path, max_pages=args.max_pages)
+        count = sync_api_catalog(client, args.db_path, max_pages=args.max_pages,
+                                 search=args.search, slug=args.slug)
         if count == 0:
             # Empty sync: retry once on the chain's verdict, and only then.
             new_base = resolve_if_dead(SITE_NAME)

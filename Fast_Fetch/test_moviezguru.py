@@ -8,13 +8,18 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import import_moviezguru
 from import_moviezguru import (
     clean_moviezguru_title,
+    fetch_wpjson_page,
+    harvest_bridges,
+    harvest_bridges_from_post,
     init_staging_db,
     is_adult_content,
+    iter_wpjson_posts,
     parse_moviezguru_content,
     parse_size_string,
     save_post_to_staging,
@@ -564,6 +569,134 @@ class TestUnwrapMzgserverDlDrive(unittest.TestCase):
         self.assertEqual(import_moviezguru._hidden_input(html, "confirm"), "t")
         self.assertEqual(import_moviezguru._hidden_input(html, "uuid"), "u-u-i-d")
         self.assertIsNone(import_moviezguru._hidden_input(html, "id"))
+class TestMoviezguruWpjsonHarvester(unittest.TestCase):
+    """2026-12-09 robots re-check §2 F5 / §4 Q7: WP-JSON holds the bridge.
+
+    Live-verified from the VM this session: per_page=1 → 200,
+    X-WP-Total 3,460; 5/5 sampled posts carry mzgserver bridge links.
+    The fixture post below is modeled on the live newest post 34663
+    (Maatrubhumi, 2026-12-05) with its real bridge codes. No live
+    network in tests.
+    """
+
+    LIVE_POST = {
+        "id": 34663,
+        "date": "2026-12-05T20:00:50",
+        "slug": "maatrubhumi-may-war-rest-in-peace-2026-hindi-full-movie-prehd-esubs-1080p-720p-480p-download",
+        "link": "https://moviezguru.host/maatrubhumi-may-war-rest-in-peace-2026-hindi-full-movie-prehd-esubs-1080p-720p-480p-download/",
+        "title": {"rendered": "Maatrubhumi &#8211; May War Rest in Peace (2026) Hindi Full Movie HDTC [Cleaned] 1080p 720p 480p Download"},
+        "content": {"rendered": (
+            "<p>Maatrubhumi 2026 Movie is available in Hindi Language and "
+            "1080p, 720p, 480p qualities.</p>"
+            "<p><strong>1080p (1.2 GB)</strong> "
+            "<a href=\"https://mzgserver.sbs/file/a4t0wwjvpo9VSgt\">Download 1080p</a></p>"
+            "<p><strong>720p (750 MB)</strong> "
+            "<a href=\"https://mzgserver.sbs/file/ig5rSjMRKDzIkvf\">Download 720p</a></p>"
+            "<p><strong>480p (450 MB)</strong> "
+            "<a href=\"https://mzgserver.sbs/file/vupLz47zdGtHbcJ\">Download 480p</a></p>"
+        )},
+    }
+
+    def test_harvest_bridges_from_live_shape_post(self):
+        bridges = harvest_bridges_from_post(self.LIVE_POST)
+        self.assertEqual(len(bridges), 3)
+        self.assertEqual(
+            [b["bridge_url"] for b in bridges],
+            ["https://mzgserver.sbs/file/a4t0wwjvpo9VSgt",
+             "https://mzgserver.sbs/file/ig5rSjMRKDzIkvf",
+             "https://mzgserver.sbs/file/vupLz47zdGtHbcJ"])
+        self.assertEqual([b["quality"] for b in bridges], ["1080P", "720P", "480P"])
+        self.assertEqual(bridges[0]["post_id"], 34663)
+        self.assertEqual(bridges[0]["slug"], self.LIVE_POST["slug"])
+        self.assertEqual(bridges[0]["date"], "2026-12-05T20:00:50")
+        self.assertEqual(bridges[0]["size_bytes"], parse_size_string("1.2 GB"))
+
+    def test_harvest_bridges_from_post_without_bridge(self):
+        post = {"id": 1, "slug": "x", "date": "2026-12-09T00:00:00",
+                "title": {"rendered": "No Links Here 2026"},
+                "content": {"rendered": "<p>Nothing to download.</p>"}}
+        self.assertEqual(harvest_bridges_from_post(post), [])
+        self.assertEqual(harvest_bridges_from_post({"id": 2}), [])
+
+    def test_fetch_wpjson_page_builds_url_and_reads_totals(self):
+        seen = {}
+
+        class FakeClient:
+            def get_json(self, url, timeout=15.0):
+                seen["url"] = url
+                return 200, [TestMoviezguruWpjsonHarvester.LIVE_POST], {"x-wp-total": "3460",
+                                               "x-wp-totalpages": "35"}
+
+        posts, total, pages = fetch_wpjson_page(
+            FakeClient(), 2, per_page=100, search="maatrubhumi", slug=None)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual((total, pages), (3460, 35))
+        self.assertIn("/wp-json/wp/v2/posts?per_page=100&page=2", seen["url"])
+        self.assertIn("search=maatrubhumi", seen["url"])
+
+    def test_fetch_wpjson_page_slug_filter_and_non_200(self):
+        seen = {}
+
+        class FakeClient:
+            def get_json(self, url, timeout=15.0):
+                seen["url"] = url
+                return 400, {"code": "rest_post_invalid_page_number"}, {}
+
+        posts, total, pages = fetch_wpjson_page(FakeClient(), 99, slug="maatrubhumi-x")
+        self.assertEqual((posts, total, pages), ([], 0, 0))
+        self.assertIn("slug=maatrubhumi-x", seen["url"])
+
+    def test_iter_wpjson_posts_paginates_and_stops(self):
+        requested = []
+        page1 = [dict(self.LIVE_POST), dict(self.LIVE_POST, id=34662)]
+        page2 = [dict(self.LIVE_POST, id=34661)]
+
+        class FakeClient:
+            def get_json(self, url, timeout=15.0):
+                requested.append(url)
+                page = int(urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(url).query).get("page", ["0"])[0])
+                if page == 1:
+                    return 200, page1, {"x-wp-total": "3", "x-wp-totalpages": "2"}
+                if page == 2:
+                    return 200, page2, {"x-wp-total": "3", "x-wp-totalpages": "2"}
+                return 400, [], {}
+
+        posts = list(iter_wpjson_posts(FakeClient(), per_page=2))
+        self.assertEqual([p["id"] for p in posts], [34663, 34662, 34661])
+        self.assertEqual(len(requested), 3)  # page 3 answers 400 -> stop
+
+    def test_harvest_bridges_end_to_end_offline(self):
+        class FakeClient:
+            def get_json(self, url, timeout=15.0):
+                if "page=1" in url:
+                    return 200, [TestMoviezguruWpjsonHarvester.LIVE_POST], {"x-wp-total": "1",
+                                                   "x-wp-totalpages": "1"}
+                return 400, [], {}
+
+        bridges = harvest_bridges(FakeClient(), max_pages=1)
+        self.assertEqual(len(bridges), 3)
+        self.assertTrue(all(b["bridge_url"].startswith("https://mzgserver.sbs/file/")
+                            for b in bridges))
+
+    def test_sync_api_catalog_accepts_search_and_slug(self):
+        seen = {}
+
+        class FakeClient:
+            def get_json(self, url, timeout=15.0):
+                seen["url"] = url
+                post = {"link": "https://moviezguru.host/test/",
+                        "modified": "2026-11-20T00:00:00", "slug": "test"}
+                return 200, [post], {"x-wp-total": "1", "x-wp-totalpages": "1"}
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "moviezguru.db"
+            n = sync_api_catalog(FakeClient(), db_path, max_pages=1,
+                                 search="avengers", slug="avengers-2026")
+            self.assertEqual(n, 1)
+            self.assertIn("_embed=1", seen["url"])
+            self.assertIn("search=avengers", seen["url"])
+            self.assertIn("slug=avengers-2026", seen["url"])
 
 
 if __name__ == "__main__":
