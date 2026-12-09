@@ -52,6 +52,10 @@ token resolving to gdflix through the fake client, and
 
 Local: `test_filmyzilla_import.py` **25 OK**, `test_docs_invariants.py` **22 OK**.
 
+## Backend CI
+
+Push-triggered run **48221978785** on tip `82fc42cd`: **success**.
+
 ## Live verification (Frankfurt, new code over a main clone)
 
 - Month of Madhu, `resolve_direct=True`: **4 releases**, services only
