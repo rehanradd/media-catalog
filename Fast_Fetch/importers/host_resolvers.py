@@ -598,6 +598,8 @@ SERVICE_NEXUS = "nexus"
 
 SERVICE_MOVIEZZWAPHD = "moviezzwaphd"
 
+SERVICE_MODLIST = "modlist"
+
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
 # 301s to photojin.garden, and the /action API lives on whatever origin
@@ -7272,6 +7274,165 @@ def unwrap_moviezzwaphd(url: str, fetch=None, verify: bool = True,
     result["signed_params"] = sorted(signature_params(link))
     return _finish_media(result, fetch, verify)
 
+# modlist.in / mmodlist.org — MoviesMod link-list hubs: landing page -> ?type=
+# ---------------------------------------------------------------------------
+
+#: The two hub domains (twins: same template, same type mapping).
+MODLIST_HOSTS = ("modlist.in", "mmodlist.org")
+#: A ?type= button on a hub landing page. The live hrefs are unquoted
+#: (``href =https://modlist.in/?type=gamesleech``) except the first
+#: (telegram, quoted) — the pattern accepts both.
+MODLIST_TYPE_LINK_RE = re.compile(
+    r"""<a\s[^>]*?href\s*=\s*["']?https?://(?:www\.)?(?:modlist\.in|mmodlist\.org)/\?type=([a-z0-9]+)["']?[^>]*>(.*?)</a>""",
+    re.I | re.S)
+#: The badge above each button, naming the destination site.
+MODLIST_BADGE_RE = re.compile(
+    r"""<span\s[^>]*?class=["'][^"']*badge[^"']*["'][^>]*>(https?://[^<\s]+)</span>""",
+    re.I)
+#: A meta-refresh tag on a ?type= page.
+MODLIST_META_TAG_RE = re.compile(r"""<meta[^>]*>""", re.I)
+#: The target inside a refresh tag's content attribute.
+MODLIST_REFRESH_URL_RE = re.compile(
+    r"""url\s*=\s*["']?([^"'\s>]+)""", re.I)
+
+
+def _modlist_host(url: str) -> str:
+    """The hub host of a modlist URL, or "" when it is not one."""
+    try:
+        host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    except Exception:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host if host in MODLIST_HOSTS else ""
+
+
+def _modlist_type(url: str) -> str:
+    """The ?type= value of a modlist URL, or "" when it has none."""
+    try:
+        values = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(url or "").query).get("type") or []
+    except Exception:
+        return ""
+    return values[0] if values and re.fullmatch(r"[a-z0-9]+", values[0]) else ""
+
+
+def is_modlist_url(url: str) -> bool:
+    """True for a modlist hub landing page or a ?type= redirect page."""
+    if not _modlist_host(url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+    except Exception:
+        return False
+    if (parts.path or "/") not in ("/", ""):
+        return False
+    if not parts.query:
+        return True
+    return bool(_modlist_type(url))
+
+
+def modlist_hub_links(html: str) -> list[dict]:
+    """[{type, label, site}] for every ?type= button on a hub landing page.
+
+    The badge above each button names its destination site (badge and
+    redirect target agree on every measured type); the telegram button
+    is an image link with no badge, so its site is "" — the target is
+    known only from its ?type= page. Pure parsing, no network.
+    """
+    text = html or ""
+    links = [(m.group(1).lower(), m.start(), m.group(2))
+             for m in MODLIST_TYPE_LINK_RE.finditer(text)]
+    # A badge names the destination of the button that follows it in the
+    # document; the telegram image link has no badge, so pairing is by
+    # position, not by count.
+    site_by_type: dict[str, str] = {}
+    for badge in MODLIST_BADGE_RE.finditer(text):
+        following = [item for item in links if item[1] > badge.end()]
+        if following:
+            site_by_type[following[0][0]] = badge.group(1).strip()
+    out = []
+    for type_name, _pos, inner in links:
+        label = re.sub(r"""\s+""", " ",
+                       re.sub(r"""<[^>]+>""", " ", inner)).strip()
+        out.append({"type": type_name, "label": label,
+                    "site": site_by_type.get(type_name, "")})
+    return out
+
+
+def modlist_redirect_target(html: str) -> str:
+    """The meta-refresh target of a ?type= page, or "" when it has none.
+
+    Attribute order inside the tag is not assumed: the refresh tag is
+    found first, then its url= is read.
+    """
+    for tag in MODLIST_META_TAG_RE.findall(html or ""):
+        if "refresh" not in tag.lower():
+            continue
+        match = MODLIST_REFRESH_URL_RE.search(tag)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def unwrap_modlist(url: str, fetch=None, verify: bool = True,
+                   referer: str | None = None) -> dict:
+    """
+    modlist hub URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    A ?type= page is a 1-second meta-refresh redirect to a fixed
+    destination site (measured live 2026-12-09 from the Oracle VM,
+    all seven types on both domains: telegram -> telegram.dog/
+    moviesmod_2025, gamesleech -> gamesleech.com, softleech ->
+    softwareleech.com, uhdmovies -> uhdmovies.ceo, bollywood ->
+    moviesleech.help, animeflix -> animeflix.dad, hollywood ->
+    moviesmod.free). The unwrapper fetches the page and returns the
+    target as final_url. A landing page instead returns its ?type=
+    entries in sources (one per button, with the badge site where the
+    page names one). These are site-navigation redirects, not media:
+    nothing is Range-probed, so the verdict stays "unverified" and
+    is_temporary is False — the mapping is stable, not signed.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_MODLIST, url)
+    _withheld_referrer(result, referer)
+    if not is_modlist_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a modlist hub or ?type= URL")
+        return result
+    result["is_temporary"] = False
+    entry = result["embed_url"]
+    status, body, _headers, _final = fetch(entry)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"hub page HTTP {status}")
+        return result
+    page = _page_text(body)
+    if _modlist_type(entry):
+        target = modlist_redirect_target(page)
+        if not target:
+            result["status"] = "unknown"
+            result["notes"].append("redirect page carries no refresh target")
+            return result
+        result["final_url"] = target
+        result["notes"].append(
+            "redirect target extracted; the destination site was not probed")
+        return result
+    links = modlist_hub_links(page)
+    if not links:
+        result["status"] = "unknown"
+        result["notes"].append("hub page carries no ?type= links")
+        return result
+    result["sources"] = [{"url": item["site"] or
+                          urllib.parse.urljoin(entry, "?type=" + item["type"]),
+                          "mime": "", "label": item["type"]}
+                         for item in links]
+    result["notes"].append(
+        f"hub page: {len(links)} destinations listed in sources")
+    return result
+
 
 # ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
@@ -8579,6 +8740,8 @@ SERVICE_RESOLVERS = (
     (SERVICE_NEXUS, is_nexus_embed, unwrap_nexus),
 
     (SERVICE_MOVIEZZWAPHD, is_moviezzwaphd_url, unwrap_moviezzwaphd),
+
+    (SERVICE_MODLIST, is_modlist_url, unwrap_modlist),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -8618,6 +8781,8 @@ RESOLVER_BY_SERVICE = {
     SERVICE_NEXUS: unwrap_nexus,
 
     SERVICE_MOVIEZZWAPHD: unwrap_moviezzwaphd,
+
+    SERVICE_MODLIST: unwrap_modlist,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

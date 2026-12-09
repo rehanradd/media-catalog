@@ -3363,6 +3363,180 @@ class TestUnwrapMoviezzwaphd(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# modlist.in / mmodlist.org (2026-12-09, get-everything §2B item 14 /
+# §6B item 23): link-list hubs — landing page -> ?type= meta-refresh.
+#
+# Fixtures are compact models of the live pages (all seven types,
+# measured redirect targets); no live HTML is copied wholesale.
+# ---------------------------------------------------------------------------
+
+MODLIST_TARGETS = {
+    "telegram": "https://telegram.dog/moviesmod_2025",
+    "gamesleech": "https://gamesleech.com",
+    "softleech": "https://softwareleech.com",
+    "uhdmovies": "https://uhdmovies.ceo",
+    "bollywood": "https://moviesleech.help",
+    "animeflix": "https://animeflix.dad",
+    "hollywood": "https://moviesmod.free",
+}
+MODLIST_HUB_HTML = (
+    "<html><head><title>MoviesMod 2024 Site</title></head><body>"
+    "<a href=\"https://modlist.in/?type=telegram\" data-wpel-link=\"external\">"
+    "<img alt=\"MoviesMod 2024 Site\" src=\"https://example.invalid/img.jpg\">"
+    "</a><br><br>"
+    "<span class=\"badge rounded-pill bg-dark\">https://gamesleech.com</span><br>"
+    "<a href =https://modlist.in/?type=gamesleech type=\"button\">"
+    "<i class=\"bi bi-controller\"></i> GAMESLEECH - PC GAMES </a><br><hr>"
+    "<span class=\"badge rounded-pill bg-secondary\">https://softwareleech.com</span><br>"
+    "<a href =https://modlist.in/?type=softleech type=\"button\">"
+    "<i class=\"bi bi-controller\"></i> SOFTWARE LEECH </a><br><hr>"
+    "<span class=\"badge rounded-pill bg-warning\">https://uhdmovies.ceo</span><br>"
+    "<a href =https://modlist.in/?type=uhdmovies type=\"button\">"
+    "<i class=\"bi bi-badge-4k-fill\"></i> UHDMOVIES - 4K & UHD </a><br><hr>"
+    "<span class=\"badge rounded-pill bg-primary\">https://moviesleech.help</span><br>"
+    "<a href =https://modlist.in/?type=bollywood type=\"button\">"
+    "<i class=\"bi bi-film\"></i> MOVIESLEECH - BOLLYWOOD </a><br><hr>"
+    "<span class=\"badge rounded-pill bg-danger\">https://animeflix.dad</span><br>"
+    "<a href =https://modlist.in/?type=animeflix type=\"button\">"
+    "<i class=\"bi bi-play-btn\"></i> ANIMEFLIX - ANIME </a><br><hr>"
+    "<span class=\"badge rounded-pill bg-success\">https://moviesmod.free</span><br>"
+    "<a href =https://modlist.in/?type=hollywood type=\"button\">"
+    "<i class=\"bi bi-download\"></i> MOVIESMOD - HOLLYWOOD </a><br><hr>"
+    "</body></html>")
+
+
+def _modlist_type_html(type_name):
+    target = MODLIST_TARGETS[type_name]
+    return (
+        "<html><head><title>REDIRECT</title>"
+        "<meta name=\"referrer\" content=\"no-referrer\">"
+        f"<meta http-equiv=\"refresh\" content=\"1;url={target}\" />"
+        "</head><body>"
+        f"<h4>Redirecting to {target}</h4></body></html>")
+
+
+class TestModlistRecognition(unittest.TestCase):
+    def test_hub_and_type_pages_recognised_on_both_domains(self):
+        self.assertTrue(hr.is_modlist_url("https://modlist.in/"))
+        self.assertTrue(hr.is_modlist_url("https://modlist.in"))
+        self.assertTrue(hr.is_modlist_url("https://www.modlist.in/"))
+        self.assertTrue(hr.is_modlist_url("https://mmodlist.org/"))
+        self.assertTrue(hr.is_modlist_url("https://modlist.in/?type=bollywood"))
+        self.assertTrue(hr.is_modlist_url("https://mmodlist.org/?type=telegram"))
+
+    def test_other_hosts_and_paths_refused(self):
+        self.assertFalse(hr.is_modlist_url("https://example.com/?type=bollywood"))
+        self.assertFalse(hr.is_modlist_url("https://modlist.in/search?q=x"))
+        self.assertFalse(hr.is_modlist_url("https://modlist.in/?type="))
+        self.assertFalse(hr.is_modlist_url("https://modlist.in/?type=Nope!"))
+
+
+class TestModlistHubParser(unittest.TestCase):
+    def test_all_seven_types_listed_in_order_with_badge_sites(self):
+        links = hr.modlist_hub_links(MODLIST_HUB_HTML)
+        self.assertEqual([item["type"] for item in links],
+                         ["telegram", "gamesleech", "softleech", "uhdmovies",
+                          "bollywood", "animeflix", "hollywood"])
+        self.assertEqual([item["site"] for item in links],
+                         ["", "https://gamesleech.com",
+                          "https://softwareleech.com", "https://uhdmovies.ceo",
+                          "https://moviesleech.help", "https://animeflix.dad",
+                          "https://moviesmod.free"])
+        self.assertEqual(links[1]["label"], "GAMESLEECH - PC GAMES")
+        self.assertEqual(links[4]["label"], "MOVIESLEECH - BOLLYWOOD")
+        self.assertEqual(links[0]["label"], "")
+
+    def test_a_page_with_no_buttons_lists_nothing(self):
+        self.assertEqual(hr.modlist_hub_links("<html><body>empty</body></html>"),
+                         [])
+        self.assertEqual(hr.modlist_hub_links(""), [])
+
+
+class TestModlistRedirectTarget(unittest.TestCase):
+    def test_all_seven_measured_targets(self):
+        for type_name, target in MODLIST_TARGETS.items():
+            self.assertEqual(
+                hr.modlist_redirect_target(_modlist_type_html(type_name)),
+                target, type_name)
+
+    def test_attribute_order_does_not_matter(self):
+        html = ('<html><head><meta content="1;url=https://example.invalid/x" '
+                'http-equiv="refresh"></head></html>')
+        self.assertEqual(hr.modlist_redirect_target(html),
+                         "https://example.invalid/x")
+
+    def test_a_page_with_no_refresh_has_no_target(self):
+        self.assertEqual(
+            hr.modlist_redirect_target("<html><body>no refresh</body></html>"),
+            "")
+
+
+class TestUnwrapModlist(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "modlist.in/": (200, MODLIST_HUB_HTML, {"content-type": "text/html"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_a_type_page_resolves_to_its_destination_site(self):
+        for type_name, target in MODLIST_TARGETS.items():
+            fetch = scripted_fetch({
+                f"?type={type_name}": (200, _modlist_type_html(type_name),
+                                      {"content-type": "text/html"})})
+            verdict = hr.unwrap_modlist(
+                f"https://modlist.in/?type={type_name}", fetch=fetch)
+            self.assertEqual(verdict["status"], "unverified", type_name)
+            self.assertEqual(verdict["service"], "modlist")
+            self.assertEqual(verdict["final_url"], target)
+            self.assertFalse(verdict["is_temporary"])
+            self.assertIsNone(verdict["expires_in"])
+
+    def test_a_hub_page_lists_its_destinations_in_sources(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_modlist("https://modlist.in/", fetch=fetch)
+        self.assertEqual(verdict["status"], "unverified", verdict["notes"])
+        self.assertEqual(verdict["final_url"], "")
+        self.assertEqual(len(verdict["sources"]), 7)
+        self.assertEqual([item["label"] for item in verdict["sources"]],
+                         ["telegram", "gamesleech", "softleech", "uhdmovies",
+                          "bollywood", "animeflix", "hollywood"])
+        self.assertEqual(verdict["sources"][5]["url"], "https://animeflix.dad")
+
+    def test_hub_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(**{"modlist.in/": (status, b"", {})})
+            verdict = hr.unwrap_modlist("https://modlist.in/", fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"hub page HTTP {status}", json.dumps(verdict["notes"]))
+
+    def test_a_type_page_with_no_refresh_is_unknown(self):
+        fetch = self.scripted(**{
+            "?type=bollywood": (200, "<html><body>no refresh</body></html>", {})})
+        verdict = hr.unwrap_modlist("https://modlist.in/?type=bollywood",
+                                    fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no refresh target", json.dumps(verdict["notes"]))
+
+    def test_a_non_modlist_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_modlist("https://example.com/?type=bollywood",
+                                    fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a modlist hub", json.dumps(verdict["notes"]))
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("modlist"), hr.unwrap_modlist)
+        self.assertTrue(any(
+            pred("https://modlist.in/?type=bollywood")
+            and fn is hr.unwrap_modlist
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a
