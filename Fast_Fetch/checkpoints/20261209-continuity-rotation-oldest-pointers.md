@@ -475,3 +475,26 @@ the index back under its 12,000-byte budget.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest rotation pointers
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the MultiMovies /api/discover client session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-06 — rotated out:** the oldest session entry (Phase 0 gates G1.2-G1.4) — verbatim in `checkpoints/20261206-continuity-rotation-adult-g12-g14.md`.
+- **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
+- **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+
+## Rotated out 2026-12-09 (multimovies api-discover session)
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while rebasing the MultiMovies /api/discover client session onto the history-comments tip 011c625d, to bring
+the index back under its 12,000-byte budget.
+
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.

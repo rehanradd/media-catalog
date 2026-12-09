@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 408 session files (405 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 409 session files (406 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** MultiMovies /api/discover client — `checkpoints/20261209-multimovies-api-discover.md`.
 - **2026-12-09:** MultiMovies /api/history_art + /api/comments.php clients — `checkpoints/20261209-multimovies-api-history-comments.md`.
 - **2026-12-09:** Dramadog /search as CF-free search/enumeration — `checkpoints/20261209-dramadog-search-client.md`.
 - **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
@@ -81,8 +82,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
 - **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.
 - **2026-12-09 — rotated out:** the two oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
-- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
-- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.

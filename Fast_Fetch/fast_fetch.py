@@ -3920,35 +3920,123 @@ def search_multimovies(query: str, limit: int = 20,
     return results
 
 
-def fetch_multimovies_discover() -> list[dict]:
-    """Fetch trending/popular content from MultiMovies discover API."""
-    mm_base = DOMAINS.get("multimovies", "https://multimovies.garden")
-    disc_url = f"{mm_base}/api/discover"
-    code, _, body = http_get(disc_url)
+#: Modes the live POST /api/discover accepts (checkup §1/§5).
+MULTIMOVIES_DISCOVER_MODES = ("feed", "suggestions", "surprise")
+#: The site sends at most 24 local-history items per discover call.
+MULTIMOVIES_DISCOVER_MAX_HISTORY = 24
+
+
+def _clean_multimovies_history_item(item: dict) -> dict | None:
+    """One local-history entry in the site's POST shape, or None to drop it."""
+    if not isinstance(item, dict) or item.get("titleId") is None:
+        return None
+    cleaned = {"titleId": item["titleId"]}
+    for key in ("type", "updatedAt", "time", "duration", "progressKnown"):
+        if item.get(key) is not None:
+            cleaned[key] = item[key]
+    return cleaned
+
+
+def _clean_multimovies_discover_item(item: dict) -> dict:
+    return {
+        "id": item.get("id"),
+        "title": item.get("title", ""),
+        "type": item.get("type", "movie"),
+        "slug": item.get("slug", ""),
+        "url": item.get("url", ""),
+        "year": item.get("year"),
+        "rating": item.get("rating"),
+        "quality": item.get("quality", ""),
+        "audio": item.get("audio", ""),
+        "kind": item.get("kind", ""),
+        "poster": _fix_multimovies_poster(item.get("poster", "")),
+        "backdrop": _fix_multimovies_poster(item.get("backdrop", "")),
+        "views": item.get("views", 0),
+    }
+
+
+def discover_multimovies(mode: str = "feed", history: list[dict] | None = None,
+                         _get=None, _request=None,
+                         _base: str | None = None) -> dict:
+    """Fetch the MultiMovies discovery feed (GET or POST /api/discover).
+
+    Live shape (checkup §1/§5, re-probed 2026-12-09): ``{"items": [18–20],
+    "sections": [], "reason": "Made for you", "personalized": false,
+    "signal_count": 0}``; item ``{id, type, slug, url, title, year,
+    rating, quality, audio, kind, poster (w342), backdrop (w780), views}``.
+    ``mode`` is ``feed`` (homepage), ``suggestions`` (Smart suggestions) or
+    ``surprise`` (Surprise me). A bare ``feed`` call with no history is a
+    GET, exactly like the homepage; any other mode — or a feed with history
+    — POSTs JSON ``{mode, history: [{titleId, type, updatedAt, time,
+    duration, progressKnown}]}`` (≤24 items, cleaned of unknown keys).
+    Surprise answers with a singular ``{"item": {...}}`` instead of
+    ``items`` — normalized here to ``items: [item]`` with
+    ``surprise_pick: True``.
+
+    The feed is NON-DETERMINISTIC: repeat live calls return different
+    random sets, so this client never caches — every call fetches fresh,
+    and no single response may be treated as the canonical feed (flagged
+    ``non_deterministic: True`` in the return). No auth. ``_get`` (GET
+    path, mimics :func:`http_get`) and ``_request`` (POST path, mimics
+    :func:`_multimovies_json_request`) are the offline-test seams.
+    """
+    if mode not in MULTIMOVIES_DISCOVER_MODES:
+        raise ValueError(f"unknown discover mode: {mode!r}")
+    empty = {"items": [], "sections": [], "reason": "", "personalized": False,
+             "signal_count": 0, "non_deterministic": True,
+             "surprise_pick": False}
+    base = (_base or _multimovies_api_base()).rstrip("/")
+    url = f"{base}/api/discover"
+    if mode == "feed" and history is None:
+        get = _get or http_get
+        code, _, body = get(url)
+        raw = body.encode("utf-8") if isinstance(body, str) else body
+    else:
+        cleaned_history = []
+        for item in history or []:
+            cleaned = _clean_multimovies_history_item(item)
+            if cleaned is not None:
+                cleaned_history.append(cleaned)
+        payload = {"mode": mode,
+                   "history": cleaned_history[:MULTIMOVIES_DISCOVER_MAX_HISTORY]}
+        code, raw, _ctype = _multimovies_json_request(
+            "POST", url, payload, _request=_request)
     if code != 200:
         print(f"  [!] MultiMovies discover failed: HTTP {code}")
-        return []
+        return dict(empty)
     try:
-        data = json.loads(body)
+        data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except Exception:
-        print(f"  [!] MultiMovies discover: invalid JSON response")
-        return []
-    items = []
-    for item in data.get("items", []):
-        items.append({
-            "id": item.get("id"),
-            "title": item.get("title", ""),
-            "type": item.get("type", "movie"),
-            "slug": item.get("slug", ""),
-            "url": item.get("url", ""),
-            "year": item.get("year"),
-            "rating": item.get("rating"),
-            "quality": item.get("quality", ""),
-            "poster": item.get("poster", ""),
-            "backdrop": item.get("backdrop", ""),
-            "views": item.get("views", 0),
-        })
-    return items
+        print("  [!] MultiMovies discover: invalid JSON response")
+        return dict(empty)
+    if not isinstance(data, dict):
+        return dict(empty)
+    surprise_pick = False
+    raw_items = data.get("items")
+    if raw_items is None and isinstance(data.get("item"), dict):
+        raw_items = [data["item"]]
+        surprise_pick = True
+    items = [_clean_multimovies_discover_item(item)
+             for item in raw_items or []]
+    return {
+        "items": items,
+        "sections": data.get("sections", []) or [],
+        "reason": data.get("reason", "") or "",
+        "personalized": bool(data.get("personalized", False)),
+        "signal_count": data.get("signal_count", 0) or 0,
+        "non_deterministic": True,
+        "surprise_pick": surprise_pick,
+    }
+
+
+def fetch_multimovies_discover() -> list[dict]:
+    """Fetch trending/popular content from MultiMovies discover API.
+
+    Back-compat wrapper over :func:`discover_multimovies` (bare GET feed):
+    the ``items`` list only. Item dicts carry the old keys plus ``kind``
+    and ``audio``.
+    """
+    return discover_multimovies()["items"]
 
 
 # ── Metadata Parser Helpers ───────────────────────────────────────────────────

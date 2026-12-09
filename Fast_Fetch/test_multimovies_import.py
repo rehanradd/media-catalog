@@ -798,5 +798,138 @@ class MultiMoviesHistoryCommentsTests(unittest.TestCase):
             "not-an-id", _request=failing)
         self.assertEqual(bad_id["comments"], [])
 
+DISCOVER_FEED_PAYLOAD = {
+    "items": [
+        {"id": 1347, "type": "tv", "slug": "money-heist-1347",
+         "url": "/series/money-heist-1347", "title": "Money Heist",
+         "year": 2017, "rating": 8.2, "quality": "1080p", "audio": "",
+         "kind": "Series",
+         "poster": "https://image.tmdb.org/t/p/w342/heist.jpg",
+         "backdrop": "https://image.tmdb.org/t/p/w780/heistbg.jpg",
+         "views": 952915},
+        {"id": 780, "type": "movie", "slug": "the-dark-knight-780",
+         "url": "/movie/the-dark-knight-780", "title": "Batman 2 : The Dark Knight",
+         "year": 2008, "rating": 8.5, "quality": "1080p", "audio": "",
+         "kind": "Movie",
+         "poster": "https://image.tmdb.org/t/p/w342/dark.jpg",
+         "backdrop": "https://image.tmdb.org/t/p/w780/darkbg.jpg",
+         "views": 364672},
+    ],
+    "sections": [],
+    "reason": "Made for you",
+    "personalized": False,
+    "signal_count": 0,
+}
+
+
+class MultiMoviesDiscoverApiTests(unittest.TestCase):
+    def test_bare_feed_is_a_get_and_returns_the_full_envelope(self):
+        calls = []
+
+        def fake_get(url):
+            calls.append(url)
+            return (200, url, json.dumps(DISCOVER_FEED_PAYLOAD))
+
+        data = fast_fetch.discover_multimovies(
+            _get=fake_get, _base="https://m1.multimovies.bar")
+        self.assertEqual(calls, ["https://m1.multimovies.bar/api/discover"])
+        self.assertEqual(len(data["items"]), 2)
+        self.assertEqual(data["items"][0]["views"], 952915)
+        self.assertEqual(data["items"][0]["kind"], "Series")
+        self.assertEqual(data["reason"], "Made for you")
+        self.assertFalse(data["personalized"])
+        self.assertEqual(data["signal_count"], 0)
+        # Non-deterministic by design: never cached, never canonical.
+        self.assertTrue(data["non_deterministic"])
+        self.assertFalse(data["surprise_pick"])
+
+    def test_suggestions_posts_mode_and_cleaned_history(self):
+        seen = {}
+
+        def fake_request(method, url, headers, data_bytes):
+            seen["method"] = method
+            seen["url"] = url
+            seen["payload"] = json.loads(data_bytes.decode("utf-8"))
+            seen["content_type"] = headers.get("Content-Type")
+            return (200, json.dumps(DISCOVER_FEED_PAYLOAD).encode("utf-8"),
+                    "application/json")
+
+        history = [
+            {"titleId": 780, "type": "movie", "updatedAt": 1796000000000,
+             "time": 100, "duration": 9000, "progressKnown": True,
+             "junk_key": "dropped"},
+            {"type": "movie"},  # no titleId: dropped
+        ]
+        data = fast_fetch.discover_multimovies(
+            "suggestions", history, _request=fake_request,
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(seen["url"], "https://m1.multimovies.bar/api/discover")
+        self.assertEqual(seen["content_type"], "application/json")
+        self.assertEqual(seen["payload"]["mode"], "suggestions")
+        self.assertEqual(seen["payload"]["history"], [
+            {"titleId": 780, "type": "movie", "updatedAt": 1796000000000,
+             "time": 100, "duration": 9000, "progressKnown": True}])
+        self.assertEqual(len(data["items"]), 2)
+
+    def test_history_is_capped_at_24_items(self):
+        seen = {}
+
+        def fake_request(method, url, headers, data_bytes):
+            seen["payload"] = json.loads(data_bytes.decode("utf-8"))
+            return (200, json.dumps(DISCOVER_FEED_PAYLOAD).encode("utf-8"),
+                    "application/json")
+
+        history = [{"titleId": i, "type": "movie"} for i in range(30)]
+        fast_fetch.discover_multimovies(
+            "feed", history, _request=fake_request,
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(len(seen["payload"]["history"]), 24)
+
+    def test_surprise_singular_item_is_normalized_to_items(self):
+        surprise = {"item": DISCOVER_FEED_PAYLOAD["items"][1],
+                    "personalized": False}
+
+        def fake_request(method, url, headers, data_bytes):
+            return (200, json.dumps(surprise).encode("utf-8"),
+                    "application/json")
+
+        data = fast_fetch.discover_multimovies(
+            "surprise", [], _request=fake_request,
+            _base="https://m1.multimovies.bar")
+        self.assertTrue(data["surprise_pick"])
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["title"],
+                         "Batman 2 : The Dark Knight")
+
+    def test_unknown_mode_raises_before_any_call(self):
+        with self.assertRaises(ValueError):
+            fast_fetch.discover_multimovies(
+                "trending", _request=lambda *a: (_ for _ in ()).throw(
+                    AssertionError("must not call")))
+
+    def test_non_200_and_bad_json_return_empty_items(self):
+        def fake_request(method, url, headers, data_bytes):
+            return (403, b"", "text/html")
+
+        data = fast_fetch.discover_multimovies(
+            "suggestions", [], _request=fake_request,
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(data["items"], [])
+        self.assertTrue(data["non_deterministic"])
+
+    def test_wrapper_returns_the_items_list_with_kind_and_audio(self):
+        calls = []
+
+        def fake_get(url):
+            calls.append(url)
+            return (200, url, json.dumps(DISCOVER_FEED_PAYLOAD))
+
+        with patch.object(fast_fetch, "http_get", side_effect=fake_get):
+            items = fast_fetch.fetch_multimovies_discover()
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["kind"], "Series")
+        self.assertEqual(items[0]["audio"], "")
+
 if __name__ == "__main__":
     unittest.main()
