@@ -72,13 +72,23 @@ page → 6 vidxone releases, rating 7.5, director Ryan Coogler).
 Local: `test_katmoviehd_import.py` **24 OK**, `test_import_katmoviehd.py`
 **40 OK**, `test_katmoviehd.py` **5 OK**, `test_docs_invariants.py` **22 OK**.
 
-## Live verification (Frankfurt, real branch code, temp DB) — OWED AFTER PUSH
+## Live verification (Frankfurt, real branch code, temp DB) — MEASURED
 
-To run after the push (branch not on the remote yet):
-`--sync-sveltekit --max-pages 1` (expect 12 rows), `--sync-wpjson
---max-pages 1` (expect 100 rows), Sinners detail extraction via the real
-client with `resolve_direct=False` (expect cause `ok`, 6 vidxone releases).
-Fill in the measured numbers here before calling the branch done.
+- `--sync-sveltekit --max-pages 1`: **12 titles stored** (page-1, matches
+  the live `__data.json` item count).
+- `--sync-wpjson --max-pages 1`: **100 titles stored**. Total sitemap
+  rows after both: **112** (no overlap between the two routes' page-1s).
+- Sinners detail extraction (real client, `resolve_direct=False`):
+  cause `ok`; title Sinners, year 2025, rating 7.5, director Ryan Coogler;
+  **6 releases**, all service `vidxone`, sizes 647MB / 944MB / 1.28GB /
+  2.31GB / 6.07GB (+ Watch Online, no size label — correct).
+
+## Backend CI
+
+Push-triggered run **48217975303** on tip `115dd8b0`: **success** (the push
+itself triggers Backend CI — `paths: Fast_Fetch/**` — so the manual
+dispatch was redundant; a second run 48219621158 was also in progress on
+the same tip). No code change after the tip, so the success stands.
 
 ## What it does NOT capture
 
