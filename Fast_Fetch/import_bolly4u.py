@@ -612,8 +612,10 @@ def parse_bolly4u_content(content_html: str, post_title: str) -> list[dict]:
             # WP REST adoption (2026-11-23): torrentsave.0to.site is a
             # fourth gateway family in live posts; it was silently dropped.
             # It has no unwrapper — it is stored as a gateway source.
+            # cm7.online/download (2026-12-10): the cm7 R2 resolver is live
+            # but its links were dropped here at ingest — same treatment.
             if any(x in href.lower() for x in
-                   ["photojin.", "linkskeep", "movcloud", "torrentsave."]):
+                   ["photojin.", "linkskeep", "movcloud", "torrentsave.", "cm7."]):
                 valid_links.append((href, re.sub(r"<[^>]+>", "", text).strip()))
 
         if not valid_links:
@@ -652,7 +654,7 @@ def parse_bolly4u_content(content_html: str, post_title: str) -> list[dict]:
         all_anchors = re.findall(r'<a\s+[^>]*href=[\"\']([^\"\']+)[\"\'][^>]*>(.*?)</a>', content_html, re.I | re.S)
         direct = [h for h, _ in all_anchors
                   if any(x in h.lower() for x in
-                         ["photojin.", "linkskeep", "movcloud", "torrentsave."])]
+                         ["photojin.", "linkskeep", "movcloud", "torrentsave.", "cm7."])]
         if direct:
             releases.append({
                 "label": "Standard Download",

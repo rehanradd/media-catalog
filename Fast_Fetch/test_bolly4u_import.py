@@ -309,6 +309,29 @@ class Session104Bolly4uTests(unittest.TestCase):
         self.assertNotIn("photojin.study", src)
 
 
+class Cm7IngestTests(unittest.TestCase):
+    """cm7 ingest gap (2026-12-10): the cm7 R2 resolver is live, but
+    cm7.online/download links were silently dropped at ingest because
+    neither gateway allowlist in parse_bolly4u_content named cm7."""
+
+    def test_cm7_link_accepted_in_section(self):
+        html = (
+            '<h3>Download 720p [1.1GB]</h3>'
+            '<p><a href="https://cm7.online/download/abc123">Download 720p</a></p>'
+        )
+        rels = import_bolly4u.parse_bolly4u_content(html, "Test Movie 2026 Hindi 720p")
+        self.assertEqual(len(rels), 1)
+        self.assertIn("cm7.online", rels[0]["links"][0][0])
+
+    def test_cm7_link_accepted_in_fallback(self):
+        html = (
+            '<p><a href="https://cm7.online/download/xyz789">Download</a></p>'
+        )
+        rels = import_bolly4u.parse_bolly4u_content(html, "Test Movie 2026 Hindi")
+        self.assertEqual(len(rels), 1)
+        self.assertIn("cm7.online", rels[0]["links"][0][0])
+
+
 class TestBolly4uWpRestAdoption(unittest.TestCase):
     """WP REST adoption: the live post carries every field; the importer
     must save it, keep every gateway, and invent nothing.

@@ -86,6 +86,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** joya9links.com view mirror-list resolver — `checkpoints/20261209-joya9links-view-mirrors.md`.
 - **2026-12-09:** vega-city.vip genxfm bridge resolver — `checkpoints/20261209-vegacity-genxfm-bridge.md`.
 - **2026-12-09:** URLFlix link-protector unwrapper — `checkpoints/20261209-urlflix-protector.md`.
+- **2026-12-10:** cm7 ingest gap fixed — `import_bolly4u.parse_bolly4u_content` dropped `cm7.online/download/*` links at ingest (neither gateway allowlist named cm7); added `"cm7."` to both allowlists (section + fallback). 2 new tests (`Cm7IngestTests`); bolly4u suite 20/20, classifier 89/89, invariants OK. Branch `fix/cm7-ingest-allowlist`.
 - **2026-12-09 — rotated out:** the oldest session entries (most recently: ModPro/LeechPro archives bridge resolver, movieshub session-bound resolve, MovieBox /subject/play, xprimehub fastdl hop-skip, imostatic not-dead, VidBolt resolve resolver, Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
