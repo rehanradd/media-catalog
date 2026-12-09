@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.raddstream.app.data.PreferredPrintStore
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.UserRegion
 import com.raddstream.app.data.cache.CacheCoordinator
@@ -793,6 +794,14 @@ class DetailViewModel @Inject constructor(
     private val connectivityProbe: ConnectivityProbe,
     /** Smart downloader (8 Dec 2026): only for the honest reuse message — the service adopts. */
     private val adoption: SmartDownloadAdoption,
+    /**
+     * Multimovies UI/UX top-10 #6 (Dec 2026): the remembered server — the
+     * print that actually played last visit. Nullable with a null default
+     * so the ViewModel stays constructible without the store (tests, and
+     * any caller that ranks fresh); a null store means "no memory", never
+     * an error.
+     */
+    private val preferredPrintStore: PreferredPrintStore? = null,
 ) : ViewModel() {
 
     private val postId: Int = (savedStateHandle[Screen.Detail.ARG_POST_ID] as? String)?.toIntOrNull()
@@ -3022,6 +3031,17 @@ class DetailViewModel @Inject constructor(
                     // Gap A2: pre-resolve the top link now, while the viewer
                     // is still reading the page, so Play does not pay the
                     // `playV2` round trip first.
+                    // MM top-10 #6: the remembered server — the print that
+                    // actually played last visit, read once per load. A
+                    // failed read is "rank fresh", never an error, and a
+                    // blank ref means this detail has no handle to remember
+                    // by. The read sits before the pre-resolve so the warm
+                    // itself prefers the remembered print.
+                    rememberedPrint = runCatching {
+                        detail.workRef?.takeIf { it.isNotBlank() }?.let { ref ->
+                            preferredPrintStore?.rememberedPrintFor(ref)
+                        }
+                    }.getOrNull()
                     preresolveTopLink()
                     // S-11 (8 Dec 2026): warm the player now, while the
                     // viewer is still reading the page — the service bind
@@ -3920,6 +3940,36 @@ class DetailViewModel @Inject constructor(
     private val preresolvingReleaseIds = mutableSetOf<Int>()
     private val warmedRungHandles = mutableSetOf<String>()
     /**
+     * MM top-10 #6: the remembered server for this title — the print that
+     * actually played last visit, read once per detail load. Null means
+     * "rank fresh". Read in [loadDetail] before the pre-resolve, used by
+     * [preresolveTopLink] and [playBest], and refreshed by
+     * [rememberPlayedPrint] whenever a Play actually launches.
+     */
+    private var rememberedPrint: RememberedPrint? = null
+
+    /**
+     * MM top-10 #6 — remember the print that actually launched, so the
+     * next visit pre-resolves it first. Called on every path that starts
+     * playback (bundle, local file, fallback link); a failed start never
+     * records. Silent throughout: a store failure must never break
+     * playback, and the in-memory [rememberedPrint] updates at once so a
+     * second Play on this page already prefers the copy that just worked.
+     */
+    private fun rememberPlayedPrint(print: RankedPrint, link: RankedLink) {
+        val remembered = RememberedPrint(
+            releaseId = print.releaseId,
+            streamId = link.streamId,
+            band = print.resolution.wire,
+        )
+        rememberedPrint = remembered
+        val ref = _uiState.value.post?.workRef?.takeIf { it.isNotBlank() } ?: return
+        val store = preferredPrintStore ?: return
+        viewModelScope.launch {
+            runCatching { store.rememberPrint(ref, remembered) }
+        }
+    }
+    /**
      * S-11 — the pre-warmed player: the MediaController this detail holds
      * so the PlaybackService (and its ExoPlayer) is built while the viewer
      * reads the page, not after they tap Play. The controller never plays
@@ -4068,7 +4118,12 @@ class DetailViewModel @Inject constructor(
         preresolvedReleaseId = null
         preresolvedResult = null
         preresolvedAtMs = null
-        val best = bestPlayablePrintOf(_uiState.value.layout, premiumAccess, freeQualityCap) ?: return
+        // MM top-10 #6: the remembered server first — the print that
+        // actually played last visit, when it is still in this layout
+        // and can play now. Otherwise the best print the caller may
+        // actually play, as before.
+        val best = preferredPrintOf(_uiState.value.layout, rememberedPrint, premiumAccess, freeQualityCap)
+            ?: bestPlayablePrintOf(_uiState.value.layout, premiumAccess, freeQualityCap) ?: return
         // Salaar (2026-11-13): the warm is chosen VIP-aware — the best print
         // the caller may actually play (Salaar: 720p for a free viewer, never
         // the 2160p print the server refuses to bundle). The step-down below
@@ -4662,6 +4717,8 @@ class DetailViewModel @Inject constructor(
         }
         if (localUri != null) {
             endPlayResolve()
+            // MM top-10 #6: this print launched — remember it for the next visit.
+            rememberPlayedPrint(print, link)
             val title = _uiState.value.post?.let { it.cleanTitle ?: it.title } ?: "Stream"
             viewModelScope.launch {
                 _navEvents.emit(
@@ -4688,7 +4745,11 @@ class DetailViewModel @Inject constructor(
             // S-11: the lookup now covers every pre-resolved rung, not
             // just the top link — the freshness rule is unchanged.
             val cached = freshPreresolved(print.releaseId)
-            if (cached != null && playV2Bundle(cached, print, external)) return@launch
+            if (cached != null && playV2Bundle(cached, print, external)) {
+                // MM top-10 #6: this print launched — remember it for the next visit.
+                rememberPlayedPrint(print, link)
+                return@launch
+            }
             // DT-1: the bundle call is the one slow stage — publish it
             // before the call starts, never after; the cached path above
             // never reaches this line, so no arc is shown for a call
@@ -4708,6 +4769,10 @@ class DetailViewModel @Inject constructor(
             }.getOrNull()
             val playedV2 = v2 != null && v2.bundle.renditions.isNotEmpty() &&
                 playV2Bundle(v2, print, external)
+            if (playedV2) {
+                // MM top-10 #6: this print launched — remember it for the next visit.
+                rememberPlayedPrint(print, link)
+            }
             if (!playedV2) {
                 // Salaar (2026-11-12): a premium print the server would not
                 // bundle (the mint refuses it for a free caller) must step
@@ -4736,6 +4801,8 @@ class DetailViewModel @Inject constructor(
                 // runner-ups, so a stall on this print could only retry the
                 // same address. The print's own sibling copies ride along
                 // now, and the player hops between them on a stall.
+                // MM top-10 #6: this print launched — remember it for the next visit.
+                rememberPlayedPrint(print, link)
                 playLink(link, external, print.season, print.episodeFrom, siblingBackupHandles(print, link))
             }
         }
@@ -4755,7 +4822,10 @@ class DetailViewModel @Inject constructor(
         // a free viewer gets the best free print (720p on Salaar), never the
         // 2160p tier the server refuses to bundle. `playPrint` still steps
         // down as defence in depth.
-        val best = bestPlayablePrintOf(_uiState.value.layout, premiumAccess, freeQualityCap)
+        // MM top-10 #6: the remembered server first — the print that
+        // actually played last visit, when it can still play now.
+        val best = preferredPrintOf(_uiState.value.layout, rememberedPrint, premiumAccess, freeQualityCap)
+            ?: bestPlayablePrintOf(_uiState.value.layout, premiumAccess, freeQualityCap)
         if (best == null) {
             _uiState.update { it.copy(actionMessage = "Nothing playable on this title yet.") }
             return

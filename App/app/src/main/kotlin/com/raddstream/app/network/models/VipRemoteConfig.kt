@@ -308,10 +308,10 @@ data class PanelTheme(
      *  own autoplay-previews switch still gates it when it is on. */
     val heroAutoplay: Boolean = false,
     @SerializedName("hero_interval_s")
-    /** Samsung RTL (v1.1.2, Issue 3): the shipped default is 8 s, not 5 —
-     *  a 5 s rotation made Watch Now a moving target. The panel can still
-     *  publish any value; this is only what a body with no theme decodes to. */
-    val heroIntervalS: Int = 8,
+    /** MM top-10 #8 (Dec 2026): the shipped default is 3 s, not 8 — the
+     *  reference site's auto-rotate. The panel can still publish any
+     *  value; this is only what a body with no theme decodes to. */
+    val heroIntervalS: Int = 3,
     @SerializedName("hero_max")
     val heroMax: Int = 6,
 )

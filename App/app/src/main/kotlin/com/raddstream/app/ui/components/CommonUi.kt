@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -923,7 +926,10 @@ fun ChipRowSkeleton(widths: List<Int>) {
 }
 
 /**
- * The search loading state as the results list draws it: the results
+ * The search loading state as the results list draws it: a "Searching…"
+ * line (MM UI/UX top-10 #7 — the immediate feedback that makes a ~0.6 s
+ * server search feel instant, alongside the 150 ms debounce, the
+ * in-flight abort and the local rows that paint at once), then the results
  * summary line (bodyMedium, 20dp, 8dp vertical padding), one group header
  * ([SectionHeader]: 24dp title, 8dp top and bottom) and fixed 2-wide rows
  * of poster cells — the real results are `chunked(2)` rows in a LazyColumn,
@@ -931,6 +937,8 @@ fun ChipRowSkeleton(widths: List<Int>) {
  * lays 3+ narrow columns on a wide phone while the real results stay two
  * wide. The old skeleton also drew a phantom 16dp subtitle under the
  * header — the real header names the section and nothing more (A4-F4).
+ * The "Searching…" line is real words, not a skeleton bar, so the viewer
+ * knows the search is running, not stuck.
  */
 @Composable
 fun SearchResultsSkeleton(modifier: Modifier = Modifier) {
@@ -938,6 +946,14 @@ fun SearchResultsSkeleton(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize(),
         userScrollEnabled = false,
     ) {
+        item {
+            Text(
+                text = "Searching…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            )
+        }
         item {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 SkeletonBox(
@@ -1246,7 +1262,14 @@ fun InlineLoadFailure(
  * A horizontal content rail. Kept generic so Home can render every row (newly
  * added, per-type, continue watching) with one keyed, recycled, lazily-composed
  * strip — cheap on low-RAM devices.
+ *
+ * MM UI/UX top-10 #3 (Dec 2026): the rail snaps — `scroll-snap-type: x
+ * proximity` on the reference site — so a swipe settles on a card edge
+ * instead of stopping mid-tile. [rememberSnapFlingBehavior] is the
+ * Compose equivalent; the state is the rail's own, so every rail snaps
+ * the same way and no caller has to remember to pass one.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun <T> MediaRail(
     items: List<T>,
@@ -1258,7 +1281,10 @@ fun <T> MediaRail(
     itemWidthDp: Int = CardGeometry.RAIL_CARD_WIDTH_DP,
     itemContent: @Composable (T) -> Unit,
 ) {
+    val listState = rememberLazyListState()
     LazyRow(
+        state = listState,
+        flingBehavior = rememberSnapFlingBehavior(listState),
         modifier = Modifier.fillMaxWidth(),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

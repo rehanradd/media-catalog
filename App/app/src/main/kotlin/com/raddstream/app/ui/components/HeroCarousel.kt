@@ -294,7 +294,7 @@ fun HeroCarousel(
             // warm, so an advance lands on a painted slide.
             // Frame-audit H3: two pages of lookahead — the art takes
             // seconds to arrive, so the next slide needs a full interval
-            // (8 s) plus one more to warm, not just the current dwell.
+            // (3 s) plus one more to warm, not just the current dwell.
             beyondViewportPageCount = 2,
             modifier = Modifier.fillMaxSize().clipToBounds(),
         ) { page ->
@@ -795,15 +795,19 @@ internal fun shouldAdvanceHero(
 private const val DOT_TOUCH_HEIGHT_DP = 48f
 
 /**
- * Samsung RTL (v1.1.2, Issue 3): 5 s per slide yanked the slide away while
- * the viewer was still reading it. 8 s is a full read plus a comfortable
- * tap, and the operator can still retune it from the panel
+ * MM UI/UX top-10 #8 (Dec 2026): 3 s per slide, auto-rotating, pausing on
+ * hover / hidden / reduced-motion and preloading only the active + next
+ * slide. The old 8 s (Samsung RTL v1.1.2, Issue 3 — 5 s yanked the slide
+ * away while the viewer was still reading it) is superseded by the
+ * reference site's 3 s; the operator can still retune it from the panel
  * (`hero_interval_s`); this is only the default when no theme has been
  * published. HomeScreen, PanelTheme and the theme mirror in
- * ServerSettingsRepository carry the same 8 s, so no layer silently
- * reverts it to 5.
+ * ServerSettingsRepository carry the same 3 s, so no layer silently
+ * reverts it to 8. The drag-restart clock (any page change or drag
+ * restarts the full interval) is what keeps a 3 s rotation from yanking a
+ * slide the viewer just chose.
  */
-private const val AUTO_ADVANCE_MS = 8_000L
+private const val AUTO_ADVANCE_MS = 3_000L
 
 /** The auto-advance loop's tick: short enough to notice a drag or a
  *  manual page change promptly, long enough to cost nothing. */

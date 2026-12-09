@@ -24,6 +24,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
@@ -94,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -109,6 +111,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -118,6 +121,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.mediarouter.app.MediaRouteButton
 import coil3.ImageLoader
@@ -453,6 +457,28 @@ fun DetailScreen(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
+                            // MM top-10 #4: Follow joins the glass cluster —
+                            // series only (a movie has no new episodes to
+                            // follow), jade bell once followed, outline
+                            // otherwise. Playlist and a title-level Watched
+                            // toggle are NOT here: this app has no playlist
+                            // feature and no title-level watched toggle
+                            // (watched state is per-episode progress), so
+                            // those two circles cannot be built as specified.
+                            if (state.layout?.isSeriesLike == true) {
+                                DetailTopBarTarget(onClick = viewModel::toggleFollow) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_action_notifications),
+                                        contentDescription = if (state.isFollowed) "Following series" else "Follow series",
+                                        tint = if (state.isFollowed) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
                             state.post?.let { post ->
                                 DetailTopBarTarget(onClick = { shareTitle(context, post) }) {
                                     Icon(
@@ -2065,6 +2091,38 @@ private fun DetailHeroSection(
     // CatalogImage already promised the hero gradient).
     var backdropLoaded by remember(backdropUrl) { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth().heightIn(min = 272.dp)) {
+        // MM UI/UX top-10 #9: the ambient backdrop — the same art, blurred
+        // and darkened, filling the hero box behind the sharp 16:9 image.
+        // The reference is blur(40px) brightness(0.35) saturate(1.4) under
+        // a gradient to the page bg; here the blur is 24dp on the same
+        // cached image (Coil serves it from memory, no second fetch) at
+        // 1.15x so its softened edges never show, under a black 65% veil.
+        // On a narrow phone the hero box (272dp min) is taller than the
+        // 16:9 image, so the ambient band shows behind the title block —
+        // the cinema-lobby read. On a wide screen the sharp image fills
+        // the box and the ambient hides, exactly as before. Below API 31
+        // `blur` is a no-op and the veil + scrim still carry the depth.
+        CatalogImage(
+            url = backdropUrl,
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(24.dp)
+                .graphicsLayer {
+                    scaleX = 1.15f
+                    scaleY = 1.15f
+                },
+            contentScale = ContentScale.Crop,
+            surface = ImageSurface.Hero,
+            fallbackLabel = null,
+            fallbackTone = FallbackTone.Hero,
+            loadingDeadlineMs = 8_000L,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.65f)),
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2391,15 +2449,28 @@ private fun DetailTopBarTarget(
     // back and More targets were 40dp circles. The floating bar over
     // the hero has room for the full floor, so there is no exception
     // to record here.
+    // MM UI/UX top-10 #4 (Dec 2026): the glass circle — a 44dp disc in
+    // white 10% with a 1dp white 12% rim, the reference site's glass
+    // action button, inside the 48dp touch target (the Pick 3 pattern:
+    // the disc reads smaller than the target it sits in). The old
+    // scrim-60% disc is gone: glass reads as glass over artwork, scrim
+    // reads as a hole. Back, More, Save, Follow and Share all ride this
+    // one target, so the bar stays one treatment.
     Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)),
+        modifier = Modifier.size(48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
-            content()
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.10f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+                content()
+            }
         }
     }
 }
@@ -2418,22 +2489,31 @@ private fun DetailTopBarTarget(
 @Composable
 private fun DetailCastButton() {
     val description = stringResource(R.string.detail_cast)
+    // MM top-10 #4: the same glass circle as [DetailTopBarTarget] — Cast
+    // rides its own disc (a MediaRouteButton is a View, so it cannot sit
+    // inside that target), and the two must never drift apart.
     Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)),
+        modifier = Modifier.size(48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        AndroidView(
-            factory = { context ->
-                MediaRouteButton(context).apply {
-                    CastButtonFactory.setUpMediaRouteButton(context, this)
-                    contentDescription = description
-                }
-            },
-            modifier = Modifier.size(48.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.10f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                factory = { context ->
+                    MediaRouteButton(context).apply {
+                        CastButtonFactory.setUpMediaRouteButton(context, this)
+                        contentDescription = description
+                    }
+                },
+                modifier = Modifier.size(48.dp),
+            )
+        }
     }
 }
 
@@ -2735,16 +2815,28 @@ private fun PrimaryActions(
                     // the button's spoken name, so TalkBack still hears
                     // the whole "Resume S1:E3 · 23 min left".
                     .semantics { contentDescription = playLabel },
-                shape = CircleShape,
+                // MM UI/UX top-10 #4 (Dec 2026, double-verify corrected):
+                // the white Play button — white bg, black text, 12dp
+                // vertical / 28dp horizontal padding, 12dp radius,
+                // 15sp/800 label. The double-verify proved the reference
+                // button's radius is 12px, so the old CircleShape + jade
+                // fill are gone with it. The
+                // 48dp height floor stays: it is this app's touch-target
+                // floor, not the button's painted size. The Download pill
+                // beside it keeps its tonal treatment — Play is the one
+                // strong element on the page, everything else quiet.
+                shape = RoundedCornerShape(12.dp),
                 // D-29: a disabled Play keeps the same shape and language as the
                 // enabled one — a tonal fill, not a dead grey slab. The reason it
                 // cannot start rides right under the button, so the tonal state
                 // is never mistaken for a working one.
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                    disabledContainerColor = Color.White.copy(alpha = 0.38f),
+                    disabledContentColor = Color.Black.copy(alpha = 0.38f),
                 ),
+                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
             ) {
                 // P0-8: while a Play tap resolves, the button IS the
                 // progress surface — an indeterminate spinner beside
@@ -2754,7 +2846,7 @@ private fun PrimaryActions(
                 if (playStarting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = Color.Black,
                         strokeWidth = 2.5.dp,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -2768,6 +2860,9 @@ private fun PrimaryActions(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = playLabel,
+                        // MM top-10 #4: 15sp/800 — the corrected Play label.
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -3290,12 +3385,28 @@ private fun DetailQualityRowView(
      */
     downloadProgress: DetailDownloadProgress? = null,
 ) {
+    // MM UI/UX top-10 #5: the server chip's active state, on the row that
+    // IS the choice. The reference chip is 13px/700 with an 8px radius, a
+    // red-tinted bg + #ff2a44 border + glow when active, and a green
+    // #00e676 live dot. This app's accent is jade, never red (brand rule),
+    // so the active row wears a jade border + jade glow over the
+    // recommended container, and the live dot is the same green. The
+    // Recommended marker is the current selection (BROWSE: the picked
+    // band; PLAY: Auto; DOWNLOAD: the recommended band) — the dot marks
+    // the copy that will actually play, and a tap on any other row moves
+    // it. The radius drops 16dp → 8dp to match the chip.
     Surface(
         onClick = { if (row.isLocked) onLocked() else onClick() },
         enabled = !row.isDead,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(8.dp),
         color = if (row.isRecommended) MaterialTheme.colorScheme.primaryContainer
         else MaterialTheme.colorScheme.surfaceVariant,
+        border = if (row.isRecommended) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+        shadowElevation = if (row.isRecommended) 8.dp else 0.dp,
     ) {
         Row(
             modifier = Modifier
@@ -3304,6 +3415,17 @@ private fun DetailQualityRowView(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The live dot: 8dp of green on the active row only, paint-only
+            // (the row's spoken name already says "Recommended").
+            if (row.isRecommended) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(Color(0xFF00E676), CircleShape)
+                        .clearAndSetSemantics { },
+                )
+                Spacer(Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

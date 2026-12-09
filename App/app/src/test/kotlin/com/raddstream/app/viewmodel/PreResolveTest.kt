@@ -926,4 +926,69 @@ class PreResolveTest {
         assertTrue(shouldRefreshPreresolve(cachedAtMs = 1_000L, nowMs = 1_000L + PRERESOLVE_REFRESH_AFTER_MS + 1L))
         assertFalse(shouldRefreshPreresolve(cachedAtMs = 5_000L, nowMs = 1_000L))
     }
+
+    // ── MM top-10 #6: the remembered server ─────────────────────────────
+
+    private fun twoPrintLayout(): ReleaseLayout =
+        ReleaseLayoutBuilder.build(
+            "movie",
+            listOf(
+                ReleaseDetail(id = 11, quality = "480p", sources = listOf(streamSource("h480"))),
+                ReleaseDetail(id = 22, quality = "1080p", sources = listOf(streamSource("h1080"))),
+            ),
+        )
+
+    @Test
+    fun `remembered print wins when it can still play`() {
+        val remembered = RememberedPrint(releaseId = 11, streamId = "h480", band = "480p")
+
+        assertEquals(
+            11,
+            preferredPrintOf(twoPrintLayout(), remembered, premiumAccess = false, freeQualityCap = "720p")?.releaseId,
+        )
+    }
+
+    @Test
+    fun `remembered print wins for a premium viewer at 1080p`() {
+        val remembered = RememberedPrint(releaseId = 22, streamId = "h1080", band = "1080p")
+
+        assertEquals(
+            22,
+            preferredPrintOf(twoPrintLayout(), remembered, premiumAccess = true, freeQualityCap = "720p")?.releaseId,
+        )
+    }
+
+    @Test
+    fun `remembered print is ignored when premium-locked for a free viewer`() {
+        val remembered = RememberedPrint(releaseId = 22, streamId = "h1080", band = "1080p")
+
+        assertNull(
+            preferredPrintOf(twoPrintLayout(), remembered, premiumAccess = false, freeQualityCap = "720p"),
+        )
+    }
+
+    @Test
+    fun `remembered print is ignored when it left the layout`() {
+        val remembered = RememberedPrint(releaseId = 99, streamId = "h99", band = "720p")
+
+        assertNull(
+            preferredPrintOf(twoPrintLayout(), remembered, premiumAccess = true, freeQualityCap = "720p"),
+        )
+    }
+
+    @Test
+    fun `remembered print is ignored when null`() {
+        assertNull(
+            preferredPrintOf(twoPrintLayout(), null, premiumAccess = true, freeQualityCap = "720p"),
+        )
+    }
+
+    @Test
+    fun `remembered print is ignored when the layout is null`() {
+        val remembered = RememberedPrint(releaseId = 11, streamId = "h480", band = "480p")
+
+        assertNull(
+            preferredPrintOf(null, remembered, premiumAccess = true, freeQualityCap = "720p"),
+        )
+    }
 }

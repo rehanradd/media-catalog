@@ -667,6 +667,9 @@ fun SearchScreen(
                     onSelectGenre = viewModel::selectGenre,
                     onSelectLanguage = viewModel::selectLanguage,
                     onSetYearRange = viewModel::setYearRange,
+                    // MM top-10 #7: Surprise me — a random pick from the
+                    // discovery pool, opened straight on Detail.
+                    onSurpriseMe = { viewModel.surprisePick()?.let(onPostClick) },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                 )
@@ -1819,6 +1822,9 @@ internal fun SearchDiscoveryContent(
     // P1-12: the empty state's action chips apply a genre at once — the
     // same callback the results list's category tabs already take.
     onSelectGenre: (GenreFilter) -> Unit = {},
+    // MM top-10 #7: Surprise me — a random pick from the discovery pool,
+    // straight to Detail. Null hides the button (see below).
+    onSurpriseMe: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Search review (Nov 2026), fix 4: trending + recommended load once in
@@ -1838,6 +1844,25 @@ internal fun SearchDiscoveryContent(
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()),
     ) {
+        // MM top-10 #7: Surprise me — a random pick from Trending + For
+        // you, straight to Detail. Only when the pool has something to
+        // pick from; a dead route hides the button instead of promising
+        // a pick it cannot make.
+        if (onSurpriseMe != null && (state.visibleTrending.isNotEmpty() || state.visibleRecommended.isNotEmpty())) {
+            OutlinedButton(
+                onClick = onSurpriseMe,
+                modifier = Modifier.padding(top = 4.dp).heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_action_shuffle),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Surprise me", style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         // P1-12 (Nov 2026): the discovery page is four sections, top to
         // bottom — "Continue watching", "Trending now" rail, "For you"
         // 3-column grid, "Recent searches" list. Continue Watching is the
@@ -2334,6 +2359,8 @@ internal fun SearchContent(
     onSelectGenre: (GenreFilter) -> Unit = {},
     onSelectLanguage: (LanguageFilter) -> Unit = {},
     onSetYearRange: (Int?, Int?) -> Unit = { _, _ -> },
+    // MM top-10 #7: Surprise me — passed through to the discovery page.
+    onSurpriseMe: (() -> Unit)? = null,
     // Round 6 motion infra: the shared-transition scopes the NavHost
     // passes in (via SearchScreen). Null outside navigation (Paparazzi
     // previews, tests) — the poster shared element no-ops then.
@@ -2398,6 +2425,7 @@ internal fun SearchContent(
                 onSeeAllTrending = onSeeAllTrending.takeIf { state.filters.type != "kpop" },
                 onSeeAllRecommended = onSeeAllRecommended.takeIf { state.filters.type != "kpop" },
                 onSelectGenre = onSelectGenre,
+                onSurpriseMe = onSurpriseMe,
             )
         }
         isRefreshing && groups.isEmpty() && !state.hasLocalResults -> SearchResultsSkeleton(

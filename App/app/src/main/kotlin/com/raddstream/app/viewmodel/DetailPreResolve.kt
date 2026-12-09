@@ -119,6 +119,46 @@ internal fun bestPlayablePrintOf(
         ?: allowed.maxByOrNull { it.rankKey }
 }
 
+/**
+ * Multimovies UI/UX top-10 #6 (Dec 2026) — the remembered server, in this
+ * app's terms. Multimovies remembers the server chip that worked
+ * (`mm_preferred_server_v1`) and auto-uses it next visit; this app has no
+ * hostname on a link ("no hostname lookup exists in this app" —
+ * [RankedLink]), so the remembered unit is the PRINT that actually played:
+ * the copy (release + stream handle) the last successful Play started.
+ * [RememberedPrint] is the stored form; [preferredPrintOf] is the pure
+ * decision — the remembered print, but only when it is still in this
+ * title's layout AND can actually play right now. A remembered print that
+ * went premium-locked, dead, or off the layout returns null, so the caller
+ * falls back to [bestPlayablePrintOf] instead of pressing a copy that
+ * cannot start. The stream handle is carried for the record, not matched
+ * on: a print's links are re-ranked every load, so the release is the
+ * stable identity and any of its playable links may serve it.
+ */
+internal data class RememberedPrint(
+    val releaseId: Int,
+    val streamId: String,
+    val band: String,
+)
+
+internal fun preferredPrintOf(
+    layout: ReleaseLayout?,
+    remembered: RememberedPrint?,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+): RankedPrint? {
+    if (remembered == null) return null
+    val all = layout?.let {
+        it.workPrints +
+            it.seasons.flatMap { season -> season.episodes.flatMap { e -> e.prints } } +
+            it.seasons.flatMap { season -> season.packedPrints }
+    }.orEmpty()
+    val print = all.firstOrNull { it.releaseId == remembered.releaseId } ?: return null
+    if (!print.playableHere) return null
+    if (!premiumAccess && VipQualityGate.isPremiumResolution(print.resolution, freeQualityCap)) return null
+    return print
+}
+
 internal fun isPreresolveFresh(
     cachedReleaseId: Int?,
     cachedAtMs: Long?,

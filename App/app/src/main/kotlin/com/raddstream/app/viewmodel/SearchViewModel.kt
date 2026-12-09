@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 /**
  * Rich search built on what `GET /api/v1/posts` can do today.
@@ -813,6 +814,22 @@ class SearchViewModel @Inject constructor(
     }
 
     /**
+     * MM UI/UX top-10 #7 — Surprise me: a random pick from the discovery
+     * pool (Trending now + For you), opened straight on Detail. The
+     * reference site picks server-side (`POST /api/discover`, surprise
+     * mode, one item); this app has no discover endpoint, so the pick
+     * comes from the lists the screen already loaded — same delight, no
+     * new route. Null when the pool is empty, so the button hides then
+     * instead of promising a pick it cannot make. The [random] parameter
+     * exists so a test can seed the pick; callers pass nothing.
+     */
+    fun surprisePick(random: Random = Random.Default): Post? =
+        surprisePickFrom(
+            (_uiState.value.trending + _uiState.value.recommended).distinctBy { it.id },
+            random,
+        )
+
+    /**
      * SR-1 (Dec 2026): an "On this device" row IS a page to open. The
      * local index carries no id — by design, it is only ever a title to
      * search for — so the tap resolves the title through the same lookup
@@ -1450,6 +1467,15 @@ internal data class CompletedSearchKey(
  */
 internal fun discoveryLoading(trendingSettled: Boolean, recommendedSettled: Boolean): Boolean =
     !(trendingSettled && recommendedSettled)
+
+/**
+ * MM UI/UX top-10 #7 — Surprise me: one uniform pick from the discovery
+ * pool, or null when the pool is empty. Pure so the pick is pinned by a
+ * test without a ViewModel; the [random] parameter is the seam the test
+ * seeds.
+ */
+internal fun surprisePickFrom(pool: List<Post>, random: Random = Random.Default): Post? =
+    pool.takeIf { it.isNotEmpty() }?.get(random.nextInt(pool.size))
 
 /**
  * Session 158 (S5): may this search be skipped because its answer is

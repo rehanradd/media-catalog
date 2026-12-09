@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +68,7 @@ import com.raddstream.app.network.models.WireText
 import com.raddstream.app.ui.layout.CardGeometry
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
+import com.raddstream.app.ui.theme.RaddSignalGold
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.ui.theme.pressScale
@@ -210,6 +213,17 @@ fun PosterCard(
      * keeps the one-line slot (F7): rails stay uniform.
      */
     titleMaxLines: Int = 1,
+    /**
+     * Multimovies UI/UX top-10 #3 (Dec 2026): poster-only rails — the
+     * poster IS the card. No title or meta line under the poster, and the
+     * rating rides as the only overlay: a small gold pill, top-left, the
+     * site's `★ 6.5` badge. Only home rails pass true; the search grid,
+     * My List and Downloads keep their text rows. The spoken sentence is
+     * unchanged (it already says the rating), so TalkBack loses nothing.
+     * False by default: every existing caller and golden renders exactly
+     * as before.
+     */
+    posterOnly: Boolean = false,
     /**
      * Round 6 (motion): the shared-element scopes, passed down from the
      * NavHost's SharedTransitionLayout by the infra branch. Both null by
@@ -545,6 +559,39 @@ fun PosterCard(
                 )
             }
 
+            // MM top-10 #3: the rating pill — the only overlay on a
+            // poster-only rail. Gold on a translucent dark pill, top-left
+            // (`★ 6.5`, 10sp), the site's badge in this app's gold. It
+            // paints only where the tile carries no text below (posterOnly):
+            // everywhere else the rating lives on Detail / in Search, and a
+            // badge there would say the same number twice (Nov 2026). The
+            // tile's spoken sentence already says the rating, so the pill
+            // is paint-only. No rating recorded means no pill, never "★ 0.0".
+            if (posterOnly) {
+                post.imdbRating?.let { UserWords.displayRating(it) }?.let { rating ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(RaddTokens.Space.Xs)
+                            .background(
+                                Color.Black.copy(alpha = 0.55f),
+                                RoundedCornerShape(5.dp),
+                            )
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .clearAndSetSemantics { },
+                    ) {
+                        Text(
+                            text = "★ $rating",
+                            color = RaddSignalGold,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
             // Video audit issue 30 (Nov 2026): the NEW pill is gone — the
             // year-only rule put it on everything, including a 1997
             // title, so it meant nothing. Do not re-add a recency badge
@@ -644,7 +691,11 @@ fun PosterCard(
         // a cleared subtree would swallow the button's own description
         // and tap. One spoken sentence per tile (see the a11y string
         // above).
-        Row(
+        // MM top-10 #3: poster-only rails carry no text under the poster —
+        // the poster IS the card, and the rating rides as the pill above.
+        // The whole text row (title + meta + badges + progress label) is
+        // skipped, so a poster-only tile is exactly one poster tall.
+        if (!posterOnly) Row(
             // Review redesign (Nov 2026): the text sits on the page
             // background now, aligned to the poster edges — no inset,
             // no footer box.

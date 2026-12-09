@@ -236,9 +236,9 @@ fun HomeScreen(
     heroMax: Int = HERO_LIMIT,
     /** M5 (home review, Nov 2026): manual-swipe by default — see [HeroCarousel]. */
     heroAutoplay: Boolean = false,
-    /** Samsung RTL (v1.1.2, Issue 3): 8 s, not 5 — the operator's panel value
-     *  still wins when published; this is the default when it has not been. */
-    heroIntervalMs: Long = 8_000L,
+    /** MM top-10 #8 (Dec 2026): 3 s — the operator's panel value still
+     *  wins when published; this is the default when it has not been. */
+    heroIntervalMs: Long = 3_000L,
     /** MX #7 — Kids Lock: when on, Home shows only kid-appropriate rows
      *  (the state carries the filtered view) and wears the exit banner. */
     kidsMode: Boolean = false,
@@ -408,7 +408,8 @@ internal fun HomeContent(
     heroMax: Int = HERO_LIMIT,
     /** M5 (home review, Nov 2026): manual-swipe by default — see [HeroCarousel]. */
     heroAutoplay: Boolean = false,
-    heroIntervalMs: Long = 8_000L,
+    /** MM top-10 #8 (Dec 2026): 3 s — see [HomeScreen] above. */
+    heroIntervalMs: Long = 3_000L,
     onPostClick: (Post) -> Unit = {},
     onWatchNowClick: (Post) -> Unit = onPostClick,
     /**
@@ -2376,6 +2377,12 @@ private fun HomeRailSection(
                         // tiles; every other rail carries no scores, so
                         // this reads null there and paints nothing.
                         matchPercent = section.matchScores[post.id],
+                        // MM top-10 #3: poster-first rails — the poster IS
+                        // the card, no title under it, the rating as the
+                        // only overlay. The My List strip keeps its text
+                        // rows (the resume line lives there), and the
+                        // search grids keep theirs.
+                        posterOnly = true,
                     )
                 }
                 // The rows here are real and from this page; the refresh that failed is a
