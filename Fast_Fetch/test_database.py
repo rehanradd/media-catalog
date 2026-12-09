@@ -2684,6 +2684,7 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_HUBCLOUD = "hubcloud"
         SERVICE_VIDOUT = "vidout"
         SERVICE_DOODSTREAM = "doodstream"
+        SERVICE_TRANSFERIT = "transferit"
         SERVICE_ARYZAP_VOD = "aryzap-vod"
         SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 
@@ -2944,6 +2945,30 @@ class DatabaseSaveTests(unittest.TestCase):
                 "is_temporary": True, "expires_in": 3600.0,
                 "content_type": "video/mp4", "http_status": 206,
                 "size_bytes": 2000000000}
+
+        def is_transferit_url(self, url):
+            # Repo-learnings item 5 (2026-12-09): keep in sync with
+            # host_resolvers.is_transferit_url — the dispatch reads
+            # this before the aryzap branch, so a missing method aborts
+            # the whole dispatch (same rule as is_doodstream_url above:
+            # the branch first shipped without it and the seven routing
+            # tests after the transferit branch in the chain all died
+            # on the swallowed AttributeError, stale_probe_failed).
+            parts = urllib.parse.urlsplit((url or "").strip())
+            host = (parts.hostname or "").lower()
+            if host not in ("transfer.it", "www.transfer.it"):
+                return False
+            return re.match(r"^/t/[A-Za-z0-9_-]+/?$",
+                            parts.path or "/") is not None
+
+        def unwrap_transferit(self, url, fetch=None, verify=True, referer=None):
+            self.calls.append(("transferit", url, verify))
+            return self.verdict or {
+                "status": "active",
+                "final_url": "https://cdn.example/transferit/movie.mp4",
+                "is_temporary": True, "expires_in": 3600.0,
+                "content_type": "video/mp4", "http_status": 206,
+                "size_bytes": 1500000000}
 
         def unwrap_direct_media(self, url, fetch=None, verify=True, referer=None):
             self.calls.append(("direct-media", url, verify))
@@ -4600,6 +4625,34 @@ seg-00002.ts
         self.assertEqual(resolvers.calls,
                          [("doodstream", "https://playmogo.com/e/abc123",
                            True)])
+
+    def test_resolve_live_source_routes_a_transferit_row_to_the_transferit_unwrapper(self):
+        """Repo-learnings item 5 (2026-12-09): a transfer.it share row
+        reaches unwrap_transferit — the pagalmovies TransferIt mirror
+        is MEGA's transfer front, and no play-time branch called it, so
+        the rows answered no_unwrapper. The verified verdict serves
+        even though the Stage-2 probe is stubbed to fail. Regression
+        pin: the branch first shipped without is_transferit_url on the
+        fake, and the swallowed AttributeError aborted the whole
+        dispatch, failing the seven routing tests after the transferit
+        branch in the chain (same failure as doodstream's)."""
+        embed = "https://transfer.it/t/AbC123xYz"
+        stored = self._embed_source("pagalmovies", "transferit", embed)
+        resolvers = self._FakeResolvers()
+        failing = {"ok": False, "kind": None, "mime": None, "size": None,
+                   "resumable": False, "renditions": [],
+                   "failure": "probe_error"}
+        with patch.object(fast_fetch, "_embed_resolvers",
+                          return_value=resolvers), \
+             patch.object(fast_fetch, "_stage2_probe",
+                          return_value=failing):
+            res = fast_fetch.resolve_live_source(stored["id"])
+
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"],
+                         "https://cdn.example/transferit/movie.mp4")
+        self.assertEqual(resolvers.calls,
+                         [("transferit", embed, True)])
 
     def test_resolve_live_source_routes_an_aryzap_vod_row_to_the_direct_media_unwrapper(self):
         """Phase 5 (2026-11-29): an aryzap-vod row reaches
