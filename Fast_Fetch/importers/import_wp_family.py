@@ -23,6 +23,15 @@ Measured on 2026-10-29 (see /tmp/new_site_candidates_20261028.json):
   the homepage pagination (/?page=N) collecting /movie/ links, and the only
   download route is /download/<slug> -> bfdl.link (?v=0/?v=1), which the
   importer now follows (see _follow_bollyflix_downloads).
+* hindidubbedmovies.pk — WordPress, movies sitemap 1,963 locs + series
+  sitemap 221 locs (measured 2026-12-09). A movie post already carries its
+  trembed iframe (`?trembed=0&trid=N&trtype=1`); following it one hop
+  yields the inner player iframe (vidsrcme.su on the Maidaan sample — the
+  inner player varies per title, so whatever the trembed page embeds is
+  captured, nothing hardcoded). A series page carries no player itself:
+  it links `/season/<slug>-N/` pages, each linking `/episode/.../` pages,
+  each episode page carrying its own trembed chain. The crawl follows
+  both hops; the trembed iframe itself stays banked beside the player.
 * animeworld.live — WP, 895 posts (550 in Anime/Movies/Series/Cartoon;
   Blog editorials excluded), Hindi-dub episode pages; the player is
   injected by page script, so only server-rendered iframes/anchors are stored.
@@ -1408,10 +1417,226 @@ def _bump(db_path: Path, loc: str, note: str, *, park: bool = False) -> None:
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# hindidubbedmovies trembed hop (measured 2026-12-09)
+# ---------------------------------------------------------------------------
+
+_TREMBED_RE = re.compile(r"https?://[^\"'\s<>]*[?&]trembed=\d+[^\"'\s<>]*", re.I)
+_HDM_SEASON_HREF_RE = re.compile(r"href=[\"']([^\"']*/season/[^\"']*)[\"']", re.I)
+_HDM_EPISODE_HREF_RE = re.compile(r"href=[\"']([^\"']*/episode/[^\"']*)[\"']", re.I)
+_HDM_SEASON_NUM_RE = re.compile(r"/season/[^/]*[-_](\d+)/?$", re.I)
+_HDM_EP_NUM_RE = re.compile(r"episode[-_ ]?(\d+)", re.I)
+_HDM_MAX_SEASONS = 10
+_HDM_MAX_EPISODES = 200
+
+
+def _hdm_trembed_urls(html: str) -> list[str]:
+    """Every `?trembed=` URL on the page, in order, deduped."""
+    urls: list[str] = []
+    for match in _TREMBED_RE.finditer(html or ""):
+        url = html_mod.unescape(match.group(0)).strip()
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _hdm_inner_players(html: str) -> list[str]:
+    """Inner iframe srcs on a fetched trembed page (the real player)."""
+    players: list[str] = []
+    for tag in IFRAME_TAG_RE.findall(html or ""):
+        for match in SRC_ATTR_RE.finditer(tag):
+            src = html_mod.unescape(_attr_value(match)).strip()
+            if not src or src in ("about:blank", "#"):
+                continue
+            if not src.startswith(("http://", "https://", "//")):
+                continue
+            if src.startswith("//"):
+                src = "https:" + src
+            if any(h in src for h in AD_HOSTS + TRAILER_HOSTS):
+                continue
+            if src not in players:
+                players.append(src)
+    return players
+
+
+def _hdm_follow_trembed(html: str, page_url: str, base: str | None = None,
+                        fetch=None) -> list[dict]:
+    """Follow hindidubbedmovies trembed iframes to the players they embed.
+
+    Returns [{"player_url", "season", "episode"}]. Movies: the page's own
+    trembed iframes. Series: the page links /season/ pages, each links
+    /episode/ pages, each episode page carries its own trembed chain.
+    The inner player varies per title (vidsrcme.su on the Maidaan sample),
+    so whatever the trembed page embeds is captured — nothing is
+    hardcoded. A failed hop is skipped, never fatal: the trembed iframe
+    itself is already banked by parse_page. ``fetch`` is
+    ``(url) -> (status, final, body)``; the default is :func:`http_get`.
+    """
+    if fetch is None:
+        fetch = http_get
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _from_trembeds(page_html: str, season, episode):
+        for trembed in _hdm_trembed_urls(page_html):
+            try:
+                status, _final, body = fetch(trembed)
+            except Exception:
+                continue
+            if status != 200 or not body:
+                continue
+            for player in _hdm_inner_players(body):
+                if player in seen:
+                    continue
+                seen.add(player)
+                out.append({"player_url": player, "season": season,
+                            "episode": episode})
+
+    _from_trembeds(html, None, None)
+    base_host = urllib.parse.urlsplit(base or page_url).hostname or ""
+    season_urls: list[str] = []
+    for href in _HDM_SEASON_HREF_RE.findall(html or ""):
+        url = urllib.parse.urljoin(page_url, html_mod.unescape(href))
+        if urllib.parse.urlsplit(url).hostname != base_host:
+            continue
+        if url not in season_urls:
+            season_urls.append(url)
+    for season_url in season_urls[:_HDM_MAX_SEASONS]:
+        season_m = _HDM_SEASON_NUM_RE.search(
+            urllib.parse.urlsplit(season_url).path)
+        season = int(season_m.group(1)) if season_m else None
+        try:
+            status, _final, season_body = fetch(season_url)
+        except Exception:
+            continue
+        if status != 200 or not season_body:
+            continue
+        ep_urls: list[str] = []
+        for href in _HDM_EPISODE_HREF_RE.findall(season_body):
+            url = urllib.parse.urljoin(season_url, html_mod.unescape(href))
+            if urllib.parse.urlsplit(url).hostname != base_host:
+                continue
+            if url not in ep_urls:
+                ep_urls.append(url)
+        for ep_url in ep_urls[:_HDM_MAX_EPISODES]:
+            ep_m = _HDM_EP_NUM_RE.search(ep_url)
+            episode = int(ep_m.group(1)) if ep_m else None
+            try:
+                status, _final, ep_body = fetch(ep_url)
+            except Exception:
+                continue
+            if status != 200 or not ep_body:
+                continue
+            _from_trembeds(ep_body, season, episode)
+    return out
+
+
+def _attach_hdm_players(post: dict, players: list[dict]) -> int:
+    """Add followed trembed players as iframe sources on the post.
+
+    A player with no episode number joins the release that already holds
+    the trembed iframe (same quality None + iframe); an episode player
+    gets its own release so its episode number is kept. Returns how many
+    player sources were added.
+    """
+    if not players:
+        return 0
+    releases = post.setdefault("releases", [])
+    added = 0
+    for entry in players:
+        player = entry["player_url"]
+        # Already banked on this post (a rescue-built post followed by the
+        # crawl attach, or the same player behind two trembed ids)?
+        if any(s.get("source_url") == player for rel in releases
+               for s in rel.get("sources") or []):
+            continue
+        host = urllib.parse.urlsplit(player).hostname or "embed"
+        episode = entry.get("episode")
+        season = entry.get("season")
+        target = None
+        if episode is None:
+            for rel in releases:
+                if rel.get("quality") is None and any(
+                        s.get("playback_type") == "iframe"
+                        for s in rel.get("sources") or []):
+                    target = rel
+                    break
+        if target is None:
+            target = {
+                "label": (f"Episode {episode} [Watch online]" if episode
+                          else "Watch online"),
+                "quality": None, "resolution": None, "size_bytes": None,
+                "season": season, "episode": episode, "sources": [],
+            }
+            releases.append(target)
+        target["sources"].append({
+            "source_name": host, "service": host, "resource_id": None,
+            "source_url": player, "final_url": None,
+            "playback_type": "iframe", "is_temporary": 0,
+            "status": "unverified",
+        })
+        added += 1
+    return added
+
+
+def _hdm_post_from_players(body: str, page_url: str, site: str,
+                           cfg: dict, players: list[dict]) -> dict | None:
+    """A post for a page parse_page declined (no server-rendered source)
+    whose trembed chain still yields players — a series page, which links
+    seasons and episodes but carries no player itself. Title and year come
+    from the page exactly as parse_page derives them; the releases come
+    from the followed players, one per episode."""
+    title_raw = _title_from_html(body, site, cfg)
+    title = _clean_title(title_raw, site)
+    slug = _slug_of(page_url)
+    if not title:
+        return None
+    year = _year_of(title, slug)
+    searchable = f"{title} {slug}"
+    season = _int_or_none(SEASON_RE, searchable)
+    episode = _int_or_none(EPISODE_RE, searchable)
+    # Episode players imply a series even when the page title never says
+    # so (a bare series name with a /season/ link).
+    is_series = (bool(SERIES_RE.search(searchable)) or bool(season or episode)
+                 or any(p.get("season") or p.get("episode") for p in players))
+    clean_title = re.sub(r"\s+", " ", YEAR_RE.sub("", title)).strip(" -–|")
+    canonical_key = fast_fetch.generate_canonical_key(clean_title, year)
+    if not canonical_key or canonical_key == "unknown":
+        return None
+    synopsis = _meta(body, OG_RE.format(name="description")) or \
+        _meta(body, META_RE.format(name="description"))
+    poster = _meta(body, OG_RE.format(name="image"))
+    post = {
+        "url": page_url,
+        "slug": slug,
+        "title": title,
+        "clean_title": clean_title,
+        "year": year,
+        "content_type": "series" if is_series else "movie",
+        "season_number": season if is_series else None,
+        "seasons": json.dumps([{"season": season, "episodes": []}])
+        if is_series and season else None,
+        "poster_url": poster or None,
+        "genres": None,
+        "synopsis": synopsis or None,
+        "languages": "Unknown",
+        "industry": "Unknown",
+        "country": "Unknown",
+        "is_18_plus": 1 if _is_adult(title, slug, synopsis) else 0,
+        "is_animated": 0,
+        "source_site": site,
+        "canonical_key": canonical_key,
+        "releases": [],
+    }
+    _attach_hdm_players(post, players)
+    return post if post["releases"] else None
+
+
 def crawl(site: str, db_path: Path | str, limit: int | None = None,
           delay: float = 0.5, verbose: bool = True,
           base_url: str | None = None,
-          registry_path: str | Path | None = None) -> dict:
+          registry_path: str | Path | None = None,
+          fetcher=None) -> dict:
     global STOP_REQUESTED
     STOP_REQUESTED = False
     _RATE_LIMITED.clear()
@@ -1457,7 +1682,7 @@ def crawl(site: str, db_path: Path | str, limit: int | None = None,
                       f" {totals['sources']} sources", flush=True)
             continue
         time.sleep(delay)
-        status, final, body = http_get(loc)
+        status, final, body = (fetcher or http_get)(loc)
         totals["pages"] += 1
         if status == RATE_LIMIT_STATUS:
             _RATE_LIMITED.set()
@@ -1486,15 +1711,41 @@ def crawl(site: str, db_path: Path | str, limit: int | None = None,
             totals["failed"] += 1
             continue
         if post is None:
-            _bump(db_path, loc, "no-playable-object", park=True)
-            totals["not_indexable"] += 1
-            totals["declined_by_reason"]["no-playable-object"] = \
-                totals["declined_by_reason"].get("no-playable-object", 0) + 1
-            continue
+            if site == "hindidubbedmovies":
+                # A series page carries no player itself, so parse_page
+                # declines it — but its season/episode chain may still
+                # yield players. Follow the chain before parking the row.
+                try:
+                    players = _hdm_follow_trembed(
+                        body, final or loc, cfg.get("base"),
+                        fetch=fetcher or http_get)
+                    if players:
+                        post = _hdm_post_from_players(
+                            body, final or loc, site, cfg, players)
+                except Exception:
+                    post = None
+            if post is None:
+                _bump(db_path, loc, "no-playable-object", park=True)
+                totals["not_indexable"] += 1
+                totals["declined_by_reason"]["no-playable-object"] = \
+                    totals["declined_by_reason"].get("no-playable-object", 0) + 1
+                continue
         if site == "bollyflix":
             # Resolve each /download/ bridge to its bfdl links before
             # staging, so the post carries the site's only download route.
             _follow_bollyflix_downloads(post)
+        if site == "hindidubbedmovies" and post is not None:
+            # The trembed iframe is banked by parse_page; follow it one
+            # hop to the player it embeds (and, for series, the season /
+            # episode chain). Best-effort: a failed hop never loses the
+            # post — the trembed bridge stays.
+            try:
+                players = _hdm_follow_trembed(
+                    body, final or loc, cfg.get("base"),
+                    fetch=fetcher or http_get)
+                _attach_hdm_players(post, players)
+            except Exception:
+                pass
         written = export_staging(db_path, site, [post])
         totals["posts"] += written["posts_written"]
         totals["releases"] += written["releases_written"]

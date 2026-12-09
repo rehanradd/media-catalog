@@ -57,6 +57,41 @@ PAGE_NO_PLAYER = """<html><head>
 <meta property="og:title" content="About Us">
 </head><body><h1>About</h1><p>Contact us.</p></body></html>"""
 
+HDM_MOVIE_PAGE = """<html><head>
+<meta property="og:title" content="Maidaan (2024) Hindi Dubbed Movie">
+<meta property="og:description" content="A football coach builds a team.">
+<meta property="og:image" content="https://hindidubbedmovies.pk/maidaan.jpg">
+</head><body>
+<h1>Maidaan (2024)</h1>
+<iframe src="https://hindidubbedmovies.pk/?trembed=0&trid=8&trtype=1"></iframe>
+<a href="https://cdn.example.com/maidaan-720p.mkv">Maidaan 2024 720p 1.2GB</a>
+</body></html>"""
+
+HDM_TREMBED_BODY = ('<html><body><iframe src="https://vidsrcme.su/embed/movie'
+                    '?tmdb=668340"></iframe></body></html>')
+
+HDM_SERIES_PAGE = """<html><head>
+<meta property="og:title" content="Heeramandi (2024) Hindi Dubbed Series">
+</head><body>
+<h1>Heeramandi (2024)</h1>
+<a href="https://hindidubbedmovies.pk/season/heeramandi-1/">Season 1</a>
+</body></html>"""
+
+HDM_SEASON_BODY = """<html><body>
+<a href="https://hindidubbedmovies.pk/episode/heeramandi-episode-1/">Episode 1</a>
+<a href="https://hindidubbedmovies.pk/episode/heeramandi-episode-2/">Episode 2</a>
+</body></html>"""
+
+
+def hdm_episode_body(episode: int) -> str:
+    return (f'<html><body><iframe src="https://hindidubbedmovies.pk/?trembed=0'
+            f'&trid={100 + episode}&trtype=1"></iframe></body></html>')
+
+
+def hdm_trembed_body(episode: int) -> str:
+    return ('<html><body><iframe src="https://vidsrcme.su/embed/tv?tmdb=1'
+            f'&s=1&e={episode}"></iframe></body></html>')
+
 
 class ParsePageTests(unittest.TestCase):
     def test_movie_page_splits_iframe_and_quality_anchors(self):
@@ -564,6 +599,129 @@ class DooplayTests(unittest.TestCase):
             with self.assertRaises(wp.RateLimited):
                 wp._dooplay_player_sources(
                     self.PAGE, "https://moviehax.run/movies/x/", wp.SITES["moviehax"])
+
+
+class HindidubbedmoviesTests(unittest.TestCase):
+    def test_follow_trembed_returns_the_inner_player(self):
+        def fake(url):
+            self.assertIn("trembed=0", url)
+            return 200, url, HDM_TREMBED_BODY
+
+        players = wp._hdm_follow_trembed(
+            HDM_MOVIE_PAGE, "https://hindidubbedmovies.pk/movies/maidaan-m/",
+            "https://hindidubbedmovies.pk", fetch=fake)
+        self.assertEqual(players, [{
+            "player_url": "https://vidsrcme.su/embed/movie?tmdb=668340",
+            "season": None, "episode": None}])
+
+    def test_follow_trembed_walks_the_series_chain(self):
+        def fake(url):
+            if "trembed=0" in url:
+                ep = int(url.split("trid=")[1].split("&")[0]) - 100
+                return 200, url, hdm_trembed_body(ep)
+            if "/season/" in url:
+                return 200, url, HDM_SEASON_BODY
+            if "/episode/" in url:
+                ep = int(url.rsplit("episode-", 1)[1].rstrip("/"))
+                return 200, url, hdm_episode_body(ep)
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        players = wp._hdm_follow_trembed(
+            HDM_SERIES_PAGE, "https://hindidubbedmovies.pk/series/heeramandi/",
+            "https://hindidubbedmovies.pk", fetch=fake)
+        self.assertEqual([(p["player_url"], p["season"], p["episode"])
+                          for p in players],
+                         [("https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=1", 1, 1),
+                          ("https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=2", 1, 2)])
+
+    def test_follow_trembed_skips_a_dead_hop(self):
+        players = wp._hdm_follow_trembed(
+            HDM_MOVIE_PAGE, "https://hindidubbedmovies.pk/movies/maidaan-m/",
+            "https://hindidubbedmovies.pk",
+            fetch=lambda url: (404, url, ""))
+        self.assertEqual(players, [])
+
+    def test_attach_movie_player_joins_the_trembed_release(self):
+        post = wp.parse_page(HDM_MOVIE_PAGE,
+                             "https://hindidubbedmovies.pk/movies/maidaan-m/",
+                             "hindidubbedmovies")
+        added = wp._attach_hdm_players(post, [{
+            "player_url": "https://vidsrcme.su/embed/movie?tmdb=668340",
+            "season": None, "episode": None}])
+        self.assertEqual(added, 1)
+        iframe_rel = [r for r in post["releases"]
+                      if r["sources"][0]["playback_type"] == "iframe"][0]
+        self.assertEqual([s["source_url"] for s in iframe_rel["sources"]],
+                         ["https://hindidubbedmovies.pk/?trembed=0&trid=8&trtype=1",
+                          "https://vidsrcme.su/embed/movie?tmdb=668340"])
+
+    def test_attach_episode_players_get_their_own_releases(self):
+        post = wp._hdm_post_from_players(
+            HDM_SERIES_PAGE, "https://hindidubbedmovies.pk/series/heeramandi/",
+            "hindidubbedmovies", wp.SITES["hindidubbedmovies"],
+            [{"player_url": "https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=1",
+              "season": 1, "episode": 1},
+             {"player_url": "https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=2",
+              "season": 1, "episode": 2}])
+        self.assertIsNotNone(post)
+        self.assertEqual(post["content_type"], "series")
+        self.assertEqual([(r["episode"], r["sources"][0]["source_url"])
+                          for r in post["releases"]],
+                         [(1, "https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=1"),
+                          (2, "https://vidsrcme.su/embed/tv?tmdb=1&s=1&e=2")])
+
+    def _seed(self, db, loc):
+        conn = sqlite3.connect(db)
+        try:
+            wp.ensure_schema(conn)
+            conn.execute("INSERT INTO sitemap_cache (loc, scraped) VALUES (?, 0)",
+                         (loc,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_crawl_follows_trembed_for_a_movie(self):
+        def fake(url):
+            if "trembed=0" in url:
+                return 200, url, HDM_TREMBED_BODY
+            return 200, url, HDM_MOVIE_PAGE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "hdm.db"
+            self._seed(db, "https://hindidubbedmovies.pk/movies/maidaan-m/")
+            totals = wp.crawl("hindidubbedmovies", db, delay=0, verbose=False,
+                              fetcher=fake)
+            self.assertEqual((totals["posts"], totals["sources"]), (1, 3))
+            conn = sqlite3.connect(db)
+            try:
+                urls = [r[0] for r in conn.execute(
+                    "SELECT source_url FROM sources ORDER BY source_url").fetchall()]
+            finally:
+                conn.close()
+            self.assertIn("https://vidsrcme.su/embed/movie?tmdb=668340", urls)
+            self.assertIn("https://hindidubbedmovies.pk/?trembed=0&trid=8&trtype=1",
+                          urls)
+
+    def test_crawl_rescues_a_series_page_with_no_player(self):
+        def fake(url):
+            if "trembed=0" in url:
+                ep = int(url.split("trid=")[1].split("&")[0]) - 100
+                return 200, url, hdm_trembed_body(ep)
+            if "/season/" in url:
+                return 200, url, HDM_SEASON_BODY
+            if "/episode/" in url:
+                ep = int(url.rsplit("episode-", 1)[1].rstrip("/"))
+                return 200, url, hdm_episode_body(ep)
+            return 200, url, HDM_SERIES_PAGE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "hdm.db"
+            self._seed(db, "https://hindidubbedmovies.pk/series/heeramandi/")
+            totals = wp.crawl("hindidubbedmovies", db, delay=0, verbose=False,
+                              fetcher=fake)
+            self.assertEqual((totals["posts"], totals["releases"],
+                              totals["sources"]), (1, 2, 2))
+            self.assertEqual(totals["not_indexable"], 0)
 
 
 class ExportStagingTests(unittest.TestCase):
