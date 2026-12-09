@@ -12142,7 +12142,17 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
     # only the fresh unwrap runs; if it fails, the old record stands
     # (the fall-through does not refresh it) and the sibling failover
     # below still runs.
-    _remintable = bool(src["is_temporary"]) and (
+    #
+    # Server re-mint (2026-12-09): the same logic reaches a PERMANENT
+    # copy when the row's own measured expiry has passed — then the
+    # record names the expired token, not the source, exactly as for a
+    # temporary copy, and the bridge is alive to mint from. A
+    # permanent copy with no measured expiry (or one still in the
+    # future) keeps the skip: nothing proves the failure was an
+    # expiry, so the record still names the file.
+    _expired_mint = (observed_expiry["expires_in"] is not None
+                     and observed_expiry["expires_in"] <= 0)
+    _remintable = (bool(src["is_temporary"]) or _expired_mint) and (
         is_bridge_url(source_u)
         or (bool(src.get("source_url"))
             and src.get("source_url") != src.get("final_url")))

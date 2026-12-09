@@ -307,6 +307,79 @@ class BankDefectsResolveTests(unittest.TestCase):
         fetched = [url for url, _h, _m in fake.calls]
         self.assertNotIn(embed, fetched, fetched)
 
+    # -- server re-mint (2026-12-09): an expired mint re-resolves ------
+
+    def test_negative_hit_remints_permanent_copy_with_past_ledger_expiry(self):
+        """Server re-mint (b): a PERMANENT copy whose measured ledger
+        expiry has passed carries a record that names the expired token,
+        not a dead source — so the fresh unwrap still runs (the bridge
+        re-mints) instead of skipping to a 404. The row's own expiry is
+        the evidence: without it the skip below still holds."""
+        embed = "https://sbbrisk.com/e/testid123"
+        fake = self._packer_script(embed, MASTER_URL)
+        source_id = self._save_source("sbbrisk", embed, final_url=OLD_URL,
+                                      is_temporary=0)
+        self._set_row(source_id, last_failed_at=time.time() - 60,
+                      failure_class="unwrap_failed",
+                      failure_resolver_v=fast_fetch.RESOLVER_VERSION,
+                      expires_at=time.time() - 3600)
+        with patch.object(hr, "http_request", fake), \
+             patch.object(hr, "unwrap_streamwish",
+                          side_effect=AssertionError(
+                              "sbbrisk must not reach unwrap_streamwish")):
+            res = fast_fetch.resolve_live_source(source_id)
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"], MASTER_URL, res)
+        self.assertFalse(res["cached"], res)
+        fetched = [url for url, _h, _m in fake.calls]
+        self.assertIn(embed, fetched, fetched)
+        row = self._row(source_id)
+        self.assertEqual(row["final_url"], MASTER_URL, row)
+        self.assertIsNone(row["last_failed_at"], row)
+        self.assertIsNone(row["failure_class"], row)
+
+    def test_negative_hit_still_skips_permanent_copy_without_measured_expiry(self):
+        """Scope guard for (b): the same permanent copy with NO measured
+        ledger expiry keeps the skip — the record names the file, not a
+        token, so nothing proves the failure was an expiry. The embed is
+        never fetched and the answer is no_playable_source."""
+        embed = "https://sbbrisk.com/e/testid123"
+        fake = self._packer_script(embed, MASTER_URL)
+        source_id = self._save_source("sbbrisk", embed, final_url=OLD_URL,
+                                      is_temporary=0)
+        self._set_row(source_id, last_failed_at=time.time() - 60,
+                      failure_class="unwrap_failed",
+                      failure_resolver_v=fast_fetch.RESOLVER_VERSION,
+                      expires_at=None)
+        with patch.object(hr, "http_request", fake):
+            res = fast_fetch.resolve_live_source(source_id)
+        self.assertFalse(res["success"], res)
+        fetched = [url for url, _h, _m in fake.calls]
+        self.assertNotIn(embed, fetched, fetched)
+
+    def test_negative_hit_still_404s_when_bridge_is_genuinely_gone(self):
+        """Server re-mint (b2): the re-mint attempt runs, but the bridge
+        itself is dead (the embed 404s) — so the answer stays an honest
+        no_playable_source, never a stale URL. The re-mint cures an
+        expired token; it does not resurrect a gone source."""
+        embed = "https://sbbrisk.com/e/testid123"
+        fake = _scripted_http({embed: (404, b"", {})})
+        source_id = self._save_source("sbbrisk", embed, final_url=OLD_URL,
+                                      is_temporary=0)
+        self._set_row(source_id, last_failed_at=time.time() - 60,
+                      failure_class="unwrap_failed",
+                      failure_resolver_v=fast_fetch.RESOLVER_VERSION,
+                      expires_at=time.time() - 3600)
+        with patch.object(hr, "http_request", fake), \
+             patch.object(hr, "unwrap_streamwish",
+                          side_effect=AssertionError(
+                              "sbbrisk must not reach unwrap_streamwish")):
+            res = fast_fetch.resolve_live_source(source_id)
+        self.assertFalse(res["success"], res)
+        self.assertEqual(res.get("code"), "no_playable_source", res)
+        fetched = [url for url, _h, _m in fake.calls]
+        self.assertIn(embed, fetched, fetched)
+
     def test_negative_hit_still_skips_temporary_copy_without_bridge(self):
         """A temporary copy whose stored URL IS the bridge (source_url
         == final_url, and the URL is not a recognised bridge) has

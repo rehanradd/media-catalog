@@ -8040,9 +8040,50 @@ def _schedule_async_recheck(source_id, *, want, hit, prober=None,
     return thread
 
 
+def _redirector_mint_is_fresh(hit, *, now=None):
+    """True when a banked hit may be 302'd by a redirector press.
+
+    Server re-mint (2026-12-09): the app re-presses the SAME handle
+    when its signed mint expires mid-play / mid-download, and the
+    redirector must answer with a FRESHLY minted upstream URL — never
+    the stored one. The bank's own horizon (``reverify_after``) cannot
+    prove that: its 120 s floor keeps a row lookup-servable past a
+    short mint's death, and its 6 h / 24 h heuristic horizons outlive
+    an opaque token by hours. A redirector press serves the banked
+    mint only while the mint is provably live:
+
+    * a known expiry already past (less the 60 s reverify margin) is
+      never served — the mint is dead, whatever the row's age;
+    * otherwise the bank-time probe's fresh-verdict window (600 s)
+      bounds it: a mint banked longer ago may have died at an unknown
+      instant, so the press re-resolves instead of replaying it.
+
+    A permanent direct file (category A, no expiry) has no mint to
+    refresh — the stored URL IS the file, and a live re-resolve would
+    return the same address — so it serves at any age. A row with no
+    timestamp fails open (serve), matching ``recheck_banked``'s unaged
+    rule: a cache anomaly must never break playback. An expired mint
+    is still refused: the expiry is evidence, the missing timestamp
+    is not.
+    """
+    moment = time.time() if now is None else float(now)
+    expires_at = serve_verify._epoch_of(hit.get("expires_at"))
+    if expires_at is not None:
+        import resolved_cache
+        if moment >= expires_at - resolved_cache.REVERIFY_MARGIN_SECONDS:
+            return False
+    resolved_at = serve_verify._epoch_of(hit.get("resolved_at"))
+    if resolved_at is not None \
+            and moment - resolved_at > serve_verify.VERIFIED_FRESHNESS_S:
+        if expires_at is None and str(hit.get("category") or "") == "A":
+            return True
+        return False
+    return True
+
+
 def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
                          prober=None, client_ip=None, diagnosis=None,
-                         timing=None, ops_conn=None):
+                         timing=None, ops_conn=None, redirector=False):
     """The banked row servable right now, or None (H4 R9).
 
     ``resolved_cache.lookup_cache`` plus the serve-time re-probe: a fresh
@@ -8071,6 +8112,15 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
     it is passed through to the background recheck too, so the async path
     is testable. A fault anywhere here is fail-open: a cache problem must
     never break playback, so the row is served and the press path decides.
+
+    ``redirector`` marks a real 302 press (the player / downloader
+    re-pressing the same handle): the hit is served only while its mint
+    is provably live (see ``_redirector_mint_is_fresh``), so a re-press
+    past the mint's death re-resolves instead of replaying the dead
+    URL. A ``redirect=0`` descriptor press leaves it False and serves
+    the bank as before — the rule is the redirector's only. A refused
+    hit reads as a cache miss, with ``diagnosis["lookup"]`` set to
+    ``"stale_mint"`` when a diagnosis dict was passed.
 
     ``diagnosis`` is an optional out-param dict (stream-404 logging):
     ``diagnosis["lookup"]`` carries the lookup-cache miss reason and
@@ -8118,6 +8168,14 @@ def _servable_banked_hit(conn, source_id, *, want="watch", now=None,
     if hit is None:
         if diagnosis is not None:
             diagnosis.setdefault("lookup", "miss")
+        return None
+    if redirector and not _redirector_mint_is_fresh(hit, now=now):
+        # Server re-mint (2026-12-09): the banked mint is not provably
+        # live — expired, or banked too long ago to trust — so this
+        # press re-resolves instead of 302-ing the stored URL. Reads as
+        # a cache miss; the live resolver mints fresh below.
+        if diagnosis is not None:
+            diagnosis["lookup"] = "stale_mint"
         return None
     _recheck_started = time.monotonic()
     try:
@@ -9895,7 +9953,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 conn, int(source_id), want="watch",
                                 client_ip=_press_client_ip(self),
                                 diagnosis=stream_diag,
-                                timing=stream_timing, ops_conn=ops_conn)
+                                timing=stream_timing, ops_conn=ops_conn,
+                                redirector=redirect_flag in (
+                                    "1", "true", "yes"))
                         if hit is not None:
                             # Fill-hit measurement (play-fast §2 (j)):
                             # one aggregate counter bump per served press
@@ -10218,6 +10278,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # The hit is injected as a resolver-shaped `res`, so the shortener
             # waterfall and attachment-header logic run identically for it:
             # monetization cannot be skipped by a warm cache.
+            # The redirect flag is read here, before the lookup, so a
+            # 302 press can refuse a stale mint at the bank (see
+            # `_redirector_mint_is_fresh`); the split below reuses it.
+            redirect_flag = query_params.get("redirect", ["1"])[0]
             res = None
             if not full:
                 hit = None
@@ -10231,7 +10295,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             hit = _servable_banked_hit(
                                 conn, int(source_id), want="download",
                                 client_ip=_press_client_ip(self),
-                                ops_conn=ops_conn)
+                                ops_conn=ops_conn,
+                                redirector=redirect_flag in (
+                                    "1", "true", "yes"))
                         if hit is not None and hit.get("kind") == "file":
                             # Fill-hit measurement (play-fast §2 (j)): one
                             # aggregate counter bump per served download
@@ -10357,8 +10423,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 ops_conn, int(source_id), res)
                     except Exception:      # noqa: BLE001
                         pass
-
-            redirect_flag = query_params.get("redirect", ["1"])[0]
 
             if res.get("success") and res.get("url"):
                 # Sweep 2026-11-30: a non-ASCII file URL would raise

@@ -36,6 +36,12 @@ name: 🐍 Backend CI — Stdlib Python Tests
 #     - Fast_Fetch/test_tiers.py             (one winner per quality band)
 #     - Fast_Fetch/test_catalog_api.py       (v1 read layer)
 #     - Fast_Fetch/test_bundle_handles.py    (Session 111: bundle handles name ledger rows)
+#     - Fast_Fetch/test_server_remint.py    (server re-mint 2026-12-09:
+#                                             redirector mints fresh per
+#                                             press; resolveStream on an
+#                                             expired handle re-resolves +
+#                                             refreshes the bank;
+#                                             genuinely-gone still 404s)
 #     - Fast_Fetch/test_provenance_stamping.py(ingest-time provenance)
 #     - Fast_Fetch/test_merge_catalogs.py    (staging → unified merge)
 #     - Fast_Fetch/test_merge_union.py       (merge-code twin fix, dedup §4:
@@ -597,6 +603,15 @@ jobs:
       # plus the NULL-ledger shape and the /resolve + /feed.m3u guards.
       - name: 🧪 test_bundle_handles.py
         run: python3 -S Fast_Fetch/test_bundle_handles.py
+
+      # Server re-mint (2026-12-09, app G2): a redirector press mints
+      # fresh — a banked URL whose mint is not provably live is never
+      # 302'd — and resolveStream (redirect=0) on an expired-but-alive
+      # handle re-resolves and refreshes the bank, while a genuinely
+      # gone source still 404s. Offline — temp DB, real loopback
+      # socket server, stubbed resolver / packer harness, no network.
+      - name: 🧪 test_server_remint.py
+        run: python3 -S Fast_Fetch/test_server_remint.py
 
       - name: 🧪 test_provenance_stamping.py
         run: python3 -S Fast_Fetch/test_provenance_stamping.py
