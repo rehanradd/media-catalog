@@ -7219,5 +7219,176 @@ https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_l/index-v1-a1.m3u8?t=T
                         result["notes"])
 
 
+class TestHarpalgeoAmp(unittest.TestCase):
+    """HarPal Geo via AMP (re-verify §5 item 2, Lane D).
+
+    Live chain proved 2026-12-09 on Nashtar Ep26
+    (/program/Nashtar/26816): episode page 200 (303,721 B) with the
+    amphtml link to the Cloudways origin's /amp/program/Nashtar/26816;
+    AMP page 200 (28,619 B) exposing the 5centscdn playlist URL;
+    playlist 206, 831 B, valid #EXTM3U, 1280x720 / 854x480 / 426x240.
+    The fixtures below are that shape with the host shortened; every
+    fetch is mocked, nothing here touches the network.
+    """
+
+    EPISODE_URL = "https://harpalgeo.tv/program/Nashtar/26816"
+    AMP_URL = ("https://phpstack-1262058-4541515.cloudwaysapps.com"
+               "/amp/program/Nashtar/26816")
+    MASTER_URL = ("https://vjgnbjkgo97y-hls-push.5centscdn.com/mp4/raw/128/129/"
+                  "4-ed2d5f50-c099-415c-a993-e2e30c4732db_combined.smil/"
+                  "playlist.m3u8")
+
+    EPISODE_HTML = """
+    <html><head>
+    <link rel="amphtml" href="https://phpstack-1262058-4541515.cloudwaysapps.com/amp/program/Nashtar/26816">
+    <title>Nashtar Episode 26 | Har Pal Geo - 31st Oct 2026</title>
+    </head><body><div class="player"></div></body></html>
+    """
+
+    AMP_HTML = """
+    <html><head><title>Nashtar Episode 26 | AMP</title></head><body>
+    <amp-video src="https://players.brightcove.net/6100381078001/0OVMoG5r1_default/index.html?videoId=https://vjgnbjkgo97y-hls-push.5centscdn.com/mp4/raw/128/129/4-ed2d5f50-c099-415c-a993-e2e30c4732db_combined.smil/playlist.m3u8"></amp-video>
+    <a href="https://vod.jeem.tv/videoplayer.php?site=thenews&video=https://vjgnbjkgo97y-hls-push.5centscdn.com/mp4/raw/128/129/4-ed2d5f50-c099-415c-a993-e2e30c4732db_combined.smil/playlist.m3u8&id=1960170524">watch</a>
+    </body></html>
+    """
+
+    MASTER_PLAYLIST = """#EXTM3U
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1244662,RESOLUTION=1280x720,FRAME-RATE=30.000,CODECS="avc1.640029,mp4a.40.2",VIDEO-RANGE=SDR
+index-v1-a1.m3u8
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=726774,RESOLUTION=854x480,FRAME-RATE=30.000,CODECS="avc1.640029,mp4a.40.2",VIDEO-RANGE=SDR
+index-v2-a1.m3u8
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=341924,RESOLUTION=426x240,FRAME-RATE=30.000,CODECS="avc1.640029,mp4a.40.2",VIDEO-RANGE=SDR
+index-v3-a1.m3u8
+
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=438861,RESOLUTION=1280x720,CODECS="avc1.640029",URI="iframes-v1-a1.m3u8",VIDEO-RANGE=SDR
+"""
+
+    def _fake_fetch(self, pages):
+        def fetch(url, timeout=15, max_retries=0):
+            body = pages.get(url)
+            if body is None:
+                return 404, url, ""
+            return 200, url, body
+        return fetch
+
+    def _fake_probe(self, url, referer):
+        return {"status": "active", "http_status": 206,
+                "content_type": "application/vnd.apple.mpegurl",
+                "size_bytes": len(self.MASTER_PLAYLIST),
+                "is_playlist": True,
+                "renditions": fast_fetch.harpalgeo_renditions(
+                    self.MASTER_PLAYLIST, url),
+                "reason": "HLS master playlist"}
+
+    def _chain_pages(self, episode_html=None, amp_html=None):
+        return {
+            self.EPISODE_URL: (episode_html if episode_html is not None
+                               else self.EPISODE_HTML),
+            self.AMP_URL: amp_html if amp_html is not None else self.AMP_HTML,
+        }
+
+    def test_full_chain_reaches_the_master_with_renditions(self):
+        result = fast_fetch.unwrap_harpalgeo(
+            self.EPISODE_URL, _fetch=self._fake_fetch(self._chain_pages()),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(result["amp_url"], self.AMP_URL, result)
+        self.assertFalse(result["is_temporary"], result)
+        self.assertIsNone(result["expires_in"], result)
+        renditions = result["renditions"]
+        self.assertEqual([r["resolution"] for r in renditions],
+                         ["1280x720", "854x480", "426x240"])
+        self.assertEqual([r["bandwidth"] for r in renditions],
+                         [1244662, 726774, 341924])
+        self.assertTrue(all(r["uri"].startswith(self.MASTER_URL.rsplit(
+            "/", 1)[0] + "/") for r in renditions))
+        self.assertEqual(result["sources"][0]["mime"],
+                         "application/vnd.apple.mpegurl")
+
+    def test_wrapper_urls_are_never_taken_for_the_stream(self):
+        # The AMP fixture carries the playlist ONLY inside Brightcove /
+        # jeem wrapper URLs; the extractor must return the 5centscdn URL
+        # itself, never the wrapper.
+        self.assertEqual(
+            fast_fetch.extract_harpalgeo_stream(self.AMP_HTML),
+            self.MASTER_URL)
+        wrapper_only = (
+            '<a href="https://players.brightcove.net/6100381078001/x/index.html'
+            '?videoId=https://example.com/other/playlist.m3u8">watch</a>')
+        self.assertEqual(
+            fast_fetch.extract_harpalgeo_stream(wrapper_only), "")
+
+    def test_renditions_are_parsed_from_the_live_shaped_master(self):
+        renditions = fast_fetch.harpalgeo_renditions(
+            self.MASTER_PLAYLIST, self.MASTER_URL)
+        self.assertEqual(len(renditions), 3)
+        self.assertEqual(renditions[0]["resolution"], "1280x720")
+        self.assertEqual(renditions[0]["bandwidth"], 1244662)
+        self.assertEqual(renditions[0]["uri"],
+                         self.MASTER_URL.rsplit("/", 1)[0] + "/index-v1-a1.m3u8")
+        self.assertEqual(renditions[2]["resolution"], "426x240")
+        self.assertEqual(fast_fetch.harpalgeo_renditions(""), [])
+        self.assertEqual(
+            fast_fetch.harpalgeo_renditions("#EXTM3U\n#EXT-X-VERSION:3\n"),
+            [])
+
+    def test_episode_page_without_amphtml_falls_back_to_its_own_m3u8(self):
+        episode_html = (
+            '<html><head><title>Nashtar Episode 26</title></head><body>'
+            '<video><source src="%s"></video></body></html>' % self.MASTER_URL)
+        result = fast_fetch.unwrap_harpalgeo(
+            self.EPISODE_URL,
+            _fetch=self._fake_fetch({self.EPISODE_URL: episode_html}),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(result["amp_url"], "", result)
+        self.assertIn("episode page itself", " ".join(result["notes"]))
+
+    def test_episode_page_with_neither_link_nor_stream_is_unknown(self):
+        result = fast_fetch.unwrap_harpalgeo(
+            self.EPISODE_URL,
+            _fetch=self._fake_fetch(
+                {self.EPISODE_URL: "<html><body>no player here</body></html>"}),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(result["final_url"], "", result)
+
+    def test_non_harpalgeo_url_is_unknown_not_a_fetch(self):
+        calls = []
+
+        def fetch(url, timeout=15, max_retries=0):
+            calls.append(url)
+            return 200, url, ""
+        result = fast_fetch.unwrap_harpalgeo(
+            "https://example.com/program/Nashtar/26816",
+            _fetch=fetch, _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(calls, [])
+
+    def test_amp_page_without_stream_is_unknown(self):
+        result = fast_fetch.unwrap_harpalgeo(
+            self.EPISODE_URL,
+            _fetch=self._fake_fetch(self._chain_pages(
+                amp_html="<html><body>no video here</body></html>")),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(result["final_url"], "", result)
+
+    def test_verify_false_extracts_without_probing(self):
+        probe_calls = []
+
+        def probe(url, referer):
+            probe_calls.append(url)
+            return self._fake_probe(url, referer)
+        result = fast_fetch.unwrap_harpalgeo(
+            self.EPISODE_URL, verify=False,
+            _fetch=self._fake_fetch(self._chain_pages()), _probe=probe)
+        self.assertEqual(result["status"], "unverified", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(probe_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

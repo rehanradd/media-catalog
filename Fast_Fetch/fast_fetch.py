@@ -7079,7 +7079,267 @@ def unwrap_vidmoly_trembed(post_url: str, post_html: str | None = None,
     verdict["post_id"] = post_id
     verdict["trembed_url"] = trembed_url
     return verdict
+#: HarPal Geo via AMP (re-verify §5 item 2, Lane D, 2026-12-09): the
+#: episode page carries `<link rel="amphtml"
+#: href="https://<origin>/amp/program/<Show>/<id>">` and the AMP page
+#: exposes the direct 5centscdn HLS URL in plain HTML — inside the
+#: Brightcove / vod.jeem.tv wrapper URLs, so the 5centscdn URL is
+#: matched as a substring of them, never the wrapper itself. The
+#: rendered episode page shows no video under a headless browser (the
+#: player XHR never fires), so the AMP page is the headless route. No
+#: token and no expiry seen on the playlist URL (the same URL at 00:41
+#: UTC and 01:20 UTC 9 Dec), so the master is not temporary — but the
+#: 5centscdn host is per-file, so the resolver re-derives it per press
+#: and never banks the host. Live TV (/live) is out of scope: its player
+#: URL never fires headlessly (video.js MEDIA_ERR_SRC_NOT_SUPPORTED).
+HARPALGEO_AMPHTML_RE = re.compile(
+    r"""<link\b[^>]*?\brel=["']amphtml["'][^>]*?\bhref=["']([^"']+)["']""",
+    re.I)
+HARPALGEO_AMPHTML_RE_ALT = re.compile(
+    r"""<link\b[^>]*?\bhref=["']([^"']+)["'][^>]*?\brel=["']amphtml["']""",
+    re.I)
+HARPALGEO_5CENTSCDN_M3U8_RE = re.compile(
+    r"""https?://[A-Za-z0-9.-]*5centscdn\.com/[^\s"'<>]*?playlist\.m3u8""",
+    re.I)
+#: A plain .m3u8 whose own path ends in .m3u8 (a query string is
+#: allowed) — a wrapper URL that merely carries a .m3u8 as a
+#: ?videoId= parameter does not match, so a Brightcove
+#: index.html?videoId=<m3u8> is never taken for the stream itself.
+HARPALGEO_PLAIN_M3U8_RE = re.compile(
+    r"""https?://[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?""", re.I)
+#: One KEY=value (quoted or bare) inside an #EXT-X-STREAM-INF /
+#: #EXT-X-MEDIA attribute list — the same shape the vidmoly audio
+#: parser uses, kept local so this resolver does not depend on it.
+HARPALGEO_MEDIA_ATTR_RE = re.compile(r"""([A-Z0-9-]+)=("[^"]*"|[^,"]+)""")
 
+
+def extract_harpalgeo_amp_url(episode_html: str, episode_url: str) -> str:
+    """The amphtml link on a HarPal Geo episode page, or "" when it has none."""
+    match = (HARPALGEO_AMPHTML_RE.search(episode_html or "")
+             or HARPALGEO_AMPHTML_RE_ALT.search(episode_html or ""))
+    if not match:
+        return ""
+    return urllib.parse.urljoin(episode_url or "", match.group(1).strip())
+
+
+def extract_harpalgeo_stream(page_html: str) -> str:
+    """The 5centscdn playlist URL in a HarPal Geo page, or "" when absent.
+
+    The 5centscdn URL wins (it is the stream itself, even when it only
+    appears as the videoId=/video= parameter of a wrapper URL); a plain
+    .m3u8 whose own path ends in .m3u8 is the fallback for pages that
+    print the playlist directly. A wrapper URL is never returned.
+    """
+    match = HARPALGEO_5CENTSCDN_M3U8_RE.search(page_html or "")
+    if match:
+        return html_module.unescape(match.group(0))
+    for candidate in HARPALGEO_PLAIN_M3U8_RE.finditer(page_html or ""):
+        url = html_module.unescape(candidate.group(0))
+        if urllib.parse.urlsplit(url).path.lower().endswith(".m3u8"):
+            return url
+    return ""
+
+
+def harpalgeo_renditions(playlist_text: str, playlist_url: str = "") -> list[dict]:
+    """The #EXT-X-STREAM-INF renditions of a HarPal Geo master playlist.
+
+    Each entry is {bandwidth, resolution, uri}: the variants the master
+    publishes (Nashtar Ep26, 2026-12-09: 1280x720 @1,244,662 bps,
+    854x480 @726,774 bps, 426x240 @341,924 bps). A rendition with no
+    following URI names no playable variant and is skipped. Relative
+    URIs resolve against the playlist URL.
+    """
+    renditions: list[dict] = []
+    lines = (playlist_text or "").splitlines()
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line.startswith("#EXT-X-STREAM-INF:"):
+            continue
+        attrs: dict[str, str] = {}
+        for match in HARPALGEO_MEDIA_ATTR_RE.finditer(
+                line[len("#EXT-X-STREAM-INF:"):]):
+            attrs[match.group(1)] = match.group(2).strip('"')
+        uri = ""
+        if index + 1 < len(lines):
+            following = lines[index + 1].strip()
+            if following and not following.startswith("#"):
+                uri = following
+        if not uri:
+            continue
+        if playlist_url:
+            uri = urllib.parse.urljoin(playlist_url, uri)
+        bandwidth = attrs.get("BANDWIDTH", "")
+        renditions.append({
+            "bandwidth": int(bandwidth) if bandwidth.isdigit() else None,
+            "resolution": attrs.get("RESOLUTION", ""),
+            "uri": uri,
+        })
+    return renditions
+
+
+def _harpalgeo_probe_playlist(url: str, referer: str, timeout: int = 10) -> dict:
+    """One capped Range read of a HarPal Geo master playlist.
+
+    Returns the `_vidmoly_probe_playlist` verdict subset this unwrapper
+    needs: {status, http_status, content_type, size_bytes, is_playlist,
+    renditions, reason}. A 200/206 whose Content-Type is mpegurl, or
+    whose first bytes are #EXTM3U, is a live playlist. The live master
+    answers 206 with the whole 831 B manifest, so the read is capped at
+    4 KB and the body is never a download. `harpalgeo_renditions`
+    reads the variants off the same body. No Referer is required on the
+    live host (proven without one), but it is sent anyway — it is the
+    episode page, and an edge that starts checking it then still passes.
+    """
+    headers = {"User-Agent": USER_AGENT, "Range": "bytes=0-4095",
+               "Referer": referer}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read(4097)
+            status = resp.status
+            content_type = (resp.headers.get("Content-Type") or ""
+                            ).split(";")[0].strip().lower()
+    except urllib.error.HTTPError as exc:
+        return {"status": ("dead" if exc.code in (404, 410)
+                           else "blocked" if exc.code in (401, 403, 429)
+                           else "unknown"),
+                "http_status": exc.code, "content_type": "",
+                "size_bytes": None, "is_playlist": False,
+                "renditions": [],
+                "reason": f"HTTP {exc.code}"}
+    except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+        return {"status": "unknown", "http_status": 0, "content_type": "",
+                "size_bytes": None, "is_playlist": False,
+                "renditions": [],
+                "reason": f"{type(exc).__name__}: {str(exc)[:80]}"}
+    is_playlist = ("mpegurl" in content_type or "m3u8" in content_type
+                   or body[:7] == b"#EXTM3U")
+    renditions = (harpalgeo_renditions(body.decode("utf-8", "ignore"), url)
+                  if is_playlist else [])
+    if status in (200, 206) and is_playlist:
+        return {"status": "active", "http_status": status,
+                "content_type": content_type, "size_bytes": len(body),
+                "is_playlist": True, "renditions": renditions,
+                "reason": "HLS master playlist"}
+    if status in (200, 206):
+        return {"status": "unknown", "http_status": status,
+                "content_type": content_type, "size_bytes": len(body),
+                "is_playlist": False, "renditions": [],
+                "reason": f"{status} {content_type or 'no content-type'}"}
+    return {"status": ("blocked" if status in (401, 403, 429)
+                       else "dead" if status in (404, 410) else "unknown"),
+            "http_status": status, "content_type": content_type,
+            "size_bytes": len(body), "is_playlist": False,
+            "renditions": [],
+            "reason": f"HTTP {status}"}
+
+
+def unwrap_harpalgeo(episode_url: str, verify: bool = True, *, _fetch=None,
+                     _probe=None) -> dict:
+    """HarPal Geo episode page -> AMP page -> 5centscdn HLS master.
+
+    One GET of the episode page, read its amphtml link, one GET of the
+    AMP page, read the 5centscdn playlist URL out of it, one capped Range
+    probe of the playlist. The probe accepts an HLS master as playable
+    media — that is the whole point of this host. `verify=False`
+    extracts only and answers "unverified".
+
+    Live shape (Mumbai VM, 2026-12-09, Nashtar Ep26
+    /program/Nashtar/26816): episode page 200 (303,721 B) with the
+    amphtml link to the Cloudways origin's /amp/program/Nashtar/26816;
+    AMP page 200 (28,619 B) exposing the 5centscdn playlist URL;
+    playlist 206, 831 B, valid #EXTM3U, 1280x720 / 854x480 / 426x240.
+    No token or expiry on the playlist URL, so `is_temporary` is False
+    and the master is re-derived per press, never banked long-term. A
+    verify failure is "unknown"/"blocked"/"dead" from the probe's own
+    status map — never a guessed "active". An episode page with no
+    amphtml link falls back to a .m3u8 printed on the episode page
+    itself (the raw HTML still carries it, measured 2026-11-09 and
+    2026-12-09); a page with neither answers "unknown".
+
+    `_fetch` / `_probe` are the two network edges, injectable so the
+    parsing and the trust decision are testable offline. `_fetch`
+    follows the `http_get` contract and returns (status, final_url, html).
+    """
+    fetch = _fetch or http_get
+    probe = _probe or _harpalgeo_probe_playlist
+    result = {"service": "harpalgeo", "embed_url": episode_url or "",
+              "final_url": "", "is_temporary": False, "expires_in": None,
+              "status": "unverified", "notes": [], "sources": [],
+              "renditions": [], "amp_url": "",
+              "http_status": None, "content_type": "", "size_bytes": None}
+    if not episode_url or "harpalgeo" not in (episode_url or "").lower():
+        result["status"] = "unknown"
+        result["notes"].append("not a harpalgeo URL")
+        return result
+    try:
+        status, _final, page = fetch(episode_url, timeout=15, max_retries=0)
+    except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+        result["status"] = "unknown"
+        result["http_status"] = 0
+        result["notes"].append(f"episode fetch failed: {type(exc).__name__}")
+        return result
+    result["http_status"] = status
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"episode page HTTP {status}")
+        return result
+    episode_html = page if isinstance(page, str) else (page or b"").decode(
+        "utf-8", "ignore")
+    media = ""
+    amp_url = extract_harpalgeo_amp_url(episode_html, episode_url)
+    if not amp_url:
+        media = extract_harpalgeo_stream(episode_html)
+        if not media:
+            result["status"] = "unknown"
+            result["notes"].append(
+                "episode page carries no amphtml link and no .m3u8")
+            return result
+        result["notes"].append(
+            "no amphtml link; stream read off the episode page itself")
+    else:
+        result["amp_url"] = amp_url
+        try:
+            status, _final, amp_page = fetch(amp_url, timeout=15,
+                                             max_retries=0)
+        except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+            result["status"] = "unknown"
+            result["http_status"] = 0
+            result["notes"].append(f"AMP fetch failed: {type(exc).__name__}")
+            return result
+        result["http_status"] = status
+        if status != 200:
+            result["status"] = ("dead" if status in (404, 410)
+                                else "blocked" if status in (401, 403, 429)
+                                else "unknown")
+            result["notes"].append(f"AMP page HTTP {status}")
+            return result
+        amp_html = (amp_page if isinstance(amp_page, str)
+                    else (amp_page or b"").decode("utf-8", "ignore"))
+        media = extract_harpalgeo_stream(amp_html)
+        if not media:
+            result["status"] = "unknown"
+            result["notes"].append("AMP page carries no .m3u8 URL")
+            return result
+    media = media.replace("\\/", "/").strip()
+    result["final_url"] = media
+    result["sources"] = [{"url": media,
+                          "mime": "application/vnd.apple.mpegurl",
+                          "label": "hls"}]
+    if not verify:
+        result["notes"].append("extracted only; the playlist was not probed")
+        return result
+    verdict = probe(media, episode_url)
+    result["http_status"] = verdict["http_status"]
+    result["content_type"] = verdict["content_type"]
+    result["size_bytes"] = verdict["size_bytes"]
+    result["status"] = verdict["status"]
+    result["renditions"] = verdict.get("renditions") or []
+    if verdict.get("reason"):
+        result["notes"].append(verdict["reason"])
+    return result
 
 def unwrap_greenmotors(greenmotors_url: str, timeout: int = 10) -> list[dict]:
     """
@@ -13253,6 +13513,27 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 if direct_u:
                     fresh_url = direct_u
                     fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
+                    _record_resolve_failure(src["id"], "unwrap_failed")
+            elif ("harpalgeo" in source_u.lower()
+                    or "harpalgeo" in cached_u.lower()):
+                # HarPal Geo (re-verify §5.2, Lane D, 2026-12-09): episode
+                # page -> amphtml -> AMP page -> 5centscdn HLS master. The
+                # stored .m3u8 is served cached while it probes; this
+                # branch runs only when the cached copy failed or is
+                # stale, and re-derives the master from the episode
+                # page. No token or expiry on the master, so the fresh
+                # copy is not temporary.
+                _unwrap_branch_taken = True
+                verdict = unwrap_harpalgeo(hoster_input("harpalgeo"),
+                                           verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1 if verdict.get("is_temporary") else 0
                     embed_verdict = verdict
                     _gate_from_verdict = True
                 elif (not _is_transport_verdict(verdict)
