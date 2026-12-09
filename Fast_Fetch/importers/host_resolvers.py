@@ -590,6 +590,8 @@ SERVICE_PHOTOJIN = "photojin"
 SERVICE_PHOTOLINX = "photolinx"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
+SERVICE_GDXFILES = "gdxfiles"
+SERVICE_MULTICLOUDLINKS = "multicloudlinks"
 SERVICE_ARGON = "argon"
 SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
@@ -6682,30 +6684,37 @@ def is_bfdl_url(url: str) -> bool:
     return path.startswith("/download/") or path.startswith("/go/")
 
 
-def _bfdl_follow(fetch, go_url: str) -> str | None:
-    """Follow one /go/ link's redirect chain to its file URL, or None.
+def _follow_redirect_chain(fetch, url: str, max_hops: int = 5) -> str | None:
+    """Follow a redirect chain to its landing URL, or None.
 
     Every hop is a redirect-disabled request carrying a Range header,
     so a hop that answers the file itself (no further redirect) comes
     back 206 with a header-sized slice — the chain never downloads a
     body. The fetch layer additionally caps every body at
-    ``PROBE_READ_BYTES``.
+    ``PROBE_READ_BYTES``. Shared by the bridge resolvers whose final
+    hop is a 302 to the file (bfdl, gdxfiles, multicloudlinks).
     """
-    url = go_url
-    for _ in range(BFDL_MAX_HOPS):
+    current = url
+    for _ in range(max_hops):
         status, _body, headers, _final = fetch(
-            url, headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT},
+            current, headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT},
             follow=False)
         if status in (301, 302, 303, 307, 308):
             loc = {str(k).lower(): v for k, v in (headers or {}).items()}.get(
                 "location", "")
             if not isinstance(loc, str) or not loc.strip():
                 return None
-            url = urllib.parse.urljoin(url, loc.strip())
+            current = urllib.parse.urljoin(current, loc.strip())
             continue
         if status in (200, 206):
-            return url
+            return current
         return None
+    return None
+
+
+def _bfdl_follow(fetch, go_url: str) -> str | None:
+    """Follow one /go/ link's redirect chain to its file URL, or None."""
+    return _follow_redirect_chain(fetch, go_url, BFDL_MAX_HOPS)
     return None
 
 
@@ -7898,6 +7907,195 @@ def unwrap_modlist(url: str, fetch=None, verify: bool = True,
     result["notes"].append(
         f"hub page: {len(links)} destinations listed in sources")
     return result
+
+
+# gdxfiles.com — Joya9tv mirror-list file host: file page -> R2 direct file
+# ---------------------------------------------------------------------------
+
+#: A gdxfiles file page: /file/<id> (ids are short alphanumerics).
+GDXFILES_FILE_RE = re.compile(
+    r"""^https?://(?:www\.)?gdxfiles\.com/file/[A-Za-z0-9]+/?$""", re.I)
+#: The Direct Download hop on a file page: /file/r2/<id>?hash=<32 hex>.
+#: (The page also lists GoFile / PixelDrain mirrors and a Watch Online
+#: link — those are other resolvers' shapes, and the watch page is
+#: JS-driven, so this resolver follows the r2 direct file only.)
+GDXFILES_R2_HREF_RE = re.compile(
+    r"""href=["']([^"'<>]*?/file/r2/[A-Za-z0-9]+\?hash=[0-9a-f]{32})["']""",
+    re.I)
+#: The final hop on the r2 interstitial page:
+#: /file/r2/<id>/download?hash=<32 hex>.
+GDXFILES_R2_DOWNLOAD_HREF_RE = re.compile(
+    r"""href=["']([^"'<>]*?/file/r2/[A-Za-z0-9]+/download\?hash=[0-9a-f]{32})["']""",
+    re.I)
+#: Quality label carried in the file name: "...-1080p.mkv" or
+#: "... 1080p.mkv" (the live file names use a space, not a dash).
+GDXFILES_QUALITY_RE = re.compile(r"""[\s\-](\d{3,4}p)[-.]""", re.I)
+
+
+def is_gdxfiles_file(url: str) -> bool:
+    """True for a ``gdxfiles.com/file/<id>`` page URL."""
+    return bool(GDXFILES_FILE_RE.match((url or "").strip()))
+
+
+def unwrap_gdxfiles(url: str, fetch=None, verify: bool = True,
+                    referer: str | None = None) -> dict:
+    """
+    gdxfiles file URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Joya9tv Bagheera
+    2024 1080p, file id 5vaqxgro6pfr): GET the file page (200, title is
+    the file name) and read the Direct Download hop
+    ``/file/r2/<id>?hash=<32 hex>``; GET it (200, interstitial) and read
+    ``/file/r2/<id>/download?hash=<same>``; GET that and follow its 302
+    to the R2 presigned URL (``X-Amz-Expires=86400``, 24 h), which
+    answers Range bytes=0-511 with 206 video/x-matroska (EBML magic,
+    5,791,284,010 B total). The hash is per file and read off the page;
+    the presigned URL is a result, never stored durably; the resolver
+    re-resolves on every press.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_GDXFILES, url)
+    _withheld_referrer(result, referer)
+    if not is_gdxfiles_file(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a gdxfiles file page URL")
+        return result
+    status, body, _headers, _final = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"file page HTTP {status}")
+        return result
+    r2 = GDXFILES_R2_HREF_RE.search(_page_text(body))
+    if not r2:
+        result["status"] = "unknown"
+        result["notes"].append("file page carries no direct-download link")
+        return result
+    r2_url = urllib.parse.urljoin(result["embed_url"], r2.group(1))
+    status, body, _headers, _final = fetch(r2_url)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"direct-download page HTTP {status}")
+        return result
+    dl = GDXFILES_R2_DOWNLOAD_HREF_RE.search(_page_text(body))
+    if not dl:
+        result["status"] = "unknown"
+        result["notes"].append("direct-download page carries no download link")
+        return result
+    dl_url = urllib.parse.urljoin(r2_url, dl.group(1))
+    final = _follow_redirect_chain(fetch, dl_url)
+    if not final:
+        result["status"] = "unknown"
+        result["notes"].append("download link did not redirect to a file")
+        return result
+    result["final_url"] = final
+    filename = urllib.parse.unquote(
+        urllib.parse.urlsplit(final).path.rstrip("/").split("/")[-1] or "")
+    quality = GDXFILES_QUALITY_RE.search(filename)
+    result["quality"] = quality.group(1) if quality else ""
+    result["sources"] = [{"url": final, "mime": "", "label": filename}]
+    _expires_at, result["expires_in"] = r2_presigned_expiry(final)
+    result["signed_params"] = sorted(signature_params(final))
+    return _finish_media(result, fetch, verify)
+
+
+# ---------------------------------------------------------------------------
+# multicloudlinks.com — Joya9tv mirror-list bridge: /view/<id> -> Turbo R2 file
+# ---------------------------------------------------------------------------
+
+#: A multicloudlinks mirror-list page: <sub>.multicloudlinks.com/view/<id>.
+#: (The /player.php/?v=<id> player shape is a different resolver — it lives
+#: in fast_fetch.unwrap_multicloudlinks, not here.)
+MULTICLOUDLINKS_VIEW_RE = re.compile(
+    r"""^https?://(?:[a-z0-9-]+\.)?multicloudlinks\.com/view/[A-Za-z0-9]+/?$""",
+    re.I)
+#: The Turbo Download (R2) mirror on a /view/ page: the direct file.
+MULTICLOUDLINKS_TURBO_RE = re.compile(
+    r"""href=["'](https?://[A-Za-z0-9.-]*multidownload\.cyou/d/[A-Za-z0-9]+[^"'<>]*)["']""",
+    re.I)
+#: The other mirrors on a /view/ page, named for the verdict note so the
+#: importer can route them to their own resolvers (filepress, pixeldrain).
+MULTICLOUDLINKS_MIRROR_RES = (
+    ("filepress", re.compile(r"""filebee\.live/file/[0-9a-f]{24}""", re.I)),
+    ("pixeldrain", re.compile(
+        r"""pixeldra\.multicloudlinks\.com/\?pid=[A-Za-z0-9]+""", re.I)),
+    ("vikingfile", re.compile(
+        r"""viking\.multicloudlinks\.com/\?vid=[A-Za-z0-9]+""", re.I)),
+    ("gdbazar", re.compile(r"""gdbazar\.com/file/[A-Za-z0-9]+""", re.I)),
+)
+
+
+def is_multicloudlinks_view(url: str) -> bool:
+    """True for a ``multicloudlinks.com/view/<id>`` mirror-list URL."""
+    return bool(MULTICLOUDLINKS_VIEW_RE.match((url or "").strip()))
+
+
+def unwrap_multicloudlinks_view(url: str, fetch=None, verify: bool = True,
+                                referer: str | None = None) -> dict:
+    """
+    multicloudlinks /view/ URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Joya9tv Bagheera
+    2024 1080p, view id v956jl): GET the /view/<id> page — the transport
+    follows its 302 to /view/<hash>?c=<id>&exp=<epoch>&token=<token> —
+    and read the Turbo Download mirror
+    ``dr1.multidownload.cyou/d/<id>?exp=<epoch>&token=<token>&eid=<id>``;
+    follow its 302 (same URL + ``&action=download``) to the file, which
+    answers Range bytes=0-511 with 206 video/matroska (EBML magic).
+    The signed mirror links are minted per page load, so the file URL is
+    a result, never stored durably; the resolver re-resolves on every
+    press. The page's other mirrors (FilePress, PixelDrain, VikingFile,
+    GDbazar) are named in the verdict note when the turbo link is absent
+    — they are other resolvers' shapes, routed by the importer, not
+    followed here. The Instant Download mirror is an interstitial page,
+    not a file, and is skipped the same way.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_MULTICLOUDLINKS, url)
+    _withheld_referrer(result, referer)
+    if not is_multicloudlinks_view(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a multicloudlinks /view/ URL")
+        return result
+    status, body, _headers, _final = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"mirror-list page HTTP {status}")
+        return result
+    page = _page_text(body)
+    mirrors = sorted({name for name, rx in MULTICLOUDLINKS_MIRROR_RES
+                      if rx.search(page)})
+    turbo = MULTICLOUDLINKS_TURBO_RE.search(page)
+    if not turbo:
+        result["status"] = "unknown"
+        note = "mirror-list page carries no turbo download link"
+        if mirrors:
+            note += f"; mirrors on the page: {', '.join(mirrors)}"
+        result["notes"].append(note)
+        return result
+    # The href is HTML-escaped (&amp;); the token query must reach the
+    # host unescaped or the signature breaks.
+    turbo_url = turbo.group(1).replace("&amp;", "&")
+    final = _follow_redirect_chain(fetch, turbo_url)
+    if not final:
+        result["status"] = "unknown"
+        result["notes"].append("turbo download link did not redirect to a file")
+        return result
+    result["final_url"] = final
+    # The turbo file URL carries an opaque id, not a file name — no label
+    # is invented for it; the file name lives on the Joya9tv page.
+    result["sources"] = [{"url": final, "mime": "", "label": ""}]
+    _expires_at, result["expires_in"] = expiry_from_url(final)
+    result["signed_params"] = sorted(signature_params(final))
+    return _finish_media(result, fetch, verify)
+
+
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -9201,6 +9399,9 @@ SERVICE_RESOLVERS = (
     (SERVICE_PHOTOLINX, is_photolinx_url, unwrap_photolinx),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
+    (SERVICE_GDXFILES, is_gdxfiles_file, unwrap_gdxfiles),
+    (SERVICE_MULTICLOUDLINKS, is_multicloudlinks_view,
+     unwrap_multicloudlinks_view),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_LPLAYGO, is_lplaygo_url, unwrap_lplaygo),
@@ -9244,6 +9445,8 @@ RESOLVER_BY_SERVICE = {
     SERVICE_PHOTOLINX: unwrap_photolinx,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
+    SERVICE_GDXFILES: unwrap_gdxfiles,
+    SERVICE_MULTICLOUDLINKS: unwrap_multicloudlinks_view,
     SERVICE_ARGON: unwrap_argon,
     SERVICE_FILESDL: unwrap_filesdl,
     SERVICE_LPLAYGO: unwrap_lplaygo,
