@@ -48,6 +48,10 @@ without them keeps the old shape (or `None`).
 
 Local: `test_multimovies_import.py` **17 OK**, `test_docs_invariants.py` **22 OK**.
 
+## Backend CI
+
+Push-triggered run **48222369766** on tip `2f7f32e1`: **success**.
+
 ## Live verification (new code on the live-captured page bytes)
 
 - Sinners (`/movie/sinners-85161`, 154,605 B): rating 7.5,
