@@ -159,6 +159,115 @@ def api_eps_json(n=30, host="video-v1.mydramawave.com"):
 API_EPS_URLS = json.loads(api_eps_json())[0]["urls"]
 
 
+def relay_url(u):
+    # The /px/ relay form for a PX-host manifest (player.js: '/px/' + u.slice(8)).
+    return "https://dramadog.app/px/" + u[len("https://"):]
+
+
+class TestPxRelay(unittest.TestCase):
+    def test_relay_url_for_each_px_host(self):
+        # Live 2026-12-09: /api/eps/34670 ep1 on video-v6 relayed → 200,
+        # 1,750 B #EXTM3U, byte-identical to the direct fetch; e050 was
+        # on video-v81 — the relay covers the whole video-v<N> pool.
+        self.assertEqual(
+            dd.px_relay_url(
+                "https://video-v6.mydramawave.com/vt/vision/35696/"
+                "1_00880a2a0f9c211857fdf811138eeb56_h264.m3u8"),
+            "https://dramadog.app/px/video-v6.mydramawave.com/vt/vision/35696/"
+            "1_00880a2a0f9c211857fdf811138eeb56_h264.m3u8")
+        self.assertEqual(
+            dd.px_relay_url(
+                "https://video-v81.mydramawave.com/vt/vision/35696/50_x.m3u8"),
+            "https://dramadog.app/px/video-v81.mydramawave.com/vt/vision/35696/50_x.m3u8")
+        self.assertEqual(
+            dd.px_relay_url(
+                "https://video-v10.mydramawave.com/vt/vision/35696/3_x.m3u8"),
+            "https://dramadog.app/px/video-v10.mydramawave.com/vt/vision/35696/3_x.m3u8")
+        self.assertEqual(
+            dd.px_relay_url("https://video.toonshort.com/vt/a/b.m3u8"),
+            "https://dramadog.app/px/video.toonshort.com/vt/a/b.m3u8")
+        self.assertEqual(
+            dd.px_relay_url("https://oss.sixthshort.com/vt/a/b.m3u8"),
+            "https://dramadog.app/px/oss.sixthshort.com/vt/a/b.m3u8")
+
+    def test_relay_url_rejects_non_px_hosts(self):
+        # v.dramadog.app is the mirror, not a PX host; http is not https;
+        # a lookalike suffix host must not match the anchored regex.
+        for url in ("https://v.dramadog.app/hls/goodshort/31001925906/ep1.m3u8",
+                    "http://video-v1.mydramawave.com/vt/a/b.m3u8",
+                    "https://video-v1.mydramawave.com.evil.com/vt/a/b.m3u8",
+                    "https://video-v1.mydramawave.com.evil.com.m3u8",
+                    "https://example.com/vt/a/b.m3u8",
+                    "", None, 42):
+            self.assertIsNone(dd.px_relay_url(url), url)
+
+    def test_relayed_manifest_url_passes_non_px_through(self):
+        plain = "https://v.dramadog.app/hls/goodshort/31001925906/ep1.m3u8"
+        self.assertEqual(dd.relayed_manifest_url(plain), plain)
+        self.assertEqual(dd.relayed_manifest_url(API_EPS_URLS[0]),
+                         relay_url(API_EPS_URLS[0]))
+
+    def test_fetch_manifest_uses_relay_for_px_host(self):
+        seen = []
+
+        def fake_fetch(url):
+            seen.append(url)
+            return (200, "#EXTM3U\n#EXT-X-VERSION:6\n")
+
+        result = dd.fetch_manifest(API_EPS_URLS[0], fetch=fake_fetch)
+        self.assertEqual(seen, [relay_url(API_EPS_URLS[0])])
+        self.assertTrue(result["via_relay"])
+        self.assertTrue(result["is_playlist"])
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["url"], relay_url(API_EPS_URLS[0]))
+
+    def test_fetch_manifest_fetches_non_px_direct(self):
+        seen = []
+
+        def fake_fetch(url):
+            seen.append(url)
+            return (200, "#EXTM3U\n")
+
+        plain = "https://v.dramadog.app/hls/goodshort/31001925906/ep1.m3u8"
+        result = dd.fetch_manifest(plain, fetch=fake_fetch)
+        self.assertEqual(seen, [plain])
+        self.assertFalse(result["via_relay"])
+        self.assertTrue(result["is_playlist"])
+
+    def test_fetch_manifest_fails_closed(self):
+        result = dd.fetch_manifest(
+            API_EPS_URLS[0], fetch=lambda url: (404, ""))
+        self.assertFalse(result["is_playlist"])
+        self.assertEqual(result["status"], 404)
+        result = dd.fetch_manifest(
+            API_EPS_URLS[0], fetch=lambda url: (200, "<html>not a playlist</html>"))
+        self.assertFalse(result["is_playlist"])
+
+    def test_build_record_stages_relay_url_with_upstream_kept(self):
+        page = dd.parse_drama_page(
+            DRAMA_HTML_API, "https://dramadog.app/drama/the-heirs-captive")
+        page["episode_urls"] = API_EPS_URLS
+        record = dd.build_record(page, probe=probe_all_ok)
+        first = record["releases"][0]["sources"][0]
+        self.assertEqual(first["final_url"], relay_url(API_EPS_URLS[0]))
+        self.assertTrue(first["raw_meta"]["via_relay"])
+        self.assertEqual(first["raw_meta"]["upstream_url"], API_EPS_URLS[0])
+        last = record["releases"][-1]["sources"][0]
+        self.assertEqual(last["final_url"], relay_url(API_EPS_URLS[-1]))
+        self.assertEqual(last["raw_meta"]["upstream_url"], API_EPS_URLS[-1])
+
+    def test_build_record_pattern_path_is_not_relayed(self):
+        page = dd.parse_drama_page(
+            DRAMA_HTML,
+            "https://dramadog.app/drama/after-divorce-my-three-brothers-spoil-me-rotten")
+        record = dd.build_record(page, probe=probe_upto(66))
+        first = record["releases"][0]["sources"][0]
+        self.assertEqual(first["final_url"],
+                         "https://v.dramadog.app/hls/goodshort/31001925906/ep1.m3u8")
+        self.assertFalse(first["raw_meta"]["via_relay"])
+        self.assertNotIn("upstream_url", first["raw_meta"])
+
+
 class TestSitemaps(unittest.TestCase):
     def test_index_lists_platform_sitemaps_and_skips_pages(self):
         children = dd.parse_sitemap_index(INDEX_XML)
@@ -401,10 +510,11 @@ class TestEpisodeApi(unittest.TestCase):
         page["episode_urls"] = API_EPS_URLS
         record = dd.build_record(page, probe=probe_all_ok)
         self.assertEqual(len(record["releases"]), 30)
+        # PX-host manifests stage as their /px/ relay URL, upstream kept.
         self.assertEqual(record["releases"][0]["sources"][0]["final_url"],
-                         API_EPS_URLS[0])
+                         relay_url(API_EPS_URLS[0]))
         self.assertEqual(record["releases"][29]["sources"][0]["final_url"],
-                         API_EPS_URLS[-1])
+                         relay_url(API_EPS_URLS[-1]))
         self.assertEqual(
             record["releases"][0]["sources"][0]["resource_id"],
             "api/22262/ep1")
@@ -427,11 +537,13 @@ class TestEpisodeApi(unittest.TestCase):
     def test_api_path_trims_trailing_dead_urls(self):
         page = self._page()
         page["episode_urls"] = API_EPS_URLS
-        failing = {API_EPS_URLS[-1], API_EPS_URLS[-2]}
+        # The probe sees the staged (relayed) URLs, so the failing set
+        # must be relay URLs too.
+        failing = {relay_url(API_EPS_URLS[-1]), relay_url(API_EPS_URLS[-2])}
         record = dd.build_record(page, probe=probe_fail_urls(failing))
         self.assertEqual(len(record["releases"]), 28)
         self.assertEqual(record["releases"][-1]["sources"][0]["final_url"],
-                         API_EPS_URLS[-3])
+                         relay_url(API_EPS_URLS[-3]))
 
     def test_api_path_no_urls_stages_nothing(self):
         page = self._page()
@@ -652,7 +764,7 @@ class TestExportAndSync(unittest.TestCase):
         src = conn.execute(
             "SELECT final_url FROM sources WHERE source_url LIKE ?",
             ("%the-heirs-captive",)).fetchone()
-        self.assertEqual(src[0], API_EPS_URLS[0])
+        self.assertEqual(src[0], relay_url(API_EPS_URLS[0]))
         conn.close()
 
     def test_sync_skips_api_title_when_api_is_empty(self):

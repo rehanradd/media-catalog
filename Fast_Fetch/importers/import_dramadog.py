@@ -73,8 +73,18 @@ episodes free, no sign-up. Measured live 2026-11-10 from the Oracle VM:
     with a caller-supplied uid). ``suggest_dramas``,
     ``fetch_episode_groups``, ``fetch_geo`` and ``post_telemetry``
     implement them. The /px/ relay fetcher for the manifests those
-    APIs return lives on branch ``fix/dramadog-px-relay`` (robots
-    re-check §2 F1) and converges at merge time.
+    APIs return is implemented below (``px_relay_url`` + the
+    ``build_record`` relay staging).
+  * The episode API's manifest URLs sit on hosts the site's own
+    player.js relays through ``GET /px/<host>/<path>`` when the host
+    matches ``^https://(video-v\\d+\\.mydramawave\\.com|video\\.toonshort\\.com|oss\\.sixthshort\\.com)/``
+    (robots re-check 2026-12-09 §2 F1, P0): the relay returns the
+    upstream bytes verbatim and dodges CORS/Referer blocks. Proven live
+    2026-12-09: /api/eps/34670 ep1 via /px/ → 200, 1,750 B, valid
+    #EXTM3U, byte-identical to the direct fetch. ``build_record`` stages
+    the relay URL for PX-host episodes (upstream kept in
+    raw_meta.upstream_url); the host always comes from the live /api/eps
+    response, never hardcoded.
 
 One post per series (media_type "series"), one release per episode
 (season 1, episode N), one source per release: source_url is the drama
@@ -177,6 +187,17 @@ EPISODE_COUNT_RE = re.compile(
 # /c/<id>.webp carries the same number (verified 3/3 platforms).
 DRAMA_ID_RE = re.compile(r"""/api/eps/(\d+)""")
 POSTER_ID_RE = re.compile(r"""/c/(\d+)\.webp""")
+# The /px/ relay (robots re-check 2026-12-09 §2 F1, P0): player.js —
+# "if the other side doesn't give cross-site permission or refuses
+# external referer, go through this site's /px/ relay" —
+# viaRelay = (u) => (!u || !PX.test(u) || (NATIVE && u.includes('mydramawave.com/')) ? u : '/px/' + u.slice(8))
+# Live proof 2026-12-09 (VM curl): /api/eps/34670 ep1 manifest relayed
+# as /px/video-v6.mydramawave.com/vt/vision/35696/1_…_h264.m3u8 → 200,
+# 1,750 B, valid #EXTM3U, byte-identical to the direct fetch. The host
+# comes from the live /api/eps response, never hardcoded: video-v<N>
+# rotates per episode (v6 → v10 → v81 within one drama, measured live).
+PX_RE = re.compile(
+    r"""^https://(video-v\d+\.mydramawave\.com|video\.toonshort\.com|oss\.sixthshort\.com)/""")
 
 
 def log(message: str) -> None:
@@ -628,6 +649,44 @@ def post_telemetry(events, uid: str, base_url: str = DEFAULT_BASE_URL,
     return {"status": status, "body": body or ""}
 
 
+def px_relay_url(manifest_url: str, base_url: str = DEFAULT_BASE_URL) -> str | None:
+    """The /px/ relay URL for one manifest URL, or None when its host is
+    not in the PX set. ``u.slice(8)`` in player.js strips the ``https://``
+    prefix; the host is taken from the live /api/eps response, so a
+    rotating video-v<N> host is relayed as-is and never hardcoded.
+    Returns None for non-https URLs, non-PX hosts, and lookalike hosts
+    (the regex requires ``/`` right after the host, so
+    ``video-v1.mydramawave.com.evil.com`` does not match)."""
+    if not isinstance(manifest_url, str) or not PX_RE.match(manifest_url):
+        return None
+    return base_url.rstrip("/") + "/px/" + manifest_url[len("https://"):]
+
+
+def relayed_manifest_url(manifest_url: str, base_url: str = DEFAULT_BASE_URL) -> str:
+    """The URL to fetch a manifest from: the /px/ relay when its host
+    matches PX, the manifest URL itself otherwise."""
+    relay = px_relay_url(manifest_url, base_url)
+    return relay if relay is not None else manifest_url
+
+
+def fetch_manifest(manifest_url: str, base_url: str = DEFAULT_BASE_URL,
+                   fetch=None) -> dict:
+    """Fetch one manifest, through /px/ when its host matches PX.
+
+    Returns {"status", "body", "via_relay", "is_playlist", "url"}.
+    A non-200 or a body that is not a playlist is not ok — the caller
+    treats it as a failed fetch, never as a staged guess. ``fetch`` is
+    the injectable (status, body) callable; the live path uses http_get.
+    """
+    fetch = fetch or (lambda url: http_get(url, timeout=PROBE_TIMEOUT)[0:2])
+    relay = px_relay_url(manifest_url, base_url)
+    url = relay if relay is not None else manifest_url
+    status, body = fetch(url)
+    return {"status": status, "body": body or "",
+            "via_relay": relay is not None,
+            "is_playlist": (body or "")[:7] == "#EXTM3U", "url": url}
+
+
 def episode_url(platform: str, stream_id: str, episode: int) -> str:
     return ("https://v.dramadog.app/hls/%s/%s/ep%d.m3u8"
             % (platform, stream_id, episode))
@@ -737,8 +796,7 @@ def unwrap_dramadog(drama_url: str, fetch=None, probe=None) -> dict:
             "drama_id": page.get("drama_id"), "mirror_host": mirror_host,
             "episodes": episodes, "notes": notes}
 
-
-def build_record(page: dict, probe=None) -> dict | None:
+def build_record(page: dict, probe=None, base_url: str = DEFAULT_BASE_URL) -> dict | None:
     """One drama page -> one post with one release per episode.
 
     ``probe`` is the Range-probe callable (default probe_m3u8); tests inject
@@ -750,10 +808,16 @@ def build_record(page: dict, probe=None) -> dict | None:
     API path a last episode that does not probe is trimmed (up to 3
     trailing URLs) instead of staging episodes that do not exist; on
     the pattern path the count falls back to the data-ep max, as before.
+    On the API path each manifest URL whose host matches the PX regex is
+    staged as its /px/ relay URL (fetch_manifest's rule): the relay
+    returns the upstream bytes verbatim and dodges the CORS/Referer
+    blocks the upstream hosts enforce in browsers. The upstream URL is
+    kept in raw_meta.upstream_url so the staged URL is never a mystery.
     """
     probe = probe or probe_m3u8
     episode_source = None
     urls = []
+    relayed = {}
     if page.get("platform") and page.get("stream_id"):
         episode_source = "pattern"
         total = min(int(page.get("episodes") or 1), MAX_EPISODES_PER_TITLE)
@@ -762,6 +826,11 @@ def build_record(page: dict, probe=None) -> dict | None:
     elif page.get("episode_urls"):
         episode_source = "api"
         urls = list(page["episode_urls"])[:MAX_EPISODES_PER_TITLE]
+        for upstream in urls:
+            relay = px_relay_url(upstream, base_url)
+            if relay is not None:
+                relayed[upstream] = relay
+        urls = [relayed.get(u, u) for u in urls]
     if not urls:
         return None
     first = probe(urls[0])
@@ -788,7 +857,15 @@ def build_record(page: dict, probe=None) -> dict | None:
     else:
         resource_prefix = "api/%s" % (page.get("drama_id") or "unknown")
     releases = []
+    upstream_of = {relay: upstream for upstream, relay in relayed.items()}
     for n, url in enumerate(urls, start=1):
+        source_meta = {"pattern_derived": n not in (1, total),
+                       "probed": n in (1, total),
+                       "episode_source": episode_source,
+                       "referer": REFERER,
+                       "via_relay": url in upstream_of}
+        if url in upstream_of:
+            source_meta["upstream_url"] = upstream_of[url]
         releases.append({
             "label": "Episode %d" % n, "quality": None, "resolution": None,
             "size_bytes": None, "codec": None, "season": 1, "episode": n,
@@ -804,10 +881,361 @@ def build_record(page: dict, probe=None) -> dict | None:
                 "is_temporary": 0, "quality": None,
                 "mime_type": "application/vnd.apple.mpegurl",
                 "last_checked": int(time.time()),
-                "raw_meta": {"pattern_derived": n not in (1, total),
-                             "probed": n in (1, total),
-                             "episode_source": episode_source,
-                             "referer": REFERER},
+                "raw_meta": source_meta,
+            }],
+        })
+    return {
+        "canonical_key": _slug_key(page["slug"]),
+        "title": page["title"], "clean_title": page["clean_title"],
+        "year": page["year"], "media_type": "series",
+        "poster_url": page["poster_url"], "backdrop_url": None,
+        "backdrop_urls": None, "imdb_id": None, "tmdb_id": None,
+        "imdb_rating": None, "synopsis": page["synopsis"],
+        "genres": page["genres"], "director": None, "cast_names": None,
+        "duration": None, "release_date": None, "languages": None,
+        "industry": None, "country": None, "seasons": "1",
+        "url": page["url"], "slug": page["slug"],
+        "is_18_plus": page["is_18_plus"], "is_animated": 0,
+        "source_site": SITE, "raw_meta": page["raw_meta"],
+        "releases": releases,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Staging database (same shape as import_archive / import_themoviebox)
+# ---------------------------------------------------------------------------
+
+_SCHEMA_TABLES = """
+CREATE TABLE IF NOT EXISTS sitemap_cache (
+    loc TEXT PRIMARY KEY,
+    lastmod TEXT,
+    slug TEXT,
+    scraped INTEGER DEFAULT 0,
+    raw_json TEXT,
+    error_count INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    canonical_key TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    clean_title TEXT NOT NULL,
+    year INTEGER,
+    media_type TEXT,
+    poster_url TEXT,
+    backdrop_url TEXT,
+    backdrop_urls TEXT,
+    imdb_id TEXT,
+    tmdb_id TEXT,
+    imdb_rating TEXT,
+    synopsis TEXT,
+    genres TEXT,
+    director TEXT,
+    cast_names TEXT,
+    duration TEXT,
+    release_date TEXT,
+    languages TEXT,
+    industry TEXT,
+    country TEXT,
+    seasons TEXT,
+    url TEXT,
+    slug TEXT,
+    is_18_plus INTEGER DEFAULT 0,
+    is_animated INTEGER DEFAULT 0,
+    source_site TEXT DEFAULT 'dramadog',
+    scraped_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    raw_meta TEXT
+);
+
+CREATE TABLE IF NOT EXISTS releases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_canonical_key TEXT NOT NULL,
+    label TEXT,
+    quality TEXT,
+    resolution TEXT,
+    size_bytes INTEGER,
+    codec TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    audio_languages TEXT,
+    bridge_url TEXT,
+    origin_url TEXT,
+    raw_meta TEXT,
+    FOREIGN KEY (post_canonical_key) REFERENCES posts(canonical_key)
+);
+
+CREATE TABLE IF NOT EXISTS sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    release_id INTEGER NOT NULL,
+    source_name TEXT,
+    service TEXT,
+    service_tier INTEGER DEFAULT 1,
+    resource_id TEXT,
+    source_url TEXT,
+    final_url TEXT,
+    playback_type TEXT DEFAULT 'direct',
+    status TEXT DEFAULT 'active',
+    is_temporary INTEGER DEFAULT 0,
+    quality TEXT,
+    mime_type TEXT,
+    last_checked INTEGER,
+    raw_meta TEXT,
+    FOREIGN KEY (release_id) REFERENCES releases(id)
+);
+"""
+
+_SCHEMA_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_dramadog_posts_slug ON posts(slug);
+CREATE INDEX IF NOT EXISTS idx_dramadog_posts_key ON posts(canonical_key);
+CREATE INDEX IF NOT EXISTS idx_dramadog_sources_status ON sources(status);
+CREATE INDEX IF NOT EXISTS idx_dramadog_sources_release ON sources(release_id);
+CREATE INDEX IF NOT EXISTS idx_dramadog_releases_post ON releases(post_canonical_key);
+CREATE INDEX IF NOT EXISTS idx_dramadog_sitemap_scraped ON sitemap_cache(scraped);
+"""
+
+POST_COLUMNS = (
+    "canonical_key", "title", "clean_title", "year", "media_type", "poster_url",
+    "backdrop_url", "backdrop_urls", "imdb_id", "tmdb_id", "imdb_rating",
+    "synopsis", "genres", "director", "cast_names", "duration", "release_date",
+    "languages", "industry", "country", "seasons", "url", "slug",
+    "is_18_plus", "is_animated", "source_site", "raw_meta",
+)
+RELEASE_COLUMNS = (
+    "post_canonical_key", "label", "quality", "resolution", "size_bytes",
+    "codec", "season_number", "episode_number", "audio_languages",
+    "bridge_url", "origin_url", "raw_meta",
+)
+SOURCE_COLUMNS = (
+    "release_id", "source_name", "service", "service_tier", "resource_id",
+    "source_url", "final_url", "playback_type", "status", "is_temporary",
+    "quality", "mime_type", "last_checked", "raw_meta",
+)
+INTEGER_COLUMNS = {
+    "year", "size_bytes", "season_number", "episode_number", "is_18_plus",
+    "is_animated", "is_temporary", "last_checked", "service_tier",
+}
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, wanted) -> None:
+    have = {c[1] for c in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+    for col in wanted:
+        if col in have:
+            continue
+        decl = "INTEGER" if col in INTEGER_COLUMNS else "TEXT"
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl};")
+
+
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.row_factory = sqlite3.Row
+    conn.executescript(_SCHEMA_TABLES)
+    _add_missing_columns(conn, "posts", POST_COLUMNS + ("scraped_at",))
+    _add_missing_columns(conn, "releases", RELEASE_COLUMNS)
+    _add_missing_columns(conn, "sources", SOURCE_COLUMNS)
+    conn.executescript(_SCHEMA_INDEXES)
+
+
+def export_staging(db_path: Path | str = DEFAULT_DB_PATH, posts=(),
+                   conn: sqlite3.Connection | None = None) -> dict:
+    """Upsert records; a re-export of one item replaces its releases+sources."""
+    own = conn is None
+    totals = {"posts_written": 0, "releases_written": 0, "sources_written": 0,
+              "skipped": 0}
+    if own:
+        db_path = Path(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, timeout=60)
+        conn.row_factory = sqlite3.Row
+    try:
+        ensure_schema(conn)
+        for post in posts or ():
+            if not post or not post.get("clean_title") or not post.get("canonical_key"):
+                totals["skipped"] += 1
+                continue
+            values = dict(post)
+            values["source_site"] = SITE
+            values["raw_meta"] = json.dumps(post.get("raw_meta") or {},
+                                            ensure_ascii=False)
+            columns = [c for c in POST_COLUMNS if c in values]
+            updates = ", ".join(
+                f"{c} = excluded.{c}" for c in columns
+                if c not in ("canonical_key", "scraped_at", "is_18_plus", "is_animated"))
+            conn.execute(
+                f"INSERT INTO posts ({', '.join(columns)})"
+                f" VALUES ({', '.join('?' for _ in columns)})"
+                f" ON CONFLICT(canonical_key) DO UPDATE SET "
+                "is_18_plus = MAX(posts.is_18_plus, excluded.is_18_plus), "
+                "is_animated = MAX(posts.is_animated, excluded.is_animated), "
+                f"{updates}",
+                [values[c] for c in columns])
+            conn.execute(
+                "DELETE FROM sources WHERE release_id IN ("
+                " SELECT id FROM releases WHERE post_canonical_key = ?"
+                " AND COALESCE(origin_url,'') = COALESCE(?, ''))",
+                (post["canonical_key"], post.get("url")))
+            conn.execute(
+                "DELETE FROM releases WHERE post_canonical_key = ?"
+                " AND COALESCE(origin_url,'') = COALESCE(?, '')",
+                (post["canonical_key"], post.get("url")))
+            for rel in post.get("releases") or []:
+                cur = conn.execute(
+                    "INSERT INTO releases (post_canonical_key, label, quality,"
+                    " resolution, size_bytes, codec, season_number, episode_number,"
+                    " audio_languages, bridge_url, origin_url, raw_meta)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (post["canonical_key"], rel.get("label"), rel.get("quality"),
+                     rel.get("resolution"), rel.get("size_bytes"), rel.get("codec"),
+                     rel.get("season"), rel.get("episode"), rel.get("audio"),
+                     rel.get("bridge_url"), post.get("url"),
+                     json.dumps(rel.get("raw_meta") or {}, ensure_ascii=False)))
+                totals["releases_written"] += 1
+                for src in rel.get("sources") or []:
+                    conn.execute(
+                        "INSERT INTO sources (release_id, source_name, service,"
+                        " service_tier, resource_id, source_url, final_url,"
+                        " playback_type, status, is_temporary, quality, mime_type,"
+                        " last_checked, raw_meta)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (cur.lastrowid, src.get("source_name") or SERVICE,
+                         src.get("service") or SERVICE,
+                         src.get("service_tier", SERVICE_TIER),
+                         src.get("resource_id"), src.get("source_url"),
+                         src.get("final_url"), src.get("playback_type")
+                         or PLAYBACK_DIRECT,
+                         src.get("status") or DEFAULT_SOURCE_STATUS,
+                         src.get("is_temporary") or 0, src.get("quality"),
+                         src.get("mime_type"), src.get("last_checked"),
+                         json.dumps(src.get("raw_meta") or {}, ensure_ascii=False)))
+                    totals["sources_written"] += 1
+            totals["posts_written"] += 1
+        if own:
+            conn.commit()
+    finally:
+        if own:
+            conn.close()
+    return totals
+
+
+def stats(db_path: Path | str = DEFAULT_DB_PATH) -> dict:
+    """Count staging rows; the gate audit behind ``verify``."""
+    conn = sqlite3.connect(db_path, timeout=60)
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_schema(conn)
+        return {
+            "posts": conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0],
+            "releases": conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0],
+            "sources": conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
+            "flagged_18_plus": conn.execute(
+                "SELECT COUNT(*) FROM posts WHERE is_18_plus = 1").fetchone()[0],
+            "posts_without_release": conn.execute(
+                "SELECT COUNT(*) FROM posts p WHERE NOT EXISTS ("
+                "SELECT 1 FROM releases r WHERE r.post_canonical_key = p.canonical_key)"
+                ).fetchone()[0],
+            "sources_without_final_url": conn.execute(
+                "SELECT COUNT(*) FROM sources WHERE final_url IS NULL OR final_url = ''"
+                ).fetchone()[0],
+        }
+    finally:
+        conn.close()
+
+
+def verify_db(db_path: Path | str = DEFAULT_DB_PATH) -> tuple[bool, dict]:
+    """Gate audit: every post has a release and every source a final URL."""
+    result = stats(db_path)
+    ok = (result["posts_without_release"] == 0
+          and result["sources_without_final_url"] == 0
+          and result["posts"] > 0)
+    return ok, result
+
+
+# ---------------------------------------------------------------------------
+# Sync (enumerate -> fetch -> parse -> probe -> stage)
+# ---------------------------------------------------------------------------
+
+    """One drama page -> one post with one release per episode.
+
+    ``probe`` is the Range-probe callable (default probe_m3u8); tests inject
+    a fake. Two URL sources, same proof shape: the episode list is either
+    the ``v.dramadog.app`` pattern (platform + stream id) or the
+    ``/api/eps/<drama_id>`` list (one explicit .m3u8 per episode).
+    Episode 1 and the last episode are probed; middle episodes are
+    stored active-by-pattern with raw_meta.pattern_derived set. On the
+    API path a last episode that does not probe is trimmed (up to 3
+    trailing URLs) instead of staging episodes that do not exist; on
+    the pattern path the count falls back to the data-ep max, as before.
+    On the API path each manifest URL whose host matches the PX regex is
+    staged as its /px/ relay URL (fetch_manifest's rule): the relay
+    returns the upstream bytes verbatim and dodges the CORS/Referer
+    blocks the upstream hosts enforce in browsers. The upstream URL is
+    kept in raw_meta.upstream_url so the staged URL is never a mystery.
+    """
+    probe = probe or probe_m3u8
+    episode_source = None
+    urls = []
+    relayed = {}
+    if page.get("platform") and page.get("stream_id"):
+        episode_source = "pattern"
+        total = min(int(page.get("episodes") or 1), MAX_EPISODES_PER_TITLE)
+        urls = [episode_url(page["platform"], page["stream_id"], n)
+                for n in range(1, total + 1)]
+    elif page.get("episode_urls"):
+        episode_source = "api"
+        urls = list(page["episode_urls"])[:MAX_EPISODES_PER_TITLE]
+        for upstream in urls:
+            relay = px_relay_url(upstream, base_url)
+            if relay is not None:
+                relayed[upstream] = relay
+        urls = [relayed.get(u, u) for u in urls]
+    if not urls:
+        return None
+    first = probe(urls[0])
+    if not first["ok"]:
+        return None
+    last = probe(urls[-1])
+    if not last["ok"]:
+        if episode_source == "pattern" and page.get("max_data_ep"):
+            total = min(int(page["max_data_ep"]), MAX_EPISODES_PER_TITLE)
+            urls = [episode_url(page["platform"], page["stream_id"], n)
+                    for n in range(1, total + 1)]
+            last = probe(urls[-1])
+        elif episode_source == "api":
+            trimmed = 0
+            while len(urls) > 1 and not probe(urls[-1])["ok"] and trimmed < 3:
+                urls.pop()
+                trimmed += 1
+            last = probe(urls[-1])
+        if not last["ok"]:
+            return None
+    total = len(urls)
+    if episode_source == "pattern":
+        resource_prefix = "%s/%s" % (page["platform"], page["stream_id"])
+    else:
+        resource_prefix = "api/%s" % (page.get("drama_id") or "unknown")
+    releases = []
+    upstream_of = {relay: upstream for upstream, relay in relayed.items()}
+    for n, url in enumerate(urls, start=1):
+        source_meta = {"pattern_derived": n not in (1, total),
+                       "probed": n in (1, total),
+                       "episode_source": episode_source,
+                       "referer": REFERER,
+                       "via_relay": url in upstream_of}
+        if url in upstream_of:
+            source_meta["upstream_url"] = upstream_of[url]
+        releases.append({
+            "label": "Episode %d" % n, "quality": None, "resolution": None,
+            "size_bytes": None, "codec": None, "season": 1, "episode": n,
+            "audio": None, "bridge_url": page["url"],
+            "raw_meta": {"probed": n in (1, total)},
+            "sources": [{
+                "source_name": SERVICE, "service": SERVICE,
+                "service_tier": SERVICE_TIER,
+                "resource_id": "%s/ep%d" % (resource_prefix, n),
+                "source_url": page["url"], "final_url": url,
+                "playback_type": PLAYBACK_DIRECT,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0, "quality": None,
+                "mime_type": "application/vnd.apple.mpegurl",
+                "last_checked": int(time.time()),
+                "raw_meta": source_meta,
             }],
         })
     return {
@@ -1164,7 +1592,7 @@ def sync(db_path: Path | str = DEFAULT_DB_PATH, limit: int | None = None,
                                                       fetch)
             if page["episode_urls"]:
                 totals["api_resolved"] += 1
-        record = build_record(page, probe=probe)
+        record = build_record(page, probe=probe, base_url=base)
         if not record:
             totals["skipped"] += 1
             continue
