@@ -186,6 +186,7 @@ class PlaybackService : MediaSessionService() {
      */
     private var firstFrameSeen: Boolean = false
 
+    /**
      * The mid-play stall watchdog (9 Dec 2026, AirFlix §3 parity): thirty
      * seconds with no playhead advance after the first frame, and the
      * source is failed over through the same machine a player error uses.
