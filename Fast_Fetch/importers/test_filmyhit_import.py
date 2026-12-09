@@ -227,6 +227,31 @@ class ReleaseTests(unittest.TestCase):
         html = '<a href="https://brightadnetwork.com/jump/next.php?r=1">Download</a>'
         self.assertEqual(fh.server_sources(html, "480p"), [])
 
+    def test_endpoint_sources_derive_the_three_gated_endpoints(self):
+        sources = fh.endpoint_sources("/d/1/1/server-19", "480p")
+        self.assertEqual(len(sources), 3)
+        by_service = {s["service"]: s for s in sources}
+        self.assertEqual(
+            by_service["filmyhit-watch-hls"]["source_url"],
+            "https://filmyhit.mobile/watch-hls.php?movie=1&file=1&server=19")
+        self.assertEqual(by_service["filmyhit-watch-hls"]["playback_type"], "stream")
+        self.assertEqual(
+            by_service["filmyhit-watch-stream"]["source_url"],
+            "https://filmyhit.mobile/watch-stream.php?movie=1&file=1&server=19")
+        self.assertEqual(
+            by_service["filmyhit-download-php"]["source_url"],
+            "https://filmyhit.mobile/download.php?movie=1&file=1&server=19")
+        self.assertEqual(by_service["filmyhit-download-php"]["playback_type"],
+                         "download")
+        for src in sources:
+            self.assertEqual(src["status"], "unverified")
+            self.assertIsNone(src["final_url"])
+            self.assertEqual(src["quality"], "480p")
+
+    def test_endpoint_sources_reject_a_non_server_href(self):
+        self.assertEqual(fh.endpoint_sources("/d/1/1/server-x", "480p"), [])
+        self.assertEqual(fh.endpoint_sources("https://example.com/x", "480p"), [])
+
     def test_an_empty_poster_anchor_does_not_hide_the_label(self):
         # Live pages repeat the bridge href on the poster link (an <img> with no
         # text) before the labeled download button.
@@ -279,7 +304,14 @@ class BuildRecordTests(unittest.TestCase):
         bridge_url = record["releases"][0]["bridge_url"]
         fh.annotate_sources(record, {bridge_url: bridge(4)},
                             {record["releases"][1]["bridge_url"]: "http-502"})
-        self.assertEqual(len(record["releases"][0]["sources"]), 4)
+        # 4 /d/ server endpoints + 3 gated endpoints derived from each.
+        self.assertEqual(len(record["releases"][0]["sources"]), 16)
+        self.assertEqual(record["releases"][0]["raw_meta"]["server_count"], 4)
+        self.assertEqual(record["releases"][0]["raw_meta"]["endpoint_count"], 12)
+        self.assertIn("start-download.php",
+                      record["releases"][0]["raw_meta"]["start_download_post"])
+        self.assertIn("watch-hls-segment.php",
+                      record["releases"][0]["raw_meta"]["watch_hls_segment_unproven"])
         self.assertEqual(record["releases"][1]["sources"], [])
         self.assertEqual(record["releases"][1]["raw_meta"]["bridge_error"], "http-502")
 
@@ -306,7 +338,7 @@ class StagingTests(unittest.TestCase):
         result = fh.export_staging(self.db, [self.record()])
         self.assertEqual(result["posts_written"], 1)
         self.assertEqual(result["releases_written"], 3)
-        self.assertEqual(result["sources_written"], 6)
+        self.assertEqual(result["sources_written"], 24)
         conn = sqlite3.connect(self.db)
         try:
             self.assertEqual(conn.execute(
@@ -323,7 +355,7 @@ class StagingTests(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         try:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0], 3)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 6)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 24)
         finally:
             conn.close()
 
@@ -332,7 +364,7 @@ class StagingTests(unittest.TestCase):
         got = fh.stats(self.db)
         self.assertEqual(got["posts"], 1)
         self.assertEqual(got["releases"], 3)
-        self.assertEqual(got["sources"], 6)
+        self.assertEqual(got["sources"], 24)
         self.assertEqual(got["active_sources"], 0)
 
 
@@ -419,7 +451,7 @@ class CrawlTests(unittest.TestCase):
             totals = fh.crawl_pending(db_path=self.db, delay=0)
         self.assertEqual(totals["posts"], 1)
         self.assertEqual(totals["releases"], 3)
-        self.assertEqual(totals["sources"], 9)
+        self.assertEqual(totals["sources"], 36)
 
     def test_bridge_failure_keeps_the_post(self):
         def fake(url, **kwargs):
