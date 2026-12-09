@@ -132,6 +132,7 @@ object AudioTrackMatcher {
     /** The English name for one language, when this catalog knows it; null otherwise. */
     fun displayName(tag: String?): String? = canonicalLanguageCode(tag)?.let { CODE_TO_NAME[it] }
 
+    /**
      * D4 (player universality): the BCP-47 tag Media3 wants for the preferred text
      * language, from the same stored spelling the subtitle policy reads — a display
      * name ("English"), a 2- or 3-letter tag ("en", "hin"), or a tagged form
