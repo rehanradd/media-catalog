@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.
 - **2026-12-09:** Preferred subtitle language reaches Media3 (D4) — `checkpoints/20261209-preferred-subtitle-language-media3.md`.
 - **2026-12-09:** filesdl resolver (Pixeldrain-preferred mirror unwrap) — `checkpoints/20261209-filesdl-resolver.md`.
 - **2026-12-09:** Protector CSRF unlocks (mobilejsr.me + linkskeep) — `checkpoints/20261209-protector-csrf-unlocks.md`.
@@ -87,9 +88,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
-- **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
-- **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
-- **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

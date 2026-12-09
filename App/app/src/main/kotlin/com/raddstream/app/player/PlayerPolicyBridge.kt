@@ -55,6 +55,14 @@ object AudioTrackPolicy {
     fun pickPreferred(rows: List<AudioTrackRow>, preferred: String?, fallback: String? = null): String? =
         AudioTrackMatcher.match(candidates(rows), preferred, fallback)
 
+    /**
+     * B2 (player-universality): the BCP-47 tag for Media3's track
+     * selector for this preference, or null when there is no standing
+     * preference to hand over — the selector then keeps its own pick.
+     */
+    fun preferredAudioLanguageTag(preference: String?): String? =
+        AudioTrackMatcher.preferredAudioLanguageTag(preference)
+
     /** The id to select when the user cycles, or null when cycling is not worth offering. */
     fun nextInCycle(rows: List<AudioTrackRow>, currentId: String?): String? =
         AudioTrackMatcher.cycle(candidates(rows), currentId)

@@ -73,6 +73,21 @@ class PlayerPolicyBridgeTest {
         assertNull(AudioTrackPolicy.nameFor("und"))
     }
 
+    @Test
+    fun `the selector is handed the standing preference as a BCP-47 tag`() {
+        // B2 (player-universality): the tag the ViewModel writes into the
+        // controller's track-selection parameters — the same preference
+        // the pick above applies, in the form Media3's selector reads.
+        assertEquals("hi", AudioTrackPolicy.preferredAudioLanguageTag("Hindi"))
+        assertEquals("hi", AudioTrackPolicy.preferredAudioLanguageTag("hin"))
+        assertEquals("en", AudioTrackPolicy.preferredAudioLanguageTag("English"))
+        assertEquals("ru", AudioTrackPolicy.preferredAudioLanguageTag("ru"))
+        // No standing preference: the selector keeps its own pick.
+        assertNull(AudioTrackPolicy.preferredAudioLanguageTag(null))
+        assertNull(AudioTrackPolicy.preferredAudioLanguageTag("Player default"))
+        assertNull(AudioTrackPolicy.preferredAudioLanguageTag("und"))
+    }
+
     // ── binge: the fire-once set the caller owns ───────────────────────────────
 
     private fun lateSeriesTick(handle: String?) =

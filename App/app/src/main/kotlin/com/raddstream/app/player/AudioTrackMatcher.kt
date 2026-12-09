@@ -132,7 +132,6 @@ object AudioTrackMatcher {
     /** The English name for one language, when this catalog knows it; null otherwise. */
     fun displayName(tag: String?): String? = canonicalLanguageCode(tag)?.let { CODE_TO_NAME[it] }
 
-    /**
      * D4 (player universality): the BCP-47 tag Media3 wants for the preferred text
      * language, from the same stored spelling the subtitle policy reads — a display
      * name ("English"), a 2- or 3-letter tag ("en", "hin"), or a tagged form
@@ -159,6 +158,35 @@ object AudioTrackMatcher {
         if (CODE_TO_NAME.containsKey(code)) return THREE_TO_TWO[code] ?: code
         if (code.length in 2..3 && code.all { it in 'a'..'z' }) return code
         return null
+    }
+
+    /**
+     * B2 (player-universality): the BCP-47 tag to hand Media3's track
+     * selector as its standing audio-language preference, or null when
+     * there is nothing worth handing over.
+     *
+     * The value goes through the same mapping the matcher itself uses
+     * ([canonicalLanguageCode]), so a preference spelled "Hindi", "hi"
+     * or "hin" all resolve to the same tag the match would have picked
+     * — and a code the table does not know ("ru", "rus") passes through
+     * untouched, because Media3 normalises 639-2 to 639-1 itself. The
+     * stored words that are not a language at all return null, so the
+     * selector preference is cleared instead of set to a word no track
+     * could ever match: the explicit "Player default" pick (the stored
+     * spelling of "leave it to the player"), "Off", and the muxer's
+     * "und" (no language recorded).
+     */
+    fun preferredAudioLanguageTag(preference: String?): String? {
+        val text = preference?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.equals(PLAYER_DEFAULT, ignoreCase = true) || text.equals(OFF, ignoreCase = true)) return null
+        val canonical = canonicalLanguageCode(text) ?: return null
+        if (canonical == UNDETERMINED) return null
+        // A language this catalog knows: its BCP-47 (2-letter) form.
+        THREE_TO_TWO[canonical]?.let { return it }
+        // A bare code the table does not know: pass it through — a word
+        // longer than a code is not a language and stays null.
+        return canonical.takeIf { it.length in 2..3 }
+    }
     }
 
     /**
@@ -321,6 +349,14 @@ object AudioTrackMatcher {
     private val VARIANT_TO_CANONICAL = mapOf(
         "jap" to "jpn", "fre" to "fra", "chi" to "zho",
     )
+
+    /** The reverse of [TWO_TO_THREE]: a canonical code back to its BCP-47 form. */
+    private val THREE_TO_TWO = TWO_TO_THREE.entries.associate { it.value to it.key }
+
+    /** Stored spellings that are not a language ([preferredAudioLanguageTag]). */
+    private const val PLAYER_DEFAULT = "Player default"
+    private const val OFF = "Off"
+    private const val UNDETERMINED = "und"
 
     /** Display names double as the label-matching vocabulary. */
     private val CODE_TO_NAME = mapOf(

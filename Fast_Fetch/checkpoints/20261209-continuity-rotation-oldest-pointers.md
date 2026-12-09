@@ -121,3 +121,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Multimovies /download/ page parser + /api/auto_heal probe — `checkpoints/20261209-multimovies-download-parser.md`.
 - **2026-12-09:** argon _juicycodes decoder — `checkpoints/20261209-argon-juicycodes-decoder.md`.
 - **2026-12-09:** mzgserver /dl/ → Drive confirm+uuid — `checkpoints/20261209-mzgserver-dl-drive.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest rotation pointers
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the Preferred audio language handed to Media3 (B2) session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
+- **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.

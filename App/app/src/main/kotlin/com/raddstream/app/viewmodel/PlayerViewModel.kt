@@ -3350,6 +3350,14 @@ class PlayerViewModel @Inject constructor(
      */
     private fun applyPreferredAudioTrack() {
         val state = _ui.value
+        // B2 (player-universality): hand the standing preference to
+        // Media3 itself, so a rebuilt item starts on the right track
+        // without waiting for the tracks report. The manual pick stays
+        // an override, not a standing preference — only the stored /
+        // region value is written here — and the write runs before the
+        // early returns below, so "Player default" (or no preference)
+        // clears a stale selector value instead of leaving it set.
+        applyPreferredAudioLanguageToSelector(state.preferredAudioLanguage)
         val preferred = (manualAudioLanguage ?: state.preferredAudioLanguage)
             ?.takeIf { it.isNotBlank() } ?: return
         if (controller == null) return
@@ -3361,6 +3369,27 @@ class PlayerViewModel @Inject constructor(
         if (picked == state.selectedAudioId) return
         val option = state.audioTracks.firstOrNull { it.id == picked } ?: return
         selectAudioTrack(option, persist = false)
+    }
+
+    /**
+     * B2: the one write of the standing audio-language preference into
+     * the controller's track-selection parameters. Skipped when the
+     * selector already holds the tag, so a tracks report never
+     * re-selects for nothing — and the live parameters are read, not a
+     * cached value, so the write re-arms itself when the service
+     * rebuilds its player underneath (the rebuilt player starts with
+     * the default parameters, and the next tracks report re-applies).
+     * The override a manual pick installed is untouched: the builder
+     * copies it, and an override outranks a preference on the item it
+     * was set for.
+     */
+    private fun applyPreferredAudioLanguageToSelector(preference: String?) {
+        val c = controller ?: return
+        val tag = AudioTrackPolicy.preferredAudioLanguageTag(preference)
+        if (c.trackSelectionParameters.preferredAudioLanguage == tag) return
+        c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(tag)
+            .build()
     }
 
     /**

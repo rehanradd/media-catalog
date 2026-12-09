@@ -450,4 +450,50 @@ class AudioTrackMatcherTest {
         assertEquals("tgl", AudioTrackMatcher.preferredTextLanguageTag("tgl"))
         assertNull(AudioTrackMatcher.preferredTextLanguageTag("Tagalog"))
     }
+
+    // B2 (player-universality, 9 Dec 2026): the standing preference is
+    // handed to Media3's track selector as a BCP-47 tag, through the
+    // same mapping the matcher uses — so a rebuilt item starts on the
+    // right track without waiting for the tracks report.
+
+    @Test
+    fun `selector tag resolves names and codes to the same BCP-47 tag`() {
+        assertEquals("hi", AudioTrackMatcher.preferredAudioLanguageTag("Hindi"))
+        assertEquals("hi", AudioTrackMatcher.preferredAudioLanguageTag("hi"))
+        assertEquals("hi", AudioTrackMatcher.preferredAudioLanguageTag("hin"))
+        assertEquals("hi", AudioTrackMatcher.preferredAudioLanguageTag("hi-IN"))
+        assertEquals("hi", AudioTrackMatcher.preferredAudioLanguageTag(" Hindi "))
+        assertEquals("en", AudioTrackMatcher.preferredAudioLanguageTag("English"))
+        assertEquals("en", AudioTrackMatcher.preferredAudioLanguageTag("eng"))
+        assertEquals("ja", AudioTrackMatcher.preferredAudioLanguageTag("Japanese"))
+        assertEquals("ja", AudioTrackMatcher.preferredAudioLanguageTag("jap"))
+        assertEquals("ur", AudioTrackMatcher.preferredAudioLanguageTag("Urdu"))
+        assertEquals("ta", AudioTrackMatcher.preferredAudioLanguageTag("Tamil"))
+    }
+
+    @Test
+    fun `selector tag passes an unknown code through for Media3 to normalise`() {
+        // "ru" is not in the matcher's table (B1 owns that) — but it is
+        // still a real BCP-47 tag, and Media3 normalises 639-2 itself.
+        assertEquals("ru", AudioTrackMatcher.preferredAudioLanguageTag("ru"))
+        assertEquals("rus", AudioTrackMatcher.preferredAudioLanguageTag("rus"))
+        assertEquals("pt", AudioTrackMatcher.preferredAudioLanguageTag("pt"))
+    }
+
+    @Test
+    fun `selector tag is null when there is no standing preference`() {
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag(null))
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag(""))
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("   "))
+        // The explicit "leave it to the player" pick clears the selector.
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("Player default"))
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("player default"))
+        // "Off" is a subtitle word, never an audio language.
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("Off"))
+        // "und" is a muxer's "no language recorded", not a preference.
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("und"))
+        // A word that is neither a name nor a code is not a language.
+        assertNull(AudioTrackMatcher.preferredAudioLanguageTag("Unknown"))
+    }
+    }
 }
