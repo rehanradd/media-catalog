@@ -25,15 +25,22 @@ was broken live and incomplete:
   capped at 24.
 - The envelope was dropped: the new client returns the full
   `{items, sections, reason, personalized, signal_count}` plus
-  `non_deterministic` and `surprise_pick`. Items now carry `kind` and
+  `rotating_feed` and `surprise_pick`. Items now carry `kind` and
   `audio` too, and posters/backdrops pass through the glued-URL fix.
 - Surprise answers with a singular `{"item": {...}}`, not `items` —
   found on the fresh live probe (the checkup's §1 table lists only the
-  `items` shape) and normalized here to `items: [item]` with
-  `surprise_pick: True`.
-- Non-determinism is handled by never caching: every call fetches fresh,
-  and the return flags `non_deterministic: True` so no caller treats one
-  response as the canonical feed.
+  `items` shape) and handled here as its own shape (`items: [item]`
+  with `surprise_pick: True`). The double-verify confirmed the same
+  shape fresh (pick: Lucifer, tv, 2016).
+- The feed ROTATES across calls, but it is NOT fully non-deterministic:
+  back-to-back GETs can return byte-identical JSON (2 of 3 in the
+  double-verify, ~1 s apart — likely a short server-side cache). The
+  client never caches locally, and the return flags
+  `rotating_feed: True` so no caller treats one response as the
+  canonical feed. DOUBLE-VERIFY CORRECTION (2026-12-09): the original
+  "3 calls → 3 different sets" claim was wrong; the flag was renamed
+  from `non_deterministic` to `rotating_feed` and the docstring now
+  states the repeat behaviour.
 
 Also added the shared `_multimovies_json_request()` POST helper (status,
 body, content-type; HTTP errors returned, not raised; `_request` test
@@ -50,7 +57,9 @@ reuse. NOTE (merge coordinator): the sibling branch
 - Second GET feed → 18 items again (fresh fetch, no cache).
 - POST surprise → `surprise_pick: True`, 1 item ("O'Romeo").
 - POST suggestions with one history item (titleId 780) → 8 items,
-  reason "Ideas for your next watch".
+  reason "Ideas for your next watch". DOUBLE-VERIFY CORRECTION: the
+  checkup's "18–20 items" for suggestions was wrong — 8 is the live
+  count, confirmed fresh by the double-verify too.
 - `fetch_multimovies_discover()` wrapper → 18 rows.
 
 ## Code

@@ -3960,30 +3960,36 @@ def discover_multimovies(mode: str = "feed", history: list[dict] | None = None,
                          _base: str | None = None) -> dict:
     """Fetch the MultiMovies discovery feed (GET or POST /api/discover).
 
-    Live shape (checkup §1/§5, re-probed 2026-12-09): ``{"items": [18–20],
+    Live shapes (checkup §1/§5, re-probed 2026-12-09, corrected by the
+    double-verify the same day): GET feed ``{"items": [18–20],
     "sections": [], "reason": "Made for you", "personalized": false,
-    "signal_count": 0}``; item ``{id, type, slug, url, title, year,
-    rating, quality, audio, kind, poster (w342), backdrop (w780), views}``.
+    "signal_count": 0}``; POST suggestions returns FEWER items (8 live,
+    reason "Ideas for your next watch"); POST surprise returns a single
+    ``{"item": {...}}`` object, not an ``items`` array. Item ``{id, type,
+    slug, url, title, year, rating, quality, audio, kind, poster (w342),
+    backdrop (w780), views}``.
     ``mode`` is ``feed`` (homepage), ``suggestions`` (Smart suggestions) or
     ``surprise`` (Surprise me). A bare ``feed`` call with no history is a
     GET, exactly like the homepage; any other mode — or a feed with history
     — POSTs JSON ``{mode, history: [{titleId, type, updatedAt, time,
     duration, progressKnown}]}`` (≤24 items, cleaned of unknown keys).
     Surprise answers with a singular ``{"item": {...}}`` instead of
-    ``items`` — normalized here to ``items: [item]`` with
-    ``surprise_pick: True``.
+    ``items`` — handled as its own shape here (``items: [item]`` with
+    ``surprise_pick: True``), never assumed to be a list.
 
-    The feed is NON-DETERMINISTIC: repeat live calls return different
-    random sets, so this client never caches — every call fetches fresh,
-    and no single response may be treated as the canonical feed (flagged
-    ``non_deterministic: True`` in the return). No auth. ``_get`` (GET
-    path, mimics :func:`http_get`) and ``_request`` (POST path, mimics
-    :func:`_multimovies_json_request`) are the offline-test seams.
+    The feed ROTATES across calls, but it is NOT fully non-deterministic:
+    back-to-back GETs can return byte-identical JSON (2 of 3 in the
+    double-verify, ~1 s apart — likely a short server-side cache). This
+    client never caches locally, and no single response may be treated
+    as the canonical feed (flagged ``rotating_feed: True`` in the
+    return). No auth. ``_get`` (GET path, mimics :func:`http_get`) and
+    ``_request`` (POST path, mimics :func:`_multimovies_json_request`)
+    are the offline-test seams.
     """
     if mode not in MULTIMOVIES_DISCOVER_MODES:
         raise ValueError(f"unknown discover mode: {mode!r}")
     empty = {"items": [], "sections": [], "reason": "", "personalized": False,
-             "signal_count": 0, "non_deterministic": True,
+             "signal_count": 0, "rotating_feed": True,
              "surprise_pick": False}
     base = (_base or _multimovies_api_base()).rstrip("/")
     url = f"{base}/api/discover"
@@ -4024,7 +4030,7 @@ def discover_multimovies(mode: str = "feed", history: list[dict] | None = None,
         "reason": data.get("reason", "") or "",
         "personalized": bool(data.get("personalized", False)),
         "signal_count": data.get("signal_count", 0) or 0,
-        "non_deterministic": True,
+        "rotating_feed": True,
         "surprise_pick": surprise_pick,
     }
 

@@ -839,8 +839,9 @@ class MultiMoviesDiscoverApiTests(unittest.TestCase):
         self.assertEqual(data["reason"], "Made for you")
         self.assertFalse(data["personalized"])
         self.assertEqual(data["signal_count"], 0)
-        # Non-deterministic by design: never cached, never canonical.
-        self.assertTrue(data["non_deterministic"])
+        # Rotating feed: never cached locally, never canonical — but
+        # back-to-back calls CAN repeat (short server-side cache).
+        self.assertTrue(data["rotating_feed"])
         self.assertFalse(data["surprise_pick"])
 
     def test_suggestions_posts_mode_and_cleaned_history(self):
@@ -916,7 +917,7 @@ class MultiMoviesDiscoverApiTests(unittest.TestCase):
             "suggestions", [], _request=fake_request,
             _base="https://m1.multimovies.bar")
         self.assertEqual(data["items"], [])
-        self.assertTrue(data["non_deterministic"])
+        self.assertTrue(data["rotating_feed"])
 
     def test_wrapper_returns_the_items_list_with_kind_and_audio(self):
         calls = []
