@@ -76,12 +76,15 @@ class TestSeededRegistry(unittest.TestCase):
         reg = hr.load_registry()
         hosts = reg["hosts"]
         self.assertEqual(reg["version"], "2.0")
-        self.assertEqual(len(hosts), 50)  # 46 active + 4 dead hosts
+        self.assertEqual(len(hosts), 50)  # 47 active + 3 dead hosts
+        # (mobilejsr.com moved out of dead on 2026-12-09: .com -> .me).
         # live_domains() counts MOVED pairs only (current_domain != host):
         # 6 of the 7 §2 hosts are no-move entries (current_domain == host),
         # so only thebollyflix (gen.in -> io.in) joins the moved set.
         # The photojin move (study -> garden, 2026-11-30) joins it too.
-        self.assertEqual(len(hr.live_domains()), 40)
+        # The mobilejsr move (com -> me, 2026-12-09, live probe) joins it
+        # as well: 41, not 40.
+        self.assertEqual(len(hr.live_domains()), 41)
         # The audit's headline said 26 pairs; the enumerated lists sum to
         # 29, and the pair row counts sum to exactly the audit's 1,010,359.
         # The vcloud move (domain-doctor 2026-11-21, 237,014 rows) and the
@@ -95,9 +98,11 @@ class TestSeededRegistry(unittest.TestCase):
         # catalog), so the total becomes 1,415,996.
         # The photojin move (study -> garden, 2026-11-30, 7,041
         # unverified DS rows) brings the total to 1,423,037.
+        # The mobilejsr move (com -> me, 2026-12-09) flips its 110,092
+        # rows from dead to active, so the total becomes 1,533,129.
         rows = sum(h.get("rows_affected", 0) for h in hosts.values()
                    if h.get("status") == "active")
-        self.assertEqual(rows, 1423037)
+        self.assertEqual(rows, 1533129)
 
     def test_seed_evidence_states(self):
         reg = hr.load_registry()
@@ -109,7 +114,10 @@ class TestSeededRegistry(unittest.TestCase):
         self.assertEqual(by_evidence["audit-confirmed"], 16)
         self.assertEqual(by_evidence["audit-unconfirmed"], 11)
         self.assertEqual(by_evidence["audit-dead-sample"], 3)
-        self.assertEqual(by_evidence["audit-dead"], 4)
+        # mobilejsr.com left audit-dead on 2026-12-09 (live probe: .com
+        # 301s to .me, evidence root-check), so audit-dead is 3, not 4.
+        self.assertEqual(by_evidence["audit-dead"], 3)
+        self.assertEqual(by_evidence["root-check"], 1)
         # 5 prober-learned moves + vcloud.beer, proven by the
         # domain-doctor's live probe (beer 301/302s to my, my serves 200),
         # + 4 registry-refresh moves (vegamovies/ssrmovies/hdhub4u/
@@ -129,11 +137,20 @@ class TestSeededRegistry(unittest.TestCase):
             "https://pixel.hubcloud.ist/?id=abc")
 
     def test_dead_hosts_recorded_not_rewritten(self):
-        self.assertTrue(hr.is_dead_host("mobilejsr.com"))
         self.assertTrue(hr.is_dead_host("uploadhub.dad"))
-        self.assertEqual(hr.current_domain_for("mobilejsr.com"), "")
+        self.assertEqual(hr.current_domain_for("uploadhub.dad"), "")
+        self.assertEqual(hr.rewrite_url("https://uploadhub.dad/file/abc"),
+                         "https://uploadhub.dad/file/abc")
+
+    def test_mobilejsr_moved_to_me(self):
+        # 2026-12-09 live probe (exhaustive trace §4.3): mobilejsr.com
+        # 301s host-only to mobilejsr.me and the .me bridge unlocks with
+        # a plain CSRF POST — the 2026-11-18 "dead, no successor" verdict
+        # is superseded, so stored .com URLs rewrite to .me.
+        self.assertFalse(hr.is_dead_host("mobilejsr.com"))
+        self.assertEqual(hr.current_domain_for("mobilejsr.com"), "mobilejsr.me")
         self.assertEqual(hr.rewrite_url("https://mobilejsr.com/view/abc"),
-                         "https://mobilejsr.com/view/abc")
+                         "https://mobilejsr.me/view/abc")
 
 
 class TestRewrite(unittest.TestCase):
@@ -757,12 +774,12 @@ class TestFastFetchIntegration(unittest.TestCase):
         # No audited pair: the literal survives (honest fallback).
         self.assertEqual(domains.get("filepress"), "https://new1.filepress.lat")
 
-    def test_mobilejsr_unwrap_short_circuits(self):
-        import fast_fetch as ff
-        rows = ff.unwrap_mobilejsr("https://mobilejsr.com/view/abc")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["service"], "mobilejsr")
-        self.assertEqual(rows[0]["source_url"], "https://mobilejsr.com/view/abc")
+    def test_mobilejsr_rewrites_to_me(self):
+        # The unwrap short-circuit itself is covered with a stub registry
+        # in test_7starhd_import.py; here the registry fact is pinned: a
+        # stored .com bridge URL rewrites host-only to the live .me front.
+        self.assertEqual(hr.rewrite_url("https://mobilejsr.com/view/abc"),
+                         "https://mobilejsr.me/view/abc")
 
 
 if __name__ == "__main__":

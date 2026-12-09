@@ -447,7 +447,7 @@ def parse_10xflix_releases(content_html: str, post_title: str) -> list[dict]:
     """
     releases = []
     anchors = re.findall(
-        r'<a\s+[^>]*href=["\'](https?://mobilejsr\.com/view/[a-zA-Z0-9_\-]+)["\'][^>]*>(.*?)</a>',
+        r'<a\s+[^>]*href=["\'](https?://mobilejsr\.(?:com|me)/view/[a-zA-Z0-9_\-]+)["\'][^>]*>(.*?)</a>',
         content_html,
         re.IGNORECASE | re.DOTALL,
     )

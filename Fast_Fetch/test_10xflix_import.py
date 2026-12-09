@@ -75,6 +75,21 @@ class TestTenXFlixImport(unittest.TestCase):
         self.assertEqual(releases[2]["quality"], "480p")
         self.assertEqual(releases[2]["bridge_url"], "https://mobilejsr.com/view/bpcggpqnLN")
 
+    def test_parse_10xflix_releases_accepts_mobilejsr_me(self):
+        # Live posts (Dec 2026) link mobilejsr.me, not .com; the parser
+        # must accept both fronts.
+        sample_html = """
+        <p><strong>Download Links:</strong></p>
+        <p><a href="https://mobilejsr.me/view/heZxR9W5aL">1080p [2.02GB]</a></p>
+        <p><a href="https://mobilejsr.me/view/wDs1bdMrff">720p [997MB]</a></p>
+        <p><a href="https://mobilejsr.me/view/bpcggpqnLN">480p [353MB]</a></p>
+        """
+        releases = import_10xflix.parse_10xflix_releases(sample_html, "Sample Movie")
+        self.assertEqual(len(releases), 3)
+        self.assertEqual(releases[0]["bridge_url"], "https://mobilejsr.me/view/heZxR9W5aL")
+        self.assertEqual(releases[1]["bridge_url"], "https://mobilejsr.me/view/wDs1bdMrff")
+        self.assertEqual(releases[2]["bridge_url"], "https://mobilejsr.me/view/bpcggpqnLN")
+
     def test_extract_post_data_10xflix(self):
         mock_raw = {
             "title": {"rendered": "Armored (2009) Hindi ORG Dual Audio BluRay | 1080p | 720p | 480p | ESubs"},

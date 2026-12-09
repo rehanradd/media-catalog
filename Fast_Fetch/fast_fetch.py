@@ -391,7 +391,11 @@ DEFAULT_DOMAINS = {
     "linkszilla": "https://secure.linkszilla.top",
     "hubcloud": "https://hubcloud.ist",
     "directcloud": "https://dl.direct-cloud.top",
-    "mobilejsr": "https://mobilejsr.com",
+    # Live 2026-12-09 (exhaustive trace §4.3 + VM probe): mobilejsr.com
+    # 301s host-only to mobilejsr.me, and the .me bridge unlocks with a
+    # plain CSRF POST (no captcha, no JS). The registry records the move;
+    # this literal names the live front directly.
+    "mobilejsr": "https://mobilejsr.me",
     # MIS-MAPPING (not a retired domain): hdtvb.net is a DIFFERENT site — the
     # registry owns it (sites["hdtvb"], mirror https://hdtvb.net, live hdutv.com).
     # Zero hdhub4u posts/download_sources ever came from hdtvb.net; the live
@@ -7160,11 +7164,13 @@ def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
     Unwraps 7StarHD / 10xflix MobileJSR bridge URL.
     Uses session cookie and CSRF token negotiation to unlock all direct streaming mirrors.
     """
-    # Host registry (2026-11-18): mobilejsr.com is dead with no successor
-    # (audit 2026-11-18). Skip the bridge entirely instead of paying two
-    # 12s timeouts against a dead domain on every press — the caller
-    # (resolve_live_source) falls through to sibling failover. The
+    # Host registry: a host recorded dead with no successor is skipped
+    # instead of paying two 12s timeouts against it on every press — the
+    # caller (resolve_live_source) falls through to sibling failover. The
     # returned row is the same bridge row the no-html path below yields.
+    # (2026-12-09: mobilejsr.com is no longer in that set — it 301s
+    # host-only to mobilejsr.me, and the .me bridge unlocks with a plain
+    # CSRF POST, proven live from the VM; the registry records the move.)
     if _host_is_dead(jsr_url):
         return [{
             "source_name": "MobileJSR Bridge",
@@ -7185,7 +7191,9 @@ def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
         headers = {
             "User-Agent": USER_AGENT,
             "Referer": jsr_url,
-            "Origin": "https://mobilejsr.com",
+            # The bridge moved .com -> .me (2026-12-09); the Origin must
+            # name the host actually served, not the retired one.
+            "Origin": "https://" + (urllib.parse.urlsplit(jsr_url).hostname or "mobilejsr.me"),
         }
         # 1. GET initial landing page
         req = urllib.request.Request(jsr_url, headers=headers)
@@ -7576,7 +7584,7 @@ def extract_post_data_7starhd(post_url: str, html: str, verbose: bool = True) ->
 
     cls_meta = classify_media("7starhd", raw_title, slug, html)
 
-    jsr_links = list(dict.fromkeys(re.findall(r'href=["\'](https?://mobilejsr\.com/view/[a-zA-Z0-9_\-]+)["\']', html)))
+    jsr_links = list(dict.fromkeys(re.findall(r'href=["\'](https?://mobilejsr\.(?:com|me)/view/[a-zA-Z0-9_\-]+)["\']', html)))
     if verbose:
         print(f"    [7StarHD] Found {len(jsr_links)} MobileJSR releases for: {clean_title}")
 
@@ -7685,7 +7693,7 @@ def extract_post_data_10xflix(post_url: str, html: str, verbose: bool = True) ->
     if is_wwe:
         cls_meta["industry"] = "WWE / Wrestling"
 
-    jsr_links = list(dict.fromkeys(re.findall(r'href=["\'](https?://mobilejsr\.com/view/[a-zA-Z0-9_\-]+)["\']', html)))
+    jsr_links = list(dict.fromkeys(re.findall(r'href=["\'](https?://mobilejsr\.(?:com|me)/view/[a-zA-Z0-9_\-]+)["\']', html)))
     if verbose:
         print(f"    [10xflix] Found {len(jsr_links)} MobileJSR releases for: {clean_title}")
 

@@ -299,7 +299,9 @@ class Bolly4uClient:
             data = urllib.parse.urlencode(inputs).encode("utf-8")
             headers = {
                 "User-Agent": fast_fetch.USER_AGENT,
-                "Origin": "https://new2.linkskeep.lat",
+                # The front rotates (new2.linkskeep.lat today); the Origin
+                # must name the host actually served, not one front.
+                "Origin": "https://" + (urllib.parse.urlsplit(final_url).hostname or "new2.linkskeep.lat"),
                 "Referer": final_url,
                 "Content-Type": "application/x-www-form-urlencoded",
             }
@@ -336,6 +338,18 @@ class Bolly4uClient:
                     results.append({
                         "source_name": "⚡ DriveHub [Fast]",
                         "service": "drivehub",
+                        "resource_id": href.rstrip("/").split("/")[-1],
+                        "source_url": href,
+                        "final_url": href,
+                        "is_temporary": 0,
+                    })
+                elif "movcloud" in h_low:
+                    # cm7's successor front (exhaustive trace §4.3, lane E):
+                    # live linkskeep unlocks carry it; dropping it here
+                    # lost the fresh-post G-Drive bridge.
+                    results.append({
+                        "source_name": "⚡ MovCloud [G-Drive]",
+                        "service": "movcloud",
                         "resource_id": href.rstrip("/").split("/")[-1],
                         "source_url": href,
                         "final_url": href,

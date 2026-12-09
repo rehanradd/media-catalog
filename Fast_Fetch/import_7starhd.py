@@ -327,7 +327,7 @@ def parse_7starhd_release_links(html_content: str) -> list[dict]:
       <a href="https://mobilejsr.com/view/..." ...>720p [1.40GB]</a>
     """
     pattern = re.compile(
-        r'href=["\'](https?://mobilejsr\.com/view/[a-zA-Z0-9_\-]+)["\'][^>]*>(.*?)</a>',
+        r'href=["\'](https?://mobilejsr\.(?:com|me)/view/[a-zA-Z0-9_\-]+)["\'][^>]*>(.*?)</a>',
         re.I | re.S,
     )
     raw_matches = pattern.findall(html_content)

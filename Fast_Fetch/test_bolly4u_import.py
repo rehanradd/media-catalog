@@ -192,6 +192,52 @@ class TestBolly4uImport(unittest.TestCase):
             self.assertIn("googleusercontent.com", src_row[1])
             self.assertEqual(src_row[2], 1)
 
+    def test_unwrap_linkskeep_mock(self):
+        # Live chain (VM probe 2026-12-09, bolly4u Drishyam): GET the
+        # linkskeep view page (the view id rotates per load, so the POST
+        # goes to the landing page's final URL) -> form carries the
+        # site-wide _csrf_token_* -> POST -> mirror list, 200, no captcha.
+        # The movcloud mirror is the fresh-post G-Drive bridge (cm7's
+        # successor); the old code silently dropped it.
+        client = import_bolly4u.Bolly4uClient()
+        token_name = "_csrf_token_645a83a41868941e4692aa31e7235f2"
+        landing_html = (
+            '<html><body><form method="post" action="">'
+            f'<input type="hidden" name="{token_name}" value="MOCKTOKEN123">'
+            '<button>Unlock Links</button></form></body></html>'
+        )
+        mirror_html = (
+            '<html><body>'
+            '<a href="https://new3.drivehub.dad/file/abc">DriveHub</a>'
+            '<a href="https://new3.multicloudlinks.com/file/def">MultiCloud</a>'
+            '<a href="https://new4.movcloud.click/s/4f229a7dcf1db1a6">MovCloud</a>'
+            '<a href="https://sharedrive.0sh.site/file/ghi">ShareDrive</a>'
+            '</body></html>'
+        )
+        mock_resp = MagicMock()
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.read.return_value = mirror_html.encode("utf-8")
+        with patch.object(client, "get_text") as mock_get_text:
+            mock_get_text.return_value = (
+                200, "https://new2.linkskeep.lat/view/3sWX0M57BSXx57apfcNQ",
+                landing_html, {})
+            with patch.object(client.opener, "open") as mock_open:
+                mock_open.return_value = mock_resp
+                results = client.unwrap_linkskeep(
+                    "https://new2.linkskeep.lat/view/p-0DQGO9x7")
+        services = {r["service"] for r in results}
+        self.assertEqual(
+            services, {"drivehub", "multicloud", "movcloud", "sharedrive"})
+        # The POST went to the rotated landing URL, carried the token,
+        # and named the served host as Origin.
+        post_req = mock_open.call_args_list[0][0][0]
+        self.assertEqual(post_req.full_url,
+                         "https://new2.linkskeep.lat/view/3sWX0M57BSXx57apfcNQ")
+        self.assertIn(token_name + "=MOCKTOKEN123",
+                      post_req.data.decode("utf-8"))
+        self.assertEqual(post_req.get_header("Origin"),
+                         "https://new2.linkskeep.lat")
+
     def test_unwrap_photojin_mock(self):
         client = import_bolly4u.Bolly4uClient()
 

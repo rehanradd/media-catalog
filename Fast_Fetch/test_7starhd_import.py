@@ -158,21 +158,93 @@ class TestSevenStarHDImport(unittest.TestCase):
         self.assertEqual(len(r0["sources"]), 1)
         self.assertEqual(r0["sources"][0]["service"], "mobilejsr")
 
-    def test_mobilejsr_dead_host_returns_bridge_row(self):
-        # mobilejsr.com is dead in the host registry (audit 2026-11-18), so
-        # unwrap_mobilejsr short-circuits to a single bridge row WITHOUT
-        # fetching: the old mock-based test asserted >=3 unwrapped sources
-        # from the CSRF-unlock path, which no longer runs for this host.
-        # The bridge row is what the caller (resolve_live_source) falls
-        # through from to sibling failover.
-        with patch.object(fast_fetch, "http_get") as mock_get:
-            sources = fast_fetch.unwrap_mobilejsr("https://mobilejsr.com/view/test")
+    def test_mobilejsr_short_circuit_when_registry_marks_host_dead(self):
+        # The short-circuit is a registry fact, not a mobilejsr.com fact:
+        # with the registry stubbed to call the host dead, unwrap_mobilejsr
+        # returns a single bridge row WITHOUT fetching. (Live, 2026-12-09:
+        # mobilejsr.com 301s to mobilejsr.me and the .me bridge unlocks —
+        # see test_mobilejsr_me_csrf_post_unlocks_mirrors — so the real
+        # registry no longer marks it dead.)
+        stub = MagicMock()
+        stub.is_dead_host.return_value = True
+        with patch.object(fast_fetch, "host_registry", stub):
+            with patch.object(fast_fetch, "http_get") as mock_get:
+                sources = fast_fetch.unwrap_mobilejsr("https://mobilejsr.me/view/test")
         mock_get.assert_not_called()
         self.assertEqual(len(sources), 1)
         self.assertEqual(sources[0]["service"], "mobilejsr")
         self.assertEqual(sources[0]["resource_id"], "test")
-        self.assertEqual(sources[0]["source_url"], "https://mobilejsr.com/view/test")
-        self.assertEqual(sources[0]["final_url"], "https://mobilejsr.com/view/test")
+        self.assertEqual(sources[0]["source_url"], "https://mobilejsr.me/view/test")
+        self.assertEqual(sources[0]["final_url"], "https://mobilejsr.me/view/test")
+
+    def test_mobilejsr_me_csrf_post_unlocks_mirrors(self):
+        # Live chain (VM probe 2026-12-09, 10xflix Gana 1080p): GET the
+        # .me view page -> 64-hex _csrf -> POST -> mirror list, 200, no
+        # captcha. The fake opener serves the two pages; the hubcloud
+        # mirror is stubbed because its own unwrapper would fetch live.
+        csrf = "0123456789abcdef" * 4
+        landing = (
+            '<html><body><form method="post" action="">'
+            f'<input type="hidden" name="_csrf" value="{csrf}">'
+            '<button>Unlock Links</button></form></body></html>'
+        )
+        unlocked = (
+            '<html><body>'
+            '<a href="https://megaup.net/abc123/Title.2026.1080p.mkv">MegaUp</a>'
+            '<a href="https://gofile.io/d/2spCqar7">GoFile</a>'
+            '<a href="https://voe.sx/syfdloxe6tkv">VOE</a>'
+            '<a href="https://streamtape.to/v/o6wyZXDvWRuv4d">Streamtape</a>'
+            '<a href="https://1fichier.com/?abc123">1fichier</a>'
+            '<a href="https://hubcloud.mov/video/abc123">HubCloud</a>'
+            '</body></html>'
+        )
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body.encode("utf-8")
+            def read(self):
+                return self._body
+
+        class _FakeOpener:
+            def __init__(self):
+                self.requests = []
+            def open(self, request, timeout=None):
+                self.requests.append(request)
+                if getattr(request, "data", None):
+                    return _FakeResp(unlocked)
+                return _FakeResp(landing)
+
+        fake = _FakeOpener()
+        hub_row = [{"source_name": "HubCloud", "service": "hubcloud",
+                    "resource_id": "abc123",
+                    "source_url": "https://hubcloud.mov/video/abc123",
+                    "final_url": "https://hubcloud.mov/video/abc123",
+                    "is_temporary": 0}]
+        with patch("urllib.request.build_opener", return_value=fake):
+            with patch.object(fast_fetch, "unwrap_hubcloud_drive",
+                              return_value=hub_row):
+                sources = fast_fetch.unwrap_mobilejsr(
+                    "https://mobilejsr.me/view/ZKAYys5rNC")
+        services = {s["service"] for s in sources}
+        self.assertEqual(
+            services, {"megaup", "gofile", "voe", "streamtape", "1fichier", "hubcloud"})
+        # The GET carried the .me Origin; the POST carried the CSRF token.
+        get_req, post_req = fake.requests[0], fake.requests[1]
+        self.assertEqual(get_req.get_header("Origin"), "https://mobilejsr.me")
+        self.assertIn("_csrf=" + csrf, post_req.data.decode("utf-8"))
+
+    def test_parse_release_links_accepts_mobilejsr_me(self):
+        # Live posts (10xflix + 7starhd, Dec 2026) link mobilejsr.me, not
+        # .com; the parser must accept both fronts.
+        html_me = SAMPLE_7STARHD_HTML.replace("mobilejsr.com", "mobilejsr.me")
+        releases = import_7starhd.parse_7starhd_release_links(html_me)
+        self.assertEqual(len(releases), 3)
+        self.assertEqual(releases[0]["jsr_url"],
+                         "https://mobilejsr.me/view/sdq9ZKg54N")
+        self.assertEqual(releases[1]["jsr_url"],
+                         "https://mobilejsr.me/view/YYppC1M8Hk")
+        self.assertEqual(releases[2]["jsr_url"],
+                         "https://mobilejsr.me/view/AF3zsDkznt")
 
     def test_sync_api_to_db(self):
         mock_posts = [

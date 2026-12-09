@@ -624,14 +624,14 @@
       "dead_rows": 72
     },
     "mobilejsr.com": {
-      "current_domain": "",
-      "evidence": "audit-dead",
-      "status": "dead",
-      "last_verified": "2026-11-18T13:17:00Z",
-      "verified_by": "audit-20261118",
+      "current_domain": "mobilejsr.me",
+      "evidence": "root-check",
+      "status": "active",
+      "last_verified": "2026-12-08T23:50:00Z",
+      "verified_by": "trace-20261209-live-probe",
       "rows_affected": 110092,
-      "known_mirrors": [],
-      "rotation_history": [],
+      "known_mirrors": ["https://mobilejsr.me"],
+      "rotation_history": [{"domain": "mobilejsr.com", "seen_until": "2026-12-08T23:50:00Z"}, {"domain": "mobilejsr.me", "seen_from": "2026-12-08T23:50:00Z"}],
       "dead_rows": 1961
     },
     "uploadhub.dad": {
