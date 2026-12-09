@@ -1084,6 +1084,14 @@ jobs:
       - name: 🧪 test_host_resolvers.py
         run: python3 -S Fast_Fetch/importers/test_host_resolvers.py
 
+      # Protector filename-match gate (2026-12-09): a protector page holds
+      # whatever file was uploaded, not necessarily the post's title, so the
+      # resolvers drop a mirror whose filename positively mismatches the
+      # post title. Offline: pure string checks plus mocked protector
+      # pages, no socket is ever opened.
+      - name: 🧪 test_protector_filename_match.py
+        run: python3 -S Fast_Fetch/importers/test_protector_filename_match.py
+
       # FilePress prepare/download resolver (API-04, 2026-11-24): the
       # attempts chain (create -> poll while PREPARING -> mint -> follow
       # /download/ when needed), the Turnstile challenge never attempted,

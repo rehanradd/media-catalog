@@ -86,6 +86,42 @@ signal.signal(signal.SIGINT, _sigint_handler)
 signal.signal(signal.SIGTERM, _sigint_handler)
 
 
+def _load_protector_filename_filter():
+    """``host_resolvers.filter_protector_mirrors``, loaded lazily (same
+    pattern as ``fast_fetch._embed_resolvers``): the importers dir joins
+    sys.path and the module imports as top-level ``host_resolvers``. A
+    missing or broken module is None and the filename check is skipped —
+    the unwrap behaves exactly as before."""
+    directory = str(BASE_DIR / "importers")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    try:
+        import host_resolvers
+
+        return host_resolvers.filter_protector_mirrors
+    except Exception:
+        return None
+
+
+def _unwrap_linkskeep(client, lk_url: str, post_title: str | None) -> list[dict]:
+    """Unwrap a linkskeep bridge with the post title when the client's
+    signature accepts it. A client subclass written against the pre-gate
+    signature rejects the keyword: it gets the bare call instead, and the
+    gate is applied here to its output, so the check runs either way and
+    no subclass breaks. Any other TypeError is re-raised, not swallowed."""
+    try:
+        return client.unwrap_linkskeep(lk_url, post_title=post_title)
+    except TypeError as exc:
+        if "post_title" not in str(exc):
+            raise
+        sources = client.unwrap_linkskeep(lk_url)
+        if post_title:
+            _filter = _load_protector_filename_filter()
+            if _filter is not None:
+                sources = _filter(post_title, sources)
+        return sources
+
+
 def get_ssl_context():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -275,12 +311,19 @@ class Bolly4uClient:
 
         return results
 
-    def unwrap_linkskeep(self, lk_url: str) -> list[dict]:
+    def unwrap_linkskeep(self, lk_url: str, post_title: str | None = None) -> list[dict]:
         """
         Unwraps linkskeep.lat session bridge to unlock mirror servers.
         Returns Sharedrive, MultiCloud, DriveHub mirrors.
+
+        ``post_title`` is the post this bridge was linked from: mirrors whose
+        filename positively mismatches it are dropped (a protector page holds
+        whatever file was uploaded, not necessarily the post's title), while
+        mirrors with no filename are kept. Without a title the check is
+        skipped and every mirror is returned as before.
         """
         results = []
+        labels = {}
         try:
             code, final_url, html_landing, _ = self.get_text(lk_url, referer=self.base_url, timeout=10)
             if code != 200 or not html_landing:
@@ -312,6 +355,7 @@ class Bolly4uClient:
             anchors = re.findall(r'<a\s+[^>]*href=[\"\']([^\"\']+)[\"\'][^>]*>(.*?)</a>', html_links, re.I | re.S)
             for href, text in anchors:
                 clean_t = re.sub(r'<[^>]+>', '', text).strip()
+                labels[href] = clean_t
                 h_low = href.lower()
                 if any(x in h_low for x in ["#", "javascript", "/money", "/faqs", "/contact", "/page/", "/login", "/register", "linkskeep"]):
                     continue
@@ -360,6 +404,11 @@ class Bolly4uClient:
                     results.extend(pj_res)
         except Exception:
             pass
+
+        if post_title:
+            _filter = _load_protector_filename_filter()
+            if _filter is not None:
+                results = _filter(post_title, results, labels=labels)
 
         return results
 
@@ -814,7 +863,7 @@ def scrape_post_item(item: tuple, client: Bolly4uClient) -> dict | None:
                         if fallback is not None:
                             resolved_sources.append(fallback)
                 elif "linkskeep" in link_url:
-                    sources = client.unwrap_linkskeep(link_url)
+                    sources = _unwrap_linkskeep(client, link_url, clean_title)
                     resolved_sources.extend(sources)
                     if not sources:
                         # DB-08: a failed unwrap must not erase the pointer.

@@ -9107,10 +9107,16 @@ def fetch_kmhd_bridge(file_id: str, token: str = "") -> list[dict]:
     return results
 
 
-def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
+def unwrap_mobilejsr(jsr_url: str, post_title: str | None = None) -> list[dict]:
     """
     Unwraps 7StarHD / 10xflix MobileJSR bridge URL.
     Uses session cookie and CSRF token negotiation to unlock all direct streaming mirrors.
+
+    ``post_title`` is the post this bridge was linked from: mirrors whose
+    filename positively mismatches it are dropped (a protector page holds
+    whatever file was uploaded, not necessarily the post's title), while
+    mirrors with no filename are kept. Without a title the check is skipped
+    and every mirror is returned as before.
     """
     # Host registry: a host recorded dead with no successor is skipped
     # instead of paying two 12s timeouts against it on every press — the
@@ -9173,8 +9179,10 @@ def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
         }]
 
     anchors = re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, re.I | re.S)
+    labels = {}
     for href, text in anchors:
         clean_t = re.sub(r'<[^>]+>', '', text).strip()
+        labels[href] = clean_t
         h_lower = href.lower()
         if any(bad in h_lower for bad in [
             "javascript", "#", "/register", "/login", "/money", "/faqs", "/contact",
@@ -9261,6 +9269,13 @@ def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
                 "final_url": href,
                 "is_temporary": 0,
             })
+
+    if post_title:
+        _resolvers = _embed_resolvers()
+        if _resolvers is not None:
+            results = _resolvers.filter_protector_mirrors(
+                post_title, results, labels=labels
+            )
 
     if not results:
         results.append({
@@ -9546,7 +9561,7 @@ def extract_post_data_7starhd(post_url: str, html: str, verbose: bool = True) ->
 
         rel_title = f"{clean_title} ({year or ''}) {qual.upper()} HDRip"
         try:
-            sources = unwrap_mobilejsr(jsr_u)
+            sources = unwrap_mobilejsr(jsr_u, post_title=clean_title)
         except Exception as e:
             # One bad bridge must not fail the whole page: bank the bridge
             # row unverified (the shape unwrap_mobilejsr itself returns
@@ -9662,7 +9677,7 @@ def extract_post_data_10xflix(post_url: str, html: str, verbose: bool = True) ->
             rel_title = f"{clean_title} {qual.upper()} Full Show"
 
         try:
-            sources = unwrap_mobilejsr(jsr_u)
+            sources = unwrap_mobilejsr(jsr_u, post_title=clean_title)
         except Exception as e:
             # One bad bridge must not fail the whole page: bank the bridge
             # row unverified (the shape unwrap_mobilejsr itself returns

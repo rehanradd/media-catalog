@@ -1714,6 +1714,169 @@ def _origin_of(url: str) -> str:
     return origin
 
 
+# --- Protector filename match (2026-12-09) ---
+# A protector page (linksddr / mobilejsr / linkskeep) holds whatever file was
+# uploaded to it, not necessarily the post's title: the host re-crack audit
+# (§10) unlocked one protector chain whose links were for a different title
+# than the post that pointed at it. A protector resolver must therefore check
+# the file's name against the post title before serving a mirror, and drop the
+# mirror on a positive mismatch. A mirror with no filename at all is kept:
+# only a proven mismatch drops one, never the absence of a name. The check is
+# a correctness gate on what is served, not a display surface: anything that
+# passes it still carries the post's is_18_plus flag exactly as before.
+_PROTECTOR_MEDIA_EXTS = frozenset(
+    {"mkv", "mp4", "avi", "mov", "webm", "m4v"}
+)
+#: Release tags stripped before comparing: quality, codec, container and
+#: format words. A tag is dropped only while another word survives, so a work
+#: actually titled with one of these words ("Cam", "1917") still compares on
+#: it instead of comparing on nothing.
+_PROTECTOR_TAG_WORDS = frozenset({
+    "480p", "720p", "1080p", "2160p", "4320p", "4k", "8k",
+    "hd", "hdts", "hdtc", "hdcam", "cam", "ts",
+    "web", "dl", "webdl", "webrip", "hdrip", "brrip", "bluray",
+    "dvdrip", "dvdscr", "hdtv", "hevc", "x264", "x265", "xvid", "avc",
+    "10bit", "8bit", "12bit", "hdr", "hdr10", "dolby", "dts", "aac",
+    "ac3", "truehd", "atmos", "ddp", "dd",
+    "mkv", "mp4", "avi", "mov", "webm", "m4v",
+    "proper", "repack", "remux", "extended", "unrated", "uncut",
+    "multi", "dual", "audio", "hindi", "english", "esub", "msub",
+    "sub", "dubbed", "org",
+})
+#: Articles and conjunctions carry no identity, so they are not required to
+#: appear in the filename ("The Dark Knight" matches "Dark.Knight.2008").
+_PROTECTOR_STOP_WORDS = frozenset({"the", "a", "an", "and", "of"})
+
+
+def _protector_stripped(text: str) -> list[str]:
+    """Words left after release tags, years and season/episode markers are
+    removed. Empty when the text carried nothing but those markers."""
+    tokens = re.sub(r"[^0-9a-z]+", " ", (text or "").lower()).split()
+    tokens = [t for t in tokens if t not in _PROTECTOR_TAG_WORDS]
+    tokens = [t for t in tokens if re.fullmatch(r"(?:19|20)\d{2}", t) is None]
+    tokens = [
+        t for t in tokens
+        if re.fullmatch(r"s\d{1,2}(?:e\d{1,2})?|e\d{1,2}", t) is None
+    ]
+    return tokens
+
+
+def _protector_words(text: str) -> list[str]:
+    """Title/filename reduced to comparable words: lowercased, split on every
+    non-alphanumeric, release tags / years / season-episode markers dropped.
+    When stripping would leave nothing — a work actually titled with one of
+    those words ("Cam", "1917") — the raw words are kept instead, so the work
+    still compares on its own name rather than on nothing."""
+    tokens = re.sub(r"[^0-9a-z]+", " ", (text or "").lower()).split()
+    if not tokens:
+        return []
+    stripped = _protector_stripped(text)
+    return stripped if stripped else tokens
+
+
+def protector_filename_matches(post_title: str, filename: str) -> bool:
+    """True when a protector mirror's filename is the post's title.
+
+    Both sides are normalised the same way (case, punctuation, quality /
+    codec / year / season tags stripped), then the title matches when every
+    key word of the title appears in the filename, or when the title's words
+    run together appear inside the filename's run-together words — the
+    second arm is what survives hyphenation and glued compounds
+    ("K-Pop" vs "KPop", "Ocean's" vs "Oceans"). A short title matches a
+    filename containing it ("Dune" in "Dune.Part.Two..."), while a filename
+    built from a different title's words does not match at all.
+    """
+    title_words = _protector_words(post_title)
+    file_words = _protector_words(filename)
+    if not title_words or not file_words:
+        return False
+    key_words = [w for w in title_words if w not in _PROTECTOR_STOP_WORDS]
+    if not key_words:
+        key_words = title_words
+    file_set = set(file_words)
+    if all(w in file_set for w in key_words):
+        return True
+    compact_title = "".join(title_words)
+    compact_file = "".join(file_words)
+    return len(compact_title) >= 4 and compact_title in compact_file
+
+
+def protector_filename_from_url(url: str) -> str | None:
+    """The filename a mirror URL itself carries, or None.
+
+    Only a last path segment ending in a media extension counts: an id
+    segment (hubcloud / gofile / voe) is not a filename, and treating one as
+    a name would drop good mirrors on a mismatch that was never a title.
+    """
+    try:
+        path = urllib.parse.urlsplit(url or "").path
+    except Exception:
+        return None
+    segment = urllib.parse.unquote(path.rstrip("/").rsplit("/", 1)[-1])
+    if not segment:
+        return None
+    ext = segment.rsplit(".", 1)[-1].lower() if "." in segment else ""
+    if ext not in _PROTECTOR_MEDIA_EXTS:
+        return None
+    return segment
+
+
+def protector_filename_from_label(text: str) -> str | None:
+    """The filename a protector page's link text carries, or None.
+
+    A label only counts when it names a media file (it carries a media
+    extension word, e.g. "Blackwater 1080p BluRay mkv"); a host name or a
+    bare action ("MegaUp", "Download 720p") is not a filename.
+    """
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return None
+    if not re.search(r"\b(?:mkv|mp4|avi|mov|webm|m4v)\b", cleaned, re.I):
+        return None
+    return cleaned
+
+
+def filter_protector_mirrors(
+    post_title: str | None, mirrors: list[dict], labels: dict | None = None
+) -> list[dict]:
+    """Drop protector mirrors whose filename positively mismatches the post
+    title; keep everything else.
+
+    ``labels`` optionally maps a mirror URL to the protector page's link text
+    for it, so a filename printed as text (not carried in the URL) is still
+    checked. A mirror with no filename from any source is kept, and with no
+    post title the list is returned unchanged — the check only ever fires on
+    a proven mismatch, never on missing evidence.
+    """
+    if not post_title or not mirrors:
+        return list(mirrors)
+    labels = labels or {}
+    kept: list[dict] = []
+    for mirror in mirrors:
+        if not isinstance(mirror, dict):
+            kept.append(mirror)
+            continue
+        url = mirror.get("final_url") or mirror.get("source_url") or ""
+        filename = protector_filename_from_url(url)
+        if filename is None:
+            filename = protector_filename_from_label(
+                labels.get(url) or labels.get(mirror.get("source_url") or "") or ""
+            )
+        if filename is None:
+            filename = protector_filename_from_label(mirror.get("source_name") or "")
+        # Only a filename that still carries title-like words can positively
+        # mismatch: a name made of nothing but tags ("720p.mkv") proves
+        # neither a match nor a different title, so it is kept.
+        if (
+            filename is not None
+            and _protector_stripped(filename)
+            and not protector_filename_matches(post_title, filename)
+        ):
+            continue
+        kept.append(mirror)
+    return kept
+
+
 def expiry_from_url(url: str) -> tuple[int | None, int | None]:
     """
     (expires_at epoch seconds, seconds-from-now) for a query whose `e` is an

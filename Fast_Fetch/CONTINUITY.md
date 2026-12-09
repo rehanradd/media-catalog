@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Protector filename-match gate (fix/protector-filename-match).
 - **2026-12-09:** Fastilinks bridge resolver (repo-learnings item 4) — standalone `host_resolvers.unwrap_fastilinks` + serve-time dispatch branch; live proof from the VM (2 + 5 mirrors); Backend CI 48328871041 SUCCESS — `checkpoints/20261209-fastilinks-resolver.md`.
 - **2026-12-09:** mdrive.sbs mdisk bridge resolver — `checkpoints/20261209-mdrive-mdisk-bridge.md`.
 - **2026-12-09:** Joya9tv unprobed hosts (gdxfiles + multicloudlinks /view/ resolvers; fpgo pending) — `checkpoints/20261209-joya9tv-unprobed-hosts.md`.
@@ -88,8 +89,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** MovieBox /subject/play client — `checkpoints/20261209-moviebox-subject-play.md`.
 - **2026-12-09:** imostatic do NOT soft-delete (host alive: fresh live pages carry bigf.imostatic.com, bare host 204) — `checkpoints/20261209-imostatic-not-dead.md`.
 - **2026-12-09:** VidBolt resolve resolver — `checkpoints/20261209-vidbolt-resolve-resolver.md`.
-- **2026-12-09:** Nexus resolver: PoW challenge → /api/extract → hex URLs — `checkpoints/20261209-nexus-resolver.md`.
-- **2026-12-09 — rotated out:** the oldest session entries (most recently: Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the oldest session entries (most recently: Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

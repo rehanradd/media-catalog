@@ -670,3 +670,13 @@ verbatim while logging the mdrive.sbs mdisk bridge session, to bring the index b
 - **2026-12-09:** EarnVids + StreamHG: one VidHide packed-table decoder serves both hosts — `checkpoints/20261209-earnvid-streamhg-urlset-decode.md`.
 - **2026-12-09:** hdhed POST search client — `checkpoints/20261209-hdhed-post-search.md`.
 - **2026-12-09:** Enumeration supplements: sitemap / llms.txt / RSS parsers — `checkpoints/20261209-enumeration-supplements.md`.
+
+---
+
+## Rotation while logging the protector filename-match session (2026-12-09)
+
+The oldest session entry rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the protector filename-match helper session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Nexus resolver: PoW challenge → /api/extract → hex URLs — `checkpoints/20261209-nexus-resolver.md`.
