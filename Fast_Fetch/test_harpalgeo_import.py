@@ -18,6 +18,10 @@ Tests:
   11. Program metadata (2026-11-23): synopsis, cast, director, credits
       from the program page; release_date from the earliest air date;
       title from <h1>, slug title-cased when no <h1>.
+  12. Google sitemaps (robots re-check 2026-12-09, §2 F6): news-sitemap
+      parsing (videos 500 + blog 465), episode loc -> program URL,
+      sync queues programs under site='harpalgeo' and inventories blog
+      pages under site='harpalgeo-blog'; /sitemap.xml is never fetched.
 
 100% Python Standard Library. Zero external dependencies. Offline — temp SQLite
 files only, no network, no catalog read. Fixture stream URLs use the reserved
@@ -60,6 +64,47 @@ SAMPLE_HG_PROGRAMS_P2_HTML = """
 <a href="https://harpalgeo.tv/program/Zombeid">Zombeid</a>
 </body></html>
 """
+
+# Google sitemaps (robots re-check 2026-12-09, §2 F6): short excerpts
+# shaped from the live captures — google_videos.xml (500 entries) +
+# google_blog.xml (465 entries) under /assets/uploads/. CRLF endings
+# kept as the real files carry them.
+SAMPLE_HG_GOOGLE_VIDEOS_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+    'xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"><url>\r\n'
+    '<loc>https://harpalgeo.tv/program/Bano/27053</loc>\r\n'
+    '<news:news>\r\n<news:publication>\r\n<news:name>HarPal Geo.TV</news:name>\r\n'
+    '<news:language>en</news:language>\r\n</news:publication>\r\n'
+    '<news:publication_date>2026-12-08</news:publication_date>\r\n'
+    '<news:title>Bano Episode 56 Teaser 8th December 2026 HAR PAL GEO, Har Pal Geo Drama - 8th Dec 2026 - Watch Online</news:title>\r\n'
+    '<news:keywords>#ep56,8th december 2026,bano,bano drama,bano episode 56 teaser</news:keywords>\r\n'
+    '</news:news>\r\n</url>\r\n<url>\r\n'
+    '<loc>https://harpalgeo.tv/program/Bano/27052</loc>\r\n'
+    '<news:news>\r\n<news:publication_date>2026-12-08</news:publication_date>\r\n'
+    '<news:title>Bano Episode 55 | Haris Waheed Hina Tariq Aqeel Yousaf | HAR PAL GEO</news:title>\r\n'
+    '<news:keywords>#ep55,bano,bano episode 55</news:keywords>\r\n'
+    '</news:news>\r\n</url>\r\n<url>\r\n'
+    '<loc>https://harpalgeo.tv/program/Nashtar/27051</loc>\r\n'
+    '<news:news>\r\n<news:publication_date>2026-12-08</news:publication_date>\r\n'
+    '<news:title>Nashtar Episode 36 | HAR PAL GEO</news:title>\r\n'
+    '<news:keywords>nashtar,nashtar episode 36</news:keywords>\r\n'
+    '</news:news>\r\n</url>\r\n</urlset>'
+)
+
+SAMPLE_HG_GOOGLE_BLOG_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+    'xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"><url>\r\n'
+    '<loc>https://harpalgeo.tv/detail/17031</loc>\r\n'
+    '<news:news>\r\n<news:publication>\r\n<news:name>HarPal Geo.TV</news:name>\r\n'
+    '<news:language>en</news:language>\r\n</news:publication>\r\n'
+    '<news:publication_date>2022-12-28</news:publication_date>\r\n'
+    '<news:title>New on Geo Entertainment: Tere Bin to premiere tonight at 8 PM of 28 December, 2022 - HarPal Geo.TV</news:title>\r\n'
+    '</news:news>\r\n</url>\r\n<url>\r\n'
+    '<loc>https://harpalgeo.tv/detail/16688</loc>\r\n'
+    '<news:news>\r\n<news:publication_date>2022-10-31</news:publication_date>\r\n'
+    '<news:title>Farqs first episode to air tonight at 8 PM of 31 October, 2022 - HarPal Geo.TV</news:title>\r\n'
+    '</news:news>\r\n</url>\r\n</urlset>'
+)
 
 SAMPLE_HG_PROGRAM_HTML = """
 <!DOCTYPE html>
@@ -402,6 +447,115 @@ class TestHarPalGeoSync(unittest.TestCase):
             self.assertIn("https://harpalgeo.tv/program/Aik-Thi-Rania", locs)
             # The dedup-stop fired at /programs/2: exactly 3 fetches.
             self.assertEqual(client.get_text.call_count, 3)
+
+
+class TestHarPalGeoGoogleSitemaps(unittest.TestCase):
+    """Robots re-check 2026-12-09 (§2 F6): google_videos.xml (500
+    program-episode entries) + google_blog.xml (465 detail pages) under
+    /assets/uploads/. Fixtures are short excerpts shaped from the live
+    captures (lane-B2/B3 raw), CRLF included as the real files carry it."""
+
+    def test_parse_google_videos_sitemap(self):
+        entries = import_harpalgeo.parse_google_sitemap(SAMPLE_HG_GOOGLE_VIDEOS_XML)
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(entries[0]["loc"], "https://harpalgeo.tv/program/Bano/27053")
+        self.assertTrue(entries[0]["title"].startswith("Bano Episode 56 Teaser"))
+        self.assertEqual(entries[0]["publication_date"], "2026-12-08")
+        self.assertIn("bano episode 56 teaser", entries[0]["keywords"])
+        self.assertEqual(entries[2]["loc"], "https://harpalgeo.tv/program/Nashtar/27051")
+
+    def test_parse_google_blog_sitemap(self):
+        entries = import_harpalgeo.parse_google_sitemap(SAMPLE_HG_GOOGLE_BLOG_XML)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["loc"], "https://harpalgeo.tv/detail/17031")
+        self.assertEqual(entries[0]["publication_date"], "2022-12-28")
+        self.assertIn("Tere Bin", entries[0]["title"])
+        # Blog entries carry no keywords block: "" not fabricated.
+        self.assertEqual(entries[0]["keywords"], "")
+
+    def test_parse_skips_entry_without_loc(self):
+        xml = ('<?xml version="1.0" encoding="UTF-8"?><urlset>'
+               '<url><news:news><news:publication_date>2026-12-08</news:publication_date>'
+               '</news:news></url>'
+               '<url><loc>https://harpalgeo.tv/program/Bano/27053</loc></url></urlset>')
+        entries = import_harpalgeo.parse_google_sitemap(xml)
+        self.assertEqual([e["loc"] for e in entries],
+                         ["https://harpalgeo.tv/program/Bano/27053"])
+
+    def test_program_url_from_episode_loc(self):
+        self.assertEqual(
+            import_harpalgeo.program_url_from_episode_loc(
+                "https://harpalgeo.tv/program/Bano/27053", "https://www.harpalgeo.tv"),
+            "https://www.harpalgeo.tv/program/Bano")
+        # Already a program page: no numeric tail, nothing to derive.
+        self.assertIsNone(import_harpalgeo.program_url_from_episode_loc(
+            "https://harpalgeo.tv/program/Bano", "https://www.harpalgeo.tv"))
+        # Not a /program/ URL at all.
+        self.assertIsNone(import_harpalgeo.program_url_from_episode_loc(
+            "https://harpalgeo.tv/detail/17031", "https://www.harpalgeo.tv"))
+        self.assertIsNone(import_harpalgeo.program_url_from_episode_loc("", None))
+
+    def test_programs_from_video_entries_dedupes_and_keeps_latest_date(self):
+        entries = import_harpalgeo.parse_google_sitemap(SAMPLE_HG_GOOGLE_VIDEOS_XML)
+        programs = import_harpalgeo.programs_from_video_entries(
+            entries, "https://www.harpalgeo.tv")
+        self.assertEqual(programs, [
+            ("https://www.harpalgeo.tv/program/Bano", "2026-12-08"),
+            ("https://www.harpalgeo.tv/program/Nashtar", "2026-12-08"),
+        ])
+
+    def test_sync_google_sitemaps_queues_programs_and_inventories_blog(self):
+        def _fake_get_text(url, referer=None, timeout=15):
+            if url.endswith("google_videos.xml"):
+                return (200, url, SAMPLE_HG_GOOGLE_VIDEOS_XML)
+            if url.endswith("google_blog.xml"):
+                return (200, url, SAMPLE_HG_GOOGLE_BLOG_XML)
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        client = MagicMock()
+        client.base_url = "https://www.harpalgeo.tv"
+        client.get_text.side_effect = _fake_get_text
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "harpalgeo.db"
+            counts = import_harpalgeo.sync_google_sitemaps_to_db(client, db_path)
+            self.assertEqual(counts, {"programs": 2, "episodes": 3, "blog_pages": 2})
+            # Only the /assets/uploads/ paths are fetched — never /sitemap.xml.
+            fetched = [c.args[0] for c in client.get_text.call_args_list]
+            self.assertEqual(len(fetched), 2)
+            self.assertTrue(all(u.endswith("/assets/uploads/google_videos.xml")
+                                or u.endswith("/assets/uploads/google_blog.xml")
+                                for u in fetched))
+            self.assertFalse(any(u.endswith("/sitemap.xml") for u in fetched))
+            with sqlite3.connect(str(db_path)) as conn:
+                prog_rows = conn.execute(
+                    "SELECT loc, scraped FROM sitemap_cache WHERE site = 'harpalgeo'"
+                ).fetchall()
+                blog_rows = conn.execute(
+                    "SELECT loc, lastmod FROM sitemap_cache WHERE site = 'harpalgeo-blog'"
+                ).fetchall()
+            self.assertEqual(sorted(r[0] for r in prog_rows), [
+                "https://www.harpalgeo.tv/program/Bano",
+                "https://www.harpalgeo.tv/program/Nashtar",
+            ])
+            self.assertTrue(all(r[1] == 0 for r in prog_rows))
+            self.assertEqual(sorted(r[0] for r in blog_rows), [
+                "https://harpalgeo.tv/detail/16688",
+                "https://harpalgeo.tv/detail/17031",
+            ])
+            # Blog rows carry their publication date as lastmod.
+            self.assertEqual(dict(blog_rows)["https://harpalgeo.tv/detail/17031"], "2022-12-28")
+
+    def test_sync_google_sitemaps_non200_yields_zero(self):
+        client = MagicMock()
+        client.base_url = "https://www.harpalgeo.tv"
+        client.get_text.return_value = (404, "https://www.harpalgeo.tv/", "")
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "harpalgeo.db"
+            counts = import_harpalgeo.sync_google_sitemaps_to_db(client, db_path)
+            self.assertEqual(counts, {"programs": 0, "episodes": 0, "blog_pages": 0})
+            with sqlite3.connect(str(db_path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT count(*) FROM sitemap_cache").fetchone()[0], 0)
 
 
 class TestHarPalGeoRegistry(unittest.TestCase):

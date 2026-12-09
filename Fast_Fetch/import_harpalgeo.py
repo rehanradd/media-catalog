@@ -24,6 +24,20 @@ MEASURED LIVE FROM THE ORACLE VM, 2026-11-09 (Session 118):
     November 2026") — the importer skips any episode link whose label says
     "teaser"; a teaser is not a playable episode.
 
+GOOGLE SITEMAPS (robots re-check 2026-12-09, report §2 F6): the site
+also publishes two Google news sitemaps under /assets/uploads/ —
+google_videos.xml (500 program-episode entries, fresh to 8 Dec 2026,
+with titles/keywords) and google_blog.xml (465 detail pages). Verified
+live 2026-12-09: 500 + 465 <loc> each. TRAP: /sitemap.xml is a broken
+303 self-redirect loop, and the root paths /google_videos.xml and
+/google_blog.xml 307-loop the same way — only the /assets/uploads/
+paths answer 200, so --sync-google-sitemaps fetches those and never
+/sitemap.xml. The videos sitemap enumerates programs (each episode loc
+resolves to its /program/<Title> page); the blog sitemap's /detail/<id>
+pages are news pages, not programs, so they are inventoried under
+site='harpalgeo-blog' and never enter the program queue. The player URL
+is still unreached (prior assignment stands) — nothing here builds it.
+
 Shape: one post per PROGRAM (content_type series, language Urdu, country
 Pakistan), one release per full episode (E##, quality 720p — the master
 playlist's top variant), one source per release: the direct .m3u8 as
@@ -54,6 +68,7 @@ program's own episodes.
 
 Usage:
     python Fast_Fetch/import_harpalgeo.py --sync-programs           # List programs (homepage + /programs index) into sitemap_cache
+    python Fast_Fetch/import_harpalgeo.py --sync-google-sitemaps    # Enumerate programs from the Google sitemaps into sitemap_cache
     python Fast_Fetch/import_harpalgeo.py --limit 5                 # Scrape 5 pending programs
     python Fast_Fetch/import_harpalgeo.py --workers 3 --delay 0.5   # Full background run
     python Fast_Fetch/import_harpalgeo.py --status                  # Show current database counts
@@ -94,6 +109,13 @@ STATUS_FILE = BASE_DIR / "harpalgeo_status.json"
 # /programs index pagination cap (the site advertises 12 pages; the sync
 # loop also stops at the first page that adds no new program).
 PROGRAMS_INDEX_MAX_PAGES = 50
+
+# Google sitemaps (robots re-check 2026-12-09, §2 F6). The root paths
+# /google_videos.xml and /google_blog.xml 307-loop like /sitemap.xml —
+# only the /assets/uploads/ paths answer 200. Never fetch /sitemap.xml.
+GOOGLE_VIDEOS_SITEMAP_PATH = "/assets/uploads/google_videos.xml"
+GOOGLE_BLOG_SITEMAP_PATH = "/assets/uploads/google_blog.xml"
+BLOG_SITE_NAME = "harpalgeo-blog"
 
 STOP_REQUESTED = False
 
@@ -509,6 +531,160 @@ def extract_program_data_harpalgeo(
     }
 
 
+# ---------------------------------------------------------------------------
+# Google sitemaps (robots re-check 2026-12-09, §2 F6)
+# ---------------------------------------------------------------------------
+
+_GOOGLE_URL_BLOCK_RE = re.compile(r"<url>(.*?)</url>", re.I | re.S)
+_GOOGLE_LOC_RE = re.compile(r"<loc>\s*(.*?)\s*</loc>", re.I | re.S)
+_GOOGLE_NEWS_TITLE_RE = re.compile(r"<news:title>\s*(.*?)\s*</news:title>", re.I | re.S)
+_GOOGLE_NEWS_DATE_RE = re.compile(r"<news:publication_date>\s*(.*?)\s*</news:publication_date>", re.I | re.S)
+_GOOGLE_NEWS_KEYWORDS_RE = re.compile(r"<news:keywords>\s*(.*?)\s*</news:keywords>", re.I | re.S)
+# An episode loc is /program/<slug>/<numeric id>; the program page is the
+# same URL without the numeric tail.
+_GOOGLE_EPISODE_LOC_RE = re.compile(
+    r"^(https?://[^/]+/program/[A-Za-z0-9\-]+)/\d+/?$", re.I)
+
+
+def parse_google_sitemap(xml_text: str) -> list[dict]:
+    """Parse one Google news sitemap into entry dicts.
+
+    Each ``<url>`` yields ``{"loc", "title", "publication_date",
+    "keywords"}`` — title/keywords from the ``news:news`` block when the
+    entry carries one, else None / "". Entries without a ``<loc>`` are
+    dropped. The files use CRLF line endings; the patterns tolerate them.
+    """
+    entries = []
+    for block in _GOOGLE_URL_BLOCK_RE.findall(xml_text or ""):
+        loc_m = _GOOGLE_LOC_RE.search(block)
+        if not loc_m:
+            continue
+        loc = html.unescape(loc_m.group(1)).strip()
+        if not loc:
+            continue
+        title_m = _GOOGLE_NEWS_TITLE_RE.search(block)
+        date_m = _GOOGLE_NEWS_DATE_RE.search(block)
+        kw_m = _GOOGLE_NEWS_KEYWORDS_RE.search(block)
+        entries.append({
+            "loc": loc,
+            "title": html.unescape(title_m.group(1)).strip() if title_m else None,
+            "publication_date": date_m.group(1).strip() if date_m else None,
+            "keywords": html.unescape(kw_m.group(1)).strip() if kw_m else "",
+        })
+    return entries
+
+
+def program_url_from_episode_loc(loc: str, base_url: str | None = None) -> str | None:
+    """The program page for a google_videos.xml episode loc, or None.
+
+    ``https://harpalgeo.tv/program/Bano/27053`` →
+    ``<base_url>/program/Bano``. A loc that is already a program page (no
+    numeric tail) or is not a /program/ URL returns None. The result is
+    re-based onto ``base_url`` (the registry live domain) so the queue
+    holds one origin, not a bare/www mix.
+    """
+    m = _GOOGLE_EPISODE_LOC_RE.match((loc or "").strip())
+    if not m:
+        return None
+    program_url = m.group(1)
+    if base_url:
+        parts = urllib.parse.urlparse(program_url)
+        base = urllib.parse.urlparse(base_url.rstrip("/"))
+        program_url = urllib.parse.urlunparse(
+            (base.scheme or parts.scheme, base.netloc or parts.netloc,
+             parts.path, "", "", ""))
+    return program_url
+
+
+def programs_from_video_entries(entries: list[dict], base_url: str | None = None) -> list[tuple[str, str | None]]:
+    """Deduped (program_url, latest publication_date) from video entries."""
+    latest: dict[str, str | None] = {}
+    for entry in entries or []:
+        program_url = program_url_from_episode_loc(entry.get("loc") or "", base_url)
+        if not program_url:
+            continue
+        date = entry.get("publication_date")
+        if program_url not in latest or (date and (latest[program_url] is None or date > latest[program_url])):
+            latest[program_url] = date
+    return [(url, latest[url]) for url in sorted(latest)]
+
+
+def sync_google_sitemaps_to_db(client: HarPalGeoClient, db_path: Path) -> dict:
+    """Fetch both Google sitemaps and inventory them in sitemap_cache.
+
+    google_videos.xml episode locs resolve to their program URLs, which
+    go into sitemap_cache as site='harpalgeo' (scraped=0) — the same
+    queue the program scraper reads. google_blog.xml /detail/<id> pages
+    are news pages, not programs: they are inventoried under
+    site='harpalgeo-blog' so they never enter the program queue. The
+    episode locs themselves are NOT stored as rows — the sitemap file
+    stays the episode inventory; only the derived programs and the blog
+    pages are queued. A non-200 sitemap yields 0 for that feed, never a
+    raise. Returns {"programs", "episodes", "blog_pages"}.
+    """
+    fast_fetch.DB_PATH = db_path
+    fast_fetch.init_db()
+    counts = {"programs": 0, "episodes": 0, "blog_pages": 0}
+
+    videos_url = f"{client.base_url}{GOOGLE_VIDEOS_SITEMAP_PATH}"
+    print(f"[*] Fetching Google videos sitemap from {videos_url}...", flush=True)
+    status, _, videos_xml = client.get_text(videos_url)
+    if status != 200 or not videos_xml:
+        print(f"[!] Google videos sitemap HTTP {status}; 0 programs.", flush=True)
+    else:
+        entries = parse_google_sitemap(videos_xml)
+        counts["episodes"] = len(entries)
+        programs = programs_from_video_entries(entries, client.base_url)
+        records = [
+            (url, lastmod, url.rstrip("/").split("/")[-1], 0, SITE_NAME)
+            for url, lastmod in programs
+        ]
+        with fast_fetch._DB_WRITE_LOCK:
+            with fast_fetch.get_db() as conn:
+                for start in range(0, len(records), 2000):
+                    conn.executemany(
+                        """
+                        INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, site)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(loc) DO UPDATE SET
+                            slug = excluded.slug,
+                            site = excluded.site;
+                        """,
+                        records[start:start + 2000],
+                    )
+        counts["programs"] = len(records)
+        print(f"[✓] Google videos sitemap: {len(entries)} episode entries -> {len(records)} programs.", flush=True)
+
+    blog_url = f"{client.base_url}{GOOGLE_BLOG_SITEMAP_PATH}"
+    print(f"[*] Fetching Google blog sitemap from {blog_url}...", flush=True)
+    status, _, blog_xml = client.get_text(blog_url)
+    if status != 200 or not blog_xml:
+        print(f"[!] Google blog sitemap HTTP {status}; 0 pages.", flush=True)
+    else:
+        entries = parse_google_sitemap(blog_xml)
+        records = [
+            (e["loc"], e.get("publication_date"),
+             e["loc"].rstrip("/").split("/")[-1], 0, BLOG_SITE_NAME)
+            for e in entries
+        ]
+        with fast_fetch._DB_WRITE_LOCK:
+            with fast_fetch.get_db() as conn:
+                for start in range(0, len(records), 2000):
+                    conn.executemany(
+                        """
+                        INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, site)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(loc) DO UPDATE SET
+                            slug = excluded.slug,
+                            site = excluded.site;
+                        """,
+                        records[start:start + 2000],
+                    )
+        counts["blog_pages"] = len(records)
+        print(f"[✓] Google blog sitemap: {len(records)} detail pages inventoried.", flush=True)
+    return counts
+
+
 def sync_programs_to_db(client: HarPalGeoClient, db_path: Path) -> int:
     """Fetches the homepage program list AND the /programs index pages into
     sitemap_cache (resumable).
@@ -753,6 +929,7 @@ def parse_args():
     parser.add_argument("--base-url", default=None, help="Base origin URL (default: registry live domain)")
     parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH), help="Target SQLite staging database")
     parser.add_argument("--sync-programs", action="store_true", help="Sync the homepage program list to the database")
+    parser.add_argument("--sync-google-sitemaps", action="store_true", help="Sync the Google sitemaps (/assets/uploads/google_videos.xml + google_blog.xml) to the database")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of programs to scrape")
     parser.add_argument("--workers", type=int, default=3, help="Worker threads (default: 3)")
     parser.add_argument("--delay", type=float, default=0.5, help="Delay between requests per worker (s)")
@@ -772,6 +949,17 @@ def main():
     # live domain (the client's None default resolves it the same way).
     base_url = args.base_url or get_active_base_url(SITE_NAME, DEFAULT_BASE_URL)
     client = HarPalGeoClient(base_url, request_interval=args.delay)
+
+    if args.sync_google_sitemaps:
+        counts = sync_google_sitemaps_to_db(client, db_path)
+        if counts["programs"] == 0 and counts["blog_pages"] == 0:
+            # Empty sync: retry once on the chain's verdict, and only then.
+            new_base = resolve_if_dead(SITE_NAME)
+            if new_base:
+                print(f"[!] HarPal Geo: Google sitemaps found 0 entries and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
+                client = HarPalGeoClient(new_base, request_interval=args.delay)
+                sync_google_sitemaps_to_db(client, db_path)
+        return
 
     if args.sync_programs:
         count = sync_programs_to_db(client, db_path)
