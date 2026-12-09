@@ -7679,6 +7679,13 @@ def extract_post_data_multimovies(
     raw_meta; release titles omit the "(year)" when the year is unknown
     (no more "Title () Stream Server …"). Director is not carried by the
     page and views have no per-title source — both stay unpopulated.
+    Field population (2026-12-09, B4 rank 12): aggregateRating.ratingCount
+    (vote count) + cast character roles (cinejoy-cast-role paired with
+    its cinejoy-cast-name) into raw_meta; per-episode title + synopsis
+    from the episode page's TVEpisode JSON-LD onto episode releases.
+    Episode runtime is NOT on the episode page and is never invented.
+    Network/OTT + franchise/collections are NOT on the title page as
+    structured per-title data (nav links only) — not captured, not faked.
     """
     slug = post_url.rstrip("/").split("/")[-1]
     title_m = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
@@ -7705,6 +7712,9 @@ def extract_post_data_multimovies(
     release_date = None
     cast_names = None
     page_quality = None
+    # B4 rank 12 (2026-12-09): vote count + character roles -> raw_meta.
+    rating_count = None
+    cast_roles: list[dict] = []
 
     # Parse watchItem embedded JSON
     item_m = re.search(r'watchItem\s*=\s*(\{.*?\});', html, re.DOTALL)
@@ -7727,6 +7737,14 @@ def extract_post_data_multimovies(
                     genres = ", ".join(g) if isinstance(g, list) else str(g)
                 if not imdb_rating and ld_data.get("aggregateRating"):
                     imdb_rating = str(ld_data["aggregateRating"].get("ratingValue") or "")
+                # B4 rank 12: the vote count beside the rating (Sinners:
+                # ratingValue 7.5, ratingCount 1347). Kept only when it is
+                # a real integer — a missing or junk count stays absent.
+                if rating_count is None and ld_data.get("aggregateRating"):
+                    try:
+                        rating_count = int(ld_data["aggregateRating"].get("ratingCount"))
+                    except (TypeError, ValueError):
+                        rating_count = None
                 if not poster_url and ld_data.get("image"):
                     poster_url = ld_data.get("image")
                 if not release_date and ld_data.get("datePublished"):
@@ -7776,6 +7794,17 @@ def extract_post_data_multimovies(
     cast_list = [name for name in cast_list if name]
     if cast_list:
         cast_names = ", ".join(cast_list[:20])
+    # B4 rank 12: pair each name with its sibling role, in card order
+    # (Sinners: Michael B. Jordan -> Smoke / Stack). Cards without a role
+    # keep their name in cast_names above; only true pairs land here.
+    for _name, _role in re.findall(
+            r'cinejoy-cast-name">([^<]+)</div>\s*<div class="cinejoy-cast-role">([^<]+)</div>',
+            html):
+        _name = html_module.unescape(_name).strip()
+        _role = html_module.unescape(_role).strip()
+        if _name and _role:
+            cast_roles.append({"name": _name, "character": _role})
+    cast_roles = cast_roles[:20]
 
     is_series = "/series/" in post_url
     content_type = "series" if is_series else "movie"
@@ -7935,6 +7964,26 @@ def extract_post_data_multimovies(
                 code, _, ep_html = http_get(ep_url, timeout=12)
                 if code != 200:
                     return ep_releases
+                # B4 rank 12: the episode page's TVEpisode JSON-LD carries
+                # the per-episode title ("... S01E01: Pilot" -> "Pilot")
+                # + synopsis (description). Runtime is NOT on the page and
+                # is never invented. A missing node leaves both None.
+                ep_title = None
+                ep_synopsis = None
+                for _ld_m in re.finditer(
+                        r'<script\s+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+                        ep_html or "", re.DOTALL):
+                    try:
+                        _ld = json.loads(_ld_m.group(1))
+                    except Exception:
+                        continue
+                    if isinstance(_ld, dict) and _ld.get("@type") == "TVEpisode":
+                        _raw_name = str(_ld.get("name") or "")
+                        ep_title = re.sub(
+                            r"^.*\bS\d{1,2}E\d{1,3}\s*:\s*", "", _raw_name
+                        ).strip() or None
+                        ep_synopsis = str(_ld.get("description") or "").strip() or None
+                        break
                 ep_cfg_m = re.search(r'watchConfig\s*=\s*(\{.*?\});', ep_html, re.DOTALL)
                 if ep_cfg_m:
                     ep_cfg = json.loads(ep_cfg_m.group(1))
@@ -7964,6 +8013,12 @@ def extract_post_data_multimovies(
                                 "languages": cls_meta["language"],
                                 "season": f"S{s_num:02d}",
                                 "episode": f"E{e_num:02d}",
+                                # B4 rank 12: per-episode title + synopsis
+                                # from the TVEpisode JSON-LD (None when the
+                                # page carries none). No runtime: the page
+                                # has none and none is invented.
+                                "episode_title": ep_title,
+                                "episode_synopsis": ep_synopsis,
                                 "intermediate_url": s_url,
                                 "source_site": "multimovies",
                                 "sources": [{
@@ -7993,6 +8048,17 @@ def extract_post_data_multimovies(
                 ep_count = sum(1 for r in releases if r.get("episode"))
                 print(f"    [MultiMovies] Episode crawl complete: {ep_count} episode streams found")
 
+    # raw_meta carries the fields the columns do not: the spec box's
+    # Quality (the /api/discover `quality` value), the aggregateRating
+    # vote count, and the cast character roles. Only keys that exist are
+    # written, so a page without them keeps the old shape (or None).
+    _raw_meta: dict = {}
+    if page_quality:
+        _raw_meta["quality"] = page_quality
+    if rating_count is not None:
+        _raw_meta["rating_count"] = rating_count
+    if cast_roles:
+        _raw_meta["cast_roles"] = cast_roles
     return {
         "url": post_url,
         "slug": slug,
@@ -8014,7 +8080,7 @@ def extract_post_data_multimovies(
         # rendered on the page (the audit's "not saved" gap); views have
         # no per-title source — the discover feed is shuffled per call
         # and search carries no views — so views stay unpopulated.
-        "raw_meta": json.dumps({"quality": page_quality}) if page_quality else None,
+        "raw_meta": json.dumps(_raw_meta) if _raw_meta else None,
         "is_18_plus": is_18_plus,
         "is_animated": 0,
         "source_site": "multimovies",
