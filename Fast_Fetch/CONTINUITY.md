@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 418 session files (415 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 419 session files (416 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** imostatic do NOT soft-delete (host alive: fresh live pages carry bigf.imostatic.com, bare host 204) — `checkpoints/20261209-imostatic-not-dead.md`.
 - **2026-12-09:** VidBolt resolve resolver — `checkpoints/20261209-vidbolt-resolve-resolver.md`.
 - **2026-12-09:** Nexus resolver: PoW challenge → /api/extract → hex URLs — `checkpoints/20261209-nexus-resolver.md`.
 - **2026-12-09:** EarnVids + StreamHG: one VidHide packed-table decoder serves both hosts — `checkpoints/20261209-earnvid-streamhg-urlset-decode.md`.
@@ -86,11 +87,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
 - **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
 - **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.
-- **2026-12-09:** world4ufree llms.txt enumeration — `checkpoints/20261209-world4ufree-llms-enumeration.md`.
-- **2026-12-09:** fastxmp4 720p Dark Feathers exclude — `checkpoints/20261209-fastxmp4-dark-feathers-exclude.md`.
-- **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
-- **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.
-- **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the four oldest session entries and the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

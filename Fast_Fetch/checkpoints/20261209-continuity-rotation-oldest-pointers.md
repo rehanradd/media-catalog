@@ -533,13 +533,33 @@ the index back under its 12,000-byte budget.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 
-
 ## Rotated out 2026-12-09 (earnvid streamhg session)
 
 The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
 verbatim while rebasing the EarnVids + StreamHG session onto the hdhed tip 74e855f0, to bring
 the index back under its 12,000-byte budget.
 
+---
+
+## Rotation while logging the imostatic not-dead session (2026-12-09)
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the imostatic not-dead session, to bring the index
+back under its 12,000-byte budget.
+
 - **2026-12-09 — rotated out:** the two oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+---
+
+## Rotation while rebasing the imostatic not-dead session onto the VidBolt tip d50979e2 (2026-12-09)
+
+The four oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while rebasing the imostatic not-dead session onto the VidBolt tip,
+to bring the index back under its 12,000-byte budget.
+
+- **2026-12-09:** world4ufree llms.txt enumeration — `checkpoints/20261209-world4ufree-llms-enumeration.md`.
+- **2026-12-09:** fastxmp4 720p Dark Feathers exclude — `checkpoints/20261209-fastxmp4-dark-feathers-exclude.md`.
+- **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
+- **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.

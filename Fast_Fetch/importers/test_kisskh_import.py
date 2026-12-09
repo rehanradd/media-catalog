@@ -553,14 +553,17 @@ class TestSourcesAndReleases(unittest.TestCase):
         streams = [s for s in kk.sources_for(row)
                    if s["playback_type"] == "stream"]
         self.assertEqual(len(streams), 1)
-        self.assertEqual(streams[0]["url"],
+        self.assertEqual(streams[0]["final_url"],
                          "https://chat.imostatic.com/asia_live/V4s1/a.mp4")
         self.assertFalse(kk.is_dead_video_host("https://bigf.imostatic.com/x.mp4"))
         self.assertFalse(kk.is_dead_video_host("https://chat.imostatic.com/asia_live/a.mp4"))
         self.assertFalse(kk.is_dead_video_host("https://hugh.cdn.rumble.cloud/video/a.mp4"))
         self.assertFalse(kk.is_dead_video_host("https://res.cloudinary.com/x/1.en.vtt"))
 
-    def test_rumble_is_preferred_over_hlscdn_and_dead_hosts_are_dropped(self):
+    def test_rumble_is_preferred_over_hlscdn_and_imostatic_ranks_last(self):
+        # imostatic is alive again (removed from DEAD_VIDEO_HOSTS at merge
+        # time), so it ranks last instead of being dropped; rumble still
+        # wins the bridge.
         servers = [
             {"server_index": 1, "kind": "jw",
              "url": "https://chat.imostatic.com/asia_live/a.mp4",
@@ -572,7 +575,7 @@ class TestSourcesAndReleases(unittest.TestCase):
              "hidden": False, "scheduled": None},
         ]
         ranked = kk.rank_video_servers(servers)
-        self.assertEqual([s["server_index"] for s in ranked], [3, 2])
+        self.assertEqual([s["server_index"] for s in ranked], [3, 2, 1])
         post = kk.build_post(wp_record(), {"html": ";".join(
             [slot("1", video="https://chat.imostatic.com/asia_live/a.mp4"),
              slot("1", video="https://hugh.cdn.rumble.cloud/video/a.mp4")])})
@@ -580,8 +583,9 @@ class TestSourcesAndReleases(unittest.TestCase):
                          "https://hugh.cdn.rumble.cloud/video/a.mp4")
         video_rows = [s for s in post["releases"][0]["sources"]
                       if s["playback_type"] == "stream"]
-        self.assertEqual(len(video_rows), 1)
+        self.assertEqual(len(video_rows), 2)
         self.assertEqual(video_rows[0]["service"], "hugh.cdn.rumble.cloud")
+        self.assertEqual(video_rows[1]["service"], "chat.imostatic.com")
 
     def test_a_page_source_is_recorded_as_needing_the_page(self):
         row = {"servers": [{"server_index": 1, "kind": "embed", "url": "https://x.sooplive.com/live/a",
@@ -739,14 +743,25 @@ class TestUnwrapKisskh(unittest.TestCase):
         self.assertEqual(len(result["episodes"]), 2)
         self.assertTrue(any("player-data?post=2316" in u for u in calls))
 
-    def test_a_dead_host_in_the_blob_is_never_returned(self):
+    def test_a_listed_dead_host_in_the_blob_is_never_returned(self):
+        # The dead-host mechanism is unchanged — it is the LIST that is
+        # empty now. Temporarily list imostatic to prove the drop still
+        # works, then confirm the unpatched (live) behaviour serves it.
         blob_text = slot("1", video="https://chat.imostatic.com/asia_live/V4s1/a.mp4")
-        result = kk.unwrap_kisskh(
-            "https://kisskh.asia/test-drama/",
-            fetch=lambda url: (200, self.page_html(blob_text)))
-        self.assertEqual(result["episodes"][0]["video_url"], "")
-        self.assertEqual(result["status"], "unknown")
-        self.assertIn("no episode with a live video server", result["notes"][0])
+        fetch = lambda url: (200, self.page_html(blob_text))
+        saved = kk.DEAD_VIDEO_HOSTS
+        try:
+            kk.DEAD_VIDEO_HOSTS = ("imostatic.com",)
+            result = kk.unwrap_kisskh(
+                "https://kisskh.asia/test-drama/", fetch=fetch)
+            self.assertEqual(result["episodes"][0]["video_url"], "")
+            self.assertEqual(result["status"], "unknown")
+            self.assertIn("no episode with a live video server", result["notes"][0])
+        finally:
+            kk.DEAD_VIDEO_HOSTS = saved
+        live = kk.unwrap_kisskh("https://kisskh.asia/test-drama/", fetch=fetch)
+        self.assertEqual(live["episodes"][0]["video_url"],
+                         "https://chat.imostatic.com/asia_live/V4s1/a.mp4")
 
     def test_a_gone_post_is_dead_and_a_sourceless_one_is_unknown(self):
         gone = kk.unwrap_kisskh("https://kisskh.asia/gone/",
