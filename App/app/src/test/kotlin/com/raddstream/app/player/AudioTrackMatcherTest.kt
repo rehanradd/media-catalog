@@ -443,8 +443,11 @@ class AudioTrackMatcherTest {
     fun `preferredTextLanguageTag passes a well-formed code outside the catalog through`() {
         // A language the catalog never tabled is still a real language when
         // it arrives as a 2/3-letter code; only a name nobody knows is refused.
+        // B1 (9 Dec 2026) tabled pt/por and de/deu, so "por" and "German" are
+        // no longer out-of-catalog cases — "tgl" (Tagalog) is, verified outside
+        // TWO_TO_THREE, VARIANT_TO_CANONICAL and NAME_TO_CODE.
         assertEquals("de", AudioTrackMatcher.preferredTextLanguageTag("de"))
-        assertEquals("por", AudioTrackMatcher.preferredTextLanguageTag("por"))
-        assertNull(AudioTrackMatcher.preferredTextLanguageTag("German"))
+        assertEquals("tgl", AudioTrackMatcher.preferredTextLanguageTag("tgl"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("Tagalog"))
     }
 }
