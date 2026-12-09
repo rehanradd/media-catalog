@@ -517,5 +517,91 @@ class SeriesPocketB5Tests(unittest.TestCase):
         self.assertEqual(backfill_series_pocket.apply_backfill(db, plan2), 0)
 
 
+#: Live mfilmyzilla post anchors (2026-12-09, Frankfurt): How to Rob a Bank,
+#: 4 cloud anchors, label text doubled ("Download Download ...") verbatim.
+FZSDL_LIVE_ANCHORS = """
+<div class="dlink dl"> <a href="https://fzsdl.xyz/cloud/7OMzuVp1qE" rel="noopener noreferrer" title="new1.filesdl"> <div class="dll">Download Download 440Mb {480p-HEVC}</div> </a> </div>
+<div class="dlink dl"> <a href="https://fzsdl.xyz/cloud/taIE1tHa1a" rel="noopener noreferrer" title="new1.filesdl"> <div class="dll">Download Download 730Mb {720p-HEVC}</div> </a> </div>
+<div class="dlink dl"> <a href="https://fzsdl.xyz/cloud/oX7npRnJc4" rel="noopener noreferrer" title="new1.filesdl"> <div class="dll">Download Download 1.1Gb {720p-HD}</div> </a> </div>
+<div class="dlink dl"> <a href="https://fzsdl.xyz/cloud/4FzoMezWmT" rel="noopener noreferrer" title="new1.filesdl"> <div class="dll">Download Download 2.7Gb {1080p-HD}</div> </a> </div>
+"""
+
+
+class FzsdlAndVerifiedTokenTests(unittest.TestCase):
+    """B4 rank 22 (2026-12-09): fzsdl cloud anchors + the rotating /verified/ token."""
+
+    def test_extract_fzsdl_cloud_links_live_shape(self):
+        links = import_filmyzilla.extract_fzsdl_cloud_links(FZSDL_LIVE_ANCHORS)
+        self.assertEqual(len(links), 4)
+        self.assertEqual([l["cloud_id"] for l in links],
+                         ["7OMzuVp1qE", "taIE1tHa1a", "oX7npRnJc4", "4FzoMezWmT"])
+        self.assertEqual([l["quality"] for l in links],
+                         ["480p", "720p", "720p", "1080p"])
+        self.assertEqual(links[0]["codec"], "hevc")
+        self.assertEqual(links[0]["size_bytes"], 440 * 1024 * 1024)
+        self.assertEqual(links[2]["size_bytes"], int(1.1 * 1024 ** 3))
+        self.assertEqual(links[3]["size_bytes"], int(2.7 * 1024 ** 3))
+
+    def test_extract_fzsdl_cloud_links_empty_without_anchors(self):
+        self.assertEqual(import_filmyzilla.extract_fzsdl_cloud_links(None), [])
+        self.assertEqual(import_filmyzilla.extract_fzsdl_cloud_links("<p>no links</p>"), [])
+
+    def test_fzsdl_post_yields_one_release_per_quality_as_bridge(self):
+        movie = (
+            "<html><head><title>How to Rob a Bank (2026) Hindi Dubbed Movie</title></head>"
+            "<body>" + FZSDL_LIVE_ANCHORS + "</body></html>"
+        )
+        client = _FakeFZClient(
+            {"https://mfilmyzilla.in/movie/1/htrab.html": (200, "", movie)},
+            {},
+        )
+        data = import_filmyzilla.extract_post_data_filmyzilla(
+            client, "https://mfilmyzilla.in/movie/1/htrab.html", resolve_direct=False
+        )
+        self.assertIsNotNone(data)
+        self.assertEqual(len(data["releases"]), 4)
+        services = [r["sources"][0]["service"] for r in data["releases"]]
+        self.assertEqual(services, ["fzsdl"] * 4)
+        self.assertEqual(data["releases"][0]["bridge_url"],
+                         "https://fzsdl.xyz/cloud/7OMzuVp1qE")
+        self.assertEqual(data["releases"][0]["sources"][0]["is_temporary"], 0)
+
+    def test_verified_token_is_parsed_live_not_hardcoded(self):
+        # Live 2026-12-09: the server page carries /verified/5ry/server_N/ —
+        # the old hard-coded chqv matches NOTHING there. The token must come
+        # from the page, so a rotated token still resolves.
+        movie = (
+            "<html><head><title>Month of Madhu (2023) Hindi Dubbed Movie</title></head><body>"
+            '<a href="https://www.filmyzilla95.com/server/40812/Month-Of-Madhu-1080p.html">1080p</a>'
+            "</body></html>"
+        )
+        server = (
+            '<a href="/verified/5ry/server_1/">Start Download Now</a>'
+            '<a href="/verified/5ry/server_2/">Start Download Now</a>'
+        )
+        client = _FakeFZClient(
+            {
+                "https://www.filmyzilla95.com/movie/22622/madhu.html": (200, "", movie),
+                "https://www.filmyzilla95.com/server/40812/Month-Of-Madhu-1080p.html": (200, "", server),
+            },
+            {"https://www.filmyzilla95.com/verified/5ry/server_1/": "https://gdflix.dev/file/ROTATED5RY",
+             "https://www.filmyzilla95.com/verified/5ry/server_2/": "https://gdflix.dev/file/ROTATED5RY"},
+        )
+        data = import_filmyzilla.extract_post_data_filmyzilla(
+            client, "https://www.filmyzilla95.com/movie/22622/madhu.html", resolve_direct=True
+        )
+        services = [s["service"] for r in data["releases"] for s in r["sources"]]
+        self.assertIn("gdflix", services)
+        finals = [s["final_url"] for r in data["releases"] for s in r["sources"]
+                  if s["service"] == "gdflix"]
+        self.assertTrue(all(u == "https://gdflix.dev/file/ROTATED5RY" for u in finals))
+
+    def test_resolve_fzsdl_cloud_absent_module_yields_bridge_only(self):
+        # importers.unwrap_fzsdl has not merged: no import, no crash, no
+        # fabricated row — the bridge is all a post yields until it lands.
+        self.assertEqual(import_filmyzilla._resolve_fzsdl_cloud(
+            "https://fzsdl.xyz/cloud/7OMzuVp1qE"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
