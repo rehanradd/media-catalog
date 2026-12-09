@@ -1434,6 +1434,8 @@ jobs:
         run: python3 -S Fast_Fetch/test_katmoviehd_import.py
       - name: 🧪 test_moviezguru.py
         run: python3 -S Fast_Fetch/test_moviezguru.py
+      - name: 🧪 test_multimovies_download.py
+        run: python3 -S Fast_Fetch/test_multimovies_download.py
       - name: 🧪 test_multimovies_import.py
         run: python3 -S Fast_Fetch/test_multimovies_import.py
       - name: 🧪 test_rareanimes_import.py
