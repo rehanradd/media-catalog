@@ -702,3 +702,15 @@ back under its 12,000-byte budget.
 
 - **2026-12-09:** xprimehub fastdl hop-skip — `checkpoints/20261209-xprimehub-fastdl-hopskip.md`.
 - **2026-12-09:** MovieBox /subject/play client — `checkpoints/20261209-moviebox-subject-play.md`.
+
+---
+
+## Rotation while logging the B4 hdtvb session (2026-12-09)
+
+The oldest session entry rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the B4 hdtvb session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
+
+- **2026-12-09:** ModPro/LeechPro archives bridge resolver — `checkpoints/20261209-modpro-leechpro-archives.md`.

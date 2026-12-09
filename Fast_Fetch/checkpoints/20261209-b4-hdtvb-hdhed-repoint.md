@@ -94,7 +94,8 @@ scraped=0). `test_docs_invariants.py`: **22 tests OK**.
   asserted CLOSED (2026-12-01 → 2026-12-09) and hdhed.com OPEN from
   2026-12-09. Local after the fix: `test_domain_resolver.py` **103 OK**,
   `test_hdtvb_import.py` **21 OK**, `test_docs_invariants.py` **22 OK**.
-- Re-dispatched after the fix (run id recorded below).
+- Re-dispatched after the fix: run **48219297970** on tip `1a6b878c`:
+  **success**. Branch done.
 
 ## Session bookkeeping
 
