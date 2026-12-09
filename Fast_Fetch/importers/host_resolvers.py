@@ -769,18 +769,24 @@ XPLAYER_VARIANT_RE = re.compile(
     r"""#EXT-X-STREAM-INF:[^\n]*RESOLUTION=\d+x(\d+)[^\n]*\n([^\n#][^\n]*)""")
 XPLAYER_SEGMENT_RE = re.compile(r"""^([^\n#][^\n]*?\.ts(?:\?[^\n\s]*)?)\s*$""", re.M)
 
-# MovieBox (Session 104b, verified live 2026-11-08): themoviebox.xyz and
-# 123moviesfree.club are the same MovieBox frontend on the shared aoneroom
-# backend. Detail pages are trailers-only; the playable route is the signed
-# play API, which answers full MP4 streams ONLY when called with
-# Referer = the /movies/ player-page URL — the same call from /detail/
-# (or with no Referer) returns streams:[] even with session cookies, and
-# plain HTTP with NO cookies at all returns the streams when the Referer
-# is the /movies/ URL, so the Referer is the discriminator and no cookie
-# jar is needed. themoviebox gives 360p+480p MP4 free (1080p vipLocked);
-# 123moviesfree gives 480p+1080p free. DASH is vipLocked and needs an
-# Edge-Cache-Cookie + X-MB-Token, so it is never taken. NEVER probe a
-# signed URL with HEAD (the CDN answers 429) — GET Range only.
+# MovieBox (Session 104b, verified live 2026-11-08; chain re-proven
+# 2026-12-09, Lane B retry): themoviebox.xyz and 123moviesfree.club are
+# the same MovieBox frontend on the shared aoneroom backend. The playable
+# route is the signed DOWNLOAD API, not the page HTML: GET the detail API
+# for the numeric subjectId and subjectType, then GET
+# /wefeed-h5api-bff/subject/download with Referer = the /detail/ page URL.
+# Without that Referer the endpoint answers code:0 with downloads:[] and
+# hasResource:false — a silent empty, not an error. Movies REQUIRE se/ep
+# omitted; TV REQUIRES se+ep (1-based; S1E1 is the default). The endpoint
+# returns downloads[] (MP4, resolution, size, vipLocked) + captions[]
+# (SRT per language) + freeNum. 1080p is ALWAYS vipLocked:true with an
+# empty URL on every title, both domains — there is no 1080p URL without
+# VIP, so it is never served or retried; best free is 480p (movies) and
+# 720p (TV). The old /subject/play endpoint still answers but its 1080p
+# claim (vipLocked:false, URL present) contradicts the download endpoint
+# and was never Range-proven, so the resolver does not use it. Signed
+# MP4 URLs are re-minted per press and never stored. NEVER probe a signed
+# URL with HEAD (the CDN answers 429) — GET Range only, ~4 s apart.
 MOVIEBOX_HOST_RE = re.compile(
     r"(?:^|\.)(?:themoviebox\.xyz|123moviesfree\.club)$", re.I)
 MOVIEBOX_DETAIL_RE = re.compile(
@@ -5811,8 +5817,27 @@ def unwrap_1xplayer(url: str, fetch=None, verify: bool = True) -> dict:
 # MovieBox — signed play API (themoviebox.xyz + 123moviesfree.club)
 # ---------------------------------------------------------------------------
 
+def _moviebox_resolution(item: dict) -> int:
+    """The tier of one download/play item: ``resolution`` (the download
+    endpoint, singular) with a ``resolutions`` fallback (the old play
+    endpoint, plural). 0 when neither parses."""
+    for key in ("resolution", "resolutions"):
+        try:
+            value = int(str(item.get(key) or "0"))
+        except ValueError:
+            continue
+        if value:
+            return value
+    return 0
+
+
 def _moviebox_pick_stream(streams) -> dict | None:
-    """The best free MP4 stream: highest resolution, vipLocked false, URL present."""
+    """The best free MP4 stream: highest resolution, vipLocked false, URL present.
+
+    1080p never wins this: the download endpoint marks it vipLocked with
+    an empty URL on every title, so the highest *free* tier is 480p for
+    movies and 720p for TV.
+    """
     best = None
     for item in streams or []:
         if not isinstance(item, dict):
@@ -5824,30 +5849,81 @@ def _moviebox_pick_stream(streams) -> dict | None:
         url = str(item.get("url") or "").strip()
         if not url.lower().startswith("https:"):
             continue
-        try:
-            resolution = int(str(item.get("resolutions") or "0"))
-        except ValueError:
-            resolution = 0
+        resolution = _moviebox_resolution(item)
         if best is None or resolution > best[0]:
             best = (resolution, item)
     return best[1] if best else None
+
+
+def _moviebox_captions(data: dict) -> list:
+    """The download endpoint's captions[] as subtitle records.
+
+    SRT per language (en, ur, hi, ar, …), CloudFront-signed ~7 days, so
+    they are re-minted with the download call and never stored."""
+    out = []
+    for item in (data or {}).get("captions") or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url.lower().startswith("https:"):
+            continue
+        record = {"language": str(item.get("lan") or "").strip(),
+                  "url": url}
+        name = str(item.get("lanName") or "").strip()
+        if name:
+            record["language_name"] = name
+        out.append(record)
+    return out
+
+
+def _moviebox_trailer(subject: dict) -> dict | None:
+    """The detail payload's trailer as a trailer record — never a play link.
+
+    ``subject.trailer.videoAddress.url`` (macdn mp4, 360p, Range-proven
+    206) plus the subject cover jpg. None when the payload names no
+    trailer URL.
+    """
+    trailer = (subject or {}).get("trailer") or {}
+    address = trailer.get("videoAddress") or {}
+    url = str(address.get("url") or "").strip()
+    if not url.lower().startswith("https:"):
+        return None
+    record = {"url": url}
+    cover = (subject.get("cover") or {}).get("url") or ""
+    if str(cover).strip().lower().startswith("https:"):
+        record["cover_url"] = str(cover).strip()
+    for key, source in (("duration_seconds", "duration"),
+                        ("width", "width"), ("height", "height")):
+        try:
+            value = int(address.get(source))
+        except (TypeError, ValueError):
+            continue
+        if value:
+            record[key] = value
+    return record
 
 
 def unwrap_moviebox(url: str, fetch=None, verify: bool = True) -> dict:
     """
     MovieBox detail URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
 
-    Chain (verified live 2026-11-08 on both skins): the stored detail URL
-    gives the slug; GET the detail API for the numeric subjectId (and the
-    seasons, for series); GET the play API with Referer = the /movies/
-    player-page URL — that Referer is the whole discriminator (the same
-    call from /detail/ returns streams:[], and no cookies are needed at
-    all) — and pick the highest free MP4 stream (vipLocked:false, non-empty
-    URL). DASH is vipLocked and needs an Edge-Cache-Cookie + X-MB-Token,
-    so it is never taken. The signed MP4 URL is probed with GET Range
-    only — never HEAD, which the CDN answers 429 — with the player page
-    as Referer, and re-resolved on every press: sign+t are stable per
-    resource short-term, but the resolver never serves a stored one.
+    Chain (verified live 2026-12-09 on both skins, Lane B retry): the
+    stored detail URL gives the slug; GET the detail API for the numeric
+    subjectId, the subjectType (1=movie, 2=TV), the trailer and the cover;
+    GET the download API with Referer = the /detail/ page URL — that
+    Referer is the whole discriminator (the same call without it returns
+    downloads:[], and no cookies are needed at all) — and pick the
+    highest free MP4 stream (vipLocked:false, non-empty URL). Movies call
+    it with se/ep omitted; TV calls it with se+ep (1-based, default
+    S1E1). The same call also returns captions[] (SRT subtitles, one per
+    language) and the detail payload carries the trailer mp4 + cover,
+    which are surfaced as ``subtitles`` and ``trailer`` alongside the
+    video — the trailer is never a play link. 1080p is vipLocked with an
+    empty URL on every title, so it is never served. The signed MP4 URL
+    is probed with GET Range only — never HEAD, which the CDN answers
+    429 — with the detail page as Referer, and re-resolved on every
+    press: sign+t are re-minted per request, but the resolver never
+    serves a stored one.
     """
     fetch = fetch or http_request
     result = _new_result(SERVICE_MOVIEBOX, url)
@@ -5865,8 +5941,6 @@ def unwrap_moviebox(url: str, fetch=None, verify: bool = True) -> dict:
         return result
     slug = detail.group(1)
     query = urllib.parse.parse_qs(parsed.query or "")
-    season = (query.get("se") or query.get("detailSe") or ["0"])[0]
-    episode = (query.get("ep") or query.get("detailEp") or ["0"])[0]
     status, body, _headers, _final = fetch(
         f"{base}/wefeed-h5api-bff/detail?detailPath={urllib.parse.quote(slug)}")
     if status != 200:
@@ -5881,55 +5955,84 @@ def unwrap_moviebox(url: str, fetch=None, verify: bool = True) -> dict:
         subject_id = subject.get("subjectId")
     except Exception:  # noqa: BLE001 - a bad detail answer must not crash
         subject_id = None
+        subject = {}
     if not subject_id:
         result["status"] = "unknown"
         result["notes"].append("detail API carries no subjectId")
         return result
-    referer = (f"{base}/movies/{slug}?id={subject_id}"
-               "&type=/movie/detail&detailSe=&detailEp=&lang=en")
-    play_url = (f"{base}/wefeed-h5api-bff/subject/play"
-                f"?subjectId={subject_id}&se={season}&ep={episode}"
-                f"&detailPath={urllib.parse.quote(slug)}")
+    try:
+        subject_type = int(str(subject.get("subjectType") or "0"))
+    except ValueError:
+        subject_type = 0
+    # TV (subjectType 2) needs se+ep; movies (1) need them omitted —
+    # sending se/ep for a movie returns silent empty. Only when the
+    # detail payload names no subjectType does the URL decide: a URL
+    # carrying se/ep is an episode ask.
+    if subject_type == 1:
+        wants_episode = False
+    elif subject_type == 2:
+        wants_episode = True
+    else:
+        wants_episode = ("se" in query or "ep" in query
+                         or "detailSe" in query or "detailEp" in query)
+    season = (query.get("se") or query.get("detailSe") or ["1"])[0]
+    episode = (query.get("ep") or query.get("detailEp") or ["1"])[0]
+    referer = f"{base}/detail/{slug}"
+    params = (f"subjectId={subject_id}"
+              f"&detailPath={urllib.parse.quote(slug)}")
+    if wants_episode:
+        params = (f"subjectId={subject_id}&se={season}&ep={episode}"
+                  f"&detailPath={urllib.parse.quote(slug)}")
     status, body, _headers, _final = fetch(
-        play_url, headers={"Referer": referer})
+        f"{base}/wefeed-h5api-bff/subject/download?{params}",
+        headers={"Referer": referer})
     if status != 200:
         result["status"] = ("dead" if status in (404, 410)
                             else "blocked" if status in (401, 403, 429)
                             else "unknown")
-        result["notes"].append(f"play API HTTP {status}")
+        result["notes"].append(f"download API HTTP {status}")
         return result
     try:
-        play_json = json.loads(_page_text(body))
-        streams = (play_json.get("data") or {}).get("streams")
-    except Exception:  # noqa: BLE001 - a bad play answer must not crash
-        streams = None
-    if streams is None:
+        download_json = json.loads(_page_text(body))
+        data = (download_json.get("data") or {})
+        downloads = data.get("downloads")
+    except Exception:  # noqa: BLE001 - a bad download answer must not crash
+        downloads = None
+        data = {}
+    if downloads is None:
         result["status"] = "unknown"
-        result["notes"].append("play API answer is not JSON")
+        result["notes"].append("download API answer is not JSON")
         return result
-    picked = _moviebox_pick_stream(streams)
+    result["subtitles"] = _moviebox_captions(data)
+    trailer = _moviebox_trailer(subject)
+    if trailer is not None:
+        result["trailer"] = trailer
+    picked = _moviebox_pick_stream(downloads)
     if picked is None:
         result["status"] = "unknown"
-        result["notes"].append("play API offers no free MP4 stream")
+        result["notes"].append("download API offers no free MP4 stream")
         return result
     result["final_url"] = str(picked["url"])
     result["sources"] = [
         {"url": str(item.get("url") or ""), "mime": "video/mp4",
-         "label": f"{item.get('resolutions')}p"}
-        for item in streams
+         "label": f"{_moviebox_resolution(item)}p"}
+        for item in downloads
         if isinstance(item, dict)
         and str(item.get("format") or "").upper() == "MP4"
         and not item.get("vipLocked")
         and str(item.get("url") or "").startswith("https:")]
+    result["quality"] = f"{_moviebox_resolution(picked)}p"
     try:
         result["size_bytes"] = int(str(picked.get("size") or "0")) or None
     except ValueError:
         result["size_bytes"] = None
     if not verify:
-        result["notes"].append("play API only; the byte endpoint was not probed")
+        result["notes"].append(
+            "download API only; the byte endpoint was not probed")
         return result
-    # GET Range only, with the player page as Referer — the CDN answers 429
-    # to HEAD, and the replay that proved the URL carried the same Referer.
+    # GET Range only, with the detail page as Referer — the CDN answers
+    # 429 to HEAD, and the replay that proved the URL carried the same
+    # Referer.
     probe = _probe_playlist_or_file(result["final_url"], fetch, referer)
     result["http_status"] = probe["http_status"]
     result["content_type"] = probe["content_type"]

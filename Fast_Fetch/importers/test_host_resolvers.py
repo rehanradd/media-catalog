@@ -3558,6 +3558,232 @@ class TestSession104bHelpers(unittest.TestCase):
         self.assertEqual(picked["url"], "https://cdn.example/b.mp4")
         self.assertIsNone(hr._moviebox_pick_stream(streams[:1]))
 
+    def test_moviebox_pick_stream_reads_singular_resolution(self):
+        # The download endpoint names the tier "resolution" (singular);
+        # the old play endpoint used "resolutions" (plural).
+        downloads = [
+            {"format": "MP4", "url": "https://cdn.example/360.mp4",
+             "resolution": 360, "vipLocked": False},
+            {"format": "MP4", "url": "https://cdn.example/480.mp4",
+             "resolution": "480", "vipLocked": False},
+            {"format": "MP4", "url": "", "resolution": 1080,
+             "vipLocked": True},
+        ]
+        picked = hr._moviebox_pick_stream(downloads)
+        self.assertEqual(picked["url"], "https://cdn.example/480.mp4")
+
+
+# ---------------------------------------------------------------------------
+# MovieBox — signed download API (Lane B retry, verified live 2026-12-09)
+# ---------------------------------------------------------------------------
+
+MOVIEBOX_MOVIE_URL = ("https://themoviebox.xyz/detail/"
+                      "jagun-jagun-2-war-of-warriors-uZlUXjCLZz7")
+MOVIEBOX_TV_URL = ("https://themoviebox.xyz/detail/"
+                   "prison-break-mdR9oayBqn3")
+MOVIEBOX_TRAILER_URL = ("https://macdn.aoneroom.com/media/vone/2026/12/04/"
+                        "249fb2f0ba9318ce038e7b9be39888ce-ld.mp4")
+MOVIEBOX_COVER_URL = ("https://pbcdnw.aoneroom.com/image/2026/11/26/"
+                      "d546188e95b52777b124b7e9e3c89206.jpg")
+MOVIEBOX_480_URL = ("https://bcdnw.hakunaymatata.com/bt/aaa480.mp4"
+                    "?sign=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&t=1796775508")
+MOVIEBOX_720_URL = ("https://bcdnw.hakunaymatata.com/resource/bbb720.mp4"
+                    "?sign=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&t=1796775508")
+
+
+def _moviebox_detail(subject_id, subject_type, trailer_url=None):
+    subject = {"subjectId": subject_id, "subjectType": subject_type,
+               "title": "Probe Title",
+               "cover": {"url": MOVIEBOX_COVER_URL, "width": 513,
+                         "height": 755}}
+    if trailer_url is not None:
+        subject["trailer"] = {"videoAddress": {"url": trailer_url,
+                                               "duration": 126,
+                                               "width": 848,
+                                               "height": 476}}
+    return json.dumps({"code": 0, "message": "ok",
+                       "data": {"subject": subject}})
+
+
+def _moviebox_download(entries, captions):
+    return json.dumps({"code": 0, "message": "ok",
+                       "data": {"downloads": entries, "captions": captions,
+                                "limited": False, "freeNum": 999,
+                                "hasResource": True, "vipLocked": True}})
+
+
+MOVIEBOX_DETAIL_MOVIE = _moviebox_detail(
+    "6362380029225487048", 1, MOVIEBOX_TRAILER_URL)
+MOVIEBOX_DETAIL_TV = _moviebox_detail(
+    "2835060171381039112", 2, MOVIEBOX_TRAILER_URL)
+# Live 2026-12-09 (VM probe): Jagun Jagun 2 — 360/480 free, 1080
+# vipLocked with an empty URL; 9 caption languages.
+MOVIEBOX_DOWNLOAD_MOVIE = _moviebox_download(
+    [{"format": "MP4", "id": "1", "url": MOVIEBOX_480_URL.replace("480", "360"),
+      "resolution": 360, "size": 469411887, "duration": 9000,
+      "codecName": "h264", "vipLocked": False},
+     {"format": "MP4", "id": "2", "url": MOVIEBOX_480_URL,
+      "resolution": 480, "size": 769335149, "duration": 9000,
+      "codecName": "h264", "vipLocked": False},
+     {"format": "MP4", "id": "3", "url": "", "resolution": 1080,
+      "size": 2384185439, "duration": 9000, "codecName": "h264",
+      "vipLocked": True}],
+    [{"id": "1", "lan": "en", "lanName": "English",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/en.srt", "size": 100},
+     {"id": "2", "lan": "ur", "lanName": "Urdu",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/ur.srt", "size": 100},
+     {"id": "3", "lan": "hi", "lanName": "Hindi",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/hi.srt", "size": 100},
+     {"id": "4", "lan": "ar", "lanName": "Arabic",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/ar.srt", "size": 100}])
+# Live 2026-12-09 (VM probe): Prison Break S1E1 — 360/480/720 free,
+# 1080 vipLocked with an empty URL; 14 caption languages.
+MOVIEBOX_DOWNLOAD_TV = _moviebox_download(
+    [{"format": "MP4", "id": "1",
+      "url": MOVIEBOX_720_URL.replace("720", "360"),
+      "resolution": 360, "size": 152234472, "duration": 2700,
+      "codecName": "h264", "vipLocked": False},
+     {"format": "MP4", "id": "2",
+      "url": MOVIEBOX_720_URL.replace("720", "480"),
+      "resolution": 480, "size": 152234428, "duration": 2700,
+      "codecName": "h264", "vipLocked": False},
+     {"format": "MP4", "id": "3", "url": MOVIEBOX_720_URL,
+      "resolution": 720, "size": 419648640, "duration": 2700,
+      "codecName": "h264", "vipLocked": False},
+     {"format": "MP4", "id": "4", "url": "", "resolution": 1080,
+      "size": 791039384, "duration": 2700, "codecName": "h264",
+      "vipLocked": True}],
+    [{"id": "1", "lan": "en", "lanName": "English",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/pb-en.srt",
+      "size": 100},
+     {"id": "2", "lan": "ur", "lanName": "Urdu",
+      "url": "https://cacdn.hakunaymatata.com/subtitle/pb-ur.srt",
+      "size": 100}])
+MOVIEBOX_PROBE_BODY = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 500
+
+
+def _moviebox_fetch(detail, download, probe_status=206,
+                    probe_total=769335149):
+    return scripted_fetch({
+        "detail?detailPath=": (200, detail, {}),
+        "subject/download": (200, download, {}),
+        "bcdnw.hakunaymatata.com": (
+            probe_status, MOVIEBOX_PROBE_BODY,
+            {"content-type": "video/mp4",
+             "content-range": "bytes 0-511/%d" % probe_total}),
+    })
+
+
+class TestUnwrapMovieboxDownload(unittest.TestCase):
+    def test_movie_full_chain_serves_480p_with_subtitles_and_trailer(self):
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_MOVIE,
+                                MOVIEBOX_DOWNLOAD_MOVIE)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_MOVIE_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "moviebox")
+        self.assertEqual(verdict["final_url"], MOVIEBOX_480_URL)
+        self.assertEqual(verdict["quality"], "480p")
+        self.assertEqual(verdict["size_bytes"], 769335149)
+        self.assertEqual([src["label"] for src in verdict["sources"]],
+                         ["360p", "480p"])
+        # 1080p is vipLocked with an empty URL: never served, never a source.
+        self.assertNotIn("1080p", json.dumps(verdict["sources"]))
+        self.assertEqual([sub["language"] for sub in verdict["subtitles"]],
+                         ["en", "ur", "hi", "ar"])
+        self.assertEqual(
+            verdict["subtitles"][0]["url"],
+            "https://cacdn.hakunaymatata.com/subtitle/en.srt")
+        self.assertEqual(verdict["subtitles"][1]["language_name"], "Urdu")
+        trailer = verdict["trailer"]
+        self.assertEqual(trailer["url"], MOVIEBOX_TRAILER_URL)
+        self.assertEqual(trailer["cover_url"], MOVIEBOX_COVER_URL)
+        self.assertEqual(trailer["duration_seconds"], 126)
+        self.assertNotEqual(trailer["url"], verdict["final_url"])
+        # The download call omits se/ep for a movie and carries the
+        # detail page as Referer — without it the endpoint answers empty.
+        download_calls = [call for call in fetch.calls
+                          if "subject/download" in call[0]]
+        self.assertEqual(len(download_calls), 1)
+        self.assertNotIn("se=", download_calls[0][0])
+        self.assertNotIn("ep=", download_calls[0][0])
+        self.assertEqual(download_calls[0][1].get("Referer"),
+                         MOVIEBOX_MOVIE_URL)
+        self.assertNotIn("subject/play", json.dumps(fetch.calls))
+
+    def test_tv_full_chain_serves_720p_for_s1e1(self):
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_TV, MOVIEBOX_DOWNLOAD_TV,
+                                probe_total=419648640)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_TV_URL + "?se=1&ep=1",
+                                     fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], MOVIEBOX_720_URL)
+        self.assertEqual(verdict["quality"], "720p")
+        self.assertEqual([src["label"] for src in verdict["sources"]],
+                         ["360p", "480p", "720p"])
+        self.assertEqual([sub["language"] for sub in verdict["subtitles"]],
+                         ["en", "ur"])
+        self.assertEqual(verdict["trailer"]["url"], MOVIEBOX_TRAILER_URL)
+        download_calls = [call for call in fetch.calls
+                          if "subject/download" in call[0]]
+        self.assertIn("se=1&ep=1", download_calls[0][0])
+        self.assertEqual(download_calls[0][1].get("Referer"),
+                         MOVIEBOX_TV_URL)
+
+    def test_tv_without_se_ep_defaults_to_s1e1(self):
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_TV, MOVIEBOX_DOWNLOAD_TV)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_TV_URL, fetch=fetch,
+                                     verify=False)
+        self.assertEqual(verdict["final_url"], MOVIEBOX_720_URL)
+        download_calls = [call for call in fetch.calls
+                          if "subject/download" in call[0]]
+        self.assertIn("se=1&ep=1", download_calls[0][0])
+
+    def test_movie_url_with_stray_se_ep_still_omits_them(self):
+        # Movies REQUIRE se/ep omitted: sending them returns silent empty.
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_MOVIE,
+                                MOVIEBOX_DOWNLOAD_MOVIE)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_MOVIE_URL + "?se=2&ep=3",
+                                     fetch=fetch, verify=False)
+        self.assertEqual(verdict["final_url"], MOVIEBOX_480_URL)
+        download_calls = [call for call in fetch.calls
+                          if "subject/download" in call[0]]
+        self.assertNotIn("se=", download_calls[0][0])
+        self.assertNotIn("ep=", download_calls[0][0])
+
+    def test_download_with_no_free_stream_is_unknown(self):
+        locked_only = _moviebox_download(
+            [{"format": "MP4", "id": "3", "url": "", "resolution": 1080,
+              "size": 2384185439, "duration": 9000, "codecName": "h264",
+              "vipLocked": True}],
+            [])
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_MOVIE, locked_only)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_MOVIE_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(verdict["final_url"], "")
+        self.assertEqual(verdict["subtitles"], [])
+        self.assertIn("no free MP4 stream", json.dumps(verdict["notes"]))
+        # Nothing to probe when no stream was picked.
+        self.assertEqual(len(fetch.calls), 2)
+
+    def test_verify_off_returns_unverified_without_probing(self):
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_MOVIE,
+                                MOVIEBOX_DOWNLOAD_MOVIE)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_MOVIE_URL, fetch=fetch,
+                                     verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], MOVIEBOX_480_URL)
+        self.assertEqual(len(fetch.calls), 2)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_captions_and_trailer_survive_when_the_probe_is_blocked(self):
+        fetch = _moviebox_fetch(MOVIEBOX_DETAIL_MOVIE,
+                                MOVIEBOX_DOWNLOAD_MOVIE, probe_status=429,
+                                probe_total=769335149)
+        verdict = hr.unwrap_moviebox(MOVIEBOX_MOVIE_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "blocked")
+        self.assertEqual(len(verdict["subtitles"]), 4)
+        self.assertEqual(verdict["trailer"]["url"], MOVIEBOX_TRAILER_URL)
+
 
 # ---------------------------------------------------------------------------
 # Castle (bulwik.com) — signed tlnob re-extraction

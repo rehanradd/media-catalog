@@ -12794,20 +12794,24 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                          or "123moviesfree.club" in source_u.lower()
                          or "themoviebox.xyz" in cached_u.lower()
                          or "123moviesfree.club" in cached_u.lower()):
-                # Session 104b: MovieBox cracked (signed play API on the
-                # shared aoneroom backend). The stored detail URL gives
-                # the slug; the detail API gives the subjectId; the play
-                # API answers full free MP4 streams ONLY with Referer =
-                # the /movies/ player-page URL (the same call from
-                # /detail/ returns streams:[]). The unwrapper's GET-Range
-                # probe of the picked signed MP4 IS the gate evidence
-                # (never HEAD — the CDN answers 429). NOTE: the live
-                # catalog holds 0 themoviebox/123moviesfree rows today —
-                # the importer stages them in its own vault — so this
-                # branch is wired and proven via the fixture harness
-                # against the live site, like vidmoly in Session 103; for
-                # a row to resolve, the importer must store the detail
-                # URL as its source_url (a mirror URL carries no slug).
+                # Session 104b, chain re-proven 2026-12-09 (Lane B retry):
+                # MovieBox cracked (signed download API on the shared
+                # aoneroom backend). The stored detail URL gives the
+                # slug; the detail API gives the subjectId + subjectType;
+                # the download API answers full free MP4 streams ONLY
+                # with Referer = the /detail/ page URL (the same call
+                # without it returns downloads:[]), movies with se/ep
+                # omitted and TV with se+ep. 1080p is vipLocked with an
+                # empty URL on every title, so best free is 480p (movies)
+                # / 720p (TV). The unwrapper's GET-Range probe of the
+                # picked signed MP4 IS the gate evidence (never HEAD —
+                # the CDN answers 429). NOTE: the live catalog holds 0
+                # themoviebox/123moviesfree rows today — the importer
+                # stages them in its own vault — so this branch is wired
+                # and proven via the fixture harness against the live
+                # site, like vidmoly in Session 103; for a row to
+                # resolve, the importer must store the detail URL as its
+                # source_url (a mirror URL carries no slug).
                 _unwrap_branch_taken = True
                 _mb_url = (source_u if ("themoviebox" in source_u.lower()
                                         or "123moviesfree" in source_u.lower())

@@ -3827,7 +3827,7 @@ seg-00002.ts
             fetch=fake_fetch)
         self.assertEqual(verdict["status"], "unknown", verdict)
 
-    # -- Session 104b: MovieBox (signed play API) ------------------------
+    # -- Session 104b: MovieBox (signed download API) --------------------
 
     _MOVIEBOX_DETAIL = {
         "code": 0, "message": "ok",
@@ -3839,31 +3839,55 @@ seg-00002.ts
             "resource": {
                 "seasons": [{"se": 0, "maxEp": 0}],
                 "source": "fzmovies.cms"}}}
-    _MOVIEBOX_PLAY = {
+    # Lane B retry (2026-12-09): the download endpoint names the tier
+    # "resolution" (singular) and 1080p is vipLocked with an empty URL
+    # on 123moviesfree too — the old "1080p free" claim was the play
+    # endpoint's, never Range-proven, and is false here.
+    _MOVIEBOX_DOWNLOAD = {
         "code": 0, "message": "ok",
         "data": {
-            "streams": [
+            "downloads": [
                 {"format": "MP4", "id": "8814953776772696784",
                  "url": "https://bcdnxw.example/bt/aaa.mp4?sign=s1&t=1",
-                 "resolutions": "480", "size": "979275210",
+                 "resolution": 360, "size": "979275210",
                  "duration": 12334, "codecName": "h264",
-                 "signCookie": "", "signHeaderKey": "", "vipLocked": False},
+                 "vipLocked": False},
                 {"format": "MP4", "id": "5793360583714033352",
                  "url": "https://bcdnxw.example/resource/bbb.mp4?sign=s2&t=1",
-                 "resolutions": "1080", "size": "3466489425",
+                 "resolution": 480, "size": "3466489425",
                  "duration": 12334, "codecName": "h264",
-                 "signCookie": "", "signHeaderKey": "", "vipLocked": False}],
-            "freeNum": 999, "limited": False, "dash": [], "hls": [],
-            "hasResource": True, "vipLocked": False,
-            "playConfig": {"adFree": False, "maxResolution": 480}}}
+                 "vipLocked": False},
+                {"format": "MP4", "id": "5793360583714033353",
+                 "url": "", "resolution": 1080, "size": "3466489425",
+                 "duration": 12334, "codecName": "h264",
+                 "vipLocked": True}],
+            "captions": [
+                {"id": "1", "lan": "en", "lanName": "English",
+                 "url": "https://cacdn.example/subtitle/en.srt", "size": 100},
+                {"id": "2", "lan": "ur", "lanName": "Urdu",
+                 "url": "https://cacdn.example/subtitle/ur.srt", "size": 100}],
+            "freeNum": 999, "limited": False,
+            "hasResource": True, "vipLocked": True}}
+    _MOVIEBOX_DETAIL_TV = {
+        "code": 0, "message": "ok",
+        "data": {
+            "subject": {
+                "subjectId": 7723849637673029968,
+                "detailPath": "covenant-s1-xyz",
+                "subjectType": 2, "title": "Covenant S1"},
+            "resource": {
+                "seasons": [{"se": 1, "maxEp": 2}],
+                "source": "ailok.pe"}}}
 
     def test_moviebox_unwrap_picks_the_highest_free_mp4(self):
-        """Session 104b: detail API for the subjectId, play API with
-        Referer = the /movies/ player-page URL (the same call from
-        /detail/ returns streams:[] live — the Referer is the whole
-        discriminator), highest free MP4 wins (1080p on 123moviesfree),
-        GET-Range probe of the signed URL. The captured 123moviesfree
-        Dhurandhar answer is the fixture."""
+        """Session 104b, chain re-proven 2026-12-09 (Lane B retry):
+        detail API for the subjectId, download API with Referer = the
+        /detail/ page URL (the same call without it returns downloads:[]
+        live — the Referer is the whole discriminator), highest free MP4
+        wins (480p; 1080p is vipLocked with an empty URL on
+        123moviesfree too), captions ride along, GET-Range probe of the
+        signed URL. The captured 123moviesfree Dhurandhar answer is the
+        fixture."""
         hr = fast_fetch._embed_resolvers()
         seen = {}
 
@@ -3874,13 +3898,15 @@ seg-00002.ts
                 self.assertIn("detailPath=dhurandhar-hindi-iRsvvgqjzc9", url)
                 return (200, json.dumps(self._MOVIEBOX_DETAIL).encode(),
                         {}, url)
-            if "/wefeed-h5api-bff/subject/play" in url:
+            if "/wefeed-h5api-bff/subject/download" in url:
                 self.assertIn("subjectId=7723849637673029968", url)
+                self.assertNotIn("se=", url)
+                self.assertNotIn("ep=", url)
                 self.assertEqual(
                     headers.get("Referer"),
-                    "https://123moviesfree.club/movies/dhurandhar-hindi-iRsvvgqjzc9"
-                    "?id=7723849637673029968&type=/movie/detail&detailSe=&detailEp=&lang=en")
-                return (200, json.dumps(self._MOVIEBOX_PLAY).encode(),
+                    "https://123moviesfree.club/detail/"
+                    "dhurandhar-hindi-iRsvvgqjzc9")
+                return (200, json.dumps(self._MOVIEBOX_DOWNLOAD).encode(),
                         {}, url)
             if "bbb.mp4" in url:
                 self.assertIn("Range", headers)
@@ -3899,15 +3925,17 @@ seg-00002.ts
         self.assertEqual(verdict["size_bytes"], 3466489425)
         self.assertEqual(
             [item["label"] for item in verdict["sources"]],
-            ["480p", "1080p"])
+            ["360p", "480p"])
+        self.assertEqual([sub["language"] for sub in verdict["subtitles"]],
+                         ["en", "ur"])
 
     def test_moviebox_unwrap_all_vip_locked_is_unknown(self):
-        """themoviebox's 1080p is vipLocked with an empty URL and its
-        DASH needs a signed cookie — when no stream is free, the answer
-        is unknown, never a locked URL handed to the player."""
+        """themoviebox's 1080p is vipLocked with an empty URL — when no
+        download is free, the answer is unknown, never a locked URL
+        handed to the player."""
         hr = fast_fetch._embed_resolvers()
-        locked = json.loads(json.dumps(self._MOVIEBOX_PLAY))
-        for stream in locked["data"]["streams"]:
+        locked = json.loads(json.dumps(self._MOVIEBOX_DOWNLOAD))
+        for stream in locked["data"]["downloads"]:
             stream["vipLocked"] = True
             stream["url"] = ""
 
@@ -3924,7 +3952,7 @@ seg-00002.ts
         self.assertEqual(verdict["status"], "unknown", verdict)
 
     def test_moviebox_unwrap_detail_without_subject_id_is_unknown(self):
-        """No subjectId in the detail answer means no play call to make."""
+        """No subjectId in the detail answer means no download call to make."""
         hr = fast_fetch._embed_resolvers()
 
         def fake_fetch(url, headers=None, timeout=25, method="GET",
@@ -3938,8 +3966,8 @@ seg-00002.ts
         self.assertEqual(verdict["status"], "unknown", verdict)
 
     def test_moviebox_unwrap_series_episode_uses_se_and_ep(self):
-        """A series detail URL carrying se/ep asks the play API for that
-        episode, not the movie default."""
+        """A series detail URL carrying se/ep asks the download API for
+        that episode, not the movie default (se/ep omitted)."""
         hr = fast_fetch._embed_resolvers()
         seen = {}
 
@@ -3947,11 +3975,14 @@ seg-00002.ts
                        follow=True, data=None):
             seen[url] = dict(headers or {})
             if "/wefeed-h5api-bff/detail" in url:
-                return (200, json.dumps(self._MOVIEBOX_DETAIL).encode(),
+                return (200, json.dumps(self._MOVIEBOX_DETAIL_TV).encode(),
                         {}, url)
-            if "/wefeed-h5api-bff/subject/play" in url:
+            if "/wefeed-h5api-bff/subject/download" in url:
                 self.assertIn("se=1&ep=2", url)
-                return (200, json.dumps(self._MOVIEBOX_PLAY).encode(),
+                self.assertEqual(
+                    headers.get("Referer"),
+                    "https://themoviebox.xyz/detail/covenant-s1-xyz")
+                return (200, json.dumps(self._MOVIEBOX_DOWNLOAD).encode(),
                         {}, url)
             return (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
                     {"content-type": "video/mp4",
@@ -3961,6 +3992,8 @@ seg-00002.ts
             "https://themoviebox.xyz/detail/covenant-s1-xyz?se=1&ep=2",
             fetch=fake_fetch)
         self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"],
+                         "https://bcdnxw.example/resource/bbb.mp4?sign=s2&t=1")
 
     # -- Session 104b: dispatch ------------------------------------------
 
