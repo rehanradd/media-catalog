@@ -2,6 +2,14 @@
 """
 import_desicinemas.py — DesiCinemas Catalog Scraper & DooPlay/Peytonepre HLS Resolver.
 
+Link chain (2026-12-09, B4 rank 14): current posts carry NO trembed
+iframe and NO tvlogy string — the download buttons are
+`groundbanks.net/cinemas.php?id=<n>` / `articles.php?id=<n>` anchors
+("Click Here"), 3 per sampled post. The file URL behind a groundbanks
+bridge sits behind a Play click (tvlogy) and needs a real browser, so
+harvest stores the bridge verbatim (service groundbanks, is_temporary 0).
+The old trembed unwrap is kept: older posts may still use it.
+
 Follows the Radd-Stream Manifesto:
 - Dedicated Staging Database: /home/ubuntu/radd-stream-data/desicinemas.db
 - Strict isolation: NEVER merges into production fast_fetch.db without explicit user confirmation.
@@ -421,6 +429,53 @@ class DesiCinemasClient:
 
 
 # --- HTML Content Extractor ---
+#: A groundbanks bridge anchor: https://groundbanks.net/cinemas.php?id=2852032
+#: or .../articles.php?id=<n> (anchor text is bare "Click Here" — the id is
+#: the only identifier). Page order, deduped.
+_GROUNDBANKS_RE = re.compile(
+    r"""<a[^>]+href=["'](https?://(?:www\.)?groundbanks\.net/
+        (?:cinemas|articles)\.php\?id=(\d+)[^"']*)["']""",
+    re.I | re.X,
+)
+
+#: A trailer embed: youtube.com/embed/<id>, youtu.be/<id>, watch?v=<id>.
+_TRAILER_YT_RE = re.compile(
+    r"""(?:youtube\.com/embed/|youtu\.be/|youtube\.com/watch\?[^"'\s]*v=)
+        ([A-Za-z0-9_-]{11})""",
+    re.I | re.X,
+)
+
+
+def extract_groundbanks_links(html_text: str | None) -> list[dict]:
+    """All groundbanks bridge anchors on a post page, in page order, deduped.
+
+    The current chain (2026-12-09, B4 rank 14): 3 `cinemas.php?id=<n>`
+    anchors per sampled post, text "Click Here". Returns
+    ``[{"url": ..., "resource_id": "<digits>"}, ...]``. An empty list means
+    the page predates the chain (trembed era) or the template moved — never
+    a reason to fabricate a link.
+    """
+    if not html_text:
+        return []
+    seen: set[str] = set()
+    links: list[dict] = []
+    for m in _GROUNDBANKS_RE.finditer(html_text):
+        url = html.unescape(m.group(1)).strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        links.append({"url": url, "resource_id": m.group(2)})
+    return links
+
+
+def extract_trailer_youtube_id(html_text: str | None) -> str | None:
+    """First YouTube trailer id on the page (embed / short / watch form)."""
+    if not html_text:
+        return None
+    m = _TRAILER_YT_RE.search(html_text)
+    return m.group(1) if m else None
+
+
 def parse_desicinemas_content(content_html: str, url: str) -> tuple[str | None, str | None, str | None, str | None, str | None, list[str], list[str], str | None, list[str], list[str], int | None]:
     """
     Parses DesiCinemas page HTML.
@@ -509,6 +564,10 @@ def parse_desicinemas_content(content_html: str, url: str) -> tuple[str | None, 
         clean_ifr = ifr.replace("&#038;", "&").strip()
         if "trembed=" in clean_ifr:
             trembed_urls.append(clean_ifr)
+        elif "youtube.com/embed/" in clean_ifr or "youtu.be/" in clean_ifr:
+            # A trailer embed, not a stream — captured separately by
+            # extract_trailer_youtube_id, never filed as a source.
+            continue
         elif not clean_ifr.startswith("javascript:") and not clean_ifr.startswith("about:"):
             direct_iframes.append(clean_ifr)
 
@@ -688,6 +747,9 @@ def save_post_to_staging(db_path: Path, item_res: dict):
 
         p = item_res["post"]
         page_url = p.get("url") or loc
+        raw_meta = {"loc": loc}
+        if p.get("trailer_youtube_id"):
+            raw_meta["trailer"] = {"youtube_id": p["trailer_youtube_id"]}
         cur.execute(
             """
             INSERT INTO posts (canonical_key, title, clean_title, year, media_type, poster_url, backdrop_url, imdb_id, tmdb_id, synopsis, genres, director, cast_names, languages, is_18_plus, raw_meta, url, slug, source_site)
@@ -727,7 +789,7 @@ def save_post_to_staging(db_path: Path, item_res: dict):
                 p.get("cast_names"),
                 p.get("languages"),
                 p.get("is_18_plus", 0),
-                json.dumps({"loc": loc}),
+                json.dumps(raw_meta),
                 page_url,
                 p.get("slug") or slug_from_url(page_url),
                 p.get("source_site") or SITE,
@@ -804,6 +866,12 @@ def scrape_post_item(item: tuple, client: DesiCinemasClient, unwrap_bridges: boo
         # Parse content
         imdb_id, tmdb_id, poster_url, backdrop_url, synopsis, director, cast_names, genres, trembed_urls, direct_iframes, date_year = parse_desicinemas_content(html_text, loc)
 
+        # The current chain (2026-12-09, B4 rank 14): groundbanks bridges.
+        # The file behind one needs a Play click (tvlogy) in a real browser,
+        # so the bridge is stored verbatim, never resolved at harvest.
+        groundbanks_links = extract_groundbanks_links(html_text)
+        trailer_youtube_id = extract_trailer_youtube_id(html_text)
+
         # The <h1> year wins; the DooPlay Date span is the fallback for the
         # ~90% of pages whose title carries no year (DB checkup fix #9).
         year = year or date_year
@@ -825,6 +893,19 @@ def scrape_post_item(item: tuple, client: DesiCinemasClient, unwrap_bridges: boo
                 "is_temporary": 0,
             })
 
+        # Groundbanks bridges: every anchor on the page, in page order.
+        # Stored verbatim — the file behind one is browser-gated (tvlogy
+        # Play click), so harvest never follows it.
+        for gb in groundbanks_links:
+            sources.append({
+                "source_name": "🌐 Groundbanks Bridge",
+                "service": "groundbanks",
+                "resource_id": gb["resource_id"],
+                "source_url": gb["url"],
+                "final_url": gb["url"],
+                "is_temporary": 0,
+            })
+
         # DB-08 (2026-11-24): a trembed unwrap that yields nothing must not
         # erase the pointer — keep the bridge itself as an unverified source
         # (same shape as the bbupload gateway fallback in
@@ -841,6 +922,10 @@ def scrape_post_item(item: tuple, client: DesiCinemasClient, unwrap_bridges: boo
                     "is_temporary": 0,
                 })
 
+        # Groundbanks bridges are stored by the loop above even when nothing
+        # else resolved (the DB-08 rule), so a page whose only links are
+        # groundbanks bridges still keeps them.
+
         # Build release
         releases = []
         label = raw_title
@@ -856,14 +941,11 @@ def scrape_post_item(item: tuple, client: DesiCinemasClient, unwrap_bridges: boo
             "season_number": season_num,
             "episode_number": episode_num,
             "audio_languages": languages,
-            "bridge_url": trembed_urls[0] if trembed_urls else (direct_iframes[0] if direct_iframes else None),
+            "bridge_url": trembed_urls[0] if trembed_urls else (groundbanks_links[0]["url"] if groundbanks_links else (direct_iframes[0] if direct_iframes else None)),
             "sources": sources,
         })
 
-        return {
-            "loc": loc,
-            "success": True,
-            "post": {
+        post: dict = {
                 "canonical_key": canonical_key,
                 "title": raw_title,
                 "clean_title": clean_title,
@@ -882,7 +964,14 @@ def scrape_post_item(item: tuple, client: DesiCinemasClient, unwrap_bridges: boo
                 "genres": genres,
                 "languages": languages,
                 "is_18_plus": is_adult,
-            },
+            }
+        if trailer_youtube_id:
+            post["trailer_youtube_id"] = trailer_youtube_id
+
+        return {
+            "loc": loc,
+            "success": True,
+            "post": post,
             "releases": releases,
         }
     except Exception as e:
