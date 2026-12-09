@@ -150,12 +150,15 @@ class PlayerPolicyBridgeTest {
         LadderRung("sd", "h-sd"),
     )
 
+    /** Mirrors PlaybackService.AUTO_QUALITY_TICK_MS: one Auto decision per tick. */
+    private val tickMs = 2_000L
+
     @Test
     fun `auto is unarmed without a ladder to move along`() {
         val oneRung = AutoQualityDirector()
         oneRung.configure(listOf(LadderRung("1080p", "h-1080")), "1080p", auto = true)
         assertFalse(oneRung.isEnabled())
-        assertFalse(oneRung.push(1_000_000L, 1_000L))
+        assertFalse(oneRung.push(1_000_000L, 1_000L, 0L))
         // A single rung is still the rung being reported, so the label is never a lie.
         assertEquals("1080p", oneRung.targetBand())
 
@@ -163,7 +166,7 @@ class PlayerPolicyBridgeTest {
         manual.configure(fiveRungs, "720p", auto = false)
         assertFalse(manual.isEnabled())
         assertEquals("720p", manual.targetBand())
-        assertFalse(manual.push(1_000_000L, 1_000L))
+        assertFalse(manual.push(1_000_000L, 1_000L, 0L))
     }
 
     @Test
@@ -213,13 +216,13 @@ class PlayerPolicyBridgeTest {
         // correction is needed before the slow chain matters.
         assertEquals("1080p", director.currentBand)
         // 100 KB in 1 s = 800 kbps: cannot feed 1080p's 6 Mbps rung at all.
-        director.push(100_000L, 1_000L)
+        director.push(100_000L, 1_000L, 0L)
         assertEquals("1080p", director.targetBand())
         assertTrue(director.estimateBps > 0L)
         // One bad interval changes nothing; the hysteresis needs confirmed samples.
-        repeat(4) { director.push(100_000L, 1_000L) }
+        repeat(4) { director.push(100_000L, 1_000L, 0L) }
         assertEquals("1080p", director.targetBand())
-        director.push(100_000L, 1_000L)
+        director.push(100_000L, 1_000L, 0L)
         assertEquals("sd", director.targetBand())
         assertEquals("h-sd", director.handleFor(director.currentBand))
     }
@@ -228,17 +231,89 @@ class PlayerPolicyBridgeTest {
     fun `a fast link climbs toward the best rung offered`() {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "720p", auto = true)
-        director.push(1_000_000L, 1_000L) // 8 Mbps
+        director.push(1_000_000L, 1_000L, 0L) // 8 Mbps
         assertEquals("1080p", director.targetBand())
-        director.push(4_000_000L, 1_000L) // 32 Mbps, smoothed upward
+        director.push(4_000_000L, 1_000L, 0L) // 32 Mbps, smoothed upward
         assertNotNull(director.targetBand())
+    }
+
+    // ── auto quality: bandwidth-meter fallback sample (A4) ──────────────────
+
+    @Test
+    fun `a fallback estimate feeds only after a quiet tick`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        // A real load sample at t=0: the meter estimate is refused inside the tick.
+        assertTrue(director.push(1_000_000L, 1_000L, 0L)) // 8 Mbps
+        assertFalse(director.pushFallbackEstimate(4_000_000L, 1_000L, tickMs))
+        assertEquals(8_000_000L, director.estimateBps)
+        // One tick later with no new load, the same estimate feeds as a fallback.
+        assertTrue(director.pushFallbackEstimate(4_000_000L, 2_000L, tickMs))
+        assertTrue(director.estimateBps < 8_000_000L)
+    }
+
+    @Test
+    fun `a real load sample always takes precedence over the fallback`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        director.push(1_000_000L, 1_000L, 0L) // 8 Mbps at t=0
+        // A real sample lands at t=1500 — the fallback at t=2000 is still inside
+        // the quiet window measured from the LATEST real sample, not the first.
+        director.push(1_000_000L, 1_000L, 1_500L)
+        assertFalse(director.pushFallbackEstimate(4_000_000L, 2_000L, tickMs))
+        assertEquals(8_000_000L, director.estimateBps)
+        // And a refused real sample does not refresh the clock: a 0-byte load is
+        // no evidence, so the fallback is due once the last ACCEPTED sample ages out.
+        assertFalse(director.push(0L, 1_000L, 3_000L))
+        assertTrue(director.pushFallbackEstimate(4_000_000L, 3_500L, tickMs))
+    }
+
+    @Test
+    fun `quiet ticks on a slow meter estimate step the rung down`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        // Warm the estimate with real loads at 8 Mbps, then the loads stop —
+        // a fully-buffered progressive file — while the meter still reports 4 Mbps.
+        repeat(4) { director.push(1_000_000L, 1_000L, 0L) }
+        assertEquals("1080p", director.targetBand())
+        // Eight quiet ticks of the 4 Mbps fallback: below 1080p's 6 Mbps * 0.8,
+        // above 720p's 3 Mbps * 0.8. The smoothed estimate crosses the down
+        // threshold on the fourth tick and the switcher's own confirmation
+        // window is met on the eighth — exactly one rung down, and no further.
+        var nowMs = 0L
+        repeat(8) {
+            nowMs += tickMs
+            assertTrue(director.pushFallbackEstimate(4_000_000L, nowMs, tickMs))
+        }
+        assertEquals("720p", director.targetBand())
+    }
+
+    @Test
+    fun `a fallback estimate never feeds while Auto is unarmed`() {
+        val manual = AutoQualityDirector()
+        manual.configure(fiveRungs, "720p", auto = false)
+        assertFalse(manual.pushFallbackEstimate(4_000_000L, 10_000L, tickMs))
+        val oneRung = AutoQualityDirector()
+        oneRung.configure(listOf(LadderRung("1080p", "h-1080")), "1080p", auto = true)
+        assertFalse(oneRung.pushFallbackEstimate(4_000_000L, 10_000L, tickMs))
+    }
+
+    @Test
+    fun `a re-arm clears the real-sample clock for the new title`() {
+        val director = AutoQualityDirector()
+        director.configure(fiveRungs, "1080p", auto = true)
+        director.push(1_000_000L, 1_000L, 0L)
+        assertFalse(director.pushFallbackEstimate(4_000_000L, 1_000L, tickMs))
+        director.configure(fiveRungs, "1080p", auto = true)
+        // No real sample has landed for the new title yet: the fallback is due.
+        assertTrue(director.pushFallbackEstimate(4_000_000L, 10_000L, tickMs))
     }
 
     @Test
     fun `markPlaying corrects the rung without discarding the measurements`() {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "1080p", auto = true)
-        director.push(500_000L, 1_000L)
+        director.push(500_000L, 1_000L, 0L)
         director.markPlaying("480p")
         assertEquals("480p", director.currentBand)
         // An unknown band must not strand the director on a rung the ladder does not offer.
@@ -251,7 +326,7 @@ class PlayerPolicyBridgeTest {
     fun `configure resets the throughput picture of the previous title`() {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "1080p", auto = true)
-        director.push(100_000L, 1_000L)
+        director.push(100_000L, 1_000L, 0L)
         assertTrue(director.estimateBps > 0L)
         director.configure(fiveRungs, "2160p", auto = true)
         assertEquals(0L, director.estimateBps)
@@ -266,7 +341,7 @@ class PlayerPolicyBridgeTest {
         val director = AutoQualityDirector()
         director.configure(fiveRungs, "720p", auto = true)
         assertEquals("720p", director.currentBand)
-        director.push(4_000_000L, 1_000L) // 32 Mbps — fast enough for the top rung.
+        director.push(4_000_000L, 1_000L, 0L) // 32 Mbps — fast enough for the top rung.
         director.thermalStatus = ThermalStatus.SEVERE
         assertEquals("480p", director.targetBand())
         director.thermalStatus = ThermalStatus.MODERATE
@@ -421,9 +496,9 @@ class PlayerPolicyBridgeTest {
 
         // A fast link now: 32 Mbps could feed the top rung, but the ceiling
         // holds Auto at the rung it dropped to — no yo-yo.
-        director.push(4_000_000L, 1_000L)
+        director.push(4_000_000L, 1_000L, 0L)
         assertEquals("720p", director.targetBand())
-        director.push(4_000_000L, 1_000L)
+        director.push(4_000_000L, 1_000L, 0L)
         assertEquals("720p", director.targetBand())
     }
 
@@ -471,7 +546,7 @@ class PlayerPolicyBridgeTest {
         director.noteBufferingEnded(15_000L)
         assertEquals("720p", director.stallStepDownTarget())
         director.configure(fiveRungs, "1080p", auto = true)
-        director.push(4_000_000L, 1_000L)
+        director.push(4_000_000L, 1_000L, 0L)
         assertEquals("1080p", director.targetBand())
     }
 }

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 372 session files (369 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 373 session files (370 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Auto-quality bandwidth fallback sample (A4) — `checkpoints/20261209-auto-quality-bandwidth-fallback.md`.
 - **2026-12-09:** Download ledger parse off the main thread (G9 / A-17) — `checkpoints/20261209-download-ledger-off-main-thread.md`.
 - **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.
 - **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.

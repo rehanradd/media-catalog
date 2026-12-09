@@ -21,6 +21,7 @@ index back under its 12,000-byte budget.
 ---
 
 The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+<<<<<<< HEAD
 verbatim while logging the server half — mid-play / mid-download re-mint
 session, to bring the index back under its 12,000-byte budget.
 
@@ -133,3 +134,11 @@ back under its 12,000-byte budget.
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
 - **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.
+=======
+verbatim while logging the auto-quality bandwidth fallback session, to bring the
+index back under its 12,000-byte budget.
+
+- **2026-12-07 — rotated out:** the oldest session entry (Auto-grow build: dub_status migration) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-build.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
+>>>>>>> 06cb7b2f (Auto-quality: feed the bandwidth meter estimate as a fallback sample (A4))

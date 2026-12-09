@@ -76,6 +76,28 @@ class AdaptiveQualitySwitcher(
         if (bytes <= 0L || elapsedMs <= 0L) return false
         val raw = bytes.toDouble() * 8_000.0 / elapsedMs.toDouble()
         if (!raw.isFinite() || raw <= 0.0) return false
+        return acceptRawSample(raw)
+    }
+
+    /**
+     * Feed a throughput estimate that is already in bits per second — the
+     * bandwidth meter's own number, not a measured transfer. It enters the
+     * same ring under the same outlier guard, smoothing and step-down
+     * strikes as a load sample, so a fallback estimate can neither collapse
+     * the estimate nor downgrade quality on its own say-so: the switcher's
+     * thresholds still govern any move. The caller marks it a fallback by
+     * calling this instead of [push], and only when no load sample arrived
+     * recently — a real sample always takes precedence.
+     */
+    fun pushEstimate(bps: Long): Boolean {
+        if (bps <= 0L) return false
+        val raw = bps.toDouble()
+        if (!raw.isFinite() || raw <= 0.0) return false
+        return acceptRawSample(raw)
+    }
+
+    /** One raw bits-per-second reading into the ring, under the outlier guard. */
+    private fun acceptRawSample(raw: Double): Boolean {
         if (samples.size >= MIN_SAMPLES_FOR_OUTLIER_GUARD) {
             val median = ringMedian()
             if (median > 0.0 && (raw > median * outlierRatio || raw * outlierRatio < median)) {

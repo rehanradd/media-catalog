@@ -235,6 +235,14 @@ class AutoQualityDirector(
     /** Counts the buffering stalls that arm the step-down; reset per title. */
     private val stallTracker = StallStepDown()
 
+    /**
+     * When the last accepted real load sample arrived, in elapsed-realtime
+     * milliseconds, passed in by the caller like the stall tracker's clock.
+     * A fallback estimate is only fed while this is older than the quiet
+     * window, so a real sample always takes precedence over the meter estimate.
+     */
+    private var lastRealSampleAtMs: Long = 0L
+
     /** The rung the director believes is playing, for the top-bar "Auto" label. */
     val currentBand: String? get() = band
 
@@ -261,6 +269,7 @@ class AutoQualityDirector(
         switcher.reset()
         stallTracker.reset()
         sessionCeiling = null
+        lastRealSampleAtMs = 0L
         this.rungs = rungs.filter { it.usable }.distinctBy { it.band }
         this.auto = auto
         this.band = if (auto) {
@@ -287,7 +296,31 @@ class AutoQualityDirector(
     fun isAuto(): Boolean = auto
 
     /** Feed one measured transfer. Returns false when the sample was refused or unused. */
-    fun push(bytes: Long, elapsedMs: Long): Boolean = isEnabled() && switcher.push(bytes, elapsedMs)
+    fun push(bytes: Long, elapsedMs: Long, nowMs: Long): Boolean {
+        if (!isEnabled()) return false
+        val accepted = switcher.push(bytes, elapsedMs)
+        if (accepted) lastRealSampleAtMs = nowMs
+        return accepted
+    }
+
+    /**
+     * Feed the bandwidth meter's estimate as a FALLBACK sample (A4): a
+     * fully-buffered progressive file loads nothing, so no load sample
+     * arrives and the director's picture freezes. The estimate is only
+     * accepted when no real load sample arrived within [quietForMs] — a
+     * real sample always takes precedence, because [push] refreshes the
+     * clock on every accepted transfer. A fallback sample is still a
+     * sample in the switcher's ring, so the existing thresholds govern
+     * any move: a healthy estimate holds the rung, and only an estimate
+     * below the current rung's needs, sustained for the switcher's full
+     * confirmation window, steps it down. Returns false when refused.
+     */
+    fun pushFallbackEstimate(bps: Long, nowMs: Long, quietForMs: Long): Boolean {
+        if (!isEnabled()) return false
+        if (bps <= 0L) return false
+        if (nowMs - lastRealSampleAtMs < quietForMs) return false
+        return switcher.pushEstimate(bps)
+    }
 
     /** Buffering began mid-playback; ignored while Auto is off or no stall is being counted. */
     fun noteBufferingStarted(nowMs: Long) {

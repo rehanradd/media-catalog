@@ -1375,6 +1375,10 @@ class PlaybackService : MediaSessionService() {
             ?: bundle.renditions.getOrNull(index)?.print?.resolution?.trim()?.lowercase()
         val auto = plan?.auto ?: rungs.isNotEmpty()
         store.autoQuality.configure(rungs, startBand, auto)
+        // A4: the meter estimate belongs to the title that produced it — a
+        // stale number from the previous title must not feed the new
+        // title's director as a fallback sample before its own loads land.
+        lastMeterEstimateBps = 0L
         store.setAutoBand(if (store.autoQuality.isEnabled()) store.autoQuality.currentBand else null)
         if (plan == null && rungs.isNotEmpty()) {
             Log.d(
@@ -1408,12 +1412,37 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
+     * The bandwidth meter's latest estimate, in bits per second, as Media3
+     * reported it on the analytics listener's own path (see
+     * [autoQualityListener.onBandwidthEstimate]). Written on the playback
+     * thread, read on the Auto ticker — hence volatile. Zero until the
+     * meter has reported for the current title; [armAutoQuality] clears it
+     * on every load so a previous title's number never feeds as a fallback.
+     */
+    @Volatile
+    private var lastMeterEstimateBps: Long = 0L
+
+    /**
      * Media3's own load statistics are the sample source: every finished load reports the
      * bytes it moved and the wall time it took. No hand-rolled counting data source is
      * needed (and 1.3.1 ships no `CounterDataSource` to wrap with), which also means the
      * numbers are exactly what the player's bandwidth meter saw.
      */
     private val autoQualityListener = object : AnalyticsListener {
+        override fun onBandwidthEstimate(
+            eventTime: AnalyticsListener.EventTime,
+            totalLoadTimeMs: Int,
+            totalBytesLoaded: Long,
+            bitrateEstimate: Long,
+        ) {
+            // A4: the meter's own estimate, on the listener path Media3
+            // already drives — no new measurement path is invented. Only
+            // recorded, never fed here: evaluateAutoQuality decides, once
+            // per tick, whether the director has gone quiet enough to want
+            // it as a fallback sample.
+            if (bitrateEstimate > 0L) lastMeterEstimateBps = bitrateEstimate
+        }
+
         override fun onLoadCompleted(
             eventTime: AnalyticsListener.EventTime,
             loadEventInfo: LoadEventInfo,
@@ -1435,7 +1464,11 @@ class PlaybackService : MediaSessionService() {
 
         private fun feedSample(loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
             if (mediaLoadData.trackType !in MEASURABLE_TRACK_TYPES) return
-            store.autoQuality.push(loadEventInfo.bytesLoaded, loadEventInfo.loadDurationMs)
+            store.autoQuality.push(
+                loadEventInfo.bytesLoaded,
+                loadEventInfo.loadDurationMs,
+                SystemClock.elapsedRealtime(),
+            )
             beaconRecorder.noteLoadSample(loadEventInfo.bytesLoaded, loadEventInfo.loadDurationMs)
         }
     }
@@ -1568,6 +1601,23 @@ class PlaybackService : MediaSessionService() {
         if (stallTarget != null && stallTarget != from) {
             switchRungTo(bundle, index, active, stallTarget, from, reason = "repeated stalls")
             return
+        }
+        // A4 — fallback sample: a fully-buffered progressive file loads
+        // nothing, so no load sample arrived in the last tick and the
+        // director's picture freezes. Feed the bandwidth meter's own
+        // estimate as a FALLBACK sample. The director refuses it while a
+        // real load sample arrived recently, so a real sample always takes
+        // precedence; and the switcher's own thresholds still govern any
+        // move — a healthy estimate holds the rung, only an estimate below
+        // the current rung's needs steps it down. The stall watchdog owns
+        // no-progress failover; this feeds the Auto director only.
+        val meterEstimate = lastMeterEstimateBps
+        if (meterEstimate > 0L) {
+            director.pushFallbackEstimate(
+                meterEstimate,
+                SystemClock.elapsedRealtime(),
+                AUTO_QUALITY_TICK_MS,
+            )
         }
         val target = director.targetBand() ?: return
         if (target == from) return

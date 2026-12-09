@@ -22,6 +22,11 @@ class AdaptiveQualityTest {
         repeat(times) { assertTrue(push(bps / 8, 1000L)) }
     }
 
+    /** Push [times] meter estimates of [bps] — the fallback-sample path. */
+    private fun AdaptiveQualitySwitcher.warmEstimate(bps: Long, times: Int) {
+        repeat(times) { assertTrue(pushEstimate(bps)) }
+    }
+
     @Test
     fun `empty band list yields no pick`() {
         val aq = AdaptiveQualitySwitcher()
@@ -85,6 +90,33 @@ class AdaptiveQualityTest {
         assertEquals(before, aq.estimateBps)
         // One corrupt reading must also not advance the step-down clock.
         assertEquals("1080p", aq.pickBand(ladder, "1080p", auto = true))
+    }
+
+    @Test
+    fun `a meter estimate feeds the same ring as a load sample`() {
+        val aq = AdaptiveQualitySwitcher()
+        aq.warm(10_000_000, 8)
+        assertEquals("1080p", aq.pickBand(ladder, "1080p", auto = true))
+
+        // The same slow chain as the load-sample test, fed as meter estimates:
+        // the smoothed estimate drops below 6 Mbps * 0.8 on the third estimate
+        // and the confirmation threshold is met on the seventh — a fallback
+        // sample is a sample, under the same thresholds, not a shortcut.
+        aq.warmEstimate(1_000_000, 3)
+        assertEquals("1080p", aq.pickBand(ladder, "1080p", auto = true))
+        aq.warmEstimate(1_000_000, 3)
+        assertEquals("1080p", aq.pickBand(ladder, "1080p", auto = true))
+        assertTrue(aq.pushEstimate(1_000_000L)) // 7th slow estimate.
+        assertEquals("480p", aq.pickBand(ladder, "1080p", auto = true))
+    }
+
+    @Test
+    fun `a meter estimate of zero or less is refused`() {
+        val aq = AdaptiveQualitySwitcher()
+        aq.warm(5_000_000, 8)
+        assertFalse(aq.pushEstimate(0L))
+        assertFalse(aq.pushEstimate(-1L))
+        assertEquals(5_000_000L, aq.estimateBps)
     }
 
     @Test
