@@ -1050,6 +1050,8 @@ class Daemon:
         by_link: dict[int, list] = {}
         for row in rows:
             by_link.setdefault(int(row["link_id"]), []).append(row)
+        LOG.info("apply_device_probes: folding %d rows across %d links",
+                 len(rows), len(by_link))
         folded_ids: list[int] = []
         held_ids: list[int] = []
         no_verdict_ids: list[int] = []
@@ -1058,6 +1060,18 @@ class Daemon:
         host_successes: list[tuple[str, bool]] = []
         folded = held = no_verdict = orphaned = 0
         flips_dead: list[int] = []
+        # Batched write-back (fold-speed fix): one apply_evidence call
+        # per link recomputed the full-catalog rollup (~1s) every time,
+        # so ~200 links/job = 3-4 min per job, 30-50 min per run — the
+        # "stall". Accumulate the whole job's evidence and write it
+        # back once; the rollup then runs once per job.
+        batch_evidence: list = []
+        batch_link_ids: list[int] = []
+        pending_flip: list[tuple] = []
+        pending_folded_ids: list[int] = []
+        pending_host_successes: list[tuple[str, bool]] = []
+        pending_failure_records: list[tuple] = []
+        processed = 0
         with self._ledger_connect() as conn:
             with ops_db.ledger_write_scope("apply_device_probes"):
                 tables = {r[0] for r in conn.execute(
@@ -1146,50 +1160,30 @@ class Daemon:
                         foldable.append((sample, sample_dict))
                     if not foldable:
                         continue
+                    # Accumulate for the single batched write-back at
+                    # the end of the job (phase 2 below): calling
+                    # apply_evidence per link paid the ~1s rollup once
+                    # per link. Restricting to this link's id keeps the
+                    # fold O(batch) — link_ids is the batch, not the
+                    # whole journal join (the a9d3ea40 scope fix).
                     state_before = str(link["state"] or "")
                     evidence = [device_probes.probe_result_to_evidence(
                         sample_dict, link_id=link_id, link_url=link_url)
                         for _sample, sample_dict in foldable]
-                    try:
-                        # Restrict the write-back to this link. Without
-                        # link_ids, apply_evidence re-folds EVERY link
-                        # that has evidence (its queue is the whole
-                        # journal join) once per link in this batch —
-                        # O(batch x catalog). On the live DB that is
-                        # 19,776 links x 450 links in the batch: the
-                        # blitz fold ran 9+ min at 80% CPU for 200 rows
-                        # and fell 2.7x behind ingest. With link_ids
-                        # the fold is O(batch) and keeps up.
-                        catalog_v2.apply_evidence(
-                            conn, evidence, link_ids=[link_id])
-                    except Exception:  # noqa: BLE001 — one link must not
-                        continue       # eat the batch; the rows stay 0/2
-                    folded += len(foldable)
-                    folded_ids.extend(int(s["id"]) for s, _d in foldable)
-                    state_after = conn.execute(
-                        "SELECT state FROM cat_links WHERE id = ?",
-                        (link_id,)).fetchone()
-                    state_after = str(state_after[0] or "") if state_after else ""
-                    if state_after == "dead" and state_before != "dead":
-                        flips_dead.append(link_id)
-                        # Corroborated dead: the /play walk skips this
-                        # winner on the next press, exactly as a hard
-                        # sweep failure would.
-                        try:
-                            if link["ledger_link_id"] is not None:
-                                fast_fetch._record_resolve_failure_on(
-                                    conn, int(link["ledger_link_id"]),
-                                    "probe_failed", now=now)
-                        except Exception:  # noqa: BLE001 — best-effort
-                            pass
+                    batch_evidence.extend(evidence)
+                    batch_link_ids.append(link_id)
+                    pending_flip.append(
+                        (link_id, state_before, link["ledger_link_id"]))
+                    pending_folded_ids.extend(
+                        int(s["id"]) for s, _d in foldable)
                     host = device_probes.host_of_url(link_url)
                     for sample, sample_dict in foldable:
                         if not host:
                             continue
                         if sample_dict["ok"]:
-                            host_successes.append((host, True))
+                            pending_host_successes.append((host, True))
                         else:
-                            failure_records.append((
+                            pending_failure_records.append((
                                 int(link["ledger_link_id"])
                                 if link["ledger_link_id"] is not None else 0,
                                 sample_dict["error"] or
@@ -1197,6 +1191,53 @@ class Daemon:
                                 int(sample_dict["http_status"]),
                                 link_url,
                                 float(sample_dict["checked_at"] or now)))
+                    processed += 1
+                    if processed % 50 == 0:
+                        LOG.info("apply_device_probes: gated %d/%d links",
+                                 processed, len(by_link))
+                # Phase 2 — one batched write-back for the whole job.
+                # apply_evidence's ~1s rollup now runs once per job,
+                # not once per link. On failure nothing is marked
+                # folded: the rows stay 0/2 and the next fold retries
+                # them (apply_evidence re-derives from the journal,
+                # so the retry is a no-op for rows already written).
+                if batch_link_ids:
+                    try:
+                        catalog_v2.apply_evidence(
+                            conn, batch_evidence, link_ids=batch_link_ids)
+                    except Exception:  # noqa: BLE001 — whole batch retries
+                        LOG.warning(
+                            "apply_device_probes: batched write-back failed"
+                            " for %d links; rows stay unfolded",
+                            len(batch_link_ids))
+                    else:
+                        folded = len(pending_folded_ids)
+                        folded_ids = pending_folded_ids
+                        host_successes = pending_host_successes
+                        failure_records = pending_failure_records
+                        for link_id, state_before, ledger_link_id \
+                                in pending_flip:
+                            state_after = conn.execute(
+                                "SELECT state FROM cat_links WHERE id = ?",
+                                (link_id,)).fetchone()
+                            state_after = (str(state_after[0] or "")
+                                           if state_after else "")
+                            if state_after == "dead" \
+                                    and state_before != "dead":
+                                flips_dead.append(link_id)
+                                # Corroborated dead: the /play walk skips
+                                # this winner on the next press, exactly
+                                # as a hard sweep failure would.
+                                try:
+                                    if ledger_link_id is not None:
+                                        fast_fetch._record_resolve_failure_on(
+                                            conn, int(ledger_link_id),
+                                            "probe_failed", now=now)
+                                except Exception:  # noqa: BLE001 — best-effort
+                                    pass
+                        LOG.info("apply_device_probes: wrote back %d links,"
+                                 " %d rows folded, %d dead flips",
+                                 len(batch_link_ids), folded, len(flips_dead))
         # Ops side, after the ledger transaction: mark the rows, feed
         # the failures to the resolved-cache + host circuits, and the
         # successes to the host counters. Failures go through

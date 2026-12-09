@@ -1,0 +1,7 @@
+# Fold batch write-back — fix/fold-batch-writeback (2026-12-09)
+
+Diagnosis (bcd6e779, parent-verified): the fold was SLOW, not stuck. `_refresh_state_rollup` in `catalog_v2.apply_evidence` recomputes full-catalog rollups (~1s) on every call; `_handle_apply_device_probes` called it once per link (~200/job) = 3-4 min/job, 30-50 min/run. No job poisoned.
+
+Fix (`Fast_Fetch/radd_scheduler.py`, `_handle_apply_device_probes` only): phase 1 gates each link exactly as before and accumulates evidence + link_ids + flip/host bookkeeping; phase 2 calls `apply_evidence(conn, all_evidence, link_ids=all_link_ids)` ONCE per job (rollup once, not 200x), then detects dead-flips and records resolve failures. On batch failure nothing is marked folded — rows stay 0/2, retried next fold (idempotent). Scope preserved: link_ids is the batch, not the whole journal join (the a9d3ea40 scope fix). Progress logging: start line (rows/links), per-50-links gated line, completion line (links/rows/dead flips). The optional `url` OR-index step was NOT done — batching alone cuts the journal scan from 200x to 1x too.
+
+Local: test_radd_scheduler.py 39 OK, test_evidence_writeback.py 15 OK, test_host_classifier.py 89 OK, test_catalog_v2.py 170 OK, test_docs_invariants.py OK. Branch `fix/fold-batch-writeback` from main 78084bfd. Backend CI + merge outcome: see parent report (blitz journal drain — 545+ unfolded rows + 2 spool jobs — runs after this fix deploys). Fold timer stays STOPPED until the fix is deployed; parent re-enables it.
