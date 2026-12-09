@@ -5253,3 +5253,19 @@ Tests (7 new, pure JUnit, no device): switcher — a meter estimate feeds the sa
 What it does NOT fix: a network that dies after buffering ends is still only detected by the stall step-down (A3, green) once playback actually stalls — the fallback keeps the director's picture current from the meter's last estimate, it does not invent a live measurement while nothing loads. No device proof: no live progressive title was played to watch a fallback step-down on a phone.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip (workflow 398476977, dispatched). Not merged by this lane — merging is the parent's gate call.
+
+## UI2027 Home + Search — LANE 1 (10 Dec 2026, ~01:40 PKT)
+
+UI/UX 2027 lane 1 (Home + Search only). Most of the brief was already in code (shimmer skeletons with 200ms gate, staggered rail entry, hero manual-swipe + crossfade, Search skeletons + empty/no-results states, 24dp vector icons, M3 Expressive springs) — this lane fills the gaps that were actually missing.
+
+What changed (App only, branch `fix/ui2027-home-search`, tip `4ca4fb27`):
+- `CommonUi.kt` — `PosterCellSkeleton` gains the gold rating pill placeholder (top-left, 5dp radius, ~44x18dp, the real pill's geometry) behind a `showRatingPill` flag; `PosterRailSkeleton` passes it through; `MediaRail` gains a trailing edge fade (`edgeFade`, default off) — a 32dp gradient into the page background, shown only when the rail can scroll further, RTL-aware, touch-transparent.
+- `HomeScreen.kt` — home rail skeletons pass `showRatingPill = true`; Live TV rail, My List strip, and content rails pass `edgeFade = true`.
+- `SearchScreen.kt` — new shared `SurpriseMeButton`: scale 0.96 + jade ring + jade wash while pressed, on the expressive effects spring (same pattern as the quick chips); the discovery Surprise Me uses it, and the no-results state now suggests Surprise Me too (threaded `onSurpriseMe` through `SearchContent` → `SearchNoResultsContent`).
+- `HeroCarousel.kt` — a press-and-hold now pauses auto-advance (pointer observer that never consumes, so pager drags are untouched; release restarts the full interval); the ambient glow is jade-only (primary, 0.22/0.16 alpha) instead of the per-page accent cycle.
+
+What it does NOT do: no Detail/Player/Downloads/Profile changes; icons stay the house Feather stroke set (already 24dp vectors — "filled preferred" noted, not re-drawn); the 150–200ms fade is already the M3 expressive effects spring, not a fixed tween; Live TV keeps its no-rail-while-loading rule (deliberate design, not changed). No device proof: no emulator/device run yet — that is the parent's test gate.
+
+**Local runs:** none — no Android SDK on this VM and no local Gradle per the owner order; CI is the gate. Android CI workflow 398476977 dispatched on the branch (run 48398659510, in progress at push). Not merged by this lane — merging is the parent's gate call.
+
+Note for the parent: the shared clone `~/workspace/radd-stream-app-work` is shared by 3 UI lanes + the season-scope lane — its branch was switched under this lane mid-work (to `fix/ui2027-global` at `d673e4de`). This lane's work was rescued via patch into its own worktree `~/workspace/ui2027-home-search-wt` and the shared clone was reverted clean of this lane's changes.
