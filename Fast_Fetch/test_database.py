@@ -2630,6 +2630,7 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_HUBCLOUD = "hubcloud"
         SERVICE_VIDOUT = "vidout"
         SERVICE_DOODSTREAM = "doodstream"
+        SERVICE_VKSPEED = "vkspeed"
         SERVICE_ARYZAP_VOD = "aryzap-vod"
         SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 
@@ -2887,6 +2888,30 @@ class DatabaseSaveTests(unittest.TestCase):
             return self.verdict or {
                 "status": "active",
                 "final_url": "https://cdn.example/doodstream/abc123.mp4",
+                "is_temporary": True, "expires_in": 3600.0,
+                "content_type": "video/mp4", "http_status": 206,
+                "size_bytes": 2000000000}
+
+        def is_vkspeed_embed(self, url):
+            # Trace §1.2.33 (2026-12-09): keep in sync with
+            # host_resolvers.is_vkspeed_embed (vkspeed.com +
+            # /embed-<id>.html) — the dispatch reads this before the
+            # aryzap branch, so a missing method aborts the whole
+            # dispatch (same rule as is_doodstream_url above: the branch
+            # first shipped without it and the routing tests after it in
+            # the chain all died on the swallowed AttributeError).
+            parts = urllib.parse.urlsplit(url or "")
+            host = (parts.hostname or "").lower()
+            if not re.search(r"(?:^|\.)vkspeed\.com$", host):
+                return False
+            return re.match(r"^/embed-[A-Za-z0-9_-]+\.html$",
+                            parts.path or "") is not None
+
+        def unwrap_vkspeed(self, url, fetch=None, verify=True, referer=None):
+            self.calls.append(("vkspeed", url, verify))
+            return self.verdict or {
+                "status": "active",
+                "final_url": "https://cdn.example/vkspeed/abc123.mp4",
                 "is_temporary": True, "expires_in": 3600.0,
                 "content_type": "video/mp4", "http_status": 206,
                 "size_bytes": 2000000000}
@@ -4546,6 +4571,32 @@ seg-00002.ts
         self.assertEqual(resolvers.calls,
                          [("doodstream", "https://playmogo.com/e/abc123",
                            True)])
+
+    def test_resolve_live_source_routes_a_vkspeed_row_to_the_vkspeed_unwrapper(self):
+        """Trace §1.2.33 (2026-12-09): a desiserials vkspeed embed row
+        reaches unwrap_vkspeed — the unwrapper existed but no play-time
+        branch called it, so the rows answered no_unwrapper. The verified
+        verdict serves even though the Stage-2 probe is stubbed to fail.
+        Regression pin: the branch first shipped without
+        is_vkspeed_embed on this fake, and the swallowed AttributeError
+        aborted the whole dispatch, failing the seven routing tests
+        after the vkspeed branch in the chain (Backend CI 48198381990)."""
+        embed = "https://vkspeed.com/embed-szie0zx4uvis.html"
+        stored = self._embed_source("desiserials", "vkspeed", embed)
+        resolvers = self._FakeResolvers()
+        failing = {"ok": False, "kind": None, "mime": None, "size": None,
+                   "resumable": False, "renditions": [],
+                   "failure": "probe_error"}
+        with patch.object(fast_fetch, "_embed_resolvers",
+                          return_value=resolvers), \
+             patch.object(fast_fetch, "_stage2_probe",
+                          return_value=failing):
+            res = fast_fetch.resolve_live_source(stored["id"])
+
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["url"],
+                         "https://cdn.example/vkspeed/abc123.mp4")
+        self.assertEqual(resolvers.calls, [("vkspeed", embed, True)])
 
     def test_resolve_live_source_routes_an_aryzap_vod_row_to_the_direct_media_unwrapper(self):
         """Phase 5 (2026-11-29): an aryzap-vod row reaches

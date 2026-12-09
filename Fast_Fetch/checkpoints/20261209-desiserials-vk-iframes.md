@@ -58,6 +58,25 @@ not fetch embeds at crawl time. A new test pins the live Anupama
   a row. One run answered "embed page HTTP 0" (transient reset);
   the next two runs answered as above.
 
+## CI failure + fix (2026-12-09, after the first push)
+
+- Backend CI run 48198381990 (dispatch) FAILED: 7 failures in
+  `test_database.py`, all `resolve_live_source` routing tests
+  (vidout, filmu, cineverse, iqsmart, aryzap-vod + the two
+  fall-through tests), all `stale_probe_failed`.
+- Cause: the serve-path branch reads `hr.SERVICE_VKSPEED` /
+  `hr.is_vkspeed_embed`, which `test_database.py::_FakeResolvers`
+  did not define — the dispatch dies on the swallowed
+  AttributeError and every routing test after the branch fails.
+  The exact same failure mode as the doodstream branch (its test
+  docstring records it). The local suites I ran before pushing did
+  not include `test_database.py`, so it was missed locally — a
+  `fast_fetch.py` dispatch change must always run it.
+- Fix: `SERVICE_VKSPEED` + `is_vkspeed_embed` + `unwrap_vkspeed`
+  added to `_FakeResolvers`, plus a routing test
+  (`test_resolve_live_source_routes_a_vkspeed_row_to_the_vkspeed_unwrapper`).
+  All 8 routing tests pass locally (72.7 s).
+
 ## Open / not done here
 
 - The /dl hop does NOT yield a file headlessly — per the task, the
