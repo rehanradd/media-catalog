@@ -16,6 +16,8 @@ from import_desicinemas import (
     QUEUED_SCRAPE_STATES,
     SITE,
     clean_desicinemas_title,
+    extract_groundbanks_links,
+    extract_trailer_youtube_id,
     init_staging_db,
     is_adult_content,
     normalize_media_type,
@@ -524,6 +526,107 @@ class TestDesiCinemasPoisonUrlAndSitemaps(unittest.TestCase):
             "https://www.desicinemas.pk/episode/show-one-episode-1/",
             "https://www.desicinemas.pk/episode/show-one-episode-2/",
         })
+
+
+#: Live Dalimb post shape (2026-12-09, Frankfurt): 3 groundbanks bridges,
+#: text "Click Here", NO trembed iframe, NO tvlogy string, trailer embed.
+DALIMB_GROUNDBANKS_HTML = """
+<h1 class="Title">Dalimb (HD)</h1>
+<div class="Description"><p>A village drama.</p></div>
+<p><a href="https://groundbanks.net/cinemas.php?id=2852032">Click Here</a></p>
+<p><a href="https://groundbanks.net/cinemas.php?id=2852033">Click Here</a></p>
+<p><a href="https://groundbanks.net/cinemas.php?id=2852034">Click Here</a></p>
+<p><a href="https://groundbanks.net/cinemas.php?id=2852032">Click Here</a></p>
+<iframe src="https://www.youtube.com/embed/hrJ6pXLE4Ro" allowfullscreen></iframe>
+"""
+
+
+class TestGroundbanksChain(unittest.TestCase):
+    """The current groundbanks -> tvlogy chain (B4 rank 14, 2026-12-09)."""
+
+    def test_extract_groundbanks_links_dedupes_in_page_order(self):
+        links = extract_groundbanks_links(DALIMB_GROUNDBANKS_HTML)
+        self.assertEqual([l["resource_id"] for l in links],
+                         ["2852032", "2852033", "2852034"])
+        self.assertEqual(links[0]["url"],
+                         "https://groundbanks.net/cinemas.php?id=2852032")
+        self.assertEqual(links[2]["url"],
+                         "https://groundbanks.net/cinemas.php?id=2852034")
+
+    def test_extract_groundbanks_links_accepts_articles_php(self):
+        html = ('<a href="https://groundbanks.net/articles.php?id=771">Click Here</a>'
+                '<a href="https://groundbanks.net/cinemas.php?id=772">Click Here</a>')
+        self.assertEqual([l["resource_id"] for l in extract_groundbanks_links(html)],
+                         ["771", "772"])
+
+    def test_extract_groundbanks_links_empty_without_bridges(self):
+        self.assertEqual(extract_groundbanks_links(None), [])
+        self.assertEqual(extract_groundbanks_links("<p>no links</p>"), [])
+        self.assertEqual(
+            extract_groundbanks_links('<a href="https://example.com/x">x</a>'), [])
+
+    def test_extract_trailer_youtube_id(self):
+        self.assertEqual(extract_trailer_youtube_id(DALIMB_GROUNDBANKS_HTML),
+                         "hrJ6pXLE4Ro")
+        self.assertEqual(
+            extract_trailer_youtube_id('<a href="https://youtu.be/dQw4w9WgXcQ">t</a>'),
+            "dQw4w9WgXcQ")
+        self.assertIsNone(extract_trailer_youtube_id("<p>no trailer</p>"))
+        self.assertIsNone(extract_trailer_youtube_id(None))
+
+    def test_scrape_post_item_stores_groundbanks_bridges_and_trailer(self):
+        class StubClient:
+            def get_text(self, loc, referer=None, timeout=None):
+                return (200, None, DALIMB_GROUNDBANKS_HTML, None)
+
+        result = scrape_post_item(
+            ("https://desicinemas.online/movies/dalimb-hd/", None, "dalimb-hd"),
+            StubClient(), unwrap_bridges=False)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["post"]["trailer_youtube_id"], "hrJ6pXLE4Ro")
+        services = [s["service"] for s in result["releases"][0]["sources"]]
+        self.assertEqual(services, ["groundbanks", "groundbanks", "groundbanks"])
+        first = result["releases"][0]["sources"][0]
+        self.assertEqual(first["resource_id"], "2852032")
+        self.assertEqual(first["final_url"],
+                         "https://groundbanks.net/cinemas.php?id=2852032")
+        self.assertEqual(first["is_temporary"], 0)
+        # No trembed exists, so the bridge is the first groundbanks link.
+        self.assertEqual(result["releases"][0]["bridge_url"],
+                         "https://groundbanks.net/cinemas.php?id=2852032")
+
+    def test_save_stores_trailer_in_raw_meta(self):
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+            db_path = Path(tf.name)
+        try:
+            init_staging_db(db_path)
+            with sqlite3.connect(str(db_path)) as conn:
+                conn.execute(
+                    "INSERT INTO sitemap_cache (loc, slug, scraped) VALUES (?, ?, 0);",
+                    ("https://desicinemas.online/movies/dalimb-hd/", "dalimb-hd"),
+                )
+            save_post_to_staging(db_path, {
+                "loc": "https://desicinemas.online/movies/dalimb-hd/",
+                "success": True,
+                "post": {
+                    "canonical_key": "dalimb",
+                    "title": "Dalimb (HD)",
+                    "clean_title": "Dalimb",
+                    "year": None,
+                    "media_type": "movie",
+                    "trailer_youtube_id": "hrJ6pXLE4Ro",
+                },
+                "releases": [],
+            })
+            with sqlite3.connect(str(db_path)) as conn:
+                raw_meta = conn.execute(
+                    "SELECT raw_meta FROM posts WHERE canonical_key = 'dalimb'"
+                ).fetchone()[0]
+            self.assertEqual(json.loads(raw_meta),
+                             {"loc": "https://desicinemas.online/movies/dalimb-hd/",
+                              "trailer": {"youtube_id": "hrJ6pXLE4Ro"}})
+        finally:
+            os.unlink(db_path)
 
 
 if __name__ == "__main__":
