@@ -578,6 +578,7 @@ SERVICE_VIDBOLT = "vidbolt"
 SERVICE_VIBUXER = "vibuxer"
 SERVICE_VIDRIFT = "vidrift"
 SERVICE_IQSMART = "iqsmart"
+SERVICE_THENEOZEN = "theneozen"
 SERVICE_FILMU = "filmu"
 SERVICE_CINEVERSE = "cineverse"
 SERVICE_VIDOUT = "vidout"
@@ -687,6 +688,18 @@ IQSMART_HOST_RE = re.compile(r"(?:^|\.)iqsmartgames\.com$", re.I)
 IQSMART_CONTENT_RE = re.compile(
     r"^/embed/(?:movie|tv)/([A-Za-z0-9_-]+)(?:/([0-9]+)/([0-9]+))?/?$",
     re.I)
+# theneozen (netcap multimovies §5, verified live 2026-12-09): the same
+# file-index family as iqsmart on its own pair of hosts — the streams
+# host serves the embed page + /mymovieapi + /myseriesapi, the pro host
+# serves /evid/<fileslug> (302 to a minted /svid/<token>), the player
+# page, /embedhelper2.php and /embeds/check_st_strm.php. The key in the
+# embed URL is part of the link, never printed or shared separately.
+THENEOZEN_HOST_RE = re.compile(r"(?:^|\.)theneozen\.com$", re.I)
+THENEOZEN_CONTENT_RE = re.compile(
+    r"^/embed/(?:movie|tv)/([A-Za-z0-9_-]+)(?:/([0-9]+)/([0-9]+))?/?$",
+    re.I)
+THENEOZEN_STREAMS_HOST = "streams.theneozen.com"
+THENEOZEN_PRO_HOST = "pro.theneozen.com"
 FILMU_HOST_RE = re.compile(r"(?:^|\.)(?:filmu\.in|vidly\.pro)$", re.I)
 FILMU_CONTENT_RE = re.compile(
     r"^/(?:embed/)?(?:movie|tv)/([A-Za-z0-9_-]+)(?:/([0-9]+)/([0-9]+))?/?$",
@@ -1999,6 +2012,38 @@ def iqsmart_parse_url(url: str) -> dict | None:
 
 def is_iqsmart_embed(url: str) -> bool:
     return iqsmart_parse_url(url) is not None
+
+
+def theneozen_parse_url(url: str) -> dict | None:
+    """
+    Parse a theneozen embed URL:
+    returns {"type": "movie"|"tv", "id": str, "season": str|None, "episode": str|None, "key": str}.
+    """
+    clean = (url or "").strip()
+    parts = urllib.parse.urlsplit(clean if "://" in clean else f"https:{clean}")
+    host = (parts.hostname or "").lower()
+    if not host or not THENEOZEN_HOST_RE.search(host):
+        return None
+    if not parts.netloc.lower().startswith("streams."):
+        return None
+    match = THENEOZEN_CONTENT_RE.match(parts.path or "/")
+    if not match:
+        return None
+    is_tv = "/tv/" in (parts.path or "").lower()
+    title_id, season, episode = match.groups()
+    params = urllib.parse.parse_qs(parts.query)
+    key = params.get("key", [""])[0]
+    return {
+        "type": "tv" if is_tv else "movie",
+        "id": title_id,
+        "season": season if is_tv else None,
+        "episode": episode if is_tv else None,
+        "key": key,
+    }
+
+
+def is_theneozen_embed(url: str) -> bool:
+    return theneozen_parse_url(url) is not None
 
 
 def filmu_parse_url(url: str) -> dict | None:
@@ -3716,6 +3761,63 @@ def unwrap_vidout(url: str, fetch=None, verify: bool = True,
     return result
 
 
+def _decode_mresult(mresult) -> dict | None:
+    """A base64 mresult -> the mirror-code map, or None.
+
+    The helper answers a list (an empty one, ``W10=``, when the file
+    has no mirrors) with None instead of crashing on ``.get`` — the
+    AttributeError that used to kill unwrap_iqsmart on that answer.
+    A value that is not base64 JSON, or JSON that is not a map, is also
+    None: the caller names it and moves on instead of dying on it.
+    """
+    try:
+        decoded = json.loads(
+            base64.b64decode(mresult or "").decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - a bad mresult is a verdict, not a crash
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def _hanerix_m3u8s(fetch, code: str, referer: str):
+    """hanerix.com/e/<code> -> (m3u8s, http_status, note).
+
+    The packed-config hop shared by the iqsmart and theneozen chains:
+    fetch the embed page, unpack the Dean Edwards block with the
+    repo's own unpacker, read the HLS masters out of it. m3u8s is []
+    when the page gives none; http_status is the embed page's status
+    when that is the failure, else None; note names what happened
+    ("" when the list is usable).
+    """
+    han_url = f"https://hanerix.com/e/{code}"
+    status, body, _headers, _final = fetch(
+        han_url, headers={"Referer": referer})
+    if status != 200:
+        return [], status, f"hanerix embed HTTP {status}"
+    page = body if isinstance(body, str) else (body or b"").decode("utf-8", "replace")
+    unpacked = find_packed_config(page)
+    if not unpacked:
+        return [], None, "hanerix embed page holds no packed config"
+    m3u8s = re.findall(
+        r"""["'](https?://[^\s"'<>]+\.m3u8[^\s"'<>]*)["']""",
+        unpacked,
+        re.I,
+    )
+    if not m3u8s:
+        return [], None, "hanerix script publishes no m3u8 stream"
+    return m3u8s, None, ""
+
+
+def _post_form(fetch, url: str, fields: dict, headers: dict):
+    """POST urlencoded fields, tolerating a fetch that takes no data kwarg."""
+    payload = urllib.parse.urlencode(fields).encode("utf-8")
+    post_headers = dict(headers or {})
+    post_headers["Content-Type"] = "application/x-www-form-urlencoded"
+    try:
+        return fetch(url, headers=post_headers, method="POST", data=payload)
+    except TypeError:
+        return fetch(url, headers=post_headers, method="POST")
+
+
 def unwrap_iqsmart(url: str, fetch=None, verify: bool = True,
                    referer: str | None = None) -> dict:
     """
@@ -3818,41 +3920,24 @@ def unwrap_iqsmart(url: str, fetch=None, verify: bool = True,
         result["notes"].append("iqsmart embedhelper2 returned no mresult")
         return result
 
-    try:
-        decoded_map = json.loads(base64.b64decode(mresult).decode("utf-8", "replace"))
-    except Exception as e:
+    decoded_map = _decode_mresult(mresult)
+    if decoded_map is None:
         result["status"] = "unknown"
-        result["notes"].append(f"iqsmart mresult decode error: {e}")
+        result["notes"].append("iqsmart mresult is not a mirror map")
         return result
 
     han_id = decoded_map.get("smwh")
     if not han_id:
         result["status"] = "unknown"
-        result["notes"].append(f"iqsmart mresult contains no hanerix backend (keys: {list(decoded_map.keys())})")
+        result["notes"].append(
+            f"iqsmart mresult contains no hanerix backend (keys: {sorted(decoded_map.keys())})")
         return result
 
-    han_url = f"https://hanerix.com/e/{han_id}"
-    han_status, han_body, _, _ = fetch(han_url, headers={"Referer": "https://pro.iqsmartgames.com/"})
-    if han_status != 200:
-        result["status"] = "dead" if han_status in (404, 410) else "unknown"
-        result["notes"].append(f"hanerix embed HTTP {han_status}")
-        return result
-
-    han_page = han_body if isinstance(han_body, str) else (han_body or b"").decode("utf-8", "replace")
-    unpacked = find_packed_config(han_page)
-    if not unpacked:
-        result["status"] = "unknown"
-        result["notes"].append("hanerix embed page holds no packed config")
-        return result
-
-    m3u8s = re.findall(
-        r"""["'](https?://[^\s"'<>]+\.m3u8[^\s"'<>]*)["']""",
-        unpacked,
-        re.I,
-    )
+    m3u8s, han_status, han_error = _hanerix_m3u8s(
+        fetch, han_id, "https://pro.iqsmartgames.com/")
     if not m3u8s:
-        result["status"] = "unknown"
-        result["notes"].append("hanerix script publishes no m3u8 stream")
+        result["status"] = "dead" if han_status in (404, 410) else "unknown"
+        result["notes"].append(han_error)
         return result
 
     result["final_url"] = m3u8s[0]
@@ -3862,6 +3947,215 @@ def unwrap_iqsmart(url: str, fetch=None, verify: bool = True,
     _expires_at, result["expires_in"] = duration_expiry_from_url(result["final_url"])
     result["signed_params"] = sorted(signature_params(result["final_url"]))
     return _finish_media(result, fetch, verify, req_headers={"Referer": "https://hanerix.com/"})
+
+
+def _theneozen_parse_size(text: str) -> int:
+    """'3.94 GB' / '1.19 GB' / '700 MB' -> bytes; 0 when unparsable."""
+    match = re.match(r"\s*([\d.]+)\s*(gb|mb|kb|b)\s*$", (text or "").strip(), re.I)
+    if not match:
+        return 0
+    mult = {"gb": 1024 ** 3, "mb": 1024 ** 2, "kb": 1024, "b": 1}[match.group(2).lower()]
+    try:
+        return int(float(match.group(1)) * mult)
+    except ValueError:
+        return 0
+
+
+def _theneozen_file_score(item: dict) -> tuple:
+    """The file-index ranking: release print first (WEB-DL > WEBRip >
+    HDTV > HDTC/HDTS/CAM), then resolution, then size. The filenames
+    carry the print, so the best copy is picked before any byte moves."""
+    name = str(item.get("filename") or "").lower()
+    if "web-dl" in name or "webdl" in name or "web dl" in name:
+        print_rank = 4
+    elif "webrip" in name or "web-rip" in name:
+        print_rank = 3
+    elif "hdtv" in name:
+        print_rank = 2
+    elif any(token in name for token in (
+            "hdtc", "hdts", "hdcam", "telesync", " cam", "camrip", "hd-cam")):
+        print_rank = 1
+    else:
+        print_rank = 0
+    match = re.search(r"(\d{3,4})p", name)
+    resolution = int(match.group(1)) if match else 0
+    return (print_rank, resolution, _theneozen_parse_size(str(item.get("fsize") or "")))
+
+
+def _theneozen_rank_files(data) -> list:
+    """The file-index rows, best copy first (see _theneozen_file_score)."""
+    rows = [item for item in (data or []) if isinstance(item, dict)
+            and str(item.get("fileslug") or "").strip()]
+    rows.sort(key=_theneozen_file_score, reverse=True)
+    return rows
+
+
+def unwrap_theneozen(url: str, fetch=None, verify: bool = True,
+                     referer: str | None = None) -> dict:
+    """
+    theneozen embed URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09, netcap multimovies §5 + a VM
+    replay of every hop): the multimovies GD-mirror embed URL carries
+    the IMDb/TMDb id and a key; GET /mymovieapi (movies) or
+    /myseriesapi (series) on the streams host WITH Referer = the embed
+    page — without it the API answers 403 "Invalid dg" — and the file
+    index answers: real release filenames + fileslugs + sizes, so
+    HDTC vs WEB-DL is visible before any byte moves. The best file
+    (WEB-DL over HDTC/CAM, then higher resolution, then larger size)
+    is loaded as pro host /evid/<fileslug>, which 302s to a minted
+    /svid/<token> player page; POST /embedhelper2.php
+    (sid=<fileslug>, UserFavSite empty, currentDomain=[streams host,
+    pro host], Referer = the svid page) answers sources + a base64
+    mresult of per-mirror codes. The streamhg mirror
+    (hanerix.com/e/<code>) is resolved through its packed config to
+    an HLS master and Range-probed; the health check POST
+    /embeds/check_st_strm.php carries that mirror's
+    encryptedValue/encryptedSiteName/encryptedApiKey from the helper
+    answer (opaque per-mint values, forwarded, never stored) and its
+    "Online" answer is recorded — a non-Online answer is a note, the
+    Range probe is the verdict. The insertunit default mirror from
+    the old checkup did NOT appear in the live session
+    (contradiction C7); this flow is the live path and insertunit is
+    never assumed. The other mirrors in the helper answer (byse,
+    earnvids) are separate players and are named, not resolved here.
+    The TV path (/myseriesapi) follows the iqsmart sibling's shape
+    and is NOT yet live-proven for theneozen.
+    """
+    fetch = fetch or http_request
+    clean_url = (url or "").strip()
+    result = _new_result(SERVICE_THENEOZEN, clean_url)
+    _withheld_referrer(result, referer)
+    parsed = theneozen_parse_url(clean_url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("not a theneozen embed URL")
+        return result
+    title_id = parsed["id"]
+    id_param = "imdbid" if title_id.startswith("tt") else "tmdbid"
+    key = parsed["key"]
+    if not key:
+        result["status"] = "unknown"
+        result["notes"].append("theneozen embed URL carries no key")
+        return result
+    if parsed["type"] == "tv":
+        season = parsed["season"] or "1"
+        episode = parsed["episode"] or "1"
+        api_url = (f"https://{THENEOZEN_STREAMS_HOST}/myseriesapi"
+                   f"?{id_param}={title_id}&season={season}&epname={episode}&key={key}")
+    else:
+        api_url = (f"https://{THENEOZEN_STREAMS_HOST}/mymovieapi"
+                   f"?{id_param}={title_id}&key={key}")
+    result["bridge_url"] = api_url
+    status, body, _headers, _final = fetch(
+        api_url, headers={"Referer": clean_url})
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"theneozen file-index API HTTP {status}")
+        return result
+    try:
+        api_data = json.loads(_page_text(body))
+    except Exception:  # noqa: BLE001 - a bad file-index answer must not crash
+        result["status"] = "unknown"
+        result["notes"].append("theneozen file-index answer is not JSON")
+        return result
+    ranked = _theneozen_rank_files((api_data or {}).get("data"))
+    if not ranked:
+        result["status"] = "dead"
+        result["notes"].append("theneozen file index returned no media data for this title")
+        return result
+    result["files"] = [{"filename": str(item.get("filename") or ""),
+                        "fsize": str(item.get("fsize") or "")}
+                       for item in ranked]
+    streams_root = f"https://{THENEOZEN_STREAMS_HOST}/"
+    pro_root = f"https://{THENEOZEN_PRO_HOST}/"
+    for item in ranked:
+        fileslug = str(item.get("fileslug") or "").strip()
+        result["file"] = {"filename": str(item.get("filename") or ""),
+                          "fsize": str(item.get("fsize") or "")}
+        # The evid page 302s to the minted svid player page; the
+        # Location header is lowercase on the live host, so the lookup
+        # is case-insensitive (the real transport lowercases header
+        # keys; a mock may not).
+        evid_url = f"https://{THENEOZEN_PRO_HOST}/evid/{fileslug}"
+        status, _body, headers, _final = fetch(
+            evid_url, headers={"Referer": streams_root}, follow=False)
+        location = {str(k).lower(): v for k, v in (headers or {}).items()}.get("location") or ""
+        svid_url = str(location).strip()
+        if status not in (301, 302, 303, 307, 308) or not svid_url:
+            result["notes"].append(
+                f"theneozen evid HTTP {status} for {fileslug}: no svid redirect")
+            continue
+        if not svid_url.lower().startswith("http"):
+            svid_url = pro_root + svid_url.lstrip("/")
+        status, _body, _headers, _final = fetch(
+            svid_url, headers={"Referer": streams_root})
+        if status != 200:
+            result["notes"].append(f"theneozen svid page HTTP {status}")
+            continue
+        helper_url = f"https://{THENEOZEN_PRO_HOST}/embedhelper2.php"
+        status, body, _headers, _final = _post_form(
+            fetch, helper_url,
+            {"sid": fileslug, "UserFavSite": "",
+             "currentDomain": f'["{THENEOZEN_STREAMS_HOST}","{THENEOZEN_PRO_HOST}"]'},
+            {"Referer": svid_url, "Origin": pro_root.rstrip("/")})
+        if status != 200:
+            result["notes"].append(f"theneozen embedhelper2 HTTP {status}")
+            continue
+        try:
+            helper = json.loads(_page_text(body))
+        except Exception:  # noqa: BLE001 - a bad helper answer costs this file only
+            result["notes"].append("theneozen embedhelper2 answer is not JSON")
+            continue
+        if helper.get("domain_blocked"):
+            result["notes"].append("theneozen helper reports the domain blocked")
+            continue
+        decoded = _decode_mresult(helper.get("mresult"))
+        if decoded is None:
+            result["notes"].append("theneozen mresult is not a mirror map")
+            continue
+        han_id = decoded.get("smwh")
+        if not han_id:
+            alternates = sorted(
+                str(((helper.get("sources") or {}).get(code) or {}).get("friendlyName") or code)
+                for code in decoded.keys())
+            result["notes"].append(
+                "theneozen mresult has no streamhg mirror "
+                f"(alternates: {', '.join(alternates) or 'none'})")
+            continue
+        source = (helper.get("sources") or {}).get("smwh") or {}
+        if source.get("encryptedValue") and source.get("encryptedSiteName") \
+                and source.get("encryptedApiKey"):
+            check_status, check_body, _h, _f = _post_form(
+                fetch, f"https://{THENEOZEN_PRO_HOST}/embeds/check_st_strm.php",
+                {"fileCode": source["encryptedValue"],
+                 "siteName": source["encryptedSiteName"],
+                 "key": source["encryptedApiKey"]},
+                {"Referer": svid_url, "Origin": pro_root.rstrip("/")})
+            check_text = _page_text(check_body).strip()
+            result["notes"].append(
+                f"theneozen stream health check: HTTP {check_status} {check_text[:40] or 'empty'}")
+        else:
+            result["notes"].append(
+                "theneozen helper carries no encrypted health-check fields; skipping the check")
+        m3u8s, han_status, han_error = _hanerix_m3u8s(
+            fetch, han_id, pro_root)
+        if not m3u8s:
+            result["notes"].append(han_error)
+            continue
+        result["final_url"] = m3u8s[0]
+        result["sources"] = [
+            {"url": u, "mime": "application/vnd.apple.mpegurl", "label": "HLS"}
+            for u in dict.fromkeys(m3u8s)]
+        result["quality"] = "HLS"
+        _expires_at, result["expires_in"] = duration_expiry_from_url(result["final_url"])
+        result["signed_params"] = sorted(signature_params(result["final_url"]))
+        return _finish_media(result, fetch, verify, req_headers={"Referer": "https://hanerix.com/"})
+    result["status"] = "unknown"
+    result["notes"].append("theneozen file index gave no resolvable file")
+    return result
 
 
 def unwrap_filmu(url: str, fetch=None, verify: bool = True,
@@ -8893,6 +9187,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_VIDRIFT, is_vidrift_embed, unwrap_vidrift),
     (SERVICE_VIDOUT, is_vidout_page, unwrap_vidout),
     (SERVICE_IQSMART, is_iqsmart_embed, unwrap_iqsmart),
+    (SERVICE_THENEOZEN, is_theneozen_embed, unwrap_theneozen),
     (SERVICE_FILMU, is_filmu_embed, unwrap_filmu),
     (SERVICE_CINEVERSE, is_cineverse_embed, unwrap_cineverse),
     (SERVICE_VSEMBED, is_vsembed_embed, unwrap_vsembed),
@@ -8965,6 +9260,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_VIBUXER: unwrap_vibuxer,
     SERVICE_VIDRIFT: unwrap_vidrift,
     SERVICE_IQSMART: unwrap_iqsmart,
+    SERVICE_THENEOZEN: unwrap_theneozen,
     SERVICE_FILMU: unwrap_filmu,
     SERVICE_CINEVERSE: unwrap_cineverse,
     SERVICE_VSEMBED: unwrap_vsembed,

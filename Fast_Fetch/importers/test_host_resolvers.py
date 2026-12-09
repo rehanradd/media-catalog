@@ -2058,6 +2058,195 @@ class TestIqsmartUnpack(unittest.TestCase):
         verdict = hr.unwrap_iqsmart("https://streams.iqsmartgames.com/embed/movie/tt999999?key=mykey", fetch=fetch)
         self.assertEqual(verdict["status"], "dead")
 
+    def test_list_mresult_is_unknown_not_a_crash(self):
+        # final-origin-map: unwrap_iqsmart crashed (AttributeError) when
+        # mresult decoded to a list. The shared decoder answers None.
+        api_resp = json.dumps({"data": [{"fileslug": "slug123"}]}).encode("utf-8")
+        mresult_b64 = base64.b64encode(b"[]").decode("utf-8")
+        helper_resp = json.dumps({"mresult": mresult_b64}).encode("utf-8")
+        fetch = scripted_fetch({
+            "mymovieapi": (200, api_resp, {"content-type": "application/json"}),
+            "embedhelper2.php": (200, helper_resp, {"content-type": "application/json"}),
+        })
+        verdict = hr.unwrap_iqsmart("https://streams.iqsmartgames.com/embed/movie/tt35786199?key=mykey", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a mirror map", json.dumps(verdict["notes"]))
+
+
+class TestTheneozenRecognition(unittest.TestCase):
+    def test_recognises_movie_and_tv_embeds(self):
+        self.assertTrue(hr.is_theneozen_embed("https://streams.theneozen.com/embed/movie/tt39139925?key=abc"))
+        self.assertTrue(hr.is_theneozen_embed("https://streams.theneozen.com/embed/movie/12345?key=abc"))
+        self.assertTrue(hr.is_theneozen_embed("https://streams.theneozen.com/embed/tv/139512/2/2?key=abc"))
+
+    def test_rejects_non_embeds(self):
+        self.assertFalse(hr.is_theneozen_embed("https://streams.theneozen.com/"))
+        self.assertFalse(hr.is_theneozen_embed("https://pro.theneozen.com/svid/abc123"))
+        self.assertFalse(hr.is_theneozen_embed("https://streams.iqsmartgames.com/embed/movie/tt35786199?key=abc"))
+
+    def test_parse_url(self):
+        movie = hr.theneozen_parse_url("https://streams.theneozen.com/embed/movie/tt39139925?key=mykey")
+        self.assertEqual(movie, {"type": "movie", "id": "tt39139925",
+                                 "season": None, "episode": None, "key": "mykey"})
+        tv = hr.theneozen_parse_url("https://streams.theneozen.com/embed/tv/139512/2/3?key=mykey")
+        self.assertEqual(tv, {"type": "tv", "id": "139512",
+                              "season": "2", "episode": "3", "key": "mykey"})
+
+
+# ---------------------------------------------------------------------------
+# theneozen — file-index API (netcap multimovies §5)
+# ---------------------------------------------------------------------------
+
+THENEOZEN_FILES = [
+    {"filename": "Title 2026 Hindi Hdtc 1080P X264 Avc Hc Esub",
+     "fileslug": "hdtc1080", "fsize": "4.4 GB"},
+    {"filename": "Title 2026 1080p NF WEB DL Hindi DDP5 1 H 265",
+     "fileslug": "webdl1080", "fsize": "3.94 GB"},
+    {"filename": "Title 2026 Hindi HDTC 720p x265 HEVC HC ESub",
+     "fileslug": "hdtc720", "fsize": "1.19 GB"},
+    {"filename": "Title 2026 1080p NF WEB DL Hindi DDP5 1 H 265",
+     "fileslug": "webdl1080b", "fsize": "3.94 GB"},
+]
+
+THENEOZEN_HAN_PACKED = (
+    "eval(function(p,a,c,k,e,d){e=function(c){return c};if(!''.replace(/^/,String)){w..."
+    "}('1.2=\"https://cdn.example.com/hls/master.m3u8?s=123&e=456\";',10,3,"
+    "'|var|links'.split('|'),0,{}))"
+)
+THENEOZEN_HAN_HTML = f"<html><script>{THENEOZEN_HAN_PACKED}</script></html>"
+
+
+def _theneozen_helper(mresult_map):
+    mresult_b64 = base64.b64encode(
+        json.dumps(mresult_map).encode("utf-8")).decode("utf-8")
+    return json.dumps({
+        "sources": {
+            "smwh": {"siteUrl": "https://hanerix.com/e/",
+                     "friendlyName": "streamhg",
+                     "encryptedValue": "enc-value",
+                     "encryptedSiteName": "enc-site",
+                     "encryptedApiKey": "enc-key"},
+            "flmn": {"siteUrl": "https://bysetayico.com/e/",
+                     "friendlyName": "byse",
+                     "encryptedValue": "enc-value-2",
+                     "encryptedSiteName": "enc-site-2",
+                     "encryptedApiKey": "enc-key-2"},
+            "flls": {"siteUrl": "https://morencius.com/v/",
+                     "friendlyName": "earnvids",
+                     "encryptedValue": "enc-value-3",
+                     "encryptedSiteName": "enc-site-3",
+                     "encryptedApiKey": "enc-key-3"},
+        },
+        "mresult": mresult_b64, "sid": "webdl1080",
+        "dl_icon": True, "domain_blocked": False,
+    }).encode("utf-8")
+
+
+def _theneozen_fetch(files=THENEOZEN_FILES, helper=None, check_body=b"Online",
+                     evid=None):
+    api_resp = json.dumps({"success": True, "message": "ok",
+                           "data": files}).encode("utf-8")
+    script = {
+        "mymovieapi": (200, api_resp, {"content-type": "application/json"}),
+        "myseriesapi": (200, api_resp, {"content-type": "application/json"}),
+        "embedhelper2.php": (200, helper if helper is not None else
+                             _theneozen_helper({"smwh": "hanerixcode1",
+                                                "flls": "earncode1234",
+                                                "flmn": "bysecode1234"}),
+                             {"content-type": "application/json"}),
+        "check_st_strm.php": (200, check_body, {"content-type": "text/html"}),
+        "hanerix.com/e/": (200, THENEOZEN_HAN_HTML, {"content-type": "text/html"}),
+        "master.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3",
+                        {"content-type": "application/vnd.apple.mpegurl"}),
+    }
+    if evid is not None:
+        script = {"evid/webdl1080": evid, **script}
+    script["evid/"] = (302, b"", {"location": "https://pro.theneozen.com/svid/faketoken123"})
+    script["svid/"] = (200, "<html>player</html>", {"content-type": "text/html"})
+    return scripted_fetch(script)
+
+
+class TestTheneozenUnpack(unittest.TestCase):
+    URL = "https://streams.theneozen.com/embed/movie/tt39139925?key=mykey"
+
+    def test_movie_resolve_active_prefers_webdl_over_hdtc(self):
+        verdict = hr.unwrap_theneozen(self.URL, fetch=_theneozen_fetch())
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "theneozen")
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example.com/hls/master.m3u8?s=123&e=456")
+        # The 4.4 GB HDTC is bigger but a worse print: the 3.94 GB WEB-DL wins.
+        self.assertIn("WEB DL", verdict["file"]["filename"])
+        self.assertEqual(verdict["file"]["fsize"], "3.94 GB")
+        self.assertEqual(len(verdict["files"]), 4)
+        self.assertIn("Online", json.dumps(verdict["notes"]))
+        fetch = _theneozen_fetch()
+        hr.unwrap_theneozen(self.URL, fetch=fetch)
+        api_call = [c for c in fetch.calls if "mymovieapi" in c[0]][0]
+        self.assertEqual(api_call[1].get("Referer"), self.URL)
+
+    def test_first_file_without_svid_falls_through_to_next(self):
+        # "evid/webdl1080" is a substring of both WEB-DL evid URLs, so
+        # both WEB-DL copies fail the svid step and the HDTC copy serves.
+        fetch = _theneozen_fetch(evid=(200, b"<html>no redirect</html>", {}))
+        verdict = hr.unwrap_theneozen(self.URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertIn("Hdtc", verdict["file"]["filename"])
+
+    def test_list_mresult_is_unknown_not_a_crash(self):
+        helper = json.dumps({
+            "sources": {}, "mresult": base64.b64encode(b"[]").decode("utf-8"),
+            "sid": "webdl1080", "domain_blocked": False,
+        }).encode("utf-8")
+        verdict = hr.unwrap_theneozen(self.URL, fetch=_theneozen_fetch(helper=helper))
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a mirror map", json.dumps(verdict["notes"]))
+
+    def test_no_streamhg_mirror_names_alternates(self):
+        helper = _theneozen_helper({"flls": "earncode1234", "flmn": "bysecode1234"})
+        verdict = hr.unwrap_theneozen(self.URL, fetch=_theneozen_fetch(helper=helper))
+        self.assertEqual(verdict["status"], "unknown")
+        notes = json.dumps(verdict["notes"])
+        self.assertIn("no streamhg mirror", notes)
+        self.assertIn("byse", notes)
+        self.assertIn("earnvids", notes)
+
+    def test_empty_index_is_dead(self):
+        verdict = hr.unwrap_theneozen(self.URL, fetch=_theneozen_fetch(files=[]))
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_missing_key_is_unknown(self):
+        verdict = hr.unwrap_theneozen(
+            "https://streams.theneozen.com/embed/movie/tt39139925",
+            fetch=_theneozen_fetch())
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no key", json.dumps(verdict["notes"]))
+
+    def test_tv_calls_myseriesapi(self):
+        fetch = _theneozen_fetch()
+        verdict = hr.unwrap_theneozen(
+            "https://streams.theneozen.com/embed/tv/139512/2/2?key=mykey", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        api_call = [c for c in fetch.calls if "myseriesapi" in c[0]][0]
+        self.assertIn("season=2&epname=2", api_call[0])
+        self.assertIn("tmdbid=139512", api_call[0])
+
+    def test_health_check_not_online_is_a_note_not_a_failure(self):
+        fetch = _theneozen_fetch(check_body=b"Invalid Links")
+        verdict = hr.unwrap_theneozen(self.URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertIn("Invalid Links", json.dumps(verdict["notes"]))
+
+    def test_file_ranking(self):
+        ranked = hr._theneozen_rank_files(THENEOZEN_FILES)
+        self.assertIn("WEB DL", ranked[0]["filename"])
+        self.assertIn("WEB DL", ranked[1]["filename"])
+        self.assertIn("Hdtc 1080P", ranked[2]["filename"])
+        self.assertIn("HDTC 720p", ranked[3]["filename"])
+        self.assertEqual(hr._theneozen_parse_size("3.94 GB"), 4230542786)
+        self.assertEqual(hr._theneozen_parse_size("700 MB"), 734003200)
+        self.assertEqual(hr._theneozen_parse_size("nonsense"), 0)
+
 
 class TestFilmuUnpack(unittest.TestCase):
     def test_hls_stream_active(self):
@@ -4427,6 +4616,14 @@ class TestMain(unittest.TestCase):
         self.assertEqual(printed["service"], "iqsmart")
         self.assertEqual(printed["status"], "active")
 
+    def test_a_theneozen_url_dispatches_to_the_theneozen_resolver(self):
+        fetch = _theneozen_fetch()
+        with mock.patch.object(hr, "http_request", fetch), silenced() as buf:
+            self.assertEqual(hr.main(["https://streams.theneozen.com/embed/movie/tt39139925?key=mykey"]), 0)
+        printed = json.loads(buf.getvalue())
+        self.assertEqual(printed["service"], "theneozen")
+        self.assertEqual(printed["status"], "active")
+
     def test_a_filmu_url_dispatches_to_the_filmu_resolver(self):
         page_html = '<html>var stream = "https://dash-hls-bridge.workers.dev/?url=https%3A%2F%2Fexample.com%2Fmaster.m3u8";</html>'
         fetch = scripted_fetch({
@@ -4492,6 +4689,7 @@ class TestDispatcher(unittest.TestCase):
             "vibuxer": hr.unwrap_vibuxer,
             "vidrift": hr.unwrap_vidrift,
             "iqsmart": hr.unwrap_iqsmart,
+            "theneozen": hr.unwrap_theneozen,
             "filmu": hr.unwrap_filmu,
             "cineverse": hr.unwrap_cineverse,
             "vidout": hr.unwrap_vidout,
