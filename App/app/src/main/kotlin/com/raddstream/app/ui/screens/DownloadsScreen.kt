@@ -490,12 +490,16 @@ private fun LocalFilesEntry(onOpenLocalFiles: () -> Unit) {
     // Spacious pass (7 Dec 2026): demoted from a full card to a slim list
     // row — 12dp padding, a 24dp icon, a one-line bodySmall subtitle. The
     // chevron stays: the row still opens the local library in one tap.
+    // UI2027: the shared press feedback — the row is a tap target, so a
+    // tap scales + ticks like every other row in the app.
+    val entrySource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RaddTokens.Shape.Card)
             .background(MaterialTheme.colorScheme.surface)
-            .clickable { onOpenLocalFiles() }
+            .clickable(interactionSource = entrySource) { onOpenLocalFiles() }
+            .pressScale(entrySource)
             .padding(RaddTokens.Space.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -528,6 +532,7 @@ private fun LocalFilesEntry(onOpenLocalFiles: () -> Unit) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    PressHaptics(entrySource)
 }
 
 @Composable
@@ -670,6 +675,10 @@ internal fun DeviceDownloadRow(
     val resumeSource = remember { MutableInteractionSource() }
     val downloadNowSource = remember { MutableInteractionSource() }
     val removeSource = remember { MutableInteractionSource() }
+    // UI2027: the card itself is a tap target when the file plays — its
+    // own source, so the whole row scales + ticks on press like the
+    // buttons inside it.
+    val cardSource = remember { MutableInteractionSource() }
     // Spacious pass (7 Dec 2026): the meta line drops the total whenever a
     // bytes/saved line already carries it — downloading (the bytes line),
     // queued/paused/failed/partial with bytes saved. READY keeps it: the
@@ -698,10 +707,12 @@ internal fun DeviceDownloadRow(
             // in the local player, with no server and no redirector involved. The
             // inner buttons still consume their own taps.
             .clickable(
+                interactionSource = cardSource,
                 enabled = item.playing,
                 onClickLabel = if (item.playing) "Play $cleanTitle offline" else null,
                 onClick = onPlay,
-            ),
+            )
+            .pressScale(cardSource, enabled = item.playing),
     ) {
         Row(
             modifier = Modifier
@@ -1013,6 +1024,7 @@ internal fun DeviceDownloadRow(
             PressHaptics(pauseSource)
             PressHaptics(resumeSource)
             PressHaptics(downloadNowSource)
+            PressHaptics(cardSource)
             PressHaptics(removeSource)
         }
     // Spacious pass (7 Dec 2026): delete/cancel × docked to the card's

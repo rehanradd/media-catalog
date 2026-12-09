@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.raddstream.app.ui.theme.RaddStreamTheme
 import com.raddstream.app.viewmodel.AccountOverviewUiState
@@ -143,9 +144,11 @@ class ProfilePaywallTest {
     }
 
     @Test
-    fun loadingShowsSpinnerInsteadOfEmptyState() {
-        // Rerate 10: while the profile loads, the spinner + line render —
+    fun loadingShowsSkeletonInsteadOfEmptyState() {
+        // Rerate 10: while the profile loads, the skeleton renders —
         // the empty state must not flash underneath it.
+        // UI2027: the lone spinner + "Loading your profile…" line is
+        // gone — the wait is a skeleton in the profile's own shape.
         compose.setContent {
             RaddStreamTheme {
                 ProfileContent(
@@ -156,7 +159,7 @@ class ProfilePaywallTest {
                 )
             }
         }
-        compose.onNodeWithText("Loading your profile…").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("profileSkeleton").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("No account yet").assertDoesNotExist()
     }
 }
