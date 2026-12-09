@@ -3660,6 +3660,14 @@ def unwrap_cineverse(url: str, fetch=None, verify: bool = True,
     Cineverse uses proxy.php (Bingr/Vidrift backend) to resolve streams.
     If direct Vidrift stream is available, resolves it.
     If Vidbolt fallback embed is offered, resolves via unwrap_vidbolt.
+
+    Per-title sub-server parse (2026-12-09 double-verify correction):
+    the modiplay sub-server set is per-title (3–4 observed; vsembed is
+    absent on some titles, e.g. Pirates 2011) — so the embed page's
+    proxy.php list is parsed fresh on every resolve instead of assuming
+    a fixed set. A listed vsembed entry is tried first (true 1080p
+    direct mp4, via unwrap_vsembed); when vsembed is absent — or its
+    chain fails — the bingr/vidrift chain below runs unchanged.
     """
     fetch = fetch or http_request
     clean_url = (url or "").strip()
@@ -3678,6 +3686,33 @@ def unwrap_cineverse(url: str, fetch=None, verify: bool = True,
         c_param = f"{tmdb_id}:tv:{s}:{e}"
     else:
         c_param = f"{tmdb_id}:movie:0:0"
+
+    # Per-title sub-server parse (see docstring): fetch the embed page
+    # and read its proxy.php list fresh. A listed vsembed entry is tried
+    # first (via unwrap_vsembed); when it is absent, or its chain fails,
+    # fall through to the bingr/vidrift chain below — never return the
+    # failure. (Vidara chaining waits on fix/vidara-resolver landing;
+    # unwrap_vidara does not exist on this branch.)
+    embed_status, embed_body, _h, _u = fetch(clean_url)
+    if embed_status == 200:
+        embed_page = _page_text(embed_body)
+        servers: dict[str, str] = {}
+        for server, code in re.findall(
+                r"/proxy\.php\?p=([a-z0-9]+)(?:&amp;|&)c=([^\"&]+)", embed_page):
+            servers.setdefault(server, code)
+        if "vsembed" in servers:
+            origin = (
+                f"{urllib.parse.urlsplit(clean_url).scheme}://"
+                f"{urllib.parse.urlsplit(clean_url).netloc}")
+            vs_verdict = unwrap_vsembed(
+                f"{origin}/proxy.php?p=vsembed&c={servers['vsembed']}",
+                fetch=fetch, verify=verify)
+            if vs_verdict.get("status") == "active":
+                vs_verdict["service"] = SERVICE_CINEVERSE
+                vs_verdict["notes"].insert(
+                    0, "cineverse chained through vsembed "
+                    "(per-title server list)")
+                return vs_verdict
 
     proxy_url = f"https://rozgarlelo.modiplay.xyz/proxy.php?p=bingr&c={c_param}&noredirect=1"
     result["bridge_url"] = proxy_url
@@ -3749,6 +3784,10 @@ def unwrap_vsembed(url: str, fetch=None, verify: bool = True,
     Cache the CODE, never the file URL: the mint expires in ~5 h, so a
     banked URL is stale by the next play while the code re-mints. The
     resolver picks the tallest tier and records the other tiers in `notes`.
+
+    Timing (double-verify, fresh Sinners probe 2026-12-09): tiers 0.69 s
+    + get 0.87 s ≈ 1.6 s to the file URL, ~2.2 s to first bytes — NOT
+    under 1 s, despite the earlier claim.
     """
     fetch = fetch or http_request
     clean_url = (url or "").strip()

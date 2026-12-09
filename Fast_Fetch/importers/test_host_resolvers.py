@@ -2079,6 +2079,78 @@ DOOD_DIRECT = ("https://xyz.doodcdn.co/ab12cd34ef56/valrxqbg7maz.mp4"
                "?token=abcdef123456&expiry=1799999999")
 
 
+class TestCineversePerTitleServers(unittest.TestCase):
+    """Double-verify correction: the modiplay sub-server set is per-title
+    (vsembed absent on some titles) — unwrap_cineverse must parse the
+    embed page's proxy.php list fresh and fall back when vsembed is not
+    listed, or when its chain fails."""
+
+    _EMBED_URL = "https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=550"
+
+    def _embed_page(self, servers):
+        links = "".join(
+            '<a href="/proxy.php?p=%s&amp;c=%s">%s</a>' % (name, code, name)
+            for name, code in servers)
+        return "<html><body><div class=\"servers\">%s</div></body></html>" % links
+
+    def _bingr_direct_src(self):
+        # Same escaped proxy page as test_direct_vidrift_active.
+        return "<html><script>var src=\"https:\\/\\/embed.vidrift.net\\/api\\/orion\\/abcdef123\\/master.m3u8\";</script></html>"
+
+    def test_vsembed_listed_is_tried_first(self):
+        epoch = int(time.time()) + 5 * 3600
+        fetch = scripted_fetch({
+            "embed/tmdb/movie?id=550": (200, self._embed_page(
+                [("vsembed", "zl1it"), ("vidrift", "550%3Amovie%3A0%3A0")]),
+                {"content-type": "text/html"}),
+            "api/download/tiers": (200, VSEMBED_TIERS_ZL1IT,
+                                   {"content-type": "application/json"}),
+            "api/download/get": (302, b"",
+                                 {"location": _vsembed_file_url(epoch)}),
+            _vsembed_file_url(epoch).split("//", 1)[1].split("/", 1)[0]: (
+                206, b"\x00\x00\x00\x18ftypisom",
+                {"content-type": "video/mp4"}),
+        })
+        verdict = hr.unwrap_cineverse(self._EMBED_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "cineverse")
+        self.assertEqual(verdict["final_url"], _vsembed_file_url(epoch))
+        self.assertIn("chained through vsembed", verdict["notes"][0])
+
+    def test_vsembed_absent_falls_back_to_bingr(self):
+        fetch = scripted_fetch({
+            "embed/tmdb/movie?id=550": (200, self._embed_page(
+                [("vidrift", "550%3Amovie%3A0%3A0")]),
+                {"content-type": "text/html"}),
+            "proxy.php": (200, self._bingr_direct_src(),
+                          {"content-type": "text/html"}),
+            "master.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3",
+                            {"content-type": "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_cineverse(self._EMBED_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "cineverse")
+        self.assertEqual(verdict["final_url"],
+                         "https://embed.vidrift.net/api/orion/abcdef123/master.m3u8")
+
+    def test_vsembed_listed_but_dead_falls_back_to_bingr(self):
+        fetch = scripted_fetch({
+            "embed/tmdb/movie?id=550": (200, self._embed_page(
+                [("vsembed", "zl1it"), ("vidrift", "550%3Amovie%3A0%3A0")]),
+                {"content-type": "text/html"}),
+            "api/download/tiers": (404, b"not found",
+                                   {"content-type": "text/plain"}),
+            "proxy.php": (200, self._bingr_direct_src(),
+                          {"content-type": "text/html"}),
+            "master.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3",
+                            {"content-type": "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_cineverse(self._EMBED_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"],
+                         "https://embed.vidrift.net/api/orion/abcdef123/master.m3u8")
+
+
 class TestDoodstreamRecognition(unittest.TestCase):
     def test_both_published_shapes_name_the_same_file(self):
         self.assertEqual(hr.doodstream_parse_url(DOOD_EMBED), {"id": "valrxqbg7maz"})
