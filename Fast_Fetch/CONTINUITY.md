@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 376 session files (373 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 377 session files (374 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Vidmoly via trembed — `checkpoints/20261209-vidmoly-trembed.md`.
 - **2026-12-09:** fastxmp4 resolver (mp4moviez domain rotation) — `checkpoints/20261209-fastxmp4-resolver.md`.
 - **2026-12-09:** ssrmovies linkszilla Watch + GDrive sets — `checkpoints/20261209-ssrmovies-linkszilla.md`.
 - **2026-12-09:** linkshub resolver (url.php → continue.php → server list) — `checkpoints/20261209-linkshub-resolver.md`.
