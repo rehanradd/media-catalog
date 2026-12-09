@@ -347,3 +347,16 @@ rotation was not possible.
 
 - **2026-12-09:** ToonWorld4All .me re-add — `checkpoints/20261209-toonworld4all-readd-live.md`.
 - **2026-12-09:** photolinx /action envelope — `checkpoints/20261209-photolinx-action-envelope.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest rotation pointers
+
+The three oldest rotation-pointer lines rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the vidmoly fixture re-mint session (stacked onto ToonWorld4All re-add tip 62a69e4c), to bring the index
+back under its 12,000-byte budget. The list holds no session entries any more, only
+pointer lines, so pointers themselves are rotated (Dec 6 precedent).
+
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
