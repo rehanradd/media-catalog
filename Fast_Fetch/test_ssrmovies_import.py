@@ -423,5 +423,145 @@ class Session104SSRMoviesTests(unittest.TestCase):
         self.assertEqual(data["releases"][1]["sources"][0]["service"], "direct_cloud")
 
 
+class TestSSRMovies18PlusCategory(unittest.TestCase):
+    """Robots re-check 2026-12-09 (§2 F10): the 18+ Movies category (WP id
+    116, 86 posts) is enumerated by ?categories=116, scrape-only, never
+    publish. Every row it produces carries is_18_plus=1 — the flag is set
+    at extraction time from the post's own category membership and
+    preserved by save_scraped_data; no publish/serve path is added."""
+
+    # Live shape: first 18+ post on site6.ssrmovies.page (verified
+    # 2026-12-09: X-WP-Total 86, categories [116, 7]). Content reduced to
+    # what extraction reads: one release button.
+    SAMPLE_18PLUS_REST_POST = {
+        "id": 200001,
+        "date": "2026-12-01T10:00:00",
+        "modified": "2026-12-01T10:00:00",
+        "slug": "scandalous-emanuelle-1986-unrated-dual-audio-hindi-org-720p-480p-bluray-x264-esubs",
+        "link": "https://site6.ssrmovies.page/scandalous-emanuelle-1986-unrated-dual-audio-hindi-org-720p-480p-bluray-x264-esubs/",
+        "title": {"rendered": "Scandalous Emanuelle 1986 UNRATED Dual Audio Hindi (ORG) 720p 480p BluRay x264 ESubs"},
+        "content": {"rendered": """
+<p>Scandalous Emanuelle 1986 UNRATED Dual Audio Hindi (ORG) 720p 480p BluRay x264</p>
+<p><a href="https://secure.linkszilla.top/view/AAA111">Watch &amp; Download in 720p - 1.1GB</a></p>
+"""},
+        "excerpt": {"rendered": ""},
+        "categories": [116, 7],
+        "_embedded": {
+            "wp:term": [[{"id": 116, "name": "18+ Movies", "taxonomy": "category"},
+                         {"id": 7, "name": "Hollywood Movies", "taxonomy": "category"}]],
+        },
+    }
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test_ssrmovies.db"
+        fast_fetch.DB_PATH = self.db_path
+        fast_fetch.init_db()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_category_116_post_is_flagged_adult(self):
+        data = import_ssrmovies.extract_post_data_ssrmovies_enhanced(
+            post_url=self.SAMPLE_18PLUS_REST_POST["link"],
+            page_html="",
+            resolve_direct=False,
+            rest_post=self.SAMPLE_18PLUS_REST_POST,
+        )
+        self.assertIsNotNone(data)
+        self.assertEqual(data["is_18_plus"], 1)
+        self.assertEqual(len(data["releases"]), 1)
+
+    def test_non_adult_category_post_is_not_flagged(self):
+        data = import_ssrmovies.extract_post_data_ssrmovies_enhanced(
+            post_url=SAMPLE_SSR_REST_POST["link"],
+            page_html="",
+            resolve_direct=False,
+            rest_post=SAMPLE_SSR_REST_POST,
+        )
+        self.assertIsNotNone(data)
+        self.assertEqual(data["is_18_plus"], 0)
+
+    def test_helper_flags_by_id_and_by_embedded_name(self):
+        self.assertFalse(import_ssrmovies.is_adult_category_post(None))
+        self.assertFalse(import_ssrmovies.is_adult_category_post({"categories": [5]}))
+        self.assertFalse(import_ssrmovies.is_adult_category_post({}))
+        self.assertTrue(import_ssrmovies.is_adult_category_post({"categories": ["116"]}))
+        self.assertTrue(import_ssrmovies.is_adult_category_post({"categories": [116, 7]}))
+        # No id list: the embedded wp:term category name is the fallback.
+        self.assertTrue(import_ssrmovies.is_adult_category_post({
+            "_embedded": {"wp:term": [[{"id": 116, "name": "18+ Movies",
+                                        "taxonomy": "category"}]]}}))
+        # A same-named tag (not a category) does not flag.
+        self.assertFalse(import_ssrmovies.is_adult_category_post({
+            "_embedded": {"wp:term": [[{"id": 99, "name": "18+ Movies",
+                                        "taxonomy": "post_tag"}]]}}))
+
+    def test_sync_18plus_requests_category_116_and_stores_raw_json(self):
+        client = import_ssrmovies.SSRMoviesClient(base_url="https://ssrmovies.surf")
+        with patch.object(client, "get_json") as mock_json:
+            mock_json.side_effect = [
+                (200, [{"id": 200001}], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+                (200, [self.SAMPLE_18PLUS_REST_POST], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+            ]
+            synced = import_ssrmovies.sync_18plus_to_db(client, self.db_path, max_pages=1)
+            self.assertEqual(synced, 1)
+            for call in mock_json.call_args_list:
+                self.assertIn("categories=116", call.args[0])
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT loc, raw_json FROM sitemap_cache").fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["loc"], self.SAMPLE_18PLUS_REST_POST["link"])
+            self.assertEqual(json.loads(row["raw_json"])["categories"], [116, 7])
+
+    def test_sync_18plus_is_idempotent(self):
+        client = import_ssrmovies.SSRMoviesClient(base_url="https://ssrmovies.surf")
+        with patch.object(client, "get_json") as mock_json:
+            mock_json.side_effect = [
+                (200, [{"id": 200001}], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+                (200, [self.SAMPLE_18PLUS_REST_POST], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+                (200, [{"id": 200001}], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+                (200, [self.SAMPLE_18PLUS_REST_POST], {"x-wp-total": "86", "x-wp-totalpages": "1"}),
+            ]
+            self.assertEqual(import_ssrmovies.sync_18plus_to_db(client, self.db_path, max_pages=1), 1)
+            self.assertEqual(import_ssrmovies.sync_18plus_to_db(client, self.db_path, max_pages=1), 0)
+
+    def test_general_sync_sends_no_category_filter(self):
+        client = import_ssrmovies.SSRMoviesClient(base_url="https://ssrmovies.surf")
+        with patch.object(client, "get_json") as mock_json:
+            mock_json.side_effect = [
+                (200, [{"id": 101}], {"x-wp-total": "1", "x-wp-totalpages": "1"}),
+                (200, [SAMPLE_SSR_REST_POST], {"x-wp-total": "1", "x-wp-totalpages": "1"}),
+            ]
+            import_ssrmovies.sync_api_to_db(client, self.db_path, max_pages=1)
+            for call in mock_json.call_args_list:
+                self.assertNotIn("categories=", call.args[0])
+
+    def test_worker_flags_18plus_row_in_staging_db(self):
+        client = import_ssrmovies.SSRMoviesClient(base_url="https://ssrmovies.surf")
+        test_url = self.SAMPLE_18PLUS_REST_POST["link"]
+        import_ssrmovies._ensure_sitemap_raw_json(self.db_path)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO sitemap_cache (loc, slug, scraped, site, raw_json) VALUES (?, ?, 0, 'ssrmovies', ?)",
+                (test_url, "scandalous-emanuelle-1986-unrated-dual-audio-hindi-org-720p-480p-bluray-x264-esubs",
+                 json.dumps(self.SAMPLE_18PLUS_REST_POST)),
+            )
+            conn.commit()
+        with patch.object(client, "get_text") as mock_text:
+            mock_text.side_effect = AssertionError("page fetch must not run with raw_json")
+            ok, rels, _srcs = import_ssrmovies.scrape_ssrmovies_worker(
+                post_url=test_url, client=client, resolve_direct=False,
+                raw_json_str=json.dumps(self.SAMPLE_18PLUS_REST_POST))
+            self.assertTrue(ok)
+            self.assertEqual(rels, 1)
+        with sqlite3.connect(self.db_path) as conn:
+            flag = conn.execute(
+                "SELECT is_18_plus FROM posts WHERE url = ?", (test_url,)).fetchone()
+            self.assertIsNotNone(flag)
+            self.assertEqual(flag[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

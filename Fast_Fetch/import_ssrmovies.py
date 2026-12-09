@@ -26,9 +26,19 @@ Key Features:
 
 Usage:
     python Fast_Fetch/import_ssrmovies.py --sync-api                 # Ingest all WP REST API post URLs
+    python Fast_Fetch/import_ssrmovies.py --sync-18plus             # Ingest the 18+ Movies category only (86 posts)
     python Fast_Fetch/import_ssrmovies.py --limit 10                 # Scrape 10 pending titles
     python Fast_Fetch/import_ssrmovies.py --workers 5 --delay 0.3   # Full background run
     python Fast_Fetch/import_ssrmovies.py --status                   # Show current database counts
+
+18+ category (robots re-check 2026-12-09, report §2 F10): the site's own
+WP category id 116 ("18+ Movies", 86 posts) is enumerated by
+--sync-18plus via ?categories=116. SCRAPE-ONLY, NEVER PUBLISH: every row
+that enumeration produces carries is_18_plus=1 — the flag is set at
+extraction time from the post's own category membership (see
+is_adult_category_post), preserved by save_scraped_data, and every public
+surface denies flagged rows. No publish/serve path exists for this
+category, and none is added here.
 """
 
 from __future__ import annotations
@@ -67,6 +77,15 @@ from domain_resolver import get_active_base_url, resolve_if_dead
 # every request does not pay a redirect hop.
 DEFAULT_BASE_URL = "https://new1.ssrmovies.page"
 SITE_NAME = "ssrmovies"
+
+# 18+ category (robots re-check 2026-12-09, report §2 F10): the site's own
+# WP category id 116, "18+ Movies", 86 posts (X-WP-Total 86, verified live
+# 2026-12-09 on site6.ssrmovies.page — new1/site4 301 there now). The
+# category is the authority: membership in it flags the row adult, the same
+# adult-gate pattern the importer already uses (flag set at extraction time,
+# preserved by save_scraped_data, denied by every public surface).
+ADULT_CATEGORY_ID = 116
+ADULT_CATEGORY_NAME = "18+ Movies"
 DEFAULT_DB_PATH = staging_db_path("ssrmovies")
 STATUS_FILE = BASE_DIR / "ssrmovies_status.json"
 
@@ -180,14 +199,51 @@ def _ensure_sitemap_raw_json(db_path: Path) -> None:
             conn.commit()
 
 
-def sync_api_to_db(client: SSRMoviesClient, db_path: Path, max_pages: int | None = None) -> int:
-    """Fetches post URLs from SSRMovies WP REST API and populates sitemap_cache."""
+def is_adult_category_post(rest_post: dict | None) -> bool:
+    """True when a WP REST post sits in the site's own 18+ category.
+
+    Primary signal is the post's ``categories`` id list (116). Fallback is
+    the embedded ``wp:term`` category name ("18+ Movies") for a post whose
+    id list is absent. Anything else — including a page-HTML extraction
+    with no REST post — is not adult by this rule.
+    """
+    if not isinstance(rest_post, dict):
+        return False
+    cats = rest_post.get("categories") or []
+    try:
+        if any(int(c) == ADULT_CATEGORY_ID for c in cats):
+            return True
+    except (TypeError, ValueError):
+        pass
+    embedded = (rest_post.get("_embedded") or {}).get("wp:term") or []
+    for group in embedded:
+        if not isinstance(group, list):
+            continue
+        for term in group:
+            if not isinstance(term, dict):
+                continue
+            if (term.get("taxonomy") or "category") != "category":
+                continue
+            if str(term.get("name") or "").strip().lower() == ADULT_CATEGORY_NAME.lower():
+                return True
+    return False
+
+
+def sync_api_to_db(client: SSRMoviesClient, db_path: Path, max_pages: int | None = None,
+                   categories: int | None = None) -> int:
+    """Fetches post URLs from SSRMovies WP REST API and populates sitemap_cache.
+
+    ``categories`` restricts the enumeration to one WP category id (the
+    18+ enumeration passes ADULT_CATEGORY_ID); None syncs the whole catalog.
+    """
     fast_fetch.DB_PATH = db_path
     fast_fetch.init_db()
     _ensure_sitemap_raw_json(db_path)
 
-    print(f"[*] Probing SSRMovies WP REST API at {client.base_url}/wp-json/wp/v2/posts...", flush=True)
-    probe_url = f"{client.base_url}/wp-json/wp/v2/posts?per_page=1"
+    cat_q = f"&categories={int(categories)}" if categories is not None else ""
+    cat_label = f" (category {categories})" if categories is not None else ""
+    print(f"[*] Probing SSRMovies WP REST API at {client.base_url}/wp-json/wp/v2/posts{cat_label}...", flush=True)
+    probe_url = f"{client.base_url}/wp-json/wp/v2/posts?per_page=1{cat_q}"
     code, _, headers = client.get_json(probe_url)
     if code != 200:
         print(f"[!] Failed to connect to SSRMovies WP API (HTTP {code})", flush=True)
@@ -231,7 +287,7 @@ def sync_api_to_db(client: SSRMoviesClient, db_path: Path, max_pages: int | None
         # _embed=1 carries wp:featuredmedia (poster) + wp:term (category
         # names) inside each post; the whole post is stored as raw_json
         # so the worker extracts from it instead of fetching the page.
-        page_url = f"{client.base_url}/wp-json/wp/v2/posts?per_page=100&page={page}&_embed=1"
+        page_url = f"{client.base_url}/wp-json/wp/v2/posts?per_page=100&page={page}&_embed=1{cat_q}"
         p_code, p_data, _ = client.get_json(page_url)
         if p_code != 200 or not isinstance(p_data, list):
             print(f"    [!] Error fetching page {page} (HTTP {p_code})", flush=True)
@@ -301,6 +357,20 @@ def sync_api_to_db(client: SSRMoviesClient, db_path: Path, max_pages: int | None
 
     print(f"[✓] Successfully ingested {total_new:,} brand new titles into sitemap_cache ({total_existing:,} skipped/already known).\n", flush=True)
     return total_new
+
+
+def sync_18plus_to_db(client: SSRMoviesClient, db_path: Path, max_pages: int | None = None) -> int:
+    """Enumerates the 18+ Movies category (id 116, 86 posts) into sitemap_cache.
+
+    Scrape-only, NEVER publish: the sync stores the full REST post as
+    raw_json, and the worker's extraction flags every one of these rows
+    is_18_plus=1 from its category membership (see
+    is_adult_category_post). No publish/serve path is added for this
+    category — the flag is the gate, and every public surface denies
+    flagged rows.
+    """
+    return sync_api_to_db(client, db_path, max_pages=max_pages,
+                          categories=ADULT_CATEGORY_ID)
 
 
 def parse_ssrmovies_release_button(btn_html: str, full_html: str = "") -> dict | None:
@@ -598,7 +668,11 @@ def extract_post_data_ssrmovies_enhanced(
         "director": director,
         "release_date": release_date,
         "synopsis": synopsis,
-        "is_18_plus": 0,
+        # The 18+ flag comes from the site's own category membership, not
+        # the title: a post in category 116 ("18+ Movies") is adult even
+        # when its title carries no adult token (see
+        # is_adult_category_post). save_scraped_data preserves a 1 here.
+        "is_18_plus": 1 if is_adult_category_post(rest_post) else 0,
         "is_animated": 1 if "anime" in raw_lower or "animated" in raw_lower else 0,
         "source_site": "ssrmovies",
         "industry": "Bollywood" if language in ("Hindi", "Punjabi", "South Hindi Dubbed") else "Hollywood",
@@ -836,6 +910,7 @@ def run_ssrmovies_scraper(
 def main():
     parser = argparse.ArgumentParser(description="Dedicated Staging Importer for SSRMovies")
     parser.add_argument("--sync-api", action="store_true", help="Ingest all post URLs from SSRMovies WP REST API")
+    parser.add_argument("--sync-18plus", action="store_true", help="Ingest the 18+ Movies category only (id 116, 86 posts; scrape-only, never publish — every row is flagged is_18_plus=1)")
     parser.add_argument("--max-pages", type=int, default=None, help="Maximum WP REST API pages to ingest")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of posts to scrape")
     parser.add_argument("--workers", type=int, default=5, help="Number of concurrent scraper workers")
@@ -852,6 +927,18 @@ def main():
         return
 
     client = SSRMoviesClient(base_url=args.base_url, request_interval=args.delay)
+
+    if args.sync_18plus:
+        count = sync_18plus_to_db(client, args.db_path, max_pages=args.max_pages)
+        if count == 0:
+            # Empty sync: retry once on the chain's verdict, and only then.
+            new_base = resolve_if_dead(SITE_NAME)
+            if new_base:
+                print(f"[!] SSRMovies: 18+ sync found 0 posts and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
+                client = SSRMoviesClient(base_url=new_base, request_interval=args.delay)
+                sync_18plus_to_db(client, args.db_path, max_pages=args.max_pages)
+        if not args.limit:
+            return
 
     if args.sync_api:
         count = sync_api_to_db(client, args.db_path, max_pages=args.max_pages)
