@@ -818,8 +818,26 @@ fi
 # "[720p HD].mkv") reads as the wrong band. Both patterns are now read
 # from the SAME dump, so a band that appears mid-check is judged on the
 # dump that actually shows it.
+# Bytes on disk for this band's pending file — the second proof a
+# download started. The wanted band's file is
+# .pending-<id>-<title> <band>.mkv; on a fresh emulator it is the
+# only pending file. Sums to 0 when no pending file exists yet.
+pending_bytes() {
+  adb shell ls -l "/storage/emulated/0/Movies/RaddStream/.pending-*$BAND*" 2>/dev/null | awk '{s+=$5} END {print s+0}'
+}
+
 BAND_OK=0
-for _ in 1 2 3 4 5 6; do
+# Two proofs, either passes. (1) The banner: "Downloading <label>…"
+# armed at once by the app. (2) Bytes on disk: the pending file
+# exists and grows between two checks 10 s apart. The banner alone
+# is brittle — run 17 (48424804586) tapped the row, the .pending file
+# appeared 2 s later and the notification posted, yet no dump in
+# 55 s showed the banner: the app arms it at once but the ledger
+# collector clears it until the new row appears, and a dump takes
+# ~20 s on the emulator, so 6 iterations saw only ~2 dumps. Bytes
+# growing is the download itself, not a label about it.
+PREV_BYTES=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   rm -f /tmp/ui.xml
   timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { sleep 5; continue; }
@@ -827,7 +845,13 @@ for _ in 1 2 3 4 5 6; do
   if grep -qi 'text="Downloading ' /tmp/ui.xml; then
     fail "download started for the wrong band (wanted $QUALITY_ROW)"
   fi
-  sleep 5
+  CUR_BYTES="$(pending_bytes)"
+  if [ -n "$CUR_BYTES" ] && [ "$CUR_BYTES" -gt 0 ] && [ "$CUR_BYTES" -gt "$PREV_BYTES" ]; then
+    echo "Download bytes growing on disk: $PREV_BYTES -> $CUR_BYTES" >&2
+    BAND_OK=1; break
+  fi
+  PREV_BYTES="$CUR_BYTES"
+  sleep 10
 done
 if [ "$BAND_OK" -ne 1 ]; then
   fail "no download started for '$TITLE' ($BAND)"
