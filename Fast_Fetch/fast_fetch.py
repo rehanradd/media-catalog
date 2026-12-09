@@ -7341,6 +7341,431 @@ def unwrap_harpalgeo(episode_url: str, verify: bool = True, *, _fetch=None,
         result["notes"].append(verdict["reason"])
     return result
 
+
+#: theneozen (re-verify §5 item 8, Lane E, 2026-12-09): the GD mirror
+#: on multimovies — `streams.theneozen.com/embed/movie/<imdbid>?key=<key>`.
+#: The embed page is a player menu: it prints `FinalID` / `idType` /
+#: `myKey` inline, calls `/mymovieapi?<idType>=<id>&key=<key>` for the
+#: file list, and loads the first file's player as an iframe at
+#: `pro.theneozen.com/evid/<fileslug>`. The API call is Referer-gated:
+#: bare it 403s `{"error":"Invalid dg"}`, with Referer: the embed URL
+#: it 200s `{"success": true, "data": [{filename, fileslug, fsize}]}`.
+#: The stream itself is NOT in the API answer, and the pro.theneozen
+#: player sets its video iframe from obfuscated JS, so the headless
+#: chain takes the Insertunit fallback link the SAME embed page prints
+#: (`api.insertunit.ws/embed/imdb/<id>`, first fallback for imdbid) —
+#: that page publishes the signed interkh master.m3u8 in plain HTML.
+#: OVERLAP NOTE (for the merge coordinator): the GD-mirror group builds
+#: the same interkh stream via the insertunit path on
+#: fix/gd-mirror-vidrock-hls; this code stays in the theneozen path
+#: (embed -> API -> fallback link -> master) and the two branches share
+#: only the interkh master shape — unify the master parser at merge
+#: time if both land.
+THENEOZEN_EMBED_RE = re.compile(
+    r"""^https?://(?:www\.)?streams\.theneozen\.com/embed/(movie|tv)/([A-Za-z0-9_-]+)""",
+    re.I)
+THENEOZEN_FINAL_ID_RE = re.compile(r"""let\s+FinalID\s*=\s*["']([^"']+)["']""")
+THENEOZEN_ID_TYPE_RE = re.compile(r"""let\s+idType\s*=\s*["']([^"']+)["']""")
+THENEOZEN_MY_KEY_RE = re.compile(r"""let\s+myKey\s*=\s*["']([^"']+)["']""")
+THENEOZEN_INSERTUNIT_RE = re.compile(
+    r"""https?://api\.insertunit\.ws/embed/(imdb|tmdb)/([A-Za-z0-9_-]+)""",
+    re.I)
+#: A signed interkh master: the .mp4/master.m3u8 path on any interkh
+#: host, query string allowed (the signature rides in the query).
+THENEOZEN_INTERKH_M3U8_RE = re.compile(
+    r"""https?://[A-Za-z0-9.-]*\.interkh\.com/[^\s"'<>]*?\.mp4/master\.m3u8(?:\?[^\s"'<>]*)?""",
+    re.I)
+#: One KEY=value (quoted or bare) inside an #EXT-X-STREAM-INF /
+#: #EXT-X-MEDIA attribute list.
+THENEOZEN_MEDIA_ATTR_RE = re.compile(r"""([A-Z0-9-]+)=("[^"]*"|[^,"]+)""")
+
+
+def _theneozen_embed_parts(embed_url: str) -> tuple[str, str, str]:
+    """(kind, id, key) from a theneozen embed URL, or ("", "", "").
+
+    kind is "movie" or "tv"; the key is the ?key= query value. The id
+    is the path tail. An id starting with "tt" is an IMDb id.
+    """
+    match = THENEOZEN_EMBED_RE.match(embed_url or "")
+    if not match:
+        return "", "", ""
+    query = urllib.parse.parse_qs(
+        urllib.parse.urlsplit(embed_url).query)
+    key = (query.get("key") or [""])[0]
+    return match.group(1).lower(), match.group(2), key
+
+
+def _theneozen_page_ids(embed_html: str) -> tuple[str, str, str]:
+    """(FinalID, idType, myKey) from a theneozen embed page, or ""s."""
+    final_id = THENEOZEN_FINAL_ID_RE.search(embed_html or "")
+    id_type = THENEOZEN_ID_TYPE_RE.search(embed_html or "")
+    my_key = THENEOZEN_MY_KEY_RE.search(embed_html or "")
+    return ((final_id.group(1) if final_id else ""),
+            (id_type.group(1) if id_type else ""),
+            (my_key.group(1) if my_key else ""))
+
+
+def theneozen_audio_tracks(playlist_text: str, playlist_url: str = "") -> list[dict]:
+    """The #EXT-X-MEDIA TYPE=AUDIO renditions of an interkh master playlist.
+
+    Each entry is {language, name, default, uri}: the audio choice the
+    master publishes. The master lists every track twice (primary host
+    + failover group), so tracks dedupe by (language, name), keeping the
+    first URI. Read per title, never assumed: How to Rob a Bank
+    (2026-12-09) is Russian `ru` default + Ukrainian `uk`, no English —
+    but other titles on the same stream DO carry English, so no
+    language is hardcoded anywhere. A line with no URI names no
+    playable rendition and is skipped, never invented. Relative URIs
+    resolve against the playlist URL.
+    """
+    tracks: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for line in (playlist_text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("#EXT-X-MEDIA:") or "TYPE=AUDIO" not in line:
+            continue
+        attrs: dict[str, str] = {}
+        for match in THENEOZEN_MEDIA_ATTR_RE.finditer(line):
+            attrs[match.group(1)] = match.group(2).strip('"')
+        uri = attrs.get("URI", "")
+        if not uri:
+            continue
+        language = attrs.get("LANGUAGE", "")
+        name = attrs.get("NAME", "")
+        key = (language, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        if playlist_url:
+            uri = urllib.parse.urljoin(playlist_url, uri)
+        tracks.append({
+            "language": language,
+            "name": name,
+            "default": attrs.get("DEFAULT", "NO").upper() == "YES",
+            "uri": uri,
+        })
+    return tracks
+
+
+def theneozen_renditions(playlist_text: str, playlist_url: str = "") -> list[dict]:
+    """The #EXT-X-STREAM-INF renditions of an interkh master playlist.
+
+    Each entry is {bandwidth, resolution, uri}: the variants the master
+    publishes (How to Rob a Bank, 2026-12-09: 1258x680 @1,469,585 bps,
+    666x360 @651,196 bps). The master lists every rendition twice
+    (primary host + the x-bc.interkh.com failover host), so renditions
+    dedupe by (resolution, bandwidth), keeping the first — primary-host
+    — URI. A rendition with no following URI names no playable variant
+    and is skipped. Relative URIs resolve against the playlist URL.
+    """
+    renditions: list[dict] = []
+    seen: set[tuple[str, int | None]] = set()
+    lines = (playlist_text or "").splitlines()
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line.startswith("#EXT-X-STREAM-INF:"):
+            continue
+        attrs: dict[str, str] = {}
+        for match in THENEOZEN_MEDIA_ATTR_RE.finditer(
+                line[len("#EXT-X-STREAM-INF:"):]):
+            attrs[match.group(1)] = match.group(2).strip('"')
+        uri = ""
+        if index + 1 < len(lines):
+            following = lines[index + 1].strip()
+            if following and not following.startswith("#"):
+                uri = following
+        if not uri:
+            continue
+        if playlist_url:
+            uri = urllib.parse.urljoin(playlist_url, uri)
+        bandwidth = attrs.get("BANDWIDTH", "")
+        parsed_bandwidth = int(bandwidth) if bandwidth.isdigit() else None
+        key = (attrs.get("RESOLUTION", ""), parsed_bandwidth)
+        if key in seen:
+            continue
+        seen.add(key)
+        renditions.append({
+            "bandwidth": parsed_bandwidth,
+            "resolution": attrs.get("RESOLUTION", ""),
+            "uri": uri,
+        })
+    return renditions
+
+
+def _theneozen_probe_playlist(url: str, referer: str, timeout: int = 10) -> dict:
+    """One capped Range read of an interkh master playlist.
+
+    Returns the `_vidmoly_probe_playlist` verdict subset this unwrapper
+    needs: {status, http_status, content_type, size_bytes, is_playlist,
+    renditions, audio_tracks, failover_hosts, reason}. A 200/206 whose
+    Content-Type is mpegurl, or whose first bytes are #EXTM3U, is a live
+    playlist. The live master answers 200 with the whole ~4.5 KB
+    manifest, so the read is capped at 8 KB and the body is never a
+    download. `theneozen_renditions` / `theneozen_audio_tracks` read
+    the variants and the audio choice off the same body. The Referer is
+    the insertunit page that published the master.
+    """
+    headers = {"User-Agent": USER_AGENT, "Range": "bytes=0-8191",
+               "Referer": referer}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read(8193)
+            status = resp.status
+            content_type = (resp.headers.get("Content-Type") or ""
+                            ).split(";")[0].strip().lower()
+    except urllib.error.HTTPError as exc:
+        return {"status": ("dead" if exc.code in (404, 410)
+                           else "blocked" if exc.code in (401, 403, 429)
+                           else "unknown"),
+                "http_status": exc.code, "content_type": "",
+                "size_bytes": None, "is_playlist": False,
+                "renditions": [], "audio_tracks": [], "failover_hosts": [],
+                "reason": f"HTTP {exc.code}"}
+    except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+        return {"status": "unknown", "http_status": 0, "content_type": "",
+                "size_bytes": None, "is_playlist": False,
+                "renditions": [], "audio_tracks": [], "failover_hosts": [],
+                "reason": f"{type(exc).__name__}: {str(exc)[:80]}"}
+    is_playlist = ("mpegurl" in content_type or "m3u8" in content_type
+                   or body[:7] == b"#EXTM3U")
+    text = body.decode("utf-8", "ignore")
+    renditions = theneozen_renditions(text, url) if is_playlist else []
+    audio_tracks = theneozen_audio_tracks(text, url) if is_playlist else []
+    # Failover hosts are the ones the master itself marks failover
+    # (GROUP-ID="failover-..." / AUDIO="failover-...") — NOT every other
+    # host in the manifest: the variant URIs live on a different
+    # primary host (fazhzcezbdi) than the master URL (hye1eaipby4w),
+    # and that is not a failover.
+    failover_hosts: set[str] = set()
+    manifest_lines = text.splitlines()
+    for index, line in enumerate(manifest_lines):
+        if "failover" not in line.lower():
+            continue
+        uri = ""
+        if line.startswith("#EXT-X-MEDIA:"):
+            for match in THENEOZEN_MEDIA_ATTR_RE.finditer(line):
+                if match.group(1) == "URI":
+                    uri = match.group(2).strip('"')
+        elif line.startswith("#EXT-X-STREAM-INF:") and index + 1 < len(manifest_lines):
+            following = manifest_lines[index + 1].strip()
+            if following and not following.startswith("#"):
+                uri = following
+        if uri:
+            host = urllib.parse.urlsplit(
+                urllib.parse.urljoin(url, uri)).hostname or ""
+            if host:
+                failover_hosts.add(host)
+    if status in (200, 206) and is_playlist:
+        return {"status": "active", "http_status": status,
+                "content_type": content_type, "size_bytes": len(body),
+                "is_playlist": True, "renditions": renditions,
+                "audio_tracks": audio_tracks,
+                "failover_hosts": sorted(failover_hosts),
+                "reason": "HLS master playlist"}
+    if status in (200, 206):
+        return {"status": "unknown", "http_status": status,
+                "content_type": content_type, "size_bytes": len(body),
+                "is_playlist": False, "renditions": [],
+                "audio_tracks": [], "failover_hosts": [],
+                "reason": f"{status} {content_type or 'no content-type'}"}
+    return {"status": ("blocked" if status in (401, 403, 429)
+                       else "dead" if status in (404, 410) else "unknown"),
+            "http_status": status, "content_type": content_type,
+            "size_bytes": len(body), "is_playlist": False,
+            "renditions": [], "audio_tracks": [], "failover_hosts": [],
+            "reason": f"HTTP {status}"}
+
+
+def _theneozen_fetch_referer(url: str, referer: str, timeout: int = 15) -> tuple[int, str]:
+    """One GET carrying Referer (the theneozen embed URL).
+
+    The mymovieapi call 403s without it (`{"error":"Invalid dg"}`);
+    the insertunit page was proven with it. Returns (status, body
+    text); a transport failure returns (0, "") — never raises, so the
+    caller decides the verdict.
+    """
+    req = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT, "Referer": referer,
+        "Accept": "application/json, text/html, */*;q=0.8"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, exc.read().decode("utf-8", "ignore")
+        except Exception:  # noqa: BLE001 — the status is the verdict
+            return exc.code, ""
+    except Exception:  # noqa: BLE001 — transport failure, not a verdict
+        return 0, ""
+
+
+def unwrap_theneozen(embed_url: str, verify: bool = True, *, _fetch=None,
+                     _probe=None, _fetch_referer=None) -> dict:
+    """theneozen embed -> mymovieapi -> Insertunit fallback -> interkh master.
+
+    One GET of the embed page (FinalID/idType/myKey off the page, else
+    off the URL), one GET of `/mymovieapi?<idType>=<id>&key=<key>` with
+    Referer: the embed URL (the gate — bare it 403s), one GET of the
+    Insertunit fallback link the embed page prints, read the signed
+    interkh master.m3u8 out of that page, one capped Range probe of
+    the master. The probe accepts an HLS master as playable media —
+    that is the whole point of this host. `verify=False` extracts only
+    and answers "unverified".
+
+    Live shape (Mumbai VM, 2026-12-09, How to Rob a Bank
+    tt35866986): embed page 200 (13,535 B); API 200
+    `{"success": true, "data": [{"filename": "How to Rob a Bank 2026
+    1080p AMZN WEB DL Hindi English DDP5 1 H 265", "fileslug":
+    "gvjk20t", "fsize": "2 GB"}]}` — player
+    `pro.theneozen.com/evid/gvjk20t`; insertunit page 200 (17,077 B)
+    publishing the signed master
+    `https://<host>.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/master.m3u8?<signed>`;
+    master 200, 4,512 B, valid #EXTM3U, 2 renditions (1258x680
+    @1,469,585 bps, 666x360 @651,196 bps), 689 segments, audio
+    Russian-default + Ukrainian, failover host x-bc.interkh.com, `t=`
+    expiry ~10 days from mint. The master is temporary (signed, ~10 d),
+    so the resolver re-resolves per press and never banks it long-term.
+    A verify failure is "unknown"/"blocked"/"dead" from the probe's own
+    status map — never a guessed "active". An API failure does not end
+    the chain: the insertunit link is printed on the embed page itself,
+    so the master is still attempted; a page with neither a usable API
+    answer nor a master answers "unknown", with the player URL recorded
+    for the browser assignment.
+
+    `_fetch` / `_probe` / `_fetch_referer` are the three network edges,
+    injectable so the parsing and the trust decision are testable
+    offline. `_fetch` follows the `http_get` contract and returns
+    (status, final_url, html); `_fetch_referer` follows the
+    `_theneozen_fetch_referer` contract and returns (status, body text).
+    """
+    fetch = _fetch or http_get
+    probe = _probe or _theneozen_probe_playlist
+    fetch_referer = _fetch_referer or _theneozen_fetch_referer
+    result = {"service": "theneozen", "embed_url": embed_url or "",
+              "final_url": "", "is_temporary": True, "expires_in": None,
+              "status": "unverified", "notes": [], "sources": [],
+              "renditions": [], "audio_tracks": [], "failover_hosts": [],
+              "player_url": "", "fileslug": "", "filename": "",
+              "insertunit_url": "",
+              "http_status": None, "content_type": "", "size_bytes": None}
+    kind, url_id, url_key = _theneozen_embed_parts(embed_url)
+    if not kind or not url_id:
+        result["status"] = "unknown"
+        result["notes"].append("not a theneozen embed URL")
+        return result
+    try:
+        status, _final, page = fetch(embed_url, timeout=15, max_retries=0)
+    except Exception as exc:  # noqa: BLE001 — transport failure, not a verdict
+        result["status"] = "unknown"
+        result["http_status"] = 0
+        result["notes"].append(f"embed fetch failed: {type(exc).__name__}")
+        return result
+    result["http_status"] = status
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"embed page HTTP {status}")
+        return result
+    embed_html = page if isinstance(page, str) else (page or b"").decode(
+        "utf-8", "ignore")
+    page_id, id_type, my_key = _theneozen_page_ids(embed_html)
+    final_id = page_id or url_id
+    id_type = id_type or ("imdbid" if final_id.startswith("tt") else "tmdbid")
+    key = my_key or url_key
+    # The file list: Referer-gated (bare 403s "Invalid dg").
+    api_url = ("https://streams.theneozen.com/mymovieapi?"
+               f"{id_type}={urllib.parse.quote(final_id)}"
+               f"&key={urllib.parse.quote(key)}")
+    api_status, api_body = fetch_referer(api_url, embed_url)
+    api_data = []
+    if api_status == 200:
+        try:
+            api_json = json.loads(api_body or "")
+            if isinstance(api_json, dict) and api_json.get("success"):
+                api_data = [item for item in (api_json.get("data") or [])
+                            if isinstance(item, dict)]
+        except (ValueError, TypeError):
+            api_data = []
+    if api_data:
+        first = api_data[0]
+        result["fileslug"] = str(first.get("fileslug") or "")
+        result["filename"] = str(first.get("filename") or "")
+        if result["fileslug"]:
+            result["player_url"] = (
+                "https://pro.theneozen.com/evid/" + result["fileslug"])
+    else:
+        result["notes"].append(
+            f"mymovieapi HTTP {api_status} — continuing to the fallback link")
+    # The Insertunit fallback link, printed on the embed page itself.
+    insertunit_match = THENEOZEN_INSERTUNIT_RE.search(embed_html)
+    if insertunit_match:
+        insertunit_url = insertunit_match.group(0)
+    elif id_type == "imdbid":
+        insertunit_url = ("https://api.insertunit.ws/embed/imdb/"
+                          + urllib.parse.quote(final_id))
+    else:
+        insertunit_url = ""
+    if not insertunit_url:
+        result["status"] = "unknown"
+        result["notes"].append(
+            "embed page prints no insertunit fallback link for this id type")
+        return result
+    result["insertunit_url"] = insertunit_url
+    status, iu_page = fetch_referer(insertunit_url, embed_url)
+    result["http_status"] = status
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"insertunit page HTTP {status}")
+        return result
+    iu_html = iu_page if isinstance(iu_page, str) else (iu_page or b"").decode(
+        "utf-8", "ignore")
+    media_match = THENEOZEN_INTERKH_M3U8_RE.search(iu_html)
+    if not media_match:
+        result["status"] = "unknown"
+        result["notes"].append("insertunit page carries no interkh master.m3u8")
+        return result
+    media = media_match.group(0).replace("\\/", "/").strip()
+    result["final_url"] = media
+    result["sources"] = [{"url": media,
+                          "mime": "application/vnd.apple.mpegurl",
+                          "label": "hls"}]
+    # Signed t=expiry-epoch — the same digit-shape guard as vidmoly's
+    # s=+e= convention, so a lifetime is never read as an epoch.
+    expiry = (urllib.parse.parse_qs(
+        urllib.parse.urlsplit(media).query).get("t") or [""])[0]
+    if re.fullmatch(r"\d{9,11}", expiry or ""):
+        result["expires_in"] = int(expiry) - int(time.time())
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(media).query)
+    result["signed_params"] = sorted(query.keys())
+    if not verify:
+        result["notes"].append("extracted only; the playlist was not probed")
+        return result
+    verdict = probe(media, insertunit_url)
+    result["http_status"] = verdict["http_status"]
+    result["content_type"] = verdict["content_type"]
+    result["size_bytes"] = verdict["size_bytes"]
+    result["status"] = verdict["status"]
+    result["renditions"] = verdict.get("renditions") or []
+    result["audio_tracks"] = verdict.get("audio_tracks") or []
+    result["failover_hosts"] = verdict.get("failover_hosts") or []
+    languages = []
+    for track in result["audio_tracks"]:
+        label = track.get("language") or track.get("name") or ""
+        if track.get("default"):
+            label += " (default)"
+        if label:
+            languages.append(label)
+    if languages:
+        result["notes"].append("audio languages: " + ", ".join(languages))
+    if verdict.get("reason"):
+        result["notes"].append(verdict["reason"])
+    return result
+
+
 def unwrap_greenmotors(greenmotors_url: str, timeout: int = 10) -> list[dict]:
     """
     Unwraps HDHub4u greenmotors bridge (greenmotors.cc / greenmotors.club / etc.)
@@ -13530,6 +13955,24 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 _unwrap_branch_taken = True
                 verdict = unwrap_harpalgeo(hoster_input("harpalgeo"),
                                            verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1 if verdict.get("is_temporary") else 0
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
+                elif (not _is_transport_verdict(verdict)
+                        and not _is_rate_limited_verdict(verdict)):
+                    _record_resolve_failure(src["id"], "unwrap_failed")
+            elif ("theneozen" in source_u.lower()
+                    or "theneozen" in cached_u.lower()):
+                # theneozen (re-verify §5.8, Lane E, 2026-12-09): the GD
+                # mirror on multimovies — embed -> mymovieapi (Referer-
+                # gated) -> Insertunit fallback link -> signed interkh
+                # HLS master. The master is signed (~10 d), so the
+                # fresh copy is temporary and re-resolved per press.
+                _unwrap_branch_taken = True
+                verdict = unwrap_theneozen(hoster_input("theneozen"),                                           verify=True)
                 direct_u = embed_from_verdict(verdict)
                 if direct_u:
                     fresh_url = direct_u

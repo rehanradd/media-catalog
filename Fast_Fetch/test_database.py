@@ -7390,5 +7390,275 @@ index-v3-a1.m3u8
         self.assertEqual(probe_calls, [])
 
 
+class TestTheneozenHls(unittest.TestCase):
+    """theneozen HLS (re-verify §5 item 8, Lane E).
+
+    Live chain proved 2026-12-09 on How to Rob a Bank (tt35866986):
+    embed page 200 (13,535 B, FinalID/idType/myKey inline) ->
+    /mymovieapi?imdbid=tt35866986&key=<key> with Referer: the embed URL
+    200 {"success": true, "data": [{filename, fileslug "gvjk20t",
+    fsize "2 GB"}]} -> player pro.theneozen.com/evid/gvjk20t ->
+    insertunit fallback page 200 (17,077 B) publishing the signed
+    interkh master; master 200, 4,512 B, valid #EXTM3U, 2 renditions
+    (1258x680 @1,469,585 bps, 666x360 @651,196 bps), 689 segments,
+    audio Russian-default + Ukrainian, failover x-bc.interkh.com,
+    t= expiry ~10 days. The fixtures below are that shape with the
+    signatures shortened; every fetch is mocked, nothing here touches
+    the network.
+    """
+
+    EMBED_URL = ("https://streams.theneozen.com/embed/movie/tt35866986"
+                 "?key=a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+    API_URL = ("https://streams.theneozen.com/mymovieapi?imdbid=tt35866986"
+               "&key=a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+    INSERTUNIT_URL = "https://api.insertunit.ws/embed/imdb/tt35866986"
+    PLAYER_URL = "https://pro.theneozen.com/evid/gvjk20t"
+    MASTER_URL = ("https://hye1eaipby4w.interkh.com/11_16_26/11/16/13/"
+                  "PTF3YEA7/VZTRP5DR.mp4/master.m3u8"
+                  "?fckz2=SIG&ha=SIG&hc=SIG&hi=SIG&ht=SIG&hu=SIG"
+                  "&hui=SIG&t=1797643121&x-cdn=10551403&rt=SIG")
+
+    EMBED_HTML = """
+    <html><head><title>Embed Player</title></head><body>
+    <script>
+        let FinalID = "tt35866986";
+        let idType = "imdbid";
+        let myKey = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        let player_base = "https://pro.theneozen.com";
+        let api_url = "https://streams.theneozen.com";
+    </script>
+    <script>
+        let fallbackLinks = idType === "imdbid" ?
+            [{
+                    name: "Insertunit",
+                    link: `https://api.insertunit.ws/embed/imdb/${FinalID}`
+                },
+                {
+                    name: "UltraMod",
+                    link: `https://vidout.pages.dev/movie/${FinalID}`
+                },
+            ] : [];
+    </script>
+    <iframe id="player"></iframe>
+    </body></html>
+    """
+
+    API_JSON = """{
+        "success": true,
+        "message": "ok",
+        "data": [
+            {
+                "filename": "How to Rob a Bank 2026 1080p AMZN WEB DL Hindi English DDP5 1 H 265",
+                "fileslug": "gvjk20t",
+                "fsize": "2 GB"
+            }
+        ]
+    }"""
+
+    INSERTUNIT_HTML = """
+    <html><head><title>How to Rob a Bank</title></head><body>
+    <script data-name="main">
+    var playerBase= "https://cdn.jsdelivr.net/npm/player-venom@0.3.8/dist/";
+    var stream = "https://hye1eaipby4w.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/master.m3u8?fckz2=SIG&ha=SIG&hc=SIG&hi=SIG&ht=SIG&hu=SIG&hui=SIG&t=1797643121&x-cdn=10551403&rt=SIG";
+    </script>
+    </body></html>
+    """
+
+    MASTER_PLAYLIST = """#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://fazhzcezbdi.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a1.m3u8?hc=SIG&t=1797643121"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="ukr1",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://fazhzcezbdi.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a2.m3u8?hc=SIG&t=1797643121"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="ukr2",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://fazhzcezbdi.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a3.m3u8?hc=SIG&t=1797643121"
+
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a1.m3u8?hc=SIG&t=1797643121"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="ukr1",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a2.m3u8?hc=SIG&t=1797643121"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="ukr2",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a3.m3u8?hc=SIG&t=1797643121"
+
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1469585,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1258x680,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://fazhzcezbdi.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v1.m3u8?hc=SIG&t=1797643121
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1469585,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1258x680,AUDIO="failover-audio-0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v1.m3u8?hc=SIG&t=1797643121
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=651196,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=666x360,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://fazhzcezbdi.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v2.m3u8?hc=SIG&t=1797643121
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=651196,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=666x360,AUDIO="failover-audio-0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v2.m3u8?hc=SIG&t=1797643121
+"""
+
+    # A second title's master (double-verify, Sinners): English IS
+    # present, so no language may be assumed from the first title.
+    SINNERS_PLAYLIST = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://h.interkh.com/x/index-a1.m3u8?t=1797643121"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="eng8",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="en",URI="https://h.interkh.com/x/index-a8.m3u8?t=1797643121"
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=733000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1280x720,AUDIO="audio0",FRAME-RATE=24.000
+https://h.interkh.com/x/index-v1.m3u8?t=1797643121
+"""
+
+    def _fake_fetch(self, pages):
+        def fetch(url, timeout=15, max_retries=0):
+            body = pages.get(url)
+            if body is None:
+                return 404, url, ""
+            return 200, url, body
+        return fetch
+
+    def _fake_fetch_referer(self, pages, calls=None):
+        def fetch_referer(url, referer, timeout=15):
+            if calls is not None:
+                calls.append((url, referer))
+            body = pages.get(url)
+            if body is None:
+                return 404, ""
+            return 200, body
+        return fetch_referer
+
+    def _fake_probe(self, url, referer):
+        return {"status": "active", "http_status": 200,
+                "content_type": "application/vnd.apple.mpegurl",
+                "size_bytes": len(self.MASTER_PLAYLIST),
+                "is_playlist": True,
+                "renditions": fast_fetch.theneozen_renditions(
+                    self.MASTER_PLAYLIST, url),
+                "audio_tracks": fast_fetch.theneozen_audio_tracks(
+                    self.MASTER_PLAYLIST, url),
+                "failover_hosts": ["x-bc.interkh.com"],
+                "reason": "HLS master playlist"}
+
+    def _chain(self, embed_html=None, api_body=None, iu_html=None):
+        return {
+            "fetch": {self.EMBED_URL: (embed_html if embed_html is not None
+                                       else self.EMBED_HTML)},
+            "referer": {
+                self.API_URL: api_body if api_body is not None else self.API_JSON,
+                self.INSERTUNIT_URL: (iu_html if iu_html is not None
+                                      else self.INSERTUNIT_HTML),
+            },
+        }
+
+    def _unwrap(self, chain, **kwargs):
+        return fast_fetch.unwrap_theneozen(
+            self.EMBED_URL,
+            _fetch=self._fake_fetch(chain["fetch"]),
+            _fetch_referer=self._fake_fetch_referer(chain["referer"]),
+            _probe=self._fake_probe, **kwargs)
+
+    def test_full_chain_reaches_the_master_with_renditions_and_audio(self):
+        result = self._unwrap(self._chain())
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(result["fileslug"], "gvjk20t", result)
+        self.assertEqual(result["player_url"], self.PLAYER_URL, result)
+        self.assertEqual(result["insertunit_url"], self.INSERTUNIT_URL,
+                         result)
+        self.assertIn("How to Rob a Bank 2026", result["filename"], result)
+        self.assertTrue(result["is_temporary"], result)
+        self.assertGreater(result["expires_in"], 0, result)
+        self.assertLessEqual(result["expires_in"], 864000, result)
+        renditions = result["renditions"]
+        self.assertEqual([r["resolution"] for r in renditions],
+                         ["1258x680", "666x360"])
+        self.assertEqual([r["bandwidth"] for r in renditions],
+                         [1469585, 651196])
+        tracks = result["audio_tracks"]
+        self.assertEqual([t["language"] for t in tracks], ["ru", "uk", "uk"])
+        self.assertEqual([t["name"] for t in tracks],
+                         ["rus0", "ukr1", "ukr2"])
+        self.assertTrue(tracks[0]["default"])
+        self.assertFalse(tracks[1]["default"])
+        self.assertEqual(result["failover_hosts"], ["x-bc.interkh.com"])
+        self.assertIn("audio languages: ru (default), uk, uk",
+                      " ".join(result["notes"]))
+        self.assertEqual(result["sources"][0]["mime"],
+                         "application/vnd.apple.mpegurl")
+
+    def test_audio_tracks_are_read_per_title_not_assumed(self):
+        # How to Rob a Bank has no English; Sinners on the same stream
+        # does (double-verify 2026-12-09). The parser must report what
+        # the manifest says, never a hardcoded language set.
+        htrab = fast_fetch.theneozen_audio_tracks(self.MASTER_PLAYLIST)
+        self.assertEqual({t["language"] for t in htrab}, {"ru", "uk"})
+        sinners = fast_fetch.theneozen_audio_tracks(self.SINNERS_PLAYLIST)
+        self.assertEqual([t["language"] for t in sinners], ["ru", "en"])
+        self.assertEqual(sinners[1]["name"], "eng8")
+        self.assertEqual(fast_fetch.theneozen_audio_tracks(""), [])
+        self.assertEqual(
+            fast_fetch.theneozen_audio_tracks("#EXTM3U\n#EXT-X-VERSION:3\n"),
+            [])
+
+    def test_renditions_dedupe_primary_and_failover_hosts(self):
+        renditions = fast_fetch.theneozen_renditions(
+            self.MASTER_PLAYLIST, self.MASTER_URL)
+        self.assertEqual(len(renditions), 2)
+        self.assertEqual(renditions[0]["resolution"], "1258x680")
+        self.assertIn("fazhzcezbdi.interkh.com", renditions[0]["uri"])
+        self.assertNotIn("x-bc.interkh.com", renditions[0]["uri"])
+        self.assertEqual(renditions[1]["resolution"], "666x360")
+        self.assertEqual(fast_fetch.theneozen_renditions(""), [])
+
+    def test_api_failure_still_reaches_the_master_via_fallback(self):
+        def fetch_referer(url, referer, timeout=15):
+            if url == self.API_URL:
+                return 403, '{"error":"Invalid dg"}'
+            return 200, self.INSERTUNIT_HTML
+        result = fast_fetch.unwrap_theneozen(
+            self.EMBED_URL,
+            _fetch=self._fake_fetch({self.EMBED_URL: self.EMBED_HTML}),
+            _fetch_referer=fetch_referer,
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertIn("mymovieapi HTTP 403", " ".join(result["notes"]))
+
+    def test_insertunit_page_without_master_is_unknown(self):
+        result = self._unwrap(self._chain(
+            iu_html="<html><body>no player here</body></html>"))
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(result["final_url"], "", result)
+        self.assertEqual(result["player_url"], self.PLAYER_URL, result)
+
+    def test_embed_ids_fall_back_to_url_when_page_prints_none(self):
+        calls = []
+        result = fast_fetch.unwrap_theneozen(
+            self.EMBED_URL,
+            _fetch=self._fake_fetch(
+                {self.EMBED_URL: "<html><body>no inline ids</body></html>"}),
+            _fetch_referer=self._fake_fetch_referer(
+                {self.API_URL: self.API_JSON,
+                 self.INSERTUNIT_URL: self.INSERTUNIT_HTML}, calls),
+            _probe=self._fake_probe)
+        self.assertEqual(result["status"], "active", result)
+        self.assertEqual(result["fileslug"], "gvjk20t", result)
+        self.assertIn((self.API_URL, self.EMBED_URL), calls)
+        self.assertIn((self.INSERTUNIT_URL, self.EMBED_URL), calls)
+
+    def test_non_theneozen_url_is_unknown_not_a_fetch(self):
+        calls = []
+
+        def fetch(url, timeout=15, max_retries=0):
+            calls.append(url)
+            return 200, url, ""
+        result = fast_fetch.unwrap_theneozen(
+            "https://example.com/embed/movie/tt35866986",
+            _fetch=fetch, _probe=self._fake_probe)
+        self.assertEqual(result["status"], "unknown", result)
+        self.assertEqual(calls, [])
+
+    def test_verify_false_extracts_without_probing(self):
+        probe_calls = []
+
+        def probe(url, referer):
+            probe_calls.append(url)
+            return self._fake_probe(url, referer)
+        result = fast_fetch.unwrap_theneozen(
+            self.EMBED_URL,
+            verify=False,
+            _fetch=self._fake_fetch({self.EMBED_URL: self.EMBED_HTML}),
+            _fetch_referer=self._fake_fetch_referer(
+                {self.API_URL: self.API_JSON,
+                 self.INSERTUNIT_URL: self.INSERTUNIT_HTML}),
+            _probe=probe)
+        self.assertEqual(result["status"], "unverified", result)
+        self.assertEqual(result["final_url"], self.MASTER_URL, result)
+        self.assertEqual(probe_calls, [])
+
 if __name__ == "__main__":
     unittest.main()

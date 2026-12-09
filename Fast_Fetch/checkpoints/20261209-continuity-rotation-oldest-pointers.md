@@ -299,3 +299,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Multimovies watchConfig parse — `checkpoints/20261209-multimovies-watchconfig-parse.md`.
 - **2026-12-09:** vsembed resolver — `checkpoints/20261209-vsembed-resolver.md` (double-verify corrections in the same log: ~1.6 s timing, per-title server parse with vsembed-first fallback in `unwrap_cineverse`).
 - **2026-12-09:** fzsdl.xyz → R2 + fffast → Google Drive resolvers (filmyzilla) — `checkpoints/20261209-fzsdl-r2-resolver.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the theneozen HLS session (stacked onto harpalgeo tip 51d87c4a), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** castle sitemap enumeration — `checkpoints/20261209-castle-sitemap-enumeration.md`.
+- **2026-12-09:** ssrmovies 18+ category enumeration — `checkpoints/20261209-ssrmovies-18plus-enumeration.md`.
+- **2026-12-09:** GD mirror / insertunit HLS — `checkpoints/20261209-gd-mirror-insertunit-hls.md`.
