@@ -326,5 +326,114 @@ class TestMoviezguruSyncEmbed(unittest.TestCase):
             self.assertEqual(json.loads(raw)["slug"], "test")
 
 
+class TestUnwrapMzgserver(unittest.TestCase):
+    """Mocked unwrap_mzgserver: live chain is .sbs (2026-12-09), not .shop.
+
+    Fixtures mirror the live VM probe: /file/<code> 302s to
+    /download/?id=<hex32> whose page carries a /dl/<hex32> href and one
+    vikingfile.com/f/<id> link; GET /dl/<hex32> follows to
+    drive.usercontent.google.com/download?id=<id>.
+    """
+
+    def _client(self, pages):
+        class FakeClient(import_moviezguru.MoviezGuruClient):
+            def __init__(self):
+                self.requested = []
+                self._pages = pages
+
+            def get_text(self, url, referer=None, timeout=12.0):
+                self.requested.append(url)
+                return self._pages[url]
+
+        return FakeClient()
+
+    def test_sbs_chain_resolves_drive_and_vikingfile(self):
+        hex32 = "53ef716a69c49edc77411b4d756cebb1"
+        gdrive = "17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ"
+        pages = {
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh": (
+                200,
+                f"https://mzgserver.sbs/download/?id={hex32}",
+                f'<a href="../dl/{hex32}">Drive Download</a> '
+                f'<a href="https://vikingfile.com/f/G4WM5Yeow2">VikingFile</a>',
+                {},
+            ),
+            f"https://mzgserver.sbs/dl/{hex32}": (
+                200,
+                f"https://drive.usercontent.google.com/download?id={gdrive}&export=download",
+                "",
+                {},
+            ),
+        }
+        client = self._client(pages)
+        sources = client.unwrap_mzgserver("https://mzgserver.sbs/file/7TADevk9dFnb0uh")
+        # The /dl/ request went to the LIVE host (.sbs), never hardcoded .shop.
+        self.assertIn(f"https://mzgserver.sbs/dl/{hex32}", client.requested)
+        self.assertNotIn(
+            "https://mzgserver.shop/dl/" + hex32, " ".join(client.requested)
+        )
+        services = [s["service"] for s in sources]
+        self.assertEqual(services, ["google_drive", "google_drive", "vikingfile"])
+        self.assertEqual(sources[0]["resource_id"], gdrive)
+        self.assertEqual(
+            sources[2]["source_url"], "https://vikingfile.com/f/G4WM5Yeow2"
+        )
+
+    def test_shop_front_still_works_when_it_is_the_live_host(self):
+        hex32 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        pages = {
+            "https://mzgserver.shop/file/abcdef1234567890": (
+                200,
+                f"https://mzgserver.shop/download/?id={hex32}",
+                f'<a href="/dl/{hex32}">Drive Download</a>',
+                {},
+            ),
+            f"https://mzgserver.shop/dl/{hex32}": (
+                200,
+                "https://drive.usercontent.google.com/download?id=ZZZZZZZZZZZZZZZZZZZZZZ&export=download",
+                "",
+                {},
+            ),
+        }
+        client = self._client(pages)
+        sources = client.unwrap_mzgserver(
+            "https://mzgserver.shop/file/abcdef1234567890"
+        )
+        self.assertIn(f"https://mzgserver.shop/dl/{hex32}", client.requested)
+        self.assertEqual(len(sources), 2)
+        self.assertEqual(sources[0]["service"], "google_drive")
+
+    def test_vikingfile_only_when_no_dl_link(self):
+        pages = {
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh": (
+                200,
+                "https://mzgserver.sbs/download/?id=53ef716a69c49edc77411b4d756cebb1",
+                '<a href="https://vikingfile.com/f/G4WM5Yeow2">VikingFile</a>',
+                {},
+            ),
+        }
+        client = self._client(pages)
+        sources = client.unwrap_mzgserver("https://mzgserver.sbs/file/7TADevk9dFnb0uh")
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "vikingfile")
+        self.assertEqual(
+            sources[0]["source_url"], "https://vikingfile.com/f/G4WM5Yeow2"
+        )
+
+    def test_no_links_returns_empty(self):
+        pages = {
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh": (
+                200,
+                "https://mzgserver.sbs/download/?id=53ef716a69c49edc77411b4d756cebb1",
+                "<html><body>No download here</body></html>",
+                {},
+            ),
+        }
+        client = self._client(pages)
+        self.assertEqual(
+            client.unwrap_mzgserver("https://mzgserver.sbs/file/7TADevk9dFnb0uh"), []
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
