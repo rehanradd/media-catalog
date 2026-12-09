@@ -61,6 +61,11 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 BASE_URL = "https://beta.levidia.ch"
+# Retired 2026-12-09: the site answers 404 for /sitemap.xml (verified
+# 2026-12-09), so sync_catalog no longer spends one fetch on it per run —
+# enumeration goes straight to the homepage fallback below. Kept so the
+# generic _iter_sitemap_locs walker (and its tests) still have a root to
+# point at if the site ever publishes one.
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/levidia.db")
 USER_AGENT = (
@@ -1203,39 +1208,30 @@ def sync_catalog(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH
     """
     Enumerates watch-page URLs into sitemap_cache.
 
-    The site publishes no sitemap.xml (verified: HTTP 404), so discovery falls
-    back to the homepage and its finite top/all pagination. It never walks the
-    alphabet, genre or cast shelves — those are listings, not catalog entries.
+    The site publishes no sitemap.xml (verified: HTTP 404, 2026-12-09), so
+    discovery goes straight to the homepage and its finite top/all
+    pagination — no wasted 404 fetch first. It never walks the alphabet,
+    genre or cast shelves — those are listings, not catalog entries.
     """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     records: list[tuple[str, str, str]] = []
     seen: set[str] = set()
 
-    for loc in _iter_sitemap_locs(SITEMAP_URL):
-        slug = _post_slug_from_loc(loc)
-        if not slug or "/tv-show.php" in loc or loc in seen:
+    for listing in _homepage_pages(max_pages):
+        status, final_url, body = http_get(listing)
+        if status != 200:
             continue
-        seen.add(loc)
-        records.append((loc, "", slug))
-        if limit and len(records) >= limit:
-            break
-
-    if not records:
-        for listing in _homepage_pages(max_pages):
-            status, final_url, body = http_get(listing)
-            if status != 200:
+        for loc in _listing_links(body, final_url or listing):
+            slug = _post_slug_from_loc(loc)
+            if not slug or loc in seen:
                 continue
-            for loc in _listing_links(body, final_url or listing):
-                slug = _post_slug_from_loc(loc)
-                if not slug or loc in seen:
-                    continue
-                seen.add(loc)
-                records.append((loc, "", slug))
-                if limit and len(records) >= limit:
-                    break
+            seen.add(loc)
+            records.append((loc, "", slug))
             if limit and len(records) >= limit:
                 break
+        if limit and len(records) >= limit:
+            break
 
     conn = sqlite3.connect(db_path, timeout=60)
     try:

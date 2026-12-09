@@ -65,6 +65,9 @@ from pathlib import Path
 
 # The origin moves between country TLDs and 301s the old one to the new; both
 # shapes stay accepted by SITE_HOST_RE, which is what decides site membership.
+# Live base verified 2026-12-09 (Frankfurt): .casa 301s to .garden, which
+# answers 200. The docstring header above still names the .fit origin the
+# importer was first written against; the live base is this one.
 BASE_URL = "https://www.pagalmovies.garden"
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/pagalmovies.db")

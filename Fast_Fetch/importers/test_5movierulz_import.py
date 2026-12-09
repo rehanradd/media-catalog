@@ -9,6 +9,7 @@ a network request: http_get / http_get_once are always patched.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -512,6 +513,34 @@ class TestSyncCatalog(unittest.TestCase):
         mr.FIRST_YEAR = mr.LAST_YEAR = 2025
         with mock.patch.object(mr, "http_get", return_value=(404, "", "")):
             self.assertEqual(mr.sync_catalog(db_path=self.db, verbose=False), 0)
+
+    def test_the_live_base_is_the_hospital_domain_not_green(self):
+        # .green 301s to .hospital (verified 2026-12-09); the harvest must
+        # fetch the year shelves from the live base.
+        with mock.patch.object(mr, "http_get", side_effect=self._get) as get:
+            mr.sync_catalog(db_path=self.db, verbose=False)
+        fetched = [c.args[0] for c in get.call_args_list]
+        self.assertTrue(fetched)
+        self.assertTrue(all("5movierulz.hospital" in u for u in fetched), fetched)
+        self.assertFalse(any("5movierulz.green" in u for u in fetched), fetched)
+
+    def test_the_registry_base_wins_over_the_hardcoded_default(self):
+        reg = {"sites": {"5movierulz": {
+            "active_base_url": "https://www.5movierulz.example",
+            "status": "live"}}}
+        with tempfile.NamedTemporaryFile("w", suffix=".json",
+                                        delete=False) as fh:
+            json.dump(reg, fh)
+            reg_path = fh.name
+        try:
+            self.assertEqual(mr._resolve_base(None, reg_path),
+                             "https://www.5movierulz.example")
+            # An explicit base_url still wins over the registry.
+            self.assertEqual(mr._resolve_base("https://www.5movierulz.hospital",
+                                              reg_path),
+                             "https://www.5movierulz.hospital")
+        finally:
+            os.unlink(reg_path)
 
     def test_resync_does_not_reset_indexed_pages(self):
         with mock.patch.object(mr, "http_get", side_effect=self._get):

@@ -1108,6 +1108,96 @@
       "last_checked": "2026-11-21T16:00:00Z",
       "api_endpoint": "/wp-json/wp/v2/posts",
       "notes": "WordPress; post list via the open WP REST route. wp-json 200 (10.7 KB for 1 post) 2026-11-21; root 200, 795 KB."
+    },
+    "5movierulz": {
+      "active_base_url": "https://www.5movierulz.hospital",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "verified_by": "http_200",
+      "known_mirrors": [
+        "https://www.5movierulz.hospital"
+      ],
+      "slug_variants": [
+        "5movierulz"
+      ],
+      "tld_history": [
+        "green",
+        "hospital"
+      ],
+      "api_type": "year_shelves",
+      "status": "live",
+      "rotation_history": [
+        {
+          "domain": "https://www.5movierulz.green",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://www.5movierulz.hospital",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "notes": ".green 301s to .hospital (verified 2026-12-09, Frankfurt); .hospital answers 200. No sitemap (404), WP REST closed (404) — enumeration is /year/<YYYY>[/page/<N>] shelves. The importer resolves this base via get_active_base_url, so the next rotation does not silently kill the harvest.",
+      "site_name": "5movierulz"
+    },
+    "moviesflix": {
+      "active_base_url": "https://moviesflix11.com",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "verified_by": "http_200",
+      "known_mirrors": [
+        "https://moviesflix11.com"
+      ],
+      "slug_variants": [
+        "moviesflix"
+      ],
+      "tld_history": [
+        "casa"
+      ],
+      "api_type": "nextjs_listing",
+      "status": "live",
+      "rotation_history": [
+        {
+          "domain": "https://moviesflix.casa",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://moviesflix11.com",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "notes": ".casa 301s to moviesflix11.com (verified 2026-12-09); moviesflix11.com answers 200. Next.js behind Cloudflare; no sitemap (404); enumeration is listing-page crawl /?page=N. Download route is the mfdl.store gateway.",
+      "site_name": "moviesflix"
+    },
+    "pagalmovies": {
+      "active_base_url": "https://www.pagalmovies.garden",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "verified_by": "http_200",
+      "known_mirrors": [
+        "https://www.pagalmovies.garden"
+      ],
+      "slug_variants": [
+        "pagalmovies"
+      ],
+      "tld_history": [
+        "fit",
+        "casa",
+        "garden"
+      ],
+      "api_type": "sitemap",
+      "status": "live",
+      "rotation_history": [
+        {
+          "domain": "https://www.pagalmovies.casa",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://www.pagalmovies.garden",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "notes": ".casa 301s to .garden (verified 2026-12-09); .garden answers 200. Earlier base was .fit. Download endpoint requires an on-site Referer.",
+      "site_name": "pagalmovies"
     }
   }
 }

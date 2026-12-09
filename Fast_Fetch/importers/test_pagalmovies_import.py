@@ -178,9 +178,12 @@ class TestAuditHygiene(unittest.TestCase):
         self.assertNotIn("20012", got["clean_title"])
 
     def test_the_live_origin_is_queued_and_the_old_one_still_belongs(self):
+        # .casa 301s to .garden (verified 2026-12-09); the old origins are
+        # still the same site, so their queued URLs still belong.
         self.assertTrue(pm.BASE_URL.endswith(".garden"), pm.BASE_URL)
         self.assertTrue(pm.SITEMAP_URL.startswith(pm.BASE_URL))
         for host in ("https://www.pagalmovies.garden/movie/1/x.html",
+                     "https://www.pagalmovies.casa/movie/1/x.html",
                      "https://www.pagalmovies.fit/movie/1/x.html"):
             self.assertTrue(pm._is_site_url(host), host)
         self.assertFalse(pm._is_site_url("https://pagalmovies-copy.example.com/movie/1/x.html"))

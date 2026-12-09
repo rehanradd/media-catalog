@@ -445,15 +445,24 @@ class TestSyncCatalog(unittest.TestCase):
         self.assertEqual(added, 2)
         self.assertFalse(any("page=" in c for c in calls))
 
-    def test_a_sitemap_when_one_exists_is_preferred(self):
+    def test_the_dead_sitemap_is_never_fetched(self):
+        # The site answers 404 for /sitemap.xml (verified 2026-12-09): the
+        # old code spent one fetch on it per run before falling back. The
+        # first fetch is now the homepage itself.
         tmp = Path(tempfile.mkdtemp()) / "levidia.db"
-        urlset = ('<urlset><url><loc>https://beta.levidia.ch/movie.php?watch=the-uprising'
-                  '</loc></url><url><loc>https://beta.levidia.ch/tv-episode.php?watch='
-                  'mobland-s2e1-i-wanna-be-your-dog</loc></url><url><loc>https://'
-                  'beta.levidia.ch/tv-show.php?watch=mobland</loc></url></urlset>')
-        with mock.patch.object(lv, "http_get", return_value=(200, lv.SITEMAP_URL, urlset)):
-            added = lv.sync_catalog(db_path=tmp)
-        self.assertEqual(added, 2)
+        calls = []
+
+        def get(url, timeout=30, retries=3):
+            calls.append(url)
+            if "page=2" in url:
+                return 200, url, HOMEPAGE_PAGE2
+            return 200, url, HOMEPAGE_FIXTURE
+
+        with mock.patch.object(lv, "http_get", side_effect=get):
+            added = lv.sync_catalog(db_path=tmp, max_pages=2)
+        self.assertEqual(added, 4)
+        self.assertFalse(any(c.endswith("/sitemap.xml") for c in calls), calls)
+        self.assertEqual(calls[0], "https://beta.levidia.ch/")
 
     def test_resync_does_not_reset_indexed_pages(self):
         tmp = Path(tempfile.mkdtemp()) / "levidia.db"

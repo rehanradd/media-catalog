@@ -54,12 +54,23 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+try:
+    from domain_resolver import get_active_base_url
+except Exception:  # noqa: BLE001 - registry wiring is optional offline
+    def get_active_base_url(site_name, fallback_default=None, registry_path=None):  # type: ignore
+        return fallback_default or ""
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-# The domain rotates; .hospital is current as of the 2026-12-09 trace
-# (lane-J: .green 301s to .hospital). Re-verify on each crawl.
+# Live base verified 2026-12-09 (Frankfurt): .green 301s to .hospital, which
+# answers 200. The registry holds the live base too, so the next rotation
+# does not silently kill the harvest — see _resolve_base.
 BASE_URL = "https://www.5movierulz.hospital"
 # Documented for parity with the other importers; this origin answers 404 for it.
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
@@ -1454,11 +1465,23 @@ def _max_listing_page(body: str) -> int:
     return max(pages) if pages else 1
 
 
-def _iter_year_posts(year: int):
+def _resolve_base(base_url: str | None = None,
+                  registry_path: str | Path | None = None) -> str:
+    """Registry-resolved site base; an explicit base_url still wins.
+
+    Castle/megacartoons pattern: the registry is the source of truth for the
+    live domain and the hardcoded default survives only as the fallback when
+    the registry has no live base.
+    """
+    return (base_url or get_active_base_url(
+        SITE, BASE_URL, registry_path)).rstrip("/")
+
+
+def _iter_year_posts(year: int, base: str):
     """Yields (url, slug, post_id) from /year/<YYYY> and its /page/<N> pages."""
     page, max_page = 1, 1
     while page <= min(max_page, MAX_LISTING_PAGES):
-        url = f"{BASE_URL}/year/{year}" + (f"/page/{page}" if page > 1 else "")
+        url = f"{base}/year/{year}" + (f"/page/{page}" if page > 1 else "")
         status, final_url, body = http_get(url)
         if status != 200:
             return
@@ -1472,22 +1495,26 @@ def _iter_year_posts(year: int):
 
 
 def sync_catalog(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH,
-                 verbose: bool = True) -> int:
+                 verbose: bool = True, base_url: str | None = None,
+                 registry_path: str | Path | None = None) -> int:
     """
     Enumerates the catalog from the year shelves into sitemap_cache.
 
     This origin has no sitemap (HTTP 404) and its WordPress REST API is closed
     (404), so /year/<YYYY>[/page/<N>] is the only complete enumeration. Newest
-    years first; stops as soon as ``limit`` post URLs are collected.
+    years first; stops as soon as ``limit`` post URLs are collected. The base
+    is registry-resolved once here (see _resolve_base) so a domain rotation
+    does not silently kill the harvest.
     """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    base = _resolve_base(base_url, registry_path)
     records: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for year in range(LAST_YEAR, FIRST_YEAR - 1, -1):
         if limit and len(records) >= limit:
             break
-        for loc, slug, _post_id in _iter_year_posts(year):
+        for loc, slug, _post_id in _iter_year_posts(year, base):
             if loc in seen:
                 continue
             seen.add(loc)

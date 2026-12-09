@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-import_moviesflix.py — staging importer for MoviesFlix (https://moviesflix.casa).
+import_moviesflix.py — staging importer for MoviesFlix (https://moviesflix11.com).
 
 Measured on 2026-11-22, before this file was written:
 
-* Content domain is moviesflix.casa (moviesflix.net.in is the APK/info domain,
-  not the catalogue). Next.js site behind Cloudflare; homepage 200, no sitemap
+* Content domain is moviesflix11.com (moviesflix.net.in is the APK/info domain,
+  not the catalogue). The old moviesflix.casa base 301s to moviesflix11.com
+  (verified 2026-12-09). Next.js site behind Cloudflare; homepage 200, no sitemap
   (404), so the catalogue is reached by listing-page crawl: /?page=N, ~40
   /movie/<slug> cards per page, pagination up to page ~290 (~10k+ posts).
 * A post page is server-rendered and parseable with plain curl, no browser:
@@ -58,7 +59,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 SITE = "moviesflix"
-BASE_URL = "https://moviesflix.casa"
+BASE_URL = "https://moviesflix11.com"
 DOWNLOAD_HOST = "mfdl.store"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/moviesflix.db")
 USER_AGENT = (
@@ -132,7 +133,7 @@ LANGUAGE_CODES = {
     "ja": "Japanese", "es": "Spanish", "fr": "French", "de": "German",
 }
 MOVIE_URL_RE = re.compile(
-    r"^https://moviesflix\.casa/movie/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)$", re.I)
+    r"^https://moviesflix11\.com/movie/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)$", re.I)
 LD_RE = re.compile(
     r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
     re.S | re.I)
