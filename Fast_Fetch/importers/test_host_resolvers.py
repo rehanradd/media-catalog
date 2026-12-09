@@ -2867,6 +2867,18 @@ class TestAnimahdPageReading(unittest.TestCase):
         self.assertEqual(url, f"https://animeepisodesandmore.animahd.fun/?id={AH_FILE_ID}")
         self.assertEqual(file_id, AH_FILE_ID)
 
+    def test_the_tld_rotates_too_so_the_whole_host_is_copied(self):
+        # Measured 2026-12-09: the same player URL answered .fun on one load
+        # and .online on another, so the TLD is data too, not a constant.
+        page = AH_PLAYER_PAGE.replace(
+            "theultimateanimehub.animahd.fun",
+            "animewatchinghubonline.animahd.online")
+        url, file_id = hr.animahd_target(page)
+        self.assertEqual(
+            url,
+            f"https://animewatchinghubonline.animahd.online/?id={AH_FILE_ID}")
+        self.assertEqual(file_id, AH_FILE_ID)
+
     def test_the_source_tag_is_found_with_its_declared_type(self):
         renditions = hr.animahd_renditions(AH_SECURE_PAGE)
         self.assertEqual([item["url"] for item in renditions], [AH_WORKER_URL])
@@ -3096,6 +3108,155 @@ class TestUnwrapAnimahd(unittest.TestCase):
             verdict = hr.unwrap_animahd(AH_PLAYER_URL)
         self.assertEqual(verdict["status"], "unknown")
         self.assertIn("player page HTTP 0", verdict["notes"])
+
+
+AH_TRACKS_URL = ("https://theultimateanimehub.animahd.fun/?action=gdrive_tracks"
+                  f"&eid={AH_EID}&token={AH_TOKEN}"
+                  "&burner=https%3A%2F%2Fanimetoonforyou.animahd004.workers.dev&v=0")
+AH_SECURE_PAGE_WITH_TRACKS = AH_SECURE_PAGE.replace(
+    "</body>",
+    "<script>\n    const tracksManifestUrl = '%s';\n</script>\n</body>"
+    % AH_TRACKS_URL)
+# The live manifest shape, measured 2026-12-09 on one episode: both lists
+# empty. The non-empty entries below are defensive-parse fixtures — the
+# host's per-entry field names are unproven on a non-empty sample.
+AH_TRACKS_EMPTY = '{"subtitles": [], "audio_tracks": []}'
+AH_TRACKS_MANIFEST = json.dumps({
+    "subtitles": [
+        {"url": "https://example.test/subs/en.vtt", "label": "English",
+         "lang": "en"},
+        {"src": "https://example.test/subs/hi.vtt", "language": "Hindi"},
+        {"file": "https://example.test/subs/es.vtt", "name": "Spanish",
+         "code": "es"},
+        {"label": "No URL here", "lang": "fr"},
+    ],
+    "audio_tracks": [
+        {"url": "https://example.test/audio/jp.mka", "label": "Japanese",
+         "lang": "ja"},
+    ],
+})
+
+
+class TestAnimahdTracks(unittest.TestCase):
+    def scripted(self, manifest_body, manifest_status=200):
+        # Order matters: scripted_fetch matches by substring, and the
+        # manifest URL carries a workers.dev burner, so "gdrive_tracks"
+        # must be checked before "workers.dev".
+        script = {
+            "animahd.com/player": (200, AH_PLAYER_PAGE,
+                                   {"content-type": "text/html"}),
+            "animahd.fun/?id=": (200, AH_SECURE_PAGE_WITH_TRACKS,
+                                 {"content-type": "text/html"}),
+            "gdrive_tracks": (manifest_status, manifest_body,
+                              {"content-type": "application/json"}),
+            "workers.dev": (206, AH_WORKER_HEAD,
+                            {"content-type": "video/x-matroska",
+                             "content-range": "bytes 0-511/253161185"}),
+        }
+        return scripted_fetch(script)
+
+    def test_the_manifest_url_is_read_from_the_secure_page(self):
+        self.assertEqual(
+            hr.animahd_tracks_manifest_url(AH_SECURE_PAGE_WITH_TRACKS),
+            AH_TRACKS_URL)
+        self.assertEqual(hr.animahd_tracks_manifest_url(AH_SECURE_PAGE), "")
+        self.assertEqual(hr.animahd_tracks_manifest_url(""), "")
+
+    def test_track_entries_are_read_defensively(self):
+        manifest = json.loads(AH_TRACKS_MANIFEST)
+        subs = hr.animahd_track_entries(manifest["subtitles"])
+        self.assertEqual(
+            [(s["url"], s["label"], s["lang"]) for s in subs],
+            [("https://example.test/subs/en.vtt", "English", "en"),
+             ("https://example.test/subs/hi.vtt", "Hindi", "Hindi"),
+             ("https://example.test/subs/es.vtt", "Spanish", "es")])
+        self.assertEqual(
+            [(a["url"], a["label"], a["lang"]) for a in
+             hr.animahd_track_entries(manifest["audio_tracks"])],
+            [("https://example.test/audio/jp.mka", "Japanese", "ja")])
+        self.assertEqual(hr.animahd_track_entries(
+            json.loads(AH_TRACKS_EMPTY)["subtitles"]), [])
+        self.assertEqual(hr.animahd_track_entries(None), [])
+        self.assertEqual(hr.animahd_track_entries("not a list"), [])
+
+    def test_subtitles_and_audio_land_on_the_verdict(self):
+        fetch = self.scripted(AH_TRACKS_MANIFEST)
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(len(verdict["subtitles"]), 3)
+        self.assertEqual(verdict["subtitles"][0]["lang"], "en")
+        self.assertEqual(len(verdict["audio_tracks"]), 1)
+        self.assertEqual(verdict["audio_tracks"][0]["lang"], "ja")
+        self.assertIn("3 subtitle track(s), 1 audio track(s)",
+                      json.dumps(verdict["notes"]))
+        self.assertEqual(len(fetch.calls), 4)
+        by_url = {url: headers for url, headers, _m in fetch.calls}
+        self.assertEqual(by_url[AH_TRACKS_URL].get("Referer"), AH_SECURE_URL)
+
+    def test_an_empty_manifest_is_a_real_answer_not_a_failure(self):
+        fetch = self.scripted(AH_TRACKS_EMPTY)
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["subtitles"], [])
+        self.assertEqual(verdict["audio_tracks"], [])
+        self.assertIn("returned no subtitle or audio tracks",
+                      json.dumps(verdict["notes"]))
+
+    def test_an_unreadable_manifest_leaves_the_file_alone(self):
+        fetch = self.scripted("not json", manifest_status=200)
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["subtitles"], [])
+        self.assertIn("manifest unreadable", json.dumps(verdict["notes"]))
+        fetch = self.scripted("", manifest_status=500)
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertIn("manifest unreadable (HTTP 500)",
+                      json.dumps(verdict["notes"]))
+
+    def test_a_secure_page_without_the_const_spends_no_extra_request(self):
+        fetch = scripted_fetch({
+            "animahd.com/player": (200, AH_PLAYER_PAGE,
+                                   {"content-type": "text/html"}),
+            "animahd.fun/?id=": (200, AH_SECURE_PAGE,
+                                 {"content-type": "text/html"}),
+            "workers.dev": (206, AH_WORKER_HEAD,
+                            {"content-type": "video/x-matroska",
+                             "content-range": "bytes 0-511/253161185"}),
+        })
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(len(fetch.calls), 3)
+        self.assertEqual(verdict["subtitles"], [])
+
+    def test_the_online_tld_chain_resolves_end_to_end(self):
+        # The .online secure host serves the same shape: a Workers <source>
+        # and a tracksManifestUrl on its own host (measured 2026-12-09).
+        secure_url = ("https://animewatchinghubonline.animahd.online/"
+                      f"?id={AH_FILE_ID}")
+        player_page = AH_PLAYER_PAGE.replace(
+            "theultimateanimehub.animahd.fun",
+            "animewatchinghubonline.animahd.online")
+        secure_page = AH_SECURE_PAGE_WITH_TRACKS.replace(
+            "theultimateanimehub.animahd.fun",
+            "animewatchinghubonline.animahd.online")
+        fetch = scripted_fetch({
+            "animahd.com/player": (200, player_page,
+                                   {"content-type": "text/html"}),
+            "animahd.online/?id=": (200, secure_page,
+                                    {"content-type": "text/html"}),
+            "gdrive_tracks": (200, AH_TRACKS_MANIFEST,
+                              {"content-type": "application/json"}),
+            "workers.dev": (206, AH_WORKER_HEAD,
+                            {"content-type": "video/x-matroska",
+                             "content-range": "bytes 0-511/253161185"}),
+        })
+        verdict = hr.unwrap_animahd(AH_PLAYER_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["bridge_url"], secure_url)
+        self.assertEqual(verdict["final_url"], AH_WORKER_URL)
+        self.assertEqual(len(verdict["subtitles"]), 3)
+        self.assertEqual(len(fetch.calls), 4)
 
 
 class TestMain(unittest.TestCase):

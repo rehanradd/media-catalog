@@ -85,3 +85,27 @@ back under its 12,000-byte budget.
 - **2026-12-09:** vCloud pixeldrain.dev fix — `checkpoints/20261209-vcloud-pixeldrain-dev.md`.
 - **2026-12-09:** bfdl.link resolver — `checkpoints/20261209-bfdl-resolver.md`.
 - **2026-12-09:** MediaFire resolver — `checkpoints/20261209-mediafire-resolver.md`.
+
+---
+
+## Rotated out while logging the Animahd sec_route session (2026-12-09)
+
+The three oldest pointers below left `Fast_Fetch/CONTINUITY.md` verbatim
+while logging the Animahd resolver session, to bring the index back under
+its 12,000-byte budget.
+
+- **2026-12-06 — rotated out:** the oldest session entry (Prepare [] on press-verified works) — verbatim in `checkpoints/20261206-continuity-rotation-prepare-empty-qualities.md`.
+- **2026-12-06 — rotated out:** the oldest session entry (Phase 0 gates G1.2-G1.4) — verbatim in `checkpoints/20261206-continuity-rotation-adult-g12-g14.md`.
+- **2026-12-06 — rotated out:** the oldest session entry (Verified-only download prepare, 2026-12-05) — verbatim in `checkpoints/20261206-continuity-rotation-verified-download-prepare.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the Animahd sec_route session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** harpalgeo Google sitemaps enumeration — `checkpoints/20261209-harpalgeo-google-sitemaps.md`.
+- **2026-12-09:** Host-priority table — `checkpoints/20261209-host-priority-table.md`.
+- **2026-12-09:** mzgserver bridge (.sbs host + vikingfile mirror) — `checkpoints/20261209-mzgserver-bridge.md`.

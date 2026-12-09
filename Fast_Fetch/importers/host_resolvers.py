@@ -866,8 +866,13 @@ PACKER_QUALITY_LABEL_RE = re.compile(
 # every time and never stored or pinned — only the player URL is durable.
 ANIMAHD_HOST_RE = re.compile(r"(?:^|\.)animahd\.com$", re.I)
 ANIMAHD_PLAYER_PATH_RE = re.compile(r"^/player/?$", re.I)
+# The secure host's label rotates per load — and so does its TLD. Measured
+# 2026-12-09 on the same player URL: one load answered
+# `animefansviewingzone.animahd.fun`, another `animewatchinghubonline.
+# animahd.online`. The pattern therefore matches any TLD and the whole host
+# is copied out of the page; only the `?id=<file id>` shape is structural.
 ANIMAHD_TARGET_RE = re.compile(
-    r"""["']https://((?:[A-Za-z0-9-]+\.)+)animahd\.fun/\?id=([A-Za-z0-9_-]{6,})["']""",
+    r"""["']https://((?:[A-Za-z0-9-]+\.)+animahd\.[A-Za-z]{2,24})/\?id=([A-Za-z0-9_-]{6,})["']""",
     re.I)
 # The secure page's own media tag: <video id="player" …><source src="…workers.dev/
 # ?eid=…&token=…&v=0&ext=.mp4">. One per page (measured), and its `src` is about
@@ -882,6 +887,17 @@ ANIMAHD_WORKER_RE = re.compile(r"(?:^|\.)workers\.dev$", re.I)
 # playing right now". The branch is client-side, so its presence alone does not
 # make the `<source>` a lie — it just names why a probe may fail.
 ANIMAHD_LOCKED_RE = re.compile(r"Stream Locked by Google|API limit has been reached", re.I)
+# The secure page's subtitle/audio manifest: `const tracksManifestUrl =
+# 'https://<host>.animahd.fun/?action=gdrive_tracks&eid=…&token=…&burner=…
+# &v=0'`. The manifest is a JSON document `{"subtitles": […],
+# "audio_tracks": […]}` — the only place subtitles exist on this host: the
+# secure page carries no <track> tags and no subtitle text of its own.
+# Measured 2026-12-09 on one live episode: the endpoint answers 200
+# application/json, but both lists came back empty, so the per-entry field
+# names are unproven on a non-empty sample and `animahd_track_entries`
+# reads them defensively.
+ANIMAHD_TRACKS_RE = re.compile(
+    r"""tracksManifestUrl\s*=\s*["']([^"']+)["']""", re.I)
 # `token` regenerates on every load of the secure page (`eid` stayed put). A URL
 # minted at 17:16 still answered 206 at 17:48, so the window is at least ~32
 # minutes and nobody has measured its ceiling: 1800 is what this module claims,
@@ -2520,14 +2536,16 @@ def animahd_target(page: str) -> tuple[str, str]:
     The host label is copied out of the page rather than rebuilt: two files on
     this site were measured and they redirect to different hosts
     (`theultimateanimehub` and `animeepisodesandmore`), so a constant here would
-    resolve one file and break the next. `?id=` is the same value the catalog row
-    published as `data-fileid`, which is what makes the mismatch check in
-    `unwrap_animahd` worth doing at all.
+    resolve one file and break the next. The TLD rotates too (`.fun` on one load,
+    `.online` on another of the same player URL, measured 2026-12-09), so the
+    whole host — label and TLD — is read out of the page. `?id=` is the same
+    value the catalog row published as `data-fileid`, which is what makes the
+    mismatch check in `unwrap_animahd` worth doing at all.
     """
     found = ANIMAHD_TARGET_RE.search(page or "")
     if not found:
         return "", ""
-    return f"https://{found.group(1)}animahd.fun/?id={found.group(2)}", found.group(2)
+    return f"https://{found.group(1)}/?id={found.group(2)}", found.group(2)
 
 
 def animahd_renditions(page: str) -> list[dict]:
@@ -2561,6 +2579,59 @@ def animahd_renditions(page: str) -> list[dict]:
     return renditions
 
 
+def animahd_tracks_manifest_url(page: str) -> str:
+    """The secure page's `tracksManifestUrl` const, or "" when it names none.
+
+    The host varies per file, so the URL is read out of the page every time
+    and never rebuilt: it carries the same per-load `eid`/`token` as the
+    byte endpoint, and a rebuilt one would be a guess at both.
+    """
+    found = ANIMAHD_TRACKS_RE.search(page or "")
+    return absolutize(found.group(1)) if found else ""
+
+
+def animahd_track_entries(entries) -> list[dict]:
+    """One manifest list -> [{url, label, lang, raw}].
+
+    Defensive on purpose: the only live sample so far is
+    `{"subtitles": [], "audio_tracks": []}`, so a non-empty entry's field
+    names are unproven. An entry is kept when it names a URL under any of
+    `url` / `src` / `file` / `track` / `href`; label and language are read
+    from whichever of `label` / `name` / `lang` / `language` / `code` the
+    entry carries. An entry with no URL is dropped, and the raw entry
+    rides along so a caller can see what the host actually sent when a
+    new field shows up.
+    """
+    out = []
+    if not isinstance(entries, list):
+        return out
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        url = ""
+        for key in ("url", "src", "file", "track", "href"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                url = value.strip()
+                break
+        if not url:
+            continue
+        label = ""
+        for key in ("label", "name", "lang", "language"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                label = value.strip()
+                break
+        lang = ""
+        for key in ("lang", "language", "code"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                lang = value.strip()
+                break
+        out.append({"url": url, "label": label, "lang": lang, "raw": entry})
+    return out
+
+
 def unwrap_animahd(url: str, fetch=None, verify: bool = True,
                    referer: str | None = None) -> dict:
     """
@@ -2569,8 +2640,14 @@ def unwrap_animahd(url: str, fetch=None, verify: bool = True,
     Same contract as the other resolvers, with one addition worth naming: the
     durable identifier is the *player* URL, because the secure host varies per
     file and the worker URL is re-signed per load. `verify=False` spends nothing
-    — the catalog already holds everything that lasts. `verify=True` spends three
-    requests and never more: player page, secure page, one Range probe.
+    — the catalog already holds everything that lasts. `verify=True` spends four
+    requests and never more: player page, secure page, one Range probe, and one
+    `gdrive_tracks` manifest fetch when the secure page names one (the manifest
+    is where subtitles live on this host — see `animahd_track_entries` — and a
+    missing or unreadable one is status-neutral: it says nothing about the file).
+    The result carries `subtitles` / `audio_tracks` lists when the manifest was
+    read; a manifest that returns both lists empty is a real answer for that
+    episode, recorded as such, not a failure.
 
     Every request here must carry a User-Agent, which `http_request` supplies.
     The secure host is Referer-gated: measured 2026-11-13 on four live targets,
@@ -2677,6 +2754,39 @@ def unwrap_animahd(url: str, fetch=None, verify: bool = True,
                 result["notes"].append(
                     f"the page declares {item['declared_mime']}, the host answers {mime}")
                 break
+
+    # Subtitles / audio tracks, best-effort and status-neutral: the secure
+    # page's tracksManifestUrl names a gdrive_tracks JSON manifest, fetched
+    # with the secure page as Referer — the same page a browser's own fetch
+    # would come from. A missing const spends no request at all (older pages
+    # do not carry one); a manifest that will not parse, or that returns
+    # empty lists, is recorded in the notes and changes nothing else.
+    tracks_url = animahd_tracks_manifest_url(secure)
+    if tracks_url:
+        try:
+            t_status, t_body, _t_headers, _t_final = fetch(
+                tracks_url, headers={"Referer": target})
+            manifest = (json.loads(_page_text(t_body))
+                        if t_status == 200 else None)
+        except Exception:
+            manifest = None
+            t_status = 0
+        if not isinstance(manifest, dict):
+            result["notes"].append(
+                f"gdrive_tracks manifest unreadable (HTTP {t_status})")
+        else:
+            subtitles = animahd_track_entries(manifest.get("subtitles"))
+            audio = animahd_track_entries(manifest.get("audio_tracks"))
+            result["subtitles"] = subtitles
+            result["audio_tracks"] = audio
+            if subtitles or audio:
+                result["notes"].append(
+                    f"gdrive_tracks: {len(subtitles)} subtitle track(s), "
+                    f"{len(audio)} audio track(s)")
+            else:
+                result["notes"].append(
+                    "gdrive_tracks returned no subtitle or audio tracks "
+                    "for this episode")
     return result
 
 

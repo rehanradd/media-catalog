@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 362 session files (359 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 363 session files (360 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Animahd sec_route + gdrive_tracks — `checkpoints/20261209-animahd-sec-route.md`.
 - **2026-12-09:** Megacartoons direct-MP4 resolver — `checkpoints/20261209-megacartoons-mp4-resolver.md`.
 - **2026-12-09:** Dramadog resolver — `checkpoints/20261209-dramadog-resolver.md`.
 - **2026-12-09:** KissKH resolver + subtitle ingest — `checkpoints/20261209-kisskh-resolver-subs.md`.
@@ -83,9 +84,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** Multimovies /download/ page parser + /api/auto_heal probe — `checkpoints/20261209-multimovies-download-parser.md`.
 - **2026-12-09:** argon _juicycodes decoder — `checkpoints/20261209-argon-juicycodes-decoder.md`.
 - **2026-12-09:** mzgserver /dl/ → Drive confirm+uuid — `checkpoints/20261209-mzgserver-dl-drive.md`.
-- **2026-12-09:** mzgserver bridge (.sbs host + vikingfile mirror) — `checkpoints/20261209-mzgserver-bridge.md`.
-- **2026-12-09:** harpalgeo Google sitemaps enumeration — `checkpoints/20261209-harpalgeo-google-sitemaps.md`.
-- **2026-12-09:** Host-priority table — `checkpoints/20261209-host-priority-table.md`.
+- **2026-12-09:** mzgserver /dl/ → Drive confirm+uuid — `checkpoints/20261209-mzgserver-dl-drive.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
