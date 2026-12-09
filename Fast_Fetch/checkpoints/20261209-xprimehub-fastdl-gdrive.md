@@ -84,5 +84,6 @@ ever issue an unbounded read of a minted URL.
 
 ## Push / CI
 
-- Commit: TBD. Pushed: TBD. Backend CI run: TBD.
+- Commit: `d5ea0959`. Pushed to `origin/fix/xprimehub-fastdl-gdrive`.
+- Backend CI run 48199946684 (workflow_dispatch): **success**.
 - Do NOT merge — parent merges.
