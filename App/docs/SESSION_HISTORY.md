@@ -5253,3 +5253,20 @@ Tests (7 new, pure JUnit, no device): switcher — a meter estimate feeds the sa
 What it does NOT fix: a network that dies after buffering ends is still only detected by the stall step-down (A3, green) once playback actually stalls — the fallback keeps the director's picture current from the meter's last estimate, it does not invent a live measurement while nothing loads. No device proof: no live progressive title was played to watch a fallback step-down on a phone.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip (workflow 398476977, dispatched). Not merged by this lane — merging is the parent's gate call.
+
+## UI2027 Downloads + Profile + global motion/icons (10 Dec 2026, ~01:50 PKT)
+
+UI/UX 2027 lane 3 (Downloads + Profile + global). Branch `fix/ui2027-global`, tip 7c5915a1. Android CI 48401175848 SUCCESS on the exact tip.
+
+What changed (App only, 5 code/test files + 2 goldens):
+- `ProfileSkeleton` (CommonUi, next to `DownloadsSkeleton`): account card (56dp avatar circle + name/meta lines) + 6 hub rows (24dp icon + text + chevron, 56dp) on the shared `SkeletonBox` — same 200ms delay gate, shimmer sweep, reduced-motion static block. Profile loading was a lone spinner + text; now a skeleton in the profile's own shape.
+- ProfileScreen: loading branch renders `ProfileSkeleton`; `ProfileHubRow` gets the shared `pressScale` (0.97) + `PressHaptics` on its own source; sign-out Button is 48dp min (was 40dp).
+- DownloadsScreen: download card (`DeviceDownloadRow`, scales only when the file plays) and `LocalFilesEntry` get the shared `pressScale` + `PressHaptics`.
+- Tests: ProfilePaywallTest loading case asserts the `profileSkeleton` tag (was the "Loading your profile…" text); SkeletonPlaceholderTest pins avatar/row at 56dp.
+- Goldens: 2 Profile goldens refreshed from Paparazzi record run 48400034411 (sign-out button 40dp -> 48dp, 0.36% diff). No other golden changed.
+
+Already in code (audited, reused, not rebuilt): shared `ShimmerBox`/`SkeletonBox` with reduced-motion support, shared `pressScale`/`PressHaptics`, `DownloadsSkeleton` (row-shaped), empty/error states on both screens, determinate progress with bytes + %, animated jade `DoneCheck`, failed Retry, staggered entrances, Settings `SwitchRow` spring toggle. Icon audit: 0 raster drawables, 99 vectors, no emoji in Downloads/Profile scope. Avatar was already a vector person glyph on primaryContainer (SVG, not a grey box) — left as is.
+
+What it does NOT do: no Home/Search/Detail/Player changes (other lanes own those). No device proof — emulator/Revyl test is the parent's gate. Worktree note: the shared clone `~/workspace/radd-stream-app-work` had a branch collision mid-lane (another lane switched branches; my commit landed on `fix/season-scope-prepare` and was moved to `fix/ui2027-global`, their branch reset to f7180143, their uncommitted files untouched). This lane now works from its own worktree `~/workspace/ui2027-global-wt` — commit immediately after every change, never leave edits uncommitted in a shared tree.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM, owner order; MemAvailable was 654 MB, under the 1500 MB hard floor). Verification is Android CI on the new tip. Not merged by this lane — merging is the parent's gate call.
