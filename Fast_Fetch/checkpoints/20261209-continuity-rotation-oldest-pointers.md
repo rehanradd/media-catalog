@@ -360,3 +360,16 @@ pointer lines, so pointers themselves are rotated (Dec 6 precedent).
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest rotation pointers
+
+The three oldest rotation-pointer lines rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the test_redact tearDown retry session (stacked onto vidmoly re-mint tip 1c7a93f0), to bring the index
+back under its 12,000-byte budget. The list holds one session entry plus
+pointer lines, so pointers themselves are rotated (Dec 6 precedent).
+
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
