@@ -592,6 +592,7 @@ SERVICE_ARGON = "argon"
 SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
+SERVICE_LPLAYGO = "lplaygo"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -857,7 +858,12 @@ STREAMTAPE_LINK_RE = re.compile(
 PACKER_HLS2_RE = re.compile(r'"hls2"\s*:\s*"([^"]+)"')
 PACKER_HLS3_RE = re.compile(r'"hls3"\s*:\s*"([^"]+)"')
 PACKER_HLS4_RE = re.compile(r'"hls4"\s*:\s*"([^"]+)"')
-PACKER_FILE_RE = re.compile(r'"file"\s*:\s*"([^"]+)"')
+PACKER_FILE_RE = re.compile(r'''(?:"file"|\bfile)\s*:\s*"([^"]+)"''')
+#: Lulustream's jwplayer setup spells the key bare (`file:"https://…"`),
+#: not quoted — the quoted-only form missed the lplaygo master entirely
+#: (2026-12-09: `unwrap_packer_hls` returned "no hls2 / hls4 / file URL"
+#: on the real page). The bare alternative is word-boundary anchored so
+#: a longer key ending in "file" (e.g. `profile`) never matches.
 PACKER_QUALITY_LABEL_RE = re.compile(
     r"""qualityLabels['"]?\s*:\s*\{\s*"[^"]+"\s*:\s*"([^"]+)\"""")
 
@@ -5123,6 +5129,63 @@ def unwrap_packer_hls(embed_url: str, service: str, fetch=None,
     return result
 
 
+#: A lplaygo.com file page: the host plus a bare file code path.
+LPLAYGO_HOST_RE = re.compile(r"(?:^|www\.)lplaygo\.com$", re.I)
+LPLAYGO_PATH_RE = re.compile(r"^/[A-Za-z0-9_-]+/?$", re.I)
+
+
+def is_lplaygo_url(url: str) -> bool:
+    """True for an lplaygo.com file page URL."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if not LPLAYGO_HOST_RE.match(host):
+        return False
+    return bool(LPLAYGO_PATH_RE.match(parts.path or ""))
+
+
+def unwrap_lplaygo(embed_url: str, fetch=None, verify: bool = True,
+                   referer: str | None = None) -> dict:
+    """
+    lplaygo.com page -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (verified live 2026-12-09, re-verify Lane C): the page is a
+    Lulustream embed holding one P.A.C.K.E.R. block; the repo's own
+    unpacker (`find_packed_config`) opens it to a jwplayer setup whose
+    `file` is the Lulustream HLS master
+    ``https://<host>.tnmr.org/hls2/<xx>/<id>/<filecode>_h/master.m3u8
+    ?t=<token>&s=<epoch>&e=28800&f=<id>&i=0.3&sp=0``. The live proof:
+    master 200 (292 B, 720p variant) and variant 200 (37,100 B, VOD,
+    AES-128, 204 segments); `e=28800` is an 8-hour lifetime from the
+    `s` issue epoch. The master URL is minted per load, so it is a
+    result, never stored durably; the resolver re-unwraps on every
+    press.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_LPLAYGO, embed_url)
+    _withheld_referrer(result, referer)
+    if not is_lplaygo_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not an lplaygo.com URL")
+        return result
+    result = unwrap_packer_hls(result["embed_url"], SERVICE_LPLAYGO,
+                               fetch=fetch, verify=verify)
+    if result["final_url"]:
+        # The Lulustream master carries both the issue epoch (`s`) and
+        # the lifetime (`e=28800`), so the exact remaining window is
+        # `s + e - now` — the generic fallback counts the lifetime from
+        # now instead, overstating it by the mint's age.
+        _expires_at, exact = duration_expiry_from_url(result["final_url"])
+        if exact is not None:
+            result["expires_in"] = exact
+        result["notes"].append(
+            "Lulustream embed: packed player JS unpacks to an HLS master")
+    return result
+
+
 def unwrap_streamwish(url: str, fetch=None, verify: bool = True,
                       referer: str | None = None) -> dict:
     """
@@ -7485,6 +7548,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
+    (SERVICE_LPLAYGO, is_lplaygo_url, unwrap_lplaygo),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -7519,6 +7583,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_BFDL: unwrap_bfdl,
     SERVICE_ARGON: unwrap_argon,
     SERVICE_FILESDL: unwrap_filesdl,
+    SERVICE_LPLAYGO: unwrap_lplaygo,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

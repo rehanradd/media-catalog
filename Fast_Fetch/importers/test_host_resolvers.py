@@ -5458,5 +5458,154 @@ class TestUnwrapInsertunit(unittest.TestCase):
         self.assertEqual(fetch.calls, [])
 
 
+# lplaygo — P.A.C.K.E.R. unpack -> Lulustream HLS (re-verify 2026-12-09, Lane C)
+# ---------------------------------------------------------------------------
+
+#: The packed `<script>` block exactly as served on lplaygo.com/4v27fnuzdulk
+#: 2026-12-09 (payload ~4,814 chars). The repo's own unpacker opens it to
+#: the jwplayer setup whose bare `file:` key names the Lulustream master.
+LP_PACKED_BLOCK = """eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p}('l("36").82({81:[{28:"z://80.7z.1w/7y/7x/7w/7v/7u.7t?t=7s&s=3o&e=7r&f=3p&i=0.3&7q=0"}],7p:"z://7o.1h.7n/7m.7l",1z:"y%",1y:"y%",7k:{1x:"/b/1i/1i-3v.20",13:"1i-3v"},7j:"7i",7h:"7g.38",7f:\\'7e\\',7d:"1b",g:[{28:"/3u/3j.3u",7c:"7b 1c",7a:"1c"}],1c:{79:1,77:\\'#76\\',75:\\'#74\\',73:"71",70:30,6z:\\'y\\',},\\'6y\\':{"6x":"6w"},6v:"6u",6t:"z://1h.27",3t:{28:"z://1h.27/b/1i/b-3t.n",6s:"z://1h.27",1f:"6r-6q",3c:"5"}});m 25,26;m 6p=0,6o=0;m b=l();m 3s=0,6n=0,6m=0,6l=0;$.6k({6j:{\\'6i-6h\\':\\'3a-6g\\'}});b.o(\\'2h\\',c(x){h(5>0&&x.1f>=5&&26!=1){26=1;$(\\'q.6f\\').6e(\\'6d\\')}});b.o(\\'1u\\',c(x){3s=x.1f});b.o(\\'39\\',c(x){3r(x)});b.o(\\'6b\\',c(){$(\\'q.3q\\').6a()});b.o(\\'3i\\',c(x){});c 3r(x){$(\\'q.3q\\').1s();$(\\'#69\\').1s();h(25)1k;25=1;1g=0;h(68.67===66){1g=1}$.65(\\'/64?3h=63&3g=3f&62=3p-61-4-3o-5z&5y=&5x=&1g=\\'+1g,c(3n){$(\\'#5w\\').5v(3n)})}c 5u(){m g=b.1l(3m);3l.3k(g);h(g.v>1){2b(i=0;i<g.v;i++){h(g[i].13==3m){3l.3k(\\'!!=\\'+i);b.29(i)}}}}b.o(\\'5t\\',c(){b.o(\\'5s\\',c(21){h(5r(\\'3j\\').5q(21.g[21.5p].5o)){l().3i(1b);l().5n(0);3e(\\'/?3h=5m&3g=3f\\')}});c 3e(1x){m $1e=$("<q />").20({1f:"5l",1z:"y%",1y:"y%",5k:0,3b:0,3d:5j,5i:"5h(10%, 10%, 10%, 0.4)","2g-5g":"5f"});$("<5e />").20({1z:"60%",1y:"60%",3d:5d,"3c-3b":"5c"}).5b({\\'5a\\':1x,\\'59\\':\\'0\\',\\'58\\':\\'3a\\'}).37($1e);$1e.57(c(){$(56).55();l().39()});$1e.37($(\\'#36\\'))}l().1r(\\'<n 33="31://2z.2y.1w/2x/n" 2w="a-n-w" 2v="0 0 2u 2t"><2s d="54.5 2r.6c-9.5 7.9-22.8 9.7-34.1 4.53 52.4 0 51 50.6 7.2 72.3 18.4 4z.5-3.6 34.1 4.4y 4x 2q-17.7 14.3-32 32-2p 14.3 32 4w 17.7-14.3 32-32 4v-32-14.3-32-4u-11.5 9.6-1v 2o"/></n>\\',"4t 10 2n",c(){l().1u(l().2m()+10)},"35");$("q[2l=35]").2j().2i(\\'.a-w-1t\\');l().1r(\\'<n 33="31://2z.2y.1w/2x/n" 2w="a-n-w" 2v="0 0 2u 2t"><2s d="4s.5 2r.4r.5 7.9 22.8 9.7 34.1 4.4q.4-16.6 18.4-4p-12.4-7.2-23.7-18.4-4o-24.5-3.6-34.1 4.4l-1v 4n 2q-17.7-14.3-32-32-4m 78.3 0 4k 17.7 14.3 32 32 2p-14.3 32-4j.5 9.6 1v 2o"/></n>\\',"4i 10 2n",c(){m 1d=l().2m()-10;h(1d<0)1d=0;l().1u(1d)},"2k");$("q[2l=2k]").2j().2i(\\'.a-w-1t\\');$("q.a-w-1t").1s();$(\\'.a-4h-2h\\').4g($(\\'.a-2g-4f\\'))});b.o("p",c(15){m g=b.1l();h(g.v<2)1k;$(\\'.a-k-4e-4d\\').4c(c(){$(\\'#a-k-j-p\\').1o(\\'a-k-j-19\\');$(\\'.a-j-p\\').u(\\'r-1p\\',\\'1a\\')});b.1r("/4b/4a.n","49 48",c(){$(\\'.a-2f\\').47(\\'a-k-2e\\');$(\\'.a-k-1c, .a-k-46\\').u(\\'r-1q\\',\\'1a\\');h($(\\'.a-2f\\').45(\\'a-k-2e\\')){$(\\'.a-j-p\\').u(\\'r-1q\\',\\'1b\\');$(\\'.a-j-p\\').u(\\'r-1p\\',\\'1b\\');$(\\'.a-k-j-44\\').1o(\\'a-k-j-19\\');$(\\'.a-k-j-p\\').43(\\'a-k-j-19\\')}42{$(\\'.a-j-p\\').u(\\'r-1q\\',\\'1a\\');$(\\'.a-j-p\\').u(\\'r-1p\\',\\'1a\\');$(\\'.a-k-j-p\\').1o(\\'a-k-j-19\\')}},"41");b.o("40",c(15){1n.3z(\\'1m\\',15.g[15.3y].13)});h(1n.2d(\\'1m\\')){3x("2c(1n.2d(\\'1m\\'));",3w)}});m 1j;c 2c(2a){m g=b.1l();h(g.v>1){2b(i=0;i<g.v;i++){h(g[i].13==2a){h(i==1j){1k}1j=i;b.29(i)}}}}',36,291,'||||||||||jw|player|function||||tracks|if||submenu|settings|jwplayer|var|svg|on|audioTracks|div|aria|||attr|length|icon||100|https||||name||event||||active|false|true|captions|tt|dd|position|adb|lulustream|jw8|current_audio|return|getAudioTracks|default_audio|localStorage|removeClass|expanded|checked|addButton|hide|rewind|seek|192|org|url|height|width|css|tr||||vvplay|vvad|com|file|setCurrentAudioTrack|audio_name|for|audio_set|getItem|open|controls|text|time|insertAfter|detach|ff00|button|getPosition|sec|160z|32s32|241V96c0|440|path|512|320|viewBox|class|2000|w3|www||http||xmlns||ff11|vplayer|appendTo||play|no|top|margin|zIndex|openIframeOverlay|4v27fnuzdulk|file_code|op|pause|empty|log|console|track_name|data|1796777195|24505213|video_ad|doPlay|prevt|logo|srt|theme|300|setTimeout|currentTrack|setItem|audioTrackChanged|dualSound|else|addClass|quality|hasClass|playbackRates|toggleClass|Track|Audio|dualy|images|mousedown|buttons|topbar|countdown|append|slider|Rewind|32V271l11|96V416c0||32S0|160L64|29s|29V96c0|4s18|6c9|M267|Forward|32V271l|32s|32V416c0|160L256|4l192|67s24|83|416V96C0|428|4S0|M52|remove|this|click|scrolling|frameborder|src|prop|50px|1000001|iframe|center|align|rgba|background|1000000|left|absolute|upload_srt|setCurrentCaptions|id|track|test|RegExp|captionsChanged|ready|set_audio_track|html|fviews|referer|embed|e02f9c9a7ff277c755c667d7c72b3784||92|hash|view|dl|get|undefined|cRAds|window|over_player_msg|show|complete||slow|fadeIn|video_ad_fadein|cache|Cache|Content|headers|ajaxSetup|lastt|v2done|tott|vastdone2|vastdone1|bar|control|link|aboutlink|LuluStream|abouttext|HD|1356|qualityLabels|fontOpacity|backgroundOpacity|Tahoma||fontFamily|303030|backgroundColor|FFFFFF|color||userFontScale|kind|Upload|label|androidhls|none|preload|2070|duration|uniform|stretching|skin|jpg|4v27fnuzdulk_xt|co|img|image|sp|28800|9n8HTf8PmYdCislomJKcNoiNB3TtcPsfv1WRkY3RY1o|m3u8|master|4v27fnuzdulk_h|04901|02|hls2|tnmr|2tyhftyutxn1|sources|setup'.split('|')))"""
+
+LP_PACKED_PAGE = ("<html><head><title>[18+] The It Girl Effect - Lulustream.mp4"
+                  "</title></head><body><div id=\"vplayer\"></div><script>"
+                  + LP_PACKED_BLOCK + "</script></body></html>")
+
+LP_MASTER_URL = "https://2tyhftyutxn1.tnmr.org/hls2/02/04901/4v27fnuzdulk_h/master.m3u8?t=9n8HTf8PmYdCislomJKcNoiNB3TtcPsfv1WRkY3RY1o&s=1796777195&e=28800&f=24505213&i=0.3&sp=0"
+LP_EMBED = "https://lplaygo.com/4v27fnuzdulk"
+
+#: The unpacked setup's first source, as the unpacker produces it (bare
+#: `file:` key — the quoted-only `PACKER_FILE_RE` missed this entirely).
+LP_UNPACKED_CONFIG = (
+    'jwplayer("vplayer").setup({sources:[{file:"' + LP_MASTER_URL + '"}],'
+    'image:"https://img.lulustream.co/4v27fnuzdulk_xt.jpg",width:"100%",'
+    'height:"100%",stretching:"uniform",duration:"2070.38"});')
+
+LP_MASTER_PLAYLIST = ("#EXTM3U\n"
+                      "#EXT-X-STREAM-INF:BANDWIDTH=1356527,RESOLUTION=1280x720\n"
+                      "index-v1-a1.m3u8\n")
+
+
+class TestUnwrapLplaygo(unittest.TestCase):
+    def scripted(self, page=None, master_status=200, master_body=None,
+                 page_status=200):
+        page = LP_PACKED_PAGE if page is None else page
+        master_body = (LP_MASTER_PLAYLIST if master_body is None
+                       else master_body)
+        master_bytes = (master_body if isinstance(master_body, bytes)
+                        else master_body.encode())
+        script = {
+            "lplaygo.com/4v27fnuzdulk": (
+                page_status, page.encode() if isinstance(page, str) else page,
+                {"content-type": "text/html"}),
+            "tnmr.org": (
+                master_status, master_bytes,
+                {"content-type": "application/vnd.apple.mpegurl"}),
+        }
+        return scripted_fetch(script)
+
+    def test_real_packed_page_unpacks_to_the_live_master(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["service"], "lplaygo")
+        self.assertEqual(verdict["final_url"], LP_MASTER_URL)
+        self.assertEqual(verdict["http_status"], 200)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertIn("HLS master playlist", json.dumps(verdict["notes"]))
+        self.assertIn("Lulustream", json.dumps(verdict["notes"]))
+        # s + e - now: the exact remaining window, not the lifetime.
+        self.assertAlmostEqual(
+            verdict["expires_in"], 1796777195 + 28800 - int(time.time()),
+            delta=5)
+
+    def test_bare_file_key_is_read(self):
+        # The regression: the quoted-only PACKER_FILE_RE returned
+        # "no hls2 / hls4 / file URL" on this exact config.
+        self.assertEqual(
+            hr.PACKER_FILE_RE.search(LP_UNPACKED_CONFIG).group(1),
+            LP_MASTER_URL)
+        fetch = self.scripted(page="<html></html>")
+        with mock.patch.object(hr, "find_packed_config",
+                               lambda _html: LP_UNPACKED_CONFIG):
+            verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"], LP_MASTER_URL)
+
+    def test_file_regex_does_not_match_a_longer_key(self):
+        self.assertEqual(
+            hr.PACKER_FILE_RE.search(
+                '{"profile":"x","file":"y.m3u8"}').group(1), "y.m3u8")
+        self.assertIsNone(hr.PACKER_FILE_RE.search('{"profile":"x"}'))
+
+    def test_page_failures_shape(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(page_status=status)
+            verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"embed page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_a_page_with_no_packer_is_unknown_never_dead(self):
+        fetch = self.scripted(page="<html><body>no script</body></html>")
+        verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no recognisable packed config",
+                      json.dumps(verdict["notes"]))
+
+    def test_a_config_with_no_media_url_is_unknown(self):
+        fetch = self.scripted(page="<html></html>")
+        with mock.patch.object(
+                hr, "find_packed_config",
+                lambda _html: "jwplayer(\"vplayer\").setup({});"):
+            verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(verdict["final_url"], "")
+
+    def test_verify_off_stops_after_the_unpack(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], LP_MASTER_URL)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_master_probe_failure_is_not_active(self):
+        fetch = self.scripted(master_status=502, master_body=b"")
+        verdict = hr.unwrap_lplaygo(LP_EMBED, fetch=fetch)
+        self.assertNotEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], LP_MASTER_URL)
+
+    def test_non_lplaygo_url_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_lplaygo("https://example.com/4v27fnuzdulk",
+                                    fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not an lplaygo.com URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_predicate(self):
+        self.assertTrue(hr.is_lplaygo_url(LP_EMBED))
+        self.assertTrue(hr.is_lplaygo_url("https://www.lplaygo.com/abc123"))
+        self.assertFalse(hr.is_lplaygo_url("https://lplaygo.com/"))
+        self.assertFalse(hr.is_lplaygo_url("https://lplaygo.com/a/b"))
+        self.assertFalse(hr.is_lplaygo_url("https://evil-lplaygo.com/abc"))
+        self.assertFalse(hr.is_lplaygo_url("https://lplaygo.evil.com/abc"))
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertIs(hr.resolver_for_service("lplaygo"), hr.unwrap_lplaygo)
+        self.assertTrue(any(
+            pred(LP_EMBED) and fn is hr.unwrap_lplaygo
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+    def test_resolve_url_routes_lplaygo(self):
+        fetch = self.scripted()
+        with mock.patch.object(hr, "http_request", fetch):
+            verdict = hr.resolve_url(LP_EMBED)
+        self.assertEqual(verdict["service"], "lplaygo")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], LP_MASTER_URL)
+
 if __name__ == "__main__":
     unittest.main()
