@@ -12,6 +12,7 @@ import com.raddstream.app.data.cache.KeepSourceFactory
 import com.raddstream.app.data.cache.KeepsBudgetStatus
 import com.raddstream.app.data.cache.StorageGate
 import com.raddstream.app.data.cache.UptimeClock
+import com.raddstream.app.http.UrlHeaderRegistry
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
@@ -201,6 +202,15 @@ class CacheRepository @Inject constructor(
         incomingOrigin: CacheOrigin = CacheOrigin.AUTO_PREVIEW,
     ): KeepOutcome {
         val seed = factory.seedForKeep(handle, sizeBytes, resumable, postId) ?: return KeepOutcome.Unavailable
+        // G1 (9 Dec 2026): the seed carries the per-URL headers the
+        // server served for this link — register them against the
+        // redirector URL before any fetch runs, so the keep manager, the
+        // ahead buffer and the segment fetcher all send them. In-memory
+        // only: a restart forgets them and the task fetches exactly as
+        // before. Registered even when a row already exists (re-arm path
+        // below), so a re-drive after the registry was cleared still
+        // finds them.
+        UrlHeaderRegistry.shared.register(seed.redirectUrl, seed.headers)
 
         val existing = taskDao.getBySourceKey(seed.sourceKey)
         if (existing != null && existing.stateEnum != CacheTaskState.DELETED) {

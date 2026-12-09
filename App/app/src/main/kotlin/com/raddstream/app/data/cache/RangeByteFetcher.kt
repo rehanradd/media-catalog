@@ -1,5 +1,9 @@
 package com.raddstream.app.data.cache
 
+import com.raddstream.app.http.CookieSessionStore
+import com.raddstream.app.http.UrlHeaderRegistry
+import com.raddstream.app.http.applyPerItemHeaders
+import com.raddstream.app.http.harvestFrom
 import com.raddstream.app.player.GATE_REFUSED_HTTP_STATUS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,15 +83,28 @@ class RangeByteFetcher(private val client: OkHttpClient) {
          * so a 402 from the file host is never mistaken for our gate.
          */
         gateUrl: String? = null,
+        /**
+         * G1 (9 Dec 2026): the per-URL headers the server served for this
+         * link — sent with the range request (OkHttp carries them across
+         * the redirector's 302). Empty means "look the URL up in the
+         * in-memory header registry"; a URL with nothing registered
+         * fetches exactly as before.
+         */
+        headers: Map<String, String> = emptyMap(),
     ): RangeFetchResult = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
+            .applyPerItemHeaders(
+                headers.ifEmpty { UrlHeaderRegistry.shared.resolve(url) },
+                url,
+            )
             .apply { if (start >= 0) header("Range", rangeHeader(start, endExclusive)) }
             .build()
 
         var response: okhttp3.Response? = null
         try {
             response = client.newCall(request).execute()
+            CookieSessionStore.shared.harvestFrom(url, response)
             val code = response.code
 
             if (code == 403 || code == 410 || code == 404) {

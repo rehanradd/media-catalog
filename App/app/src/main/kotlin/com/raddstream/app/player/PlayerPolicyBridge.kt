@@ -181,6 +181,12 @@ data class LadderRung(
      * neither rather than guessing.
      */
     val isHls: Boolean? = null,
+    /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this rung's winning copy — the player sends them verbatim. Empty
+     * when the server sent none, which keeps the old behaviour exactly.
+     */
+    val headers: Map<String, String> = emptyMap(),
 ) {
     val usable: Boolean get() = band.isNotBlank() && streamId.isNotBlank()
 }

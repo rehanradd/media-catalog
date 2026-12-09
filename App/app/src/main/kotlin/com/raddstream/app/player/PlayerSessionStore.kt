@@ -537,6 +537,32 @@ class PlayerSessionStore(
     fun peekTracks(streamId: String): List<SubtitleTrackInfo> = stagedTracks[streamId].orEmpty()
 
     /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * a rendition, staged by the detail screen next to the coverage and
+     * tracks of the launched rung and read by the player when it opens
+     * the handle.
+     *
+     * Same discipline as [stageTracks]: in memory only, nothing survives
+     * a process death. Only the v2 bundle carries this data, so a playback
+     * launched the old way simply has no headers, exactly as before.
+     * A backup hop keeps its own rendition's headers (it only rewrites
+     * the address), so only the launched handle needs staging.
+     */
+    private val stagedHeaders = LinkedHashMap<String, Map<String, String>>()
+
+    fun stageHeaders(streamId: String, headers: Map<String, String>) {
+        if (streamId.isBlank()) return
+        stagedHeaders.remove(streamId)
+        if (headers.isNotEmpty()) stagedHeaders[streamId] = headers
+        while (stagedHeaders.size > MAX_STAGED_FAILOVERS) {
+            stagedHeaders.remove(stagedHeaders.keys.first())
+        }
+    }
+
+    /** Read without consuming: re-opening the same rung still gets its headers. */
+    fun peekHeaders(streamId: String): Map<String, String> = stagedHeaders[streamId].orEmpty()
+
+    /**
      * The Skip Intro / Skip Recap windows (MX #4) the server served for this
      * print, staged by the detail screen next to the coverage of the
      * launched rung and read by the player when it opens the handle.

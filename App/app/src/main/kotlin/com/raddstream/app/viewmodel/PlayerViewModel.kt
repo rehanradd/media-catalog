@@ -94,6 +94,9 @@ import com.raddstream.app.player.resolveStartBand
 import com.raddstream.app.player.shouldAutoAdvance
 import com.raddstream.app.player.showInPlaybackNext
 import com.raddstream.app.player.subtitle.OverlayCue
+import com.raddstream.app.http.CookieSessionStore
+import com.raddstream.app.http.applyPerItemHeaders
+import com.raddstream.app.http.harvestFrom
 import com.raddstream.app.player.subtitle.OverlaySubtitleFile
 import com.raddstream.app.player.subtitle.SubtitleFormat
 import com.raddstream.app.player.subtitle.SubtitleLineJump
@@ -1355,6 +1358,7 @@ class PlayerViewModel @Inject constructor(
                 .withStagedCoverage(streamId)
                 .withStagedTracks(streamId)
                 .withStagedSegments(streamId)
+                .withStagedHeaders(streamId)
             beginBundle(bundle, title, resumeKey = streamId, overrideMs = startOverrideMs, isQualitySwitch = isQualitySwitch)
         }
     }
@@ -1416,6 +1420,30 @@ class PlayerViewModel @Inject constructor(
         val segments = store.peekSegments(streamId)
         if (segments.isEmpty()) return this
         return copy(segments = segments)
+    }
+
+    /**
+     * G1 (9 Dec 2026): the per-URL headers the detail screen staged for
+     * this handle (from the v2 bundle's own rendition), stamped onto the
+     * rendition that plays it. The staged headers are the fresher fact —
+     * fetched at Play-press time — so they win over headers the ladder
+     * rung already carried. A handle launched the old way has none
+     * staged, so the bundle keeps whatever the ladder gave it (usually
+     * nothing), exactly as before. Only the launched rung is stamped:
+     * the other rungs keep their own ladder headers.
+     */
+    private fun PlaybackBundle.withStagedHeaders(streamId: String): PlaybackBundle {
+        val staged = store.peekHeaders(streamId)
+        if (staged.isEmpty()) return this
+        return copy(
+            renditions = renditions.map { rendition ->
+                if (rendition.playback.streamId == streamId) {
+                    rendition.copy(playback = rendition.playback.copy(httpHeaders = staged))
+                } else {
+                    rendition
+                }
+            },
+        )
     }
 
     /**
@@ -3581,6 +3609,17 @@ class PlayerViewModel @Inject constructor(
             .build()
     }
 
+    /**
+     * G1 (9 Dec 2026): the subtitle fetch goes through the same
+     * per-item header mechanism as playback — the active rendition's
+     * own headers ride the request, so a header-gated subtitle host
+     * answers instead of 403ing. A bundle track and a user-picked file
+     * both resolve against the rendition now playing: a subtitle URL
+     * belongs to the link it came with, and no other rendition's
+     * headers would be right for it. A rendition with no headers
+     * fetches exactly as before, and any session cookie the host sets
+     * is harvested for later requests to it.
+     */
     private suspend fun fetchSubtitleText(url: String): String? = withContext(Dispatchers.IO) {
         try {
             when {
@@ -3589,8 +3628,12 @@ class PlayerViewModel @Inject constructor(
                         stream.bufferedReader().readText().takeIf { it.length < MAX_SUBTITLE_BYTES }
                     }
                 url.startsWith("http://") || url.startsWith("https://") -> {
-                    val request = okhttp3.Request.Builder().url(url).build()
+                    val headers = store.activeRendition()?.playback?.httpHeaders.orEmpty()
+                    val request = okhttp3.Request.Builder().url(url)
+                        .applyPerItemHeaders(headers, url)
+                        .build()
                     subtitleClient.newCall(request).execute().use { response ->
+                        CookieSessionStore.shared.harvestFrom(url, response)
                         if (!response.isSuccessful) null
                         else response.body?.string()?.takeIf { it.length < MAX_SUBTITLE_BYTES }
                     }

@@ -53,6 +53,13 @@ data class QualityOption(
      * ciphertext the app must decrypt on-device. Null/absent = plain bytes. */
     val decrypt: String? = null,
     /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this rung's winning copy (`Referer`, `Origin`, `Cookie`, …) — the
+     * player sends them verbatim. Empty when the server sent none, which
+     * keeps the old behaviour exactly.
+     */
+    val headers: Map<String, String> = emptyMap(),
+    /**
      * Verified-only downloads (Dec 2026): the server's own sanitized
      * filename for this rung, from POST /api/v2/download/prepare — the
      * download uses it verbatim, never rebuilt from the title + label.
@@ -450,6 +457,9 @@ object QualityLadder {
             copies = copies,
             audioLanguages = audioLanguages,
             decrypt = winner.decrypt,
+            // G1: the rung's own per-URL headers, from the ladder wire —
+            // empty when the server sent none, exactly as before.
+            headers = winner.httpHeaders,
             streamCategory = streamCategoryFor(winner.mimeType, winner.bestUrl),
             // The ladder's copy of a link carries `kind` and no `playability` (that is the
             // `ladder_link` projection, not the full one), so the rung's page verdict comes from

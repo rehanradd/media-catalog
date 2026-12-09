@@ -31,6 +31,10 @@ import com.raddstream.app.data.cache.ReuseDecision
 import com.raddstream.app.data.cache.SmartDownloadAdoption
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
+import com.raddstream.app.http.CookieSessionStore
+import com.raddstream.app.http.UrlHeaderRegistry
+import com.raddstream.app.http.applyPerItemHeaders
+import com.raddstream.app.http.harvestFrom
 import com.raddstream.app.network.diagnosticsTimingInterceptor
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
@@ -619,7 +623,12 @@ class DownloadService : Service() {
         repo.markRunning(id, downloaded, total)
         notifyProgress(id, entry, downloaded, total)
         val engine = SegmentedDownloader(
-            OkHttpSegmentFetcher(client) { call, active -> trackCall(id, call, active) },
+            // G1: the per-URL headers registered for this download's URL
+            // ride the probe and every segment request.
+            OkHttpSegmentFetcher(
+                client,
+                headers = UrlHeaderRegistry.shared.resolve(entry.url),
+            ) { call, active -> trackCall(id, call, active) },
         )
         val outcome = try {
             engine.download(entry.url, tempFile, latestJournal) { done, snapshot ->
@@ -821,6 +830,13 @@ class DownloadService : Service() {
             val builder = Request.Builder()
                 .url(entry.url)
                 .header("User-Agent", Brand.userAgent)
+                // G1 (9 Dec 2026): the per-URL headers the server served
+                // for this link, registered at enqueue time against this
+                // exact URL — sent with the file request (OkHttp carries
+                // them across the redirector's 302). After the brand UA,
+                // so a per-item User-Agent wins for this request only; the
+                // resume Range below is set after, owned by the downloader.
+                .applyPerItemHeaders(UrlHeaderRegistry.shared.resolve(entry.url), entry.url)
             if (downloaded > 0) builder.header("Range", "bytes=$downloaded-")
             // 3 Dec 2026: the call is tracked for the whole fetch — the
             // pause handler cancels it, so a blocked read aborts at once
@@ -843,6 +859,10 @@ class DownloadService : Service() {
                 // The helper only returns a successful response, so the
                 // old isSuccessful guard here is gone, not moved.
                 firstResponse.use { answer ->
+                    // G1: harvest any session cookie the file host set, so
+                    // a later request to the same host (a segment fetch, a
+                    // resume) can present it.
+                    CookieSessionStore.shared.harvestFrom(entry.url, answer)
                     val body = answer.body ?: throw IOException("empty body")
                     contentType = answer.header("Content-Type").orEmpty()
                     if (downloaded > 0 && answer.code != 206) {

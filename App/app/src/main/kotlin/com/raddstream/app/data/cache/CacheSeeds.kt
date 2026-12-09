@@ -19,6 +19,15 @@ data class KeepSeed(
     val linkKind: String,
     val releaseId: Long,
     val totalSizeBytes: Long,
+    /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this link, from the resolve [seedForKeep] already runs — the
+     * repository registers them against [redirectUrl] at enqueue time
+     * (see `CacheRepository.enqueue`), so every fetch for this task —
+     * the keep manager, the ahead buffer, the segment fetcher — sends
+     * them. Empty when the server sent none, exactly as before.
+     */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -96,6 +105,11 @@ class RedirectorSourceResolver @Inject constructor(
             // here changes no fetch behaviour, only what the sweep can match.
             releaseId = postId.toLong(),
             totalSizeBytes = knownSize,
+            // G1: the resolve above already fetched this link's own
+            // per-URL headers — carry them on the seed so the task's
+            // fetches send them. A resolve that answered nothing leaves
+            // them empty, exactly as before.
+            headers = meta?.headers.orEmpty(),
         )
     }
 

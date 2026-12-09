@@ -3,6 +3,10 @@ package com.raddstream.app.data.downloads
 import com.raddstream.app.data.cache.NetworkClass
 import com.raddstream.app.data.cache.RangeByteFetcher
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.http.CookieSessionStore
+import com.raddstream.app.http.UrlHeaderRegistry
+import com.raddstream.app.http.applyPerItemHeaders
+import com.raddstream.app.http.harvestFrom
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -560,18 +564,34 @@ internal fun contentRangeMatchesRange(header: String?, start: Long, end: Long): 
 class OkHttpSegmentFetcher(
     private val client: OkHttpClient,
     private val callTracker: DownloadCallTracker? = null,
+    /**
+     * G1 (9 Dec 2026): the per-URL headers the server served for this
+     * link — sent with the probe and every segment request (OkHttp
+     * carries them across the redirector's 302). Empty means "look the
+     * URL up in the in-memory header registry"; a URL with nothing
+     * registered fetches exactly as before.
+     */
+    private val headers: Map<String, String> = emptyMap(),
 ) : SegmentFetcher {
+
+    /** The headers for one request: the constructor's own, else the registry's for this URL. */
+    private fun headersFor(url: String): Map<String, String> =
+        headers.ifEmpty { UrlHeaderRegistry.shared.resolve(url) }
 
     override suspend fun probe(url: String): RangeProbe = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", Brand.userAgent)
+            // G1: after the brand UA, so a per-item User-Agent wins for
+            // this request only; Range follows, owned by the fetcher.
+            .applyPerItemHeaders(headersFor(url), url)
             .header("Range", "bytes=0-0")
             .build()
         val call = client.newCall(request)
         callTracker?.onCall(call, true)
         try {
             call.executeCancellable().use { response ->
+                CookieSessionStore.shared.harvestFrom(url, response)
                 val contentType = response.header("Content-Type").orEmpty()
                 when (response.code) {
                     206 -> {
@@ -617,6 +637,9 @@ class OkHttpSegmentFetcher(
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", Brand.userAgent)
+            // G1: after the brand UA, so a per-item User-Agent wins for
+            // this request only; Range follows, owned by the fetcher.
+            .applyPerItemHeaders(headersFor(url), url)
             .header("Range", "bytes=$start-${range.endExclusive - 1}")
             .build()
         val call = client.newCall(request)
@@ -633,6 +656,7 @@ class OkHttpSegmentFetcher(
         val cancelCallOnJobCancel = coroutineContext.job.invokeOnCompletion { call.cancel() }
         try {
             call.executeCancellable().use { response ->
+                CookieSessionStore.shared.harvestFrom(url, response)
                 when (response.code) {
                     206 -> {
                         val body = response.body ?: throw SegmentFetchException(

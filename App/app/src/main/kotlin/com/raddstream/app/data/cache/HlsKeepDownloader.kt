@@ -9,6 +9,7 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import com.raddstream.app.http.UrlHeaderRegistry
 import com.raddstream.app.player.GATE_REFUSED_HTTP_STATUS
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -115,8 +116,21 @@ class HlsKeepDownloader(private val context: Context) {
         }
     }
 
-    /** Enqueue (or resume) the HLS keep for [sourceKey] from [manifestUrl]. */
-    fun enqueue(sourceKey: String, manifestUrl: String): Boolean {
+    /**
+     * Enqueue (or resume) the HLS keep for [sourceKey] from [manifestUrl].
+     *
+     * G1 (9 Dec 2026): [headers] are the per-URL headers the server
+     * served for this link — registered against the manifest URL so the
+     * download manager's header-aware factory (see
+     * [MediaDownloadCache]) sends them with the manifest and its
+     * segments. Empty keeps the old behaviour exactly.
+     */
+    fun enqueue(
+        sourceKey: String,
+        manifestUrl: String,
+        headers: Map<String, String> = emptyMap(),
+    ): Boolean {
+        UrlHeaderRegistry.shared.register(manifestUrl, headers)
         val request = DownloadRequest.Builder(sourceKey, android.net.Uri.parse(manifestUrl))
             .setMimeType(MimeTypes.APPLICATION_M3U8)
             .build()
@@ -206,6 +220,10 @@ class HlsKeepDownloader(private val context: Context) {
             existing == null -> {
                 // Absent from the index — never added, or removed entirely
                 // (Media3 has no STATE_REMOVED; a removed download is gone).
+                // G1: the keep's headers were registered against
+                // task.currentUrl when the task was seeded (see
+                // CacheRepository.enqueue), so the download manager's
+                // header-aware factory finds them without a re-register here.
                 if (!enqueue(id, task.currentUrl)) {
                     return HlsKeepDriveOutcome.Failed("hls_enqueue_failed")
                 }

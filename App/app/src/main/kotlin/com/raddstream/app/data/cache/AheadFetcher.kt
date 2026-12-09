@@ -1,6 +1,7 @@
 package com.raddstream.app.data.cache
 
 import android.net.Uri
+import com.raddstream.app.http.UrlHeaderRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -91,6 +92,13 @@ class AheadFetcher(
         // redirector address (re-resolve and identity keep working), and a
         // rotted target still falls back to NEEDS_RERESOLVE below.
         var fetchUrl = currentUrl
+        // G1 (9 Dec 2026): the task's per-URL headers, registered against
+        // its redirector URL when the task was seeded — resolved once per
+        // pass and carried on every chunk, including the chunks fetched
+        // from the learned (redirected) address, whose URL the registry
+        // could never have named. Empty when the server sent none: the
+        // pass fetches exactly as before.
+        val headers = UrlHeaderRegistry.shared.resolve(currentUrl)
 
         // Where do we stop this pass?
         //
@@ -150,7 +158,7 @@ class AheadFetcher(
                         return FetchOutcome.STORAGE_SUSPENDED
                     }
 
-                    val result = fetcher.fetch(fetchUrl, raf, cursor, pieceEnd, totalSize.takeIf { it > 0 }, gateUrl = currentUrl)
+                    val result = fetcher.fetch(fetchUrl, raf, cursor, pieceEnd, totalSize.takeIf { it > 0 }, gateUrl = currentUrl, headers = headers)
                     when (result) {
                         is RangeFetchResult.Success -> {
                             // Adopt the address that served these bytes for the

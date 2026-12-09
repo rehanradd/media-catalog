@@ -4472,6 +4472,9 @@ class DetailViewModel @Inject constructor(
                     // guessed. Null size means the row omits it.
                     sizeBytes = it.sizeBytes,
                     isHls = isHlsOption(it),
+                    // G1: the rung's own per-URL headers ride the ladder
+                    // into the player.
+                    headers = it.headers,
                 )
             }
         PlayerSessionStore.Instance.stageAutoLadder(
@@ -4723,6 +4726,17 @@ class DetailViewModel @Inject constructor(
         // onto the bundle when it opens the handle. An empty list stages
         // nothing: no segments, no button.
         PlayerSessionStore.Instance.stageSegments(streamId, result.segments)
+        // G1 (9 Dec 2026): the v2 bundle's own per-URL headers ride the
+        // handle the same way its coverage and tracks do — the player
+        // stamps them onto the rendition when it opens the handle. Every
+        // rendition stages its own, so a backup hop that re-opens a
+        // runner-up still finds that copy's headers. Empty stages
+        // nothing: a link the server sent no headers for plays exactly
+        // as before.
+        result.bundle.renditions.forEach { rendition ->
+            val id = rendition.streamId?.takeIf { it.isNotBlank() } ?: return@forEach
+            PlayerSessionStore.Instance.stageHeaders(id, rendition.headers)
+        }
         val link = RankedLink(
             streamId = streamId,
             linkId = winner.linkId?.toInt(),
@@ -5152,6 +5166,9 @@ internal fun playingKeepChoice(
         mimeType = playing.mimeType,
         fileSizeBytes = known.sizeBytes?.takeIf { it > 0 },
         resumable = playing.resumable,
+        // G1: the playing link's own headers ride the download — a
+        // header-gated copy downloads with the same headers it played with.
+        headers = playing.httpHeaders,
     )
     return KeepDownloadChoice(
         handle = handle,

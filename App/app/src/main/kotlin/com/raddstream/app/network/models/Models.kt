@@ -673,6 +673,15 @@ data class StreamResponse(
      * the app must decrypt on-device. Null/absent = plain bytes. The value names
      * the scheme, never the hoster. */
     val decrypt: String? = null,
+    /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this link (`Referer`, `Origin`, `Cookie`, …) — the downloaders send
+     * them verbatim with the file request. Absent on every response the
+     * server has sent so far, so an empty map keeps the old behaviour
+     * exactly; present, it is what unblocks a header-gated host.
+     */
+    @SerializedName("http_headers")
+    val headers: Map<String, String> = emptyMap(),
     /** Opaque node id for the decrypting proxy to mint the ciphertext URL. */
     @SerializedName("decrypt_node_id")
     val decryptNodeId: String? = null,

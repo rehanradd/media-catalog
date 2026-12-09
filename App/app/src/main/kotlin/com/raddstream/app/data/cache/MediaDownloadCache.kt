@@ -11,6 +11,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.DownloadManager
 import com.raddstream.app.brand.Brand
+import com.raddstream.app.http.HeaderAwareHttpDataSourceFactory
+import com.raddstream.app.http.UrlHeaderRegistry
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -85,11 +87,20 @@ object MediaDownloadCache {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(MEDIA_CONNECT_TIMEOUT_MS)
             .setReadTimeoutMs(MEDIA_READ_TIMEOUT_MS)
+        // G1 (9 Dec 2026): the keep manager's HTTP factory carries the
+        // per-URL headers registered for each keep's manifest URL (see
+        // HlsKeepDownloader.enqueue) onto the manifest and — via the
+        // wrapper's sticky headers — onto its segments. A URL with
+        // nothing registered fetches exactly as before.
+        val headerAwareHttpFactory = HeaderAwareHttpDataSourceFactory(
+            delegate = httpFactory,
+            resolver = { uri -> UrlHeaderRegistry.shared.resolve(uri.toString()) },
+        )
         val downloadManager = DownloadManager(
             appContext,
             databaseProvider,
             cache,
-            httpFactory,
+            headerAwareHttpFactory,
             Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS),
         )
         // 1.3.1 has no max-parallel constructor argument — the cap is a

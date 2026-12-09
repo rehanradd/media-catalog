@@ -686,6 +686,16 @@ data class WirePlayCandidate(
     val lastEvidenceAt: String? = null,
     /** Client-side decrypt scheme ("aes-ctr"), carried into [Rendition]. */
     val decrypt: String? = null,
+    /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this link (`Referer`, `Origin`, `Cookie`, …) — the player, the keep
+     * manager and the downloaders send them verbatim. Absent on every
+     * response the server has sent so far, so an empty map keeps the old
+     * behaviour exactly; present, it is what unblocks a header-gated host.
+     * Never a secret the client invented: only what the server sent.
+     */
+    @SerializedName("http_headers")
+    val httpHeaders: Map<String, String> = emptyMap(),
     /** Subtitle tracks the server harvested for this link (Gap A3); empty when none were. */
     val tracks: List<WireSubtitleTrack> = emptyList(),
 ) {
@@ -706,7 +716,10 @@ data class WirePlayCandidate(
         ephemeral = ephemeral == true,
         offsetSeconds = 0,
         resumable = resumable == true,
-        headers = emptyMap(),
+        // G1: the server's own per-URL headers, parsed — never emptyMap()
+        // by construction any more. Empty when the server sent none, which
+        // keeps the old behaviour exactly.
+        headers = httpHeaders,
         tracks = tracks.map { it.toDomain() },
         decrypt = decrypt,
     )

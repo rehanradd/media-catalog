@@ -222,6 +222,9 @@ object V1CatalogMapper {
                     linkScore = rendition.score,
                     scoreScale = rendition.scoreScale,
                     ephemeral = rendition.assessment.ephemeral,
+                    // G1: the link's own per-URL headers, when the wire
+                    // served any — empty otherwise, exactly as before.
+                    headers = rendition.headers,
                 )
             }
         return PlayBundle(
@@ -258,6 +261,8 @@ object V1CatalogMapper {
             qualityLabel = "",
             ephemeral = stream.expiresIn != null || source.isEphemeral,
             decrypt = stream.decrypt,
+            // G1: the resolve answer's own per-URL headers, when it sent any.
+            headers = stream.headers,
         )
     }
 

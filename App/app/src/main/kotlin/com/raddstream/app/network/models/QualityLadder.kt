@@ -48,6 +48,14 @@ data class LadderLink(
     /** Client-side decrypt scheme ("aes-ctr") when this copy's bytes are
      * ciphertext the app must decrypt on-device. Null/absent = plain bytes. */
     val decrypt: String? = null,
+    /**
+     * G1 (9 Dec 2026): the per-URL request headers the server served for
+     * this rung's winning copy (`Referer`, `Origin`, `Cookie`, …) — the
+     * player sends them verbatim. Absent on every ladder the server has
+     * sent so far, so an empty map keeps the old behaviour exactly.
+     */
+    @SerializedName("http_headers")
+    val httpHeaders: Map<String, String> = emptyMap(),
 ) {
     val bestUrl: String? get() = playUrl?.trim()?.takeIf { WireText.isHttpUrl(it) }
     val isEphemeral: Boolean get() = isTemporary == true

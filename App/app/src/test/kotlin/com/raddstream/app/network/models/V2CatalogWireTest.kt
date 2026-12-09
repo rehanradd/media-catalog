@@ -331,6 +331,32 @@ class V2CatalogWireTest {
     }
 
     @Test
+    fun `a play candidate carries the server's per-URL headers into the rendition`() {
+        // G1 (9 Dec 2026): V2Wire used to hard-code headers = emptyMap()
+        // here — a header-gated link (KissKH Referer, vidrock Origin)
+        // could never play. The wire's http_headers now ride the
+        // rendition's PlaybackInfo.httpHeaders verbatim.
+        val candidate = gson.fromJson(
+            """{"link_id": 5, "stream_id": "s.x", "playable": true,
+                "http_headers": {"Referer": "https://example.com/", "Origin": "https://example.com"}}""",
+            WirePlayCandidate::class.java,
+        )
+        assertEquals(
+            mapOf("Referer" to "https://example.com/", "Origin" to "https://example.com"),
+            candidate.toDomain(baseUrl, "1080p").httpHeaders,
+        )
+    }
+
+    @Test
+    fun `a play candidate with no headers keeps the old empty behaviour`() {
+        val candidate = gson.fromJson(
+            """{"link_id": 5, "stream_id": "s.x", "playable": true}""",
+            WirePlayCandidate::class.java,
+        )
+        assertEquals(emptyMap<String, String>(), candidate.toDomain(baseUrl, "1080p").httpHeaders)
+    }
+
+    @Test
     fun `a resolve answer carries the decrypt fields`() {
         val resp = gson.fromJson(
             """{"ok": true, "stream_id": "s.mega", "decrypt": "aes-ctr",

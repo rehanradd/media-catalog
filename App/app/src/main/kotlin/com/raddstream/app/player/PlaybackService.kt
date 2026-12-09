@@ -34,6 +34,7 @@ import com.raddstream.app.data.Telemetry
 import com.raddstream.app.data.probe.ProbePlaybackGate
 import com.raddstream.app.data.cache.ConnectivityProbe
 import com.raddstream.app.data.cache.MediaDownloadCache
+import com.raddstream.app.http.HeaderAwareHttpDataSourceFactory
 import com.raddstream.app.diagnostics.DiagnosticsBus
 import com.raddstream.app.diagnostics.DiagnosticsSeverity
 import com.raddstream.app.diagnostics.PostHealthOutcome
@@ -343,6 +344,19 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(MEDIA_CONNECT_TIMEOUT_MS)
             .setReadTimeoutMs(MEDIA_READ_TIMEOUT_MS)
+        // G1 (9 Dec 2026): the per-URL headers the server served for the
+        // rendition now playing ride every request this factory makes —
+        // manifest, segments, and the follow-up request after our
+        // redirector's 302 (a 302 cannot inject headers itself, so the
+        // client must carry them). The resolver reads the live active
+        // rendition at request time, so a quality switch or a silent
+        // failover hop changes the headers with the rendition — no
+        // factory rebuild, no stale copy. A rendition the server sent no
+        // headers for resolves to empty, exactly as before.
+        val headerAwareHttpFactory = HeaderAwareHttpDataSourceFactory(
+            delegate = httpFactory,
+            resolver = { store.activeRendition()?.playback?.httpHeaders.orEmpty() },
+        )
         // Local playback: a finished download is a `content://` (MediaStore) or
         // `file://` URI, not an HTTP address. Handing DefaultHttpDataSource a
         // content URI makes ExoPlayer fail before the first frame, so all reads
@@ -377,7 +391,7 @@ class PlaybackService : MediaSessionService() {
             this,
             MediaDownloadCache.playbackFactory(
                 this,
-                PlaybackCache.cachingFactory(this, httpFactory),
+                PlaybackCache.cachingFactory(this, headerAwareHttpFactory),
             ),
         )
         dataUsageListener?.let { dataFactory.setTransferListener(it) }

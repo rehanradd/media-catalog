@@ -13,6 +13,7 @@ import com.raddstream.app.data.CrashRecorder
 import com.raddstream.app.data.cache.MegaProxyHolder
 import com.raddstream.app.data.cache.MegaStartError
 import com.raddstream.app.data.cache.RetryPolicy
+import com.raddstream.app.http.UrlHeaderRegistry
 import com.raddstream.app.network.ApiProvider
 import com.raddstream.app.network.buildRaddGson
 import com.raddstream.app.network.downloadRedirectUrl
@@ -632,6 +633,13 @@ class DeviceDownloadsRepository @Inject constructor(
                 syncAccountRepository.currentVipPass(),
             )
         }
+        // G1 (9 Dec 2026): the resolve answer's own per-URL headers ride
+        // this download — registered against the exact URL the service
+        // will fetch, so the single-connection and segmented paths send
+        // them. In-memory only: a restart forgets them and the download
+        // fetches exactly as before. A loopback decrypt-proxy URL
+        // registers nothing (see UrlHeaderRegistry.register).
+        UrlHeaderRegistry.shared.register(downloadUrl, meta.headers)
         val entry = DeviceDownloadEntity(
             id = UUID.randomUUID().toString(),
             handle = handle,

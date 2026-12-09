@@ -1,5 +1,9 @@
 package com.raddstream.app.data.cache
 
+import com.raddstream.app.http.CookieSessionStore
+import com.raddstream.app.http.UrlHeaderRegistry
+import com.raddstream.app.http.applyPerItemHeaders
+import com.raddstream.app.http.harvestFrom
 import com.raddstream.app.player.GATE_REFUSED_HTTP_STATUS
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -48,15 +52,24 @@ class HlsAheadBuffer(
      * @param workDir private directory holding this resource's segments + `local.m3u8`.
      * @param startSegmentIndex playhead segment; we buffer from here forward.
      * @param aheadSegments how many segments to keep ahead of the playhead.
+     * @param headers G1 (9 Dec 2026): the per-URL headers the server served
+     *   for this link — sent with the playlist fetch and with every segment
+     *   fetch (segments resolve against the playlist host, so the
+     *   manifest's headers are the segment's headers too). Empty means
+     *   "look the manifest URL up in the in-memory header registry" (the
+     *   keep/preview seed registered them there); a URL with nothing
+     *   registered fetches exactly as before.
      */
     suspend fun run(
         manifestUrl: String,
         workDir: File,
         startSegmentIndex: Int,
         aheadSegments: Int,
+        headers: Map<String, String> = emptyMap(),
     ): Result = withContext(Dispatchers.IO) {
         if (!workDir.exists()) workDir.mkdirs()
-        val loaded = loadMediaPlaylist(manifestUrl)
+        val manifestHeaders = headers.ifEmpty { UrlHeaderRegistry.shared.resolve(manifestUrl) }
+        val loaded = loadMediaPlaylist(manifestUrl, manifestHeaders)
         if (loaded.gated) {
             return@withContext Result(
                 emptyList(), emptySet(), null,
@@ -93,7 +106,7 @@ class HlsAheadBuffer(
             // asked for: our redirector 302s, and a relative segment ref belongs to the
             // final playlist URL, never to /api/v1/stream.
             val url = resolveUrl(media.finalUrl, seg.uri)
-            when (val outcome = downloadSegment(url, localFile)) {
+            when (val outcome = downloadSegment(url, localFile, manifestHeaders)) {
                 SegmentOutcome.Saved -> covered.add(seg.index)
                 SegmentOutcome.Dead -> {
                     lastError = "segment_404"
@@ -126,12 +139,19 @@ class HlsAheadBuffer(
 
     private enum class SegmentOutcome { Saved, Dead, Failed, Cancelled }
 
-    private suspend fun downloadSegment(url: String, dest: File): SegmentOutcome {
+    private suspend fun downloadSegment(
+        url: String,
+        dest: File,
+        headers: Map<String, String> = emptyMap(),
+    ): SegmentOutcome {
         val tmp = File(dest.absolutePath + ".part")
-        val request = Request.Builder().url(url).build()
+        val request = Request.Builder().url(url)
+            .applyPerItemHeaders(headers, url)
+            .build()
         var response: okhttp3.Response? = null
         try {
             response = client.newCall(request).execute()
+            CookieSessionStore.shared.harvestFrom(url, response)
             if (response.code == 403 || response.code == 404 || response.code == 410) {
                 return SegmentOutcome.Dead
             }
@@ -161,14 +181,16 @@ class HlsAheadBuffer(
     }
 
     /** Fetch a media playlist; if the URL is a master, descend to the highest-bandwidth variant. */
-    private suspend fun loadMediaPlaylist(url: String): ManifestLoad {
-        val first = fetchText(url)
+    private suspend fun loadMediaPlaylist(url: String, headers: Map<String, String> = emptyMap()): ManifestLoad {
+        val first = fetchText(url, headers)
         if (first.gated) return ManifestLoad(null, gated = true)
         val firstPlaylist = first.playlist ?: return ManifestLoad(null, gated = false)
         if (!HlsPlaylist.isMaster(firstPlaylist.text)) return ManifestLoad(firstPlaylist, gated = false)
         val variant = pickVariantUrl(firstPlaylist.text, firstPlaylist.finalUrl)
             ?: return ManifestLoad(firstPlaylist, gated = false)
-        val second = fetchText(variant)
+        // The variant is a second playlist of the same link: it carries
+        // the same per-URL headers as the master.
+        val second = fetchText(variant, headers)
         if (second.gated) return ManifestLoad(null, gated = true)
         return ManifestLoad(second.playlist ?: firstPlaylist, gated = false)
     }
@@ -179,11 +201,14 @@ class HlsAheadBuffer(
     /** One text fetch: the playlist when the fetch succeeded, and whether it was gate-refused. */
     private data class TextFetch(val playlist: FetchedPlaylist?, val gated: Boolean)
 
-    private suspend fun fetchText(url: String): TextFetch {
-        val request = Request.Builder().url(url).build()
+    private suspend fun fetchText(url: String, headers: Map<String, String> = emptyMap()): TextFetch {
+        val request = Request.Builder().url(url)
+            .applyPerItemHeaders(headers, url)
+            .build()
         var response: okhttp3.Response? = null
         return try {
             response = client.newCall(request).execute()
+            CookieSessionStore.shared.harvestFrom(url, response)
             if (response.isSuccessful) {
                 val body = response.body?.string() ?: return TextFetch(null, gated = false)
                 // The URL the bytes actually came from: after our redirector's 302 this

@@ -366,6 +366,10 @@ data class PlaybackBundle(
             resumable: Boolean = false,
             ephemeral: Boolean = false,
             backupHandles: List<String> = emptyList(),
+            // G1 (9 Dec 2026): the per-URL headers the server served for
+            // this handle — the player sends them verbatim. Empty when the
+            // caller has none, which keeps the old behaviour exactly.
+            headers: Map<String, String> = emptyMap(),
         ): PlaybackBundle {
             val classified = LinkClassification.classify(
                 SourceDetail(
@@ -396,6 +400,7 @@ data class PlaybackBundle(
                             ephemeral = ephemeral,
                             protocol = classified.protocol.wire,
                             backupStreamIds = backupHandles.filter { it.isNotBlank() },
+                            httpHeaders = headers,
                         ),
                     ),
                 ),
@@ -453,6 +458,9 @@ data class PlaybackBundle(
                         playabilityWire = classified.playability.wire,
                         protocol = if (rung.isHls == true) "hls" else classified.protocol.wire,
                         backupStreamIds = rung.backupHandles.filter { it.isNotBlank() },
+                        // G1: the rung's own per-URL headers ride the
+                        // rendition — empty when the server sent none.
+                        httpHeaders = rung.headers,
                     ),
                 )
             }
@@ -518,6 +526,8 @@ data class PlaybackBundle(
                             ephemeral = candidate.ephemeral,
                             protocol = cls.protocol.wire,
                             score = candidate.score,
+                            // G1: the candidate's own per-URL headers.
+                            httpHeaders = candidate.headers,
                         ),
                         tracks = TracksInfo(subtitles = candidate.tracks),
                     )
@@ -554,6 +564,8 @@ data class StreamCandidate(
     val score: Int = 0,
     val resumable: Boolean = false,
     val ephemeral: Boolean = false,
+    /** G1: the per-URL request headers the server served for this link. */
+    val headers: Map<String, String> = emptyMap(),
     /** Subtitle tracks the server harvested for this link (Gap A3). */
     val tracks: List<SubtitleTrackInfo> = emptyList(),
 )
