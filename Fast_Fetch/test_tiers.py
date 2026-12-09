@@ -365,7 +365,7 @@ class PublicShapeTests(unittest.TestCase):
         for service in ("vidrift", "vidbolt", "filmu", "iqsmart", "cineverse",
                         "streamtape", "stream", "streamwish", "mixdrop", "voe",
                         "vidhide", "1xplayer", "uploadflix", "vidout",
-                        "mxdrop", "animahd-player"):
+                        "mxdrop", "animahd-player", "streamhg", "earnvids"):
             view = viewer.link_view(link(playback_type="iframe", service=service),
                                     "http://our.box")
             self.assertEqual(view["kind"], "resolve", service)

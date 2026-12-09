@@ -146,11 +146,14 @@ _EMBED_SERVICES = {
 # through the old vidmmo.com page scrape — the m3u8 there is a
 # same-for-every-title stub on a DNS-dead host. doodstream IS present since
 # Phase C item 6 (unwrap_doodstream — fixture-tested only, not live-verified).
+# streamhg/earnvids rows saved direct (hanerix/callistanise player pages)
+# resolve through the Stage-1 VidHide decoder (H3, 2026-12-09), so they
+# join the set on the same membership rule as the other Stage-1 backends.
 _SERVER_RESOLVABLE_SERVICES = frozenset({
     "cineverse", "vidrift", "vidbolt", "filmu", "iqsmart",
     "streamtape", "stream", "streamwish", "mixdrop", "voe", "vidhide",
     "1xplayer", "uploadflix", "vidout", "doodstream",
-    "mxdrop", "animahd-player",
+    "mxdrop", "animahd-player", "streamhg", "earnvids",
 })
 _BRIDGE_SERVICES = {
     "shortink", "shortlink", "linkvertise", "ezylink", "vlink", "shrinkme", "urlshort",

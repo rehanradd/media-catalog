@@ -228,6 +228,45 @@ def _ok_file_probe(url, referer, kind):
             "resumable": True, "renditions": [], "failure": None}
 
 
+# --- VidHide family (EarnVids + StreamHG, H3 2026-12-09) -------------------
+# All values are FAKE — the shape is the measured live shape, the tokens
+# are not. The packer below builds the packed block the player ships.
+EV_EMBED_URL = "https://callistanise.com/embed/fakecode01"
+EV_ENTRY_URL = "https://minochinos.com/embed/fakecode01"
+SHG_EMBED_URL = "https://hanerix.com/e/fakecode02"
+
+_VIDHIDE_HLS2 = ("https://TOKENFAKE01.cdn-example.com/hls2/01/08855/"
+                 "CODEFAKE01_,l,n,h,.urlset/master.m3u8?t=SIGFAKE02"
+                 "&start=1796783100&end=129600&f=44276834&srv=SRVFAKE01")
+_VIDHIDE_HLS3 = "https://example.com/hls3/master.m3u8"
+_VIDHIDE_HLS4 = "/stream/SIGFAKE01/HASHFAKE01/1796826300/44276834/master.m3u8"
+_VIDHIDE_PLAIN = (
+    'var links={"hls4":"' + _VIDHIDE_HLS4 + '",'
+    '"hls3":"' + _VIDHIDE_HLS3 + '",'
+    '"hls2":"' + _VIDHIDE_HLS2 + '"};'
+)
+_VIDHIDE_WORDS = ["links", "hls4", "hls3", "hls2", "stream", "master", "m3u8",
+                  "https", "cdn", "example", "com", "urlset", "var"]
+
+
+def _pack_vidhide_page(hls2=_VIDHIDE_HLS2):
+    """Pack ``_VIDHIDE_PLAIN`` the way the player ships it (Dean Edwards
+    p,a,c,k packer, base 36). ``hls2=None`` drops the hls2 tier."""
+    source = _VIDHIDE_PLAIN
+    if hls2 is None:
+        source = source.replace(',"hls2":"' + _VIDHIDE_HLS2 + '"', "")
+    payload = source
+    for i, word in enumerate(_VIDHIDE_WORDS):
+        payload = payload.replace(word, "\x00%d\x00" % i)
+    for i in range(len(_VIDHIDE_WORDS)):
+        payload = payload.replace("\x00%d\x00" % i,
+                                  current_hosts._b36(i, 36))
+    return ("eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace("
+            "new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p}"
+            "('%s',36,%d,'%s'.split('|'))"
+            % (payload, len(_VIDHIDE_WORDS), "|".join(_VIDHIDE_WORDS)))
+
+
 class StubFetch:
     """URL -> FetchResult map; records every call (url, kwargs)."""
 
@@ -1529,6 +1568,151 @@ class DefaultFetchDeadlineTests(unittest.TestCase):
                 current_hosts.default_fetch("https://example.com/x")
                 self.assertLessEqual(seen.get("timeout"), 2.0)
                 self.assertGreater(seen.get("timeout"), 1.0)
+
+
+class VidhideFamilyTests(unittest.TestCase):
+    """EarnVids + StreamHG packed-table decode (H3, 2026-12-09, P0).
+
+    One decoder serves both hosts: the embed page carries a Dean Edwards
+    packed block whose ``links`` object already holds the assembled file
+    URLs. Fixtures are SYNTHETIC — a tiny packer in the test builds the
+    packed block from fake tokens, so no live token/epoch/hash/sig is ever
+    banked in the repo. The shapes (packed block, ``links`` keys, hls2
+    CDN URL with ``_,l,n,h,.urlset`` path, relative hls4 ``/stream/``
+    URL) are the measured live shapes from the 2026-12-09 VM probes:
+
+    - EarnVids: minochinos.com/embed/<code> 301s to
+      callistanise.com/embed/<code>; StreamHG: hanerix.com/e/<code>.
+    - hls2 is preferred over hls4: the hls4 master answers 200 but its
+      variant playlists serve ad-pixel PNG segments (755/755 on
+      tiktokcdn); hls2 serves real MPEG-TS segments. The browser player
+      itself falls back hls4 -> hls3 -> hls2 on error.
+    - ``t``/``s``/epoch rotate on every page load, so the decoder always
+      parses the live page fresh — nothing here is a banked URL.
+    """
+
+    def test_unpacker_decodes_synthetic_packed_links(self):
+        page = "<html><head><script>" + _pack_vidhide_page() + "</script></head></html>"
+        unpacked = current_hosts.unpack_packer(page)
+        self.assertEqual(unpacked, _VIDHIDE_PLAIN)
+        links = current_hosts.extract_hls_links(unpacked)
+        self.assertEqual(links["hls2"], _VIDHIDE_HLS2)
+        self.assertEqual(links["hls4"], _VIDHIDE_HLS4)
+
+    def test_vidhide_prefers_hls2_over_hls4(self):
+        fetch = StubFetch({EV_EMBED_URL: _html(
+            "<html><head><script>" + _pack_vidhide_page() + "</script></head></html>",
+            final_url=EV_EMBED_URL)})
+        backend, cands, failure = current_hosts._unwrap_vidhide_page(
+            EV_EMBED_URL, fetch, "earnvids")
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(backend, "earnvids")
+        self.assertEqual(cands[0]["url"], _VIDHIDE_HLS2)
+        self.assertEqual(cands[0]["kind_hint"], "playlist")
+        self.assertEqual(cands[-1]["url"],
+                         "https://callistanise.com" + _VIDHIDE_HLS4)
+
+    def test_vidhide_resolves_relative_links_against_final_url(self):
+        # Entry domain 301s to the player host: the fetch's final_url is
+        # the player page, so a relative hls4 resolves against it, not
+        # against the entry domain.
+        fetch = StubFetch({EV_ENTRY_URL: _html(
+            "<html><head><script>" + _pack_vidhide_page(hls2=None) + "</script></head></html>",
+            final_url=EV_EMBED_URL)})
+        _backend, cands, failure = current_hosts._unwrap_vidhide_page(
+            EV_ENTRY_URL, fetch, "earnvids")
+        self.assertIsNone(failure)
+        self.assertEqual(len(cands), 2)
+        self.assertEqual(cands[-1]["url"],
+                         "https://callistanise.com" + _VIDHIDE_HLS4)
+
+    def test_vidhide_page_without_links_is_unverified(self):
+        fetch = StubFetch({SHG_EMBED_URL: _html("<html><body>No player here.</body></html>")})
+        backend, cands, failure = current_hosts._unwrap_vidhide_page(
+            SHG_EMBED_URL, fetch, "streamhg")
+        self.assertEqual((backend, cands, failure),
+                         ("streamhg", [], "unverified"))
+
+    def test_vidhide_403_is_blocked(self):
+        fetch = StubFetch({EV_EMBED_URL: _html("", status=403)})
+        backend, cands, failure = current_hosts._unwrap_vidhide_page(
+            EV_EMBED_URL, fetch, "earnvids")
+        self.assertEqual((backend, cands, failure),
+                         ("earnvids", [], "blocked"))
+
+    def test_hanerix_wrapper_keeps_two_tuple_shape(self):
+        fetch = StubFetch({SHG_EMBED_URL: _html(
+            "<html><head><script>" + _pack_vidhide_page() + "</script></head></html>",
+            final_url=SHG_EMBED_URL)})
+        cands, failure = current_hosts._unwrap_hanerix_page(SHG_EMBED_URL, fetch)
+        self.assertIsNone(failure)
+        self.assertEqual(cands[0]["url"], _VIDHIDE_HLS2)
+
+    def test_classify_vidhide_family(self):
+        cases = (
+            ("https://callistanise.com/embed/abc123", "earnvids"),
+            ("https://minochinos.com/embed/abc123", "earnvids"),
+            ("https://morencius.com/embed/abc123", "earnvids"),
+            ("https://hanerix.com/e/abc123", "streamhg"),
+            ("https://multimoviesshg.com/e/abc123", "streamhg"),
+            ("https://ww547.multimoviesshg.com/?tkn=abc123", "streamhg"),
+            ("https://streams.iqsmartgames.com/embed/movie/123", "streamhg"),
+        )
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(current_hosts.classify_backend(url), expected)
+
+    def test_classify_lookalikes_stay_unknown(self):
+        for url in (
+            "https://notcallistanise.com/embed/abc123",
+            "https://callistanise.com.evil.example/embed/abc123",
+            "https://hanerix.example.com/e/abc123",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(current_hosts.classify_backend(url), "unknown")
+
+    def test_streamhg_dispatch_direct_page_vs_iqsmart_chain(self):
+        with mock.patch.object(current_hosts, "_unwrap_vidhide_page",
+                               return_value=("streamhg", [], None)) as vidhide, \
+                mock.patch.object(current_hosts, "_unwrap_iqsmart",
+                                  return_value=("streamhg", [], None)) as iqsmart:
+            current_hosts._unwrap_streamhg(SHG_EMBED_URL, StubFetch({}))
+            vidhide.assert_called_once()
+            self.assertFalse(iqsmart.called)
+            vidhide.reset_mock()
+            current_hosts._unwrap_streamhg(
+                "https://streams.iqsmartgames.com/embed/movie/123", StubFetch({}))
+            iqsmart.assert_called_once()
+            self.assertFalse(vidhide.called)
+
+    def test_resolve_copy_earnvid_end_to_end(self):
+        fetch = StubFetch({EV_EMBED_URL: _html(
+            "<html><head><script>" + _pack_vidhide_page() + "</script></head></html>",
+            final_url=EV_EMBED_URL)})
+
+        def probe(url, referer, kind):
+            # Only the real-media tier passes: the hls4 decoy fails.
+            if url == _VIDHIDE_HLS2:
+                return _ok_probe(url, referer, kind)
+            return {"ok": False, "kind": kind or "playlist", "mime": None,
+                    "size": None, "resumable": False, "renditions": [],
+                    "failure": "unverified"}
+
+        result = current_hosts.resolve_copy(EV_EMBED_URL, fetch=fetch, probe=probe)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["backend"], "earnvids")
+        self.assertEqual(result["url"], _VIDHIDE_HLS2)
+        self.assertTrue(result["temporary"])
+
+    def test_resolve_copy_direct_hanerix_end_to_end(self):
+        fetch = StubFetch({SHG_EMBED_URL: _html(
+            "<html><head><script>" + _pack_vidhide_page() + "</script></head></html>",
+            final_url=SHG_EMBED_URL)})
+        result = current_hosts.resolve_copy(SHG_EMBED_URL, fetch=fetch,
+                                            probe=_ok_probe)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["backend"], "streamhg")
+        self.assertEqual(result["url"], _VIDHIDE_HLS2)
 
 
 if __name__ == "__main__":

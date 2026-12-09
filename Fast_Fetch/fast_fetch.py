@@ -13688,7 +13688,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                                        probe_media as _ch_probe)
             _cached_backend = _ch_backend(src["final_url"],
                                           src.get("source_url") or "")
-            if _cached_backend in ("streamhg", "vidrift", "vidbolt", "vidly",
+            if _cached_backend in ("streamhg", "earnvids", "vidrift", "vidbolt", "vidly",
                                    "vibuxer", "pixeldrain", "fastdl-beer",
                                    "hubdrive", "megaup", "bbupload",
                                    "1fichier"):
@@ -13971,7 +13971,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
             _hit_backend = _ch_hit_backend(source_u, cached_u)
         except Exception:
             _hit_backend = "unknown"
-        stage1_tried = _hit_backend in ("streamhg", "modiplay", "vidrift",
+        stage1_tried = _hit_backend in ("streamhg", "earnvids", "modiplay", "vidrift",
                                         "vidbolt", "vidly", "vibuxer",
                                         "pixeldrain", "fastdl-beer",
                                         "hubdrive", "megaup", "bbupload",
@@ -13994,7 +13994,7 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 from current_hosts import (classify_backend as _ch_backend2,
                                            resolve_copy as _ch_resolve)
                 _dispatch_backend = _ch_backend2(source_u, cached_u)
-                if _dispatch_backend in ("streamhg", "modiplay", "vidrift",
+                if _dispatch_backend in ("streamhg", "earnvids", "modiplay", "vidrift",
                                          "vidbolt", "vidly", "vibuxer",
                                          "pixeldrain", "fastdl-beer",
                                          "hubdrive", "megaup", "bbupload",

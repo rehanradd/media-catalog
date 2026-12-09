@@ -126,7 +126,7 @@ def _total_size_from_headers(headers, status) -> int | None:
 #: Backends this module can resolve. "modiplay" is a front-end, not a
 #: backend: resolve_copy returns the backend it actually resolved to.
 STAGE1_BACKENDS = frozenset({
-    "streamhg", "vidrift", "vidbolt", "vidly", "vibuxer",
+    "streamhg", "earnvids", "vidrift", "vidbolt", "vidly", "vibuxer",
     "pixeldrain", "fastdl-beer", "vidara", "hubdrive", "megaup",
     "bbupload", "1fichier", "hubcdn",
 })
@@ -134,6 +134,7 @@ STAGE1_BACKENDS = frozenset({
 #: Independence groups: two copies in one group are one backup, not two.
 INDEPENDENCE_GROUP = {
     "streamhg": "streamhg",
+    "earnvids": "earnvids",
     "vidrift": "vidrift",
     "vidbolt": "rousav",
     "vidly": "rousav",
@@ -150,7 +151,7 @@ INDEPENDENCE_GROUP = {
 
 #: Watch tie-break order between backends (only after probe evidence).
 WATCH_PREFERENCE = (
-    "streamhg", "vidrift", "vidbolt", "vidly", "vibuxer",
+    "streamhg", "earnvids", "vidrift", "vidbolt", "vidly", "vibuxer",
     "vidara", "pixeldrain", "hubcdn", "fastdl-beer", "hubdrive", "megaup",
     "bbupload", "1fichier",
 )
@@ -567,6 +568,22 @@ def classify_backend(url_a: str = "", url_b: str = "") -> str:
             return "streamhg"
         if host == "pro.iqsmartgames.com" and path.startswith("/evid/"):
             return "streamhg"
+        # VidHide family, direct player pages (H3, 2026-12-09): StreamHG's
+        # episode player lives on hanerix.com, its movie entry on
+        # multimoviesshg.com (incl. the tokenised wwNNN challenge
+        # subdomains, which land on the same player page). EarnVids'
+        # player lives on callistanise.com; minochinos/morencius are
+        # entry domains that 301 to it, so they classify the same way and
+        # the fetch follows the redirect to the player host.
+        if host == "hanerix.com":
+            return "streamhg"
+        if host == "multimoviesshg.com" or host.endswith(
+                ".multimoviesshg.com"):
+            return "streamhg"
+        if host == "callistanise.com":
+            return "earnvids"
+        if host in ("minochinos.com", "morencius.com"):
+            return "earnvids"
         if "modiplay" in host:
             return "modiplay"
         if host == "vibuxer.com" or host.endswith(".vibuxer.com"):
@@ -750,26 +767,68 @@ def _unwrap_iqsmart(saved_url: str, fetch) -> tuple:
     return "streamhg", [], "unverified"
 
 
-def _unwrap_hanerix_page(hanerix_url: str, fetch) -> tuple:
-    """hanerix player page -> unpacked hls master candidates."""
-    page = fetch(hanerix_url)
+#: VidHide-family link preference (H3, 2026-12-09): hls2 first. Measured
+#: live from the VM on both hosts: the hls4 master answers 200 with
+#: 480/720/1080 renditions, but every variant playlist serves ad-pixel PNG
+#: segments (755/755 on tiktokcdn, 0 real media) — hls4 is a decoy for a
+#: headless fetch. The hls2 CDN master serves real MPEG-TS segments (0x47
+#: sync, PAT/PMT) on both EarnVids and StreamHG. The browser player itself
+#: falls back hls4 -> hls3 -> hls2 on error, so hls2-first is the player's
+#: own fallback destination, reached directly.
+_VIDHIDE_LINK_ORDER = ("hls2", "hls3", "hls4")
+
+
+def _unwrap_vidhide_page(player_url: str, fetch, backend: str) -> tuple:
+    """VidHide-family player page (EarnVids/StreamHG) -> HLS candidates.
+
+    One decoder serves both hosts: the embed page carries a Dean Edwards
+    packed block whose ``links`` object already holds the assembled file
+    URLs (hls2/hls3/hls4) — the packed ``urlset`` table (code, server-id,
+    token, epoch, hash, sig) is the mint material, but the page ships the
+    assembled URLs, so the decoder unpacks and reads them instead of
+    re-deriving the assembly. Everything is parsed fresh per title: the
+    ``t``/``s``/epoch values rotate on every page load (a fresh load ~40
+    min after the first capture already carried new values), so no URL is
+    ever banked — resolve_copy probes the fresh master and the caller
+    re-mints at play time. Relative links resolve against the fetched
+    (post-redirect) page URL, so a rotating entry domain that 301s to the
+    player host still resolves.
+    """
+    page = fetch(player_url)
     if page.status != 200:
-        return [], ("blocked" if page.status == 403 else
-                    "transport" if page.status == 0 else "unverified")
+        return backend, [], ("blocked" if page.status == 403 else
+                            "transport" if page.status == 0 else "unverified")
     unpacked = unpack_packer(page.text()) or page.text()
     links = extract_hls_links(unpacked)
+    base = page.final_url or player_url
     candidates = []
-    for key in ("hls4", "hls3", "hls2"):
+    for key in _VIDHIDE_LINK_ORDER:
         value = links.get(key) or ""
         if not value:
             continue
-        full = value if value.startswith("http") else (
-            "https://hanerix.com" + value)
-        candidates.append({"url": full, "referer": hanerix_url,
+        full = value if value.startswith("http") else urllib.parse.urljoin(
+            base, value)
+        candidates.append({"url": full, "referer": base,
                            "kind_hint": "playlist"})
     if candidates:
-        return candidates, None
-    return [], "unverified"
+        return backend, candidates, None
+    return backend, [], "unverified"
+
+
+def _unwrap_hanerix_page(hanerix_url: str, fetch) -> tuple:
+    """Backward-compatible 2-tuple wrapper for the iqsmart expansion site."""
+    _backend, candidates, failure = _unwrap_vidhide_page(
+        hanerix_url, fetch, "streamhg")
+    return candidates, failure
+
+
+def _unwrap_streamhg(saved_url: str, fetch) -> tuple:
+    """StreamHG by saved host: direct player page vs the iqsmart chain."""
+    host = _host_of(saved_url)
+    if (host in ("hanerix.com", "multimoviesshg.com")
+            or host.endswith(".multimoviesshg.com")):
+        return _unwrap_vidhide_page(saved_url, fetch, "streamhg")
+    return _unwrap_iqsmart(saved_url, fetch)
 
 
 _MODIPLAY_SERVER_ORDER = {"streamhg": 0, "vidrift": 1, "bingr": 1, "vidara": 2}
@@ -1626,7 +1685,10 @@ def resolve_copy(saved_url: str, fetch=default_fetch, probe=None) -> dict:
     probe_fn = probe or (lambda u, r, k: probe_media(u, r, k, fetch=fetch))
     backend0 = classify_backend(saved_url)
     if backend0 == "streamhg":
-        backend, candidates, failure = _unwrap_iqsmart(saved_url, fetch)
+        backend, candidates, failure = _unwrap_streamhg(saved_url, fetch)
+    elif backend0 == "earnvids":
+        backend, candidates, failure = _unwrap_vidhide_page(
+            saved_url, fetch, "earnvids")
     elif backend0 == "modiplay":
         backend, candidates, failure = _unwrap_modiplay(saved_url, fetch)
     elif backend0 == "vidrift":
