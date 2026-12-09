@@ -323,3 +323,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** theneozen HLS — `checkpoints/20261209-theneozen-hls.md`.
 - **2026-12-09:** HarPal Geo via AMP — `checkpoints/20261209-harpalgeo-amp-hls.md`.
 - **2026-12-09:** animeworld WP-JSON / llms.txt guide-only harvest — `checkpoints/20261209-animeworld-wpjson-guide.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the photolinx /action envelope session (stacked onto lplaygo tip 9430bfa2), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** lplaygo P.A.C.K.E.R. unpack — `checkpoints/20261209-lplaygo-packer-unpack.md`.
+- **2026-12-09:** linkszilla domain move — `checkpoints/20261209-linkszilla-domain-move.md`.
+- **2026-12-09:** vidxone server-list poll — `checkpoints/20261209-vidxone-server-list.md`.
