@@ -995,6 +995,10 @@ internal fun deviceFailureReasonFor(errorKind: String?): String? = when (errorKi
     "transfer_failed" -> "The connection dropped. Retry to resume where it stopped."
     "incomplete_file" -> "The download stopped before it finished."
     "save_failed" -> "Could not save the file on this device. Check storage and retry."
+    // HLS-to-file (9 Dec 2026): the playlist is live, not finished — only a finished
+    // video can be saved as a file. A retry re-checks the playlist; a stream that has
+    // since finished saves then.
+    "not_vod" -> "Only finished videos can be saved as a file — this stream is still live."
     else -> null
 }
 

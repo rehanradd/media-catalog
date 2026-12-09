@@ -634,6 +634,19 @@ class DetailKeepRoutingTest {
         assertEquals(emptyList<String>(), choice?.remainingBackups)
     }
 
+    // ── HLS-to-file (9 Dec 2026): the explicit "Save as file" choice ──
+    //
+    // A genuine playlist (EngineHls) is the only target with anything to choose: the
+    // viewer picks "Keep in app" or "Save as file". A file keep has one path, and an
+    // HLS-file keep is already the choice made — neither offers the sheet again.
+
+    @Test
+    fun `the hls choice is offered only for the keep engine`() {
+        assertTrue(hlsFileChoiceOffered(KeepTarget.EngineHls))
+        assertFalse(hlsFileChoiceOffered(KeepTarget.DeviceFile))
+        assertFalse(hlsFileChoiceOffered(KeepTarget.HlsFile))
+    }
+
     @Test
     fun `a playing dash handle routes to the keep engine`() {
         val choice = playingKeepChoice(

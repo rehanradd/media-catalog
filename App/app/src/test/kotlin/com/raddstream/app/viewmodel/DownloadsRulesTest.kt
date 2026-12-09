@@ -344,6 +344,10 @@ class DownloadsRulesTest {
             "Could not save the file on this device. Check storage and retry.",
             deviceFailureReasonFor("save_failed"),
         )
+        assertEquals(
+            "Only finished videos can be saved as a file — this stream is still live.",
+            deviceFailureReasonFor("not_vod"),
+        )
         assertNull(deviceFailureReasonFor("something_new"))
         assertNull(deviceFailureReasonFor(null))
         // A raw backend string is not a kind: it maps to nothing, so the

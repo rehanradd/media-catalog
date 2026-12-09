@@ -10,6 +10,8 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import com.raddstream.app.data.CrashRecorder
+import com.raddstream.app.data.cache.CacheCoordinator
+import com.raddstream.app.data.cache.KeepIdentity
 import com.raddstream.app.data.cache.MegaProxyHolder
 import com.raddstream.app.data.cache.MegaStartError
 import com.raddstream.app.data.cache.RetryPolicy
@@ -54,6 +56,11 @@ object DeviceDownloadErrorKind {
     const val TRANSFER_FAILED = "transfer_failed"
     const val INCOMPLETE_FILE = "incomplete_file"
     const val SAVE_FAILED = "save_failed"
+    /**
+     * HLS-to-file (9 Dec 2026): the playlist is live, not finished — only a VOD playlist
+     * can be saved as a file, so the transfer refuses before any segment moves.
+     */
+    const val NOT_VOD = "not_vod"
 }
 
 /**
@@ -382,6 +389,23 @@ data class DeviceDownloadEntity(
      * refused — because the band they were enqueued for is unknown.
      */
     val band: String? = null,
+    /**
+     * HLS-to-file (9 Dec 2026): true when this row is a segmented playlist being saved
+     * as a real file by [HlsFileDownloader], not a single file. The service drives it
+     * down a different transfer path, and a resume re-resolves the playlist instead of
+     * Range-continuing a file. Gson tolerates the missing field on old persisted rows
+     * (false): every row enqueued before this field existed is a single file.
+     */
+    val hlsFile: Boolean = false,
+    /**
+     * HLS-to-file (9 Dec 2026): the per-stream headers for this download's playlist,
+     * segment and key fetches — fed from `PlaybackInfo.httpHeaders` at enqueue time
+     * (the fix #1 seam: the same source #1 wires into playback). Empty when the tap
+     * never played the rung, or until #1 lands — then the fetches send User-Agent
+     * only, exactly like the single-connection path today. Gson tolerates the missing
+     * field on old persisted rows (empty). Never logged, never shown.
+     */
+    val httpHeaders: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -680,6 +704,142 @@ class DeviceDownloadsRepository @Inject constructor(
         DeviceDownloadResult.Enqueued(entry.toUi())
     }
 
+    /**
+     * HLS-to-file (9 Dec 2026): enqueue a segmented playlist as a real public file, on
+     * the viewer's own "Save as file" choice — the ONLY way an HLS title becomes a device
+     * file. The mime gate in [enqueue] still refuses playlists as files; this is the
+     * explicit path around it, and it verifies the same things first: the handle
+     * resolves, the substitution (if any) is acceptable for the picked band, and the
+     * descriptor really is a playlist (not a file wearing an mpegurl mime — the 1-20
+     * rule, read through [KeepIdentity.linkKindFor], the same rule the detail screen
+     * routes on).
+     *
+     * The row starts with an unknown total (a playlist names no size — the service learns
+     * it segment by segment) and a provisional `.mp4` name (the real container is only
+     * known once the playlist is read: `.mp4` with an `#EXT-X-MAP` init segment, else
+     * `.ts` — the service renames it at completion). The row carries no backup handles:
+     * an HLS-file retry re-resolves the SAME handle, because a different copy is a
+     * different playlist and the signature resume is only valid for this one.
+     *
+     * [headers] are the per-stream headers for the playlist, segment and key fetches —
+     * fed from `PlaybackInfo.httpHeaders` by the caller (the fix #1 seam). A ciphertext
+     * copy (`aes-ctr`) is refused: its bytes need the decrypting proxy, and a playlist
+     * of ciphertext is not an HLS file.
+     */
+    suspend fun enqueueHlsFile(
+        handle: String,
+        title: String,
+        printLabel: String,
+        posterUrl: String? = null,
+        fileName: String? = null,
+        band: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        resolvedMeta: StreamResponse? = null,
+    ): DeviceDownloadResult = withContext(Dispatchers.IO) {
+        if (handle.isBlank()) return@withContext DeviceDownloadResult.Refused(
+            "This copy has no address to download.",
+        )
+        if (!hasWriteAccess()) return@withContext DeviceDownloadResult.NeedsPermission
+
+        val entries = load()
+        entries.firstOrNull { it.handle == handle && it.state != DeviceDownloadState.FAILED }
+            ?.let { existing ->
+                when (existing.state) {
+                    DeviceDownloadState.QUEUED ->
+                        runCatching { DownloadService.start(context, existing.id) }
+                    DeviceDownloadState.PAUSED, DeviceDownloadState.PARTIAL -> requestResume(existing.id)
+                    else -> Unit
+                }
+                return@withContext DeviceDownloadResult.Enqueued(existing.toUi())
+            }
+
+        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull()
+            ?: return@withContext DeviceDownloadResult.Refused(
+                "Connect to a catalog server before downloading.",
+            )
+        val meta = resolvedMeta
+            ?: runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
+        if (meta == null || !meta.success || meta.streamId == null) {
+            return@withContext DeviceDownloadResult.Refused(
+                "The server could not verify this copy just now. Try another version.",
+            )
+        }
+        if (!meta.substitutionAcceptableFor(handle, band)) {
+            return@withContext DeviceDownloadResult.Refused(
+                "This copy is no longer available; the server offered a different file instead. Try another version.",
+            )
+        }
+        if (meta.decrypt?.lowercase() == "aes-ctr") {
+            return@withContext DeviceDownloadResult.Refused(
+                "This copy cannot be saved as a file. Try another version.",
+            )
+        }
+        // The 1-20 rule, through the same mapping the detail screen routes on: only a
+        // genuine playlist takes the HLS-file path. A file wearing an mpegurl mime is
+        // a device file, not a playlist — it belongs to enqueue, not here.
+        if (KeepIdentity.linkKindFor(meta.mimeType, null, meta.kind, meta.fileSizeBytes) != CacheCoordinator.KIND_HLS) {
+            return@withContext DeviceDownloadResult.Refused(
+                "This copy is not a segmented stream, so it cannot be saved this way.",
+            )
+        }
+        // DL-1: the up-front fit check, on the floor only — a playlist names no size,
+        // so only the 500 MB floor is checked, never a guessed total.
+        when (val room = deviceFileFreeSpaceVerdict(externalFreeBytes(), null)) {
+            is DeviceFileSpaceVerdict.NotEnough -> return@withContext DeviceDownloadResult.Refused(
+                "Not enough space. This needs ${DownloadService.formatBytes(room.neededBytes)}, " +
+                    "you have ${DownloadService.formatBytes(room.freeBytes)} free.",
+            )
+            is DeviceFileSpaceVerdict.Ok -> Unit
+        }
+
+        val cleanTitle = title.trim().ifBlank { "Video" }.let {
+            if (it.equals(printLabel.trim(), ignoreCase = true)) "Video" else it
+        }
+        val cleanLabel = printLabel.trim()
+        val downloadUrl = withVipPass(
+            downloadRedirectUrl(baseUrl, handle),
+            syncAccountRepository.currentVipPass(),
+        )
+        val entry = DeviceDownloadEntity(
+            id = UUID.randomUUID().toString(),
+            handle = handle,
+            url = downloadUrl,
+            title = cleanTitle,
+            printLabel = cleanLabel,
+            // Provisional: the real container is only known once the playlist is read.
+            mimeType = "video/mp4",
+            fileName = fileName?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { verbatimFileName(it, entries) }
+                ?: uniqueFileName(cleanTitle, cleanLabel, "mp4", entries),
+            // Unknown until the playlist is parsed: the service learns it segment by
+            // segment and reports an estimate, never a guessed total.
+            bytesTotal = 0L,
+            state = DeviceDownloadState.QUEUED,
+            enqueuedAt = System.currentTimeMillis(),
+            attempts = 1,
+            posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+            // No backup failover: a different copy is a different playlist, and the
+            // signature resume is only valid for this handle's playlist.
+            backupHandles = emptyList(),
+            band = band?.trim()?.takeIf { it.isNotBlank() },
+            hlsFile = true,
+            httpHeaders = headers,
+        )
+        val updated = entries + entry
+        persist(updated)
+        emit(updated)
+        val started = runCatching { DownloadService.start(context, entry.id) }.isSuccess
+        if (!started) {
+            update(entry.id) {
+                it.copy(state = DeviceDownloadState.FAILED, error = "The system refused to start the download.")
+            }
+            return@withContext DeviceDownloadResult.Refused(
+                "The system would not start the download. Try again from the app.",
+            )
+        }
+        DeviceDownloadResult.Enqueued(entry.toUi())
+    }
+
     fun requestPause(id: String) {
         val current = load().firstOrNull { it.id == id } ?: return
         if (current.state != DeviceDownloadState.QUEUED &&
@@ -899,7 +1059,11 @@ class DeviceDownloadsRepository @Inject constructor(
                 handle = handle,
                 backupHandles = remainingBackups,
                 state = DeviceDownloadState.QUEUED,
-                bytesTotal = meta.fileSizeBytes?.takeIf { size -> size > 0 } ?: it.bytesTotal,
+                // HLS-to-file (9 Dec 2026): the resolve's file_size_bytes is the PLAYLIST's
+                // size (~1 KB), not the title's — applying it here would paint "1 KB" on
+                // a gigabyte download and clamp progress to 100%. An HLS-file row keeps
+                // an unknown total until the service re-parses the playlist.
+                bytesTotal = if (it.hlsFile) 0L else meta.fileSizeBytes?.takeIf { size -> size > 0 } ?: it.bytesTotal,
                 error = null,
                 errorKind = null,
                 // D12: a re-resolved retry is a fresh start — and a counted one.
@@ -1147,6 +1311,35 @@ class DeviceDownloadsRepository @Inject constructor(
         prefs.edit().remove(KEY_SEGMENTS + id).apply()
     }
 
+    /**
+     * HLS-to-file (9 Dec 2026): persist the playlist-signature resume proof for one
+     * download id — the signature + next segment + bytes (see [HlsFileCheckpoint]).
+     * The service saves it after every segment, so a pause, kill, or reboot resumes
+     * from the next un-fetched segment, never from zero.
+     */
+    internal fun saveHlsFileCheckpoint(id: String, checkpoint: HlsFileCheckpoint) {
+        prefs.edit().putString(KEY_HLS_FILE + id, checkpoint.encode()).apply()
+    }
+
+    /** The stored HLS-file checkpoint for one download id, or null when absent or corrupt. */
+    internal fun loadHlsFileCheckpoint(id: String): HlsFileCheckpoint? =
+        HlsFileCheckpoint.decode(prefs.getString(KEY_HLS_FILE + id, null))
+
+    /** Drop an HLS-file checkpoint — the download finished, failed hard, or was removed. */
+    internal fun clearHlsFileCheckpoint(id: String) {
+        prefs.edit().remove(KEY_HLS_FILE + id).apply()
+    }
+
+    /**
+     * HLS-to-file (9 Dec 2026): rename a finished HLS-file row to its real container —
+     * the enqueue-time name is provisional `.mp4` (the container is only known once the
+     * playlist is read), and a playlist with no `#EXT-X-MAP` init segment lands as `.ts`.
+     * The service renames the MediaStore row to match; this keeps the ledger honest.
+     */
+    internal fun updateHlsFileContainer(id: String, fileName: String, mimeType: String) {
+        update(id) { it.copy(fileName = fileName, mimeType = mimeType) }
+    }
+
     internal fun markReady(id: String, downloaded: Long, total: Long, localUri: String) {
         dropLiveRate(id)
         update(id) {
@@ -1176,6 +1369,9 @@ class DeviceDownloadsRepository @Inject constructor(
         // A restart from zero invalidates the segment journal too: its ranges
         // describe bytes of a download that no longer exists.
         clearSegmentJournal(id)
+        // HLS-to-file (9 Dec 2026): a restart from zero invalidates the playlist-signature
+        // checkpoint too — its segment index names bytes of a playlist that no longer exists.
+        clearHlsFileCheckpoint(id)
         // Smart downloader: a restart from zero discards the reused bytes
         // as well — they are no longer in the file.
         update(id) { it.copy(bytesDownloaded = 0L, reusedBytes = 0L) }
@@ -1197,6 +1393,7 @@ class DeviceDownloadsRepository @Inject constructor(
         persistedAt.remove(id)
         dropLiveRate(id)
         clearSegmentJournal(id)
+        clearHlsFileCheckpoint(id)
         persist(remaining)
         emit(remaining)
     }
@@ -1420,6 +1617,7 @@ class DeviceDownloadsRepository @Inject constructor(
         const val PREFS_NAME = "radd_device_downloads"
         const val KEY_ENTRIES = "entries"
         const val KEY_SEGMENTS = "segments:"
+        const val KEY_HLS_FILE = "hlsfile:"
         const val MAX_NAME_CHARS = 80
         const val PROGRESS_FLUSH_MS = 1_000L
     }

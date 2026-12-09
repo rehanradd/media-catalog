@@ -387,6 +387,17 @@ class DownloadService : Service() {
             return@withContext
         }
 
+        // HLS-to-file (9 Dec 2026): a segmented playlist the viewer chose to "Save as
+        // file" — the HLS-file transfer owns this row from here, never the segmented
+        // or single path below (both assume one byte-range file, and neither can read
+        // a playlist). The adoption above is a no-op for it (HLS never adopts watched
+        // bytes) and the Wi-Fi deferral above already ran, so a new HLS-file download
+        // on mobile data waits for Wi-Fi exactly like any other device file.
+        if (entry.hlsFile) {
+            downloadHlsFile(id, entry)
+            return@withContext
+        }
+
         // R3: a file big enough to split, on unmetered Wi-Fi, goes segmented —
         // parallel Range segments with a per-segment resume journal. A host
         // that will not do Range falls back to the single connection below.
@@ -465,6 +476,312 @@ class DownloadService : Service() {
         // Re-read: a seed above re-pointed the entry at the public file with
         // the prefix as its byte count, and downloadSingle resumes from that.
         downloadSingle(id, repo.entity(id) ?: entry)
+    }
+
+    /**
+     * HLS-to-file (9 Dec 2026): save a segmented playlist as a real public file. The
+     * transfer ([HlsFileDownloader]) fetches the playlist through our own download
+     * redirector, follows it to the highest-bandwidth variant, decrypts AES-128 in
+     * transit, and concatenates the segments into Movies/RaddStream. Progress is
+     * segment-based (the playlist names no size): the service reports a running
+     * estimate — bytes-so-far × total segments ÷ segments done — so the Detail lane,
+     * the Downloads row and the notification all show real progress, never a stuck 0%.
+     *
+     * Resume is by playlist signature + segment index + file length: the checkpoint is
+     * saved after every segment, so a pause, kill, or reboot continues from the next
+     * un-fetched segment. A playlist that changed underneath (new signature) restarts
+     * from zero — once, via [allowRestart] — never by appending foreign bytes.
+     */
+    private suspend fun downloadHlsFile(
+        id: String,
+        entry: DeviceDownloadEntity,
+        allowRestart: Boolean = true,
+    ): Unit = withContext(Dispatchers.IO) {
+        var downloaded = entry.bytesDownloaded.coerceAtLeast(0L)
+        var target: OutputTarget? = null
+        var output: OutputStream? = null
+        var written = downloaded
+        var lastRecorded = downloaded
+        try {
+            target = prepareOutput(entry)
+            repo.setOutputUri(id, target.uri.toString())
+            // A resume is only safe when the stored offset is the destination's EXACT
+            // length — the same rule as the single path, without its total-based half
+            // (an HLS-file total is an estimate, so "downloaded >= total" proves
+            // nothing here). A mismatch restarts from zero, honestly.
+            val onDisk = outputLength(target)
+            if (downloaded > 0 && onDisk >= 0 && onDisk != downloaded) {
+                repo.resetResume(id)
+                downloaded = 0L
+                written = 0L
+                lastRecorded = 0L
+            }
+            output = openOutput(target.uri, downloaded > 0)
+            val out = output!!
+            val sink = object : HlsFileSink {
+                override fun length(): Long = written
+                override fun append(bytes: ByteArray) {
+                    out.write(bytes)
+                    written += bytes.size
+                }
+            }
+            val downloader = HlsFileDownloader(
+                OkHttpHlsFileFetcher(id),
+                // The header seam (fix #1): the per-stream headers this row was enqueued
+                // with, from PlaybackInfo.httpHeaders — empty until #1 lands.
+                HlsFileHeadersProvider { entry.httpHeaders },
+            )
+            val outcome = downloader.download(
+                playlistUrl = entry.url,
+                sink = sink,
+                resume = repo.loadHlsFileCheckpoint(id),
+                onProgress = { progress ->
+                    val checkpoint = HlsFileCheckpoint(
+                        progress.signature,
+                        progress.nextSegmentIndex,
+                        progress.bytesDownloaded,
+                    )
+                    repo.saveHlsFileCheckpoint(id, checkpoint)
+                    val delta = progress.bytesDownloaded - lastRecorded
+                    if (delta > 0L) {
+                        dataUsageTracker.recordDownloaded(delta)
+                        lastRecorded = progress.bytesDownloaded
+                    }
+                    val total = progress.estimatedTotalBytes ?: 0L
+                    repo.markProgress(id, progress.bytesDownloaded, total)
+                    notifyProgress(id, entry, progress.bytesDownloaded, total)
+                },
+            )
+            when (outcome) {
+                is HlsFileOutcome.Complete -> {
+                    output?.flush()
+                    output?.close()
+                    output = null
+                    val head = readHeadBytes(target.uri)
+                    val isMp4 = containerHeadLooksLikeVideo(head)
+                    val isTs = containerHeadLooksLikeTs(head)
+                    if (!isMp4 && !isTs) {
+                        repo.markFailed(
+                            id, written, written,
+                            "Saved file is not a playable video.",
+                            errorKind = DeviceDownloadErrorKind.INCOMPLETE_FILE,
+                        )
+                        repo.entity(id)?.let { repo.deleteOutput(it) }
+                        repo.resetResume(id)
+                        repo.entity(id)?.let { notifyFailed(it, written, written) }
+                        return@withContext
+                    }
+                    if (savedLengthMismatch(outputLength(target), written)) {
+                        repo.markFailed(
+                            id, written, written,
+                            "Saved file is ${outputLength(target)} of $written bytes.",
+                            errorKind = DeviceDownloadErrorKind.SAVE_FAILED,
+                        )
+                        repo.entity(id)?.let { repo.deleteOutput(it) }
+                        repo.resetResume(id)
+                        repo.entity(id)?.let { notifyFailed(it, written, written) }
+                        return@withContext
+                    }
+                    // The enqueue-time name is provisional `.mp4`: a playlist with no
+                    // `#EXT-X-MAP` init segment lands as `.ts`, so the MediaStore row
+                    // (and the ledger) are renamed to the real container.
+                    val finalMime = if (isTs) "video/mp2t" else "video/mp4"
+                    var finalUri = target.uri
+                    if (isTs && entry.fileName.endsWith(".mp4", ignoreCase = true)) {
+                        val newName = entry.fileName.dropLast(4) + ".ts"
+                        renameHlsFileOutput(target, newName, finalMime)?.let { renamed ->
+                            finalUri = renamed
+                            repo.updateHlsFileContainer(id, newName, finalMime)
+                        }
+                    }
+                    if (!finalizeOutput(finalUri, finalMime)) {
+                        repo.markFailed(
+                            id, written, written,
+                            "The download could not be saved.",
+                            errorKind = DeviceDownloadErrorKind.SAVE_FAILED,
+                        )
+                        repo.entity(id)?.let { repo.deleteOutput(it) }
+                        repo.resetResume(id)
+                        repo.entity(id)?.let { notifyFailed(it, written, written) }
+                        return@withContext
+                    }
+                    repo.markReady(id, written, written, finalUri.toString())
+                    repo.clearHlsFileCheckpoint(id)
+                    dataUsageTracker.flush()
+                    serverSettingsRepository.clearDownloadDeferral(id)
+                    notifyCompleted(entry.title)
+                }
+                HlsFileOutcome.StaleResume -> {
+                    if (allowRestart) {
+                        // The playlist changed underneath: restart once from zero. The
+                        // fresh run opens the destination in "w" mode, truncating it.
+                        repo.resetResume(id)
+                        val fresh = repo.entity(id) ?: return@withContext
+                        downloadHlsFile(id, fresh, allowRestart = false)
+                    } else {
+                        repo.markFailed(
+                            id, written, 0L,
+                            "This stream changed while saving it.",
+                            errorKind = DeviceDownloadErrorKind.TRANSFER_FAILED,
+                        )
+                        repo.entity(id)?.let { notifyFailed(it, written, 0L) }
+                    }
+                }
+                is HlsFileOutcome.Refused -> {
+                    // Refused before any segment moved: nothing on disk is a download —
+                    // drop the pending destination so no dangling row stays in
+                    // Movies/RaddStream, and leave a clean FAILED row at 0 bytes.
+                    repo.entity(id)?.let { repo.deleteOutput(it) }
+                    repo.resetResume(id)
+                    repo.markFailed(id, 0L, 0L, outcome.reason, errorKind = outcome.errorKind)
+                    repo.entity(id)?.let { notifyFailed(it, 0L, 0L) }
+                }
+                is HlsFileOutcome.Failed -> {
+                    // The checkpoint is the resume proof: the bytes and the journal stay
+                    // exactly where they are, so a Resume continues from the next segment.
+                    repo.markFailed(id, written, 0L, outcome.reason, errorKind = outcome.errorKind)
+                    repo.entity(id)?.let { notifyFailed(it, written, 0L) }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            closeQuietly(output)
+            // The coroutine owns the exact byte count it wrote, so its pause offset is
+            // the only authoritative one — the same rule as the single path.
+            if (repo.entity(id) != null) {
+                repo.markPaused(id, written)
+            }
+            throw cancelled
+        } catch (failure: Throwable) {
+            closeQuietly(output)
+            val now = repo.entity(id)
+            if (now != null && now.state != DeviceDownloadState.PAUSED) {
+                val reason = failure.message?.takeIf { it.isNotBlank() }
+                    ?: "Download stopped before it finished."
+                repo.markFailed(
+                    id, written, 0L, reason,
+                    errorKind = downloadFailureKind(failure),
+                )
+                notifyFailed(now, written, 0L, reason)
+            }
+        } finally {
+            closeQuietly(output)
+        }
+    }
+
+    /**
+     * The OkHttp half of the HLS-file transfer: every playlist, segment, init and key
+     * fetch goes through the service's client (which follows our redirector's 302), with
+     * the per-stream headers on each request and the call tracked, so a pause cancels a
+     * blocked read at once instead of draining it. Bodies are read capped — a playlist
+     * over 4 MB or a segment over 64 MB throws [HlsFileLimitException] instead of
+     * growing unbounded in memory.
+     */
+    private inner class OkHttpHlsFileFetcher(private val downloadId: String) : HlsFileFetcher {
+        override suspend fun fetchText(url: String, headers: Map<String, String>): HlsFileTextFetch =
+            withContext(Dispatchers.IO) {
+                val call = client.newCall(buildHlsFileRequest(url, headers, null))
+                    .also { trackCall(downloadId, it, true) }
+                try {
+                    val response = call.executeCancellable()
+                    try {
+                        val code = response.code
+                        if (!response.isSuccessful) {
+                            return@withContext HlsFileTextFetch(
+                                "",
+                                response.request.url.toString(),
+                                code,
+                            )
+                        }
+                        val body = response.body
+                            ?: return@withContext HlsFileTextFetch(
+                                "",
+                                response.request.url.toString(),
+                                code,
+                            )
+                        val bytes = readCapped(body.byteStream(), HLS_FILE_PLAYLIST_MAX_BYTES)
+                        HlsFileTextFetch(
+                            bytes.toString(Charsets.UTF_8),
+                            response.request.url.toString(),
+                            code,
+                        )
+                    } finally {
+                        response.close()
+                    }
+                } finally {
+                    trackCall(downloadId, call, false)
+                }
+            }
+
+        override suspend fun fetchBytes(
+            url: String,
+            headers: Map<String, String>,
+            range: LongRange?,
+        ): HlsFileBytesFetch = withContext(Dispatchers.IO) {
+            val call = client.newCall(buildHlsFileRequest(url, headers, range))
+                .also { trackCall(downloadId, it, true) }
+            try {
+                val response = call.executeCancellable()
+                try {
+                    val code = response.code
+                    if (!response.isSuccessful) {
+                        return@withContext HlsFileBytesFetch(ByteArray(0), code)
+                    }
+                    val body = response.body
+                        ?: return@withContext HlsFileBytesFetch(ByteArray(0), code)
+                    HlsFileBytesFetch(readCapped(body.byteStream(), HLS_FILE_SEGMENT_MAX_BYTES), code)
+                } finally {
+                    response.close()
+                }
+            } finally {
+                trackCall(downloadId, call, false)
+            }
+        }
+    }
+
+    private fun buildHlsFileRequest(url: String, headers: Map<String, String>, range: LongRange?): Request {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", Brand.userAgent)
+        // Per-stream headers ride after the default UA, so a stream's own User-Agent
+        // wins — the AirFlix rule, and the fix #1 seam's contract.
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        if (range != null) builder.header("Range", "bytes=${range.first}-${range.last}")
+        return builder.build()
+    }
+
+    /** Read a body capped at [cap] bytes; over the cap throws instead of growing memory. */
+    private fun readCapped(input: InputStream, cap: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(CHUNK_BYTES)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > cap) throw HlsFileLimitException("Response over the ${formatBytes(cap)} cap.")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Rename an HLS-file destination to its real container (`.mp4` → `.ts`): the
+     * MediaStore row's display name + MIME type, or the plain file on older devices.
+     * Returns the renamed URI, or null when the rename did not land (the caller keeps
+     * the old name then — the file is still playable, only misnamed).
+     */
+    private fun renameHlsFileOutput(target: OutputTarget, newName: String, newMime: String): Uri? {
+        if (target.isMediaStore) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, newName)
+                put(MediaStore.Video.Media.MIME_TYPE, newMime)
+            }
+            val updated = runCatching { contentResolver.update(target.uri, values, null, null) }.getOrDefault(-1)
+            return if (updated > 0) target.uri else null
+        }
+        val oldFile = File(requireNotNull(target.uri.path))
+        val newFile = File(oldFile.parentFile, newName)
+        return if (oldFile.renameTo(newFile)) Uri.fromFile(newFile) else null
     }
 
     /**
@@ -1606,6 +1923,18 @@ class DownloadService : Service() {
                 head[10] == 'I'.code.toByte() && head[11] == ' '.code.toByte()
             ) return true
             return false
+        }
+
+        /**
+         * HLS-to-file (9 Dec 2026): whether the first bytes of a saved file are an MPEG-TS
+         * stream — the 0x47 sync byte at the start of every 188-byte packet. A head too
+         * short to prove the second packet trusts the first sync byte alone. Pure, so a
+         * unit test pins it.
+         */
+        internal fun containerHeadLooksLikeTs(head: ByteArray): Boolean {
+            if (head.isEmpty() || head[0] != 0x47.toByte()) return false
+            if (head.size < 189) return true
+            return head[188] == 0x47.toByte()
         }
 
         /**

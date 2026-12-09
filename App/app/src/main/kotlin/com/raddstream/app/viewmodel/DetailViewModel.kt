@@ -305,6 +305,14 @@ data class DetailUiState(
      */
     val qualitySheet: QualitySheetState? = null,
     /**
+     * HLS-to-file (9 Dec 2026): the HLS keep awaiting the viewer's own choice — "Keep in
+     * app" (the engine keep, as before) or "Save as file" (a real `.mp4`/`.ts` file in
+     * Movies/RaddStream). Set only when a direct download tap resolved to a genuine
+     * playlist with no file runner-up; null in every other state, so the choice sheet
+     * never appears unasked. The keep itself is unchanged until the viewer picks.
+     */
+    val hlsDownloadChoice: PendingKeep? = null,
+    /**
      * 2-button detail (Nov 2026): true between a Play tap and the player
      * opening (or a plain failure message). The second tap is ignored
      * while it is true, and the button reads "Starting…".
@@ -461,6 +469,15 @@ data class PendingKeep(
      * the old ask inside the enqueue.
      */
     val meta: StreamResponse? = null,
+    /**
+     * HLS-to-file (9 Dec 2026): the per-stream headers for this keep's fetches — the
+     * playing rung's own `PlaybackInfo.httpHeaders`, when this keep came from the
+     * playing fast path (the fix #1 seam: the same source #1 wires into playback).
+     * Empty for a keep that resolved fresh: its descriptor carries no headers until
+     * #1 lands, and the fetches send User-Agent only, exactly like the single path.
+     * Never logged, never shown.
+     */
+    val httpHeaders: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -3285,6 +3302,10 @@ class DetailViewModel @Inject constructor(
                 sizeBytes = option.sizeBytes,
                 decrypt = option.decrypt,
             ),
+            // HLS-to-file (9 Dec 2026): a direct tap on an HLS-only rung is offered the
+            // choice — keep in app, or save as a file — instead of silently starting
+            // the keep. Batch, season and retry taps never offer it.
+            offerHlsFileChoice = true,
         )
     }
 
@@ -3349,6 +3370,11 @@ class DetailViewModel @Inject constructor(
         // may take the playing-handle fast path below; every other
         // caller passes null and pays the metadata ask as before.
         playingFacts: PlayingRungFacts? = null,
+        // HLS-to-file (9 Dec 2026): offer the viewer the choice between the engine
+        // keep and "Save as file" when this tap resolves to a genuine playlist. Only
+        // a direct download tap offers it — batch, season and retry taps start the
+        // keep as before, never a dialog per episode.
+        offerHlsFileChoice: Boolean = false,
     ) {
         lastDownload = handle to printLabel
         if (!downloadsEnabled) {
@@ -3386,14 +3412,15 @@ class DetailViewModel @Inject constructor(
             // descriptor into startKeep, and the server still verifies
             // at download-press time, so verified-only holds. A null
             // choice falls through to the resolve below, as before.
+            val playingPlayback = PlayerSessionStore.Instance.activeRendition()?.playback
             val playingChoice = playingKeepChoice(
                 handle,
-                PlayerSessionStore.Instance.activeRendition()?.playback,
+                playingPlayback,
                 playingFacts,
                 backupHandles,
             )
             if (playingChoice != null) {
-                startKeep(
+                startKeepOrOfferChoice(
                     PendingKeep(
                         handle = playingChoice.handle,
                         printLabel = printLabel,
@@ -3406,7 +3433,12 @@ class DetailViewModel @Inject constructor(
                         fileName = fileName,
                         band = band,
                         meta = playingChoice.meta,
+                        // HLS-to-file (9 Dec 2026): the playing rung's own per-stream
+                        // headers ride into the file download — the fix #1 seam, fed
+                        // from PlaybackInfo.httpHeaders, the same source #1 wires.
+                        httpHeaders = playingPlayback?.httpHeaders ?: emptyMap(),
                     ),
+                    offerHlsFileChoice,
                 )
                 return@launch
             }
@@ -3419,7 +3451,7 @@ class DetailViewModel @Inject constructor(
                 // the retry and the banner track the handle that actually lands.
                 lastDownload = choice.handle to printLabel
             }
-            startKeep(
+            startKeepOrOfferChoice(
                 PendingKeep(
                     handle = choice.handle,
                     printLabel = printLabel,
@@ -3444,6 +3476,7 @@ class DetailViewModel @Inject constructor(
                     // instead of two.
                     meta = choice.meta,
                 ),
+                offerHlsFileChoice,
             )
         }
     }
@@ -3511,6 +3544,40 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
+     * HLS-to-file (9 Dec 2026): start the keep — or offer the viewer the choice first.
+     * A genuine playlist tap (EngineHls) from a direct download tap stops at the choice
+     * sheet: "Keep in app" starts the engine keep as before, "Save as file" re-targets
+     * the same keep at the HLS-file path. Anything else starts at once: a file keep has
+     * nothing to choose, and a batch/season/retry tap never offers a dialog.
+     */
+    private fun startKeepOrOfferChoice(pending: PendingKeep, offerHlsFileChoice: Boolean) {
+        if (offerHlsFileChoice && hlsFileChoiceOffered(pending.target)) {
+            _uiState.update { it.copy(hlsDownloadChoice = pending) }
+            return
+        }
+        startKeep(pending)
+    }
+
+    /** The viewer's "Save as file" pick: the same keep, re-targeted at the HLS-file path. */
+    fun chooseHlsSaveAsFile() {
+        val pending = _uiState.value.hlsDownloadChoice ?: return
+        _uiState.update { it.copy(hlsDownloadChoice = null) }
+        startKeep(pending.copy(target = KeepTarget.HlsFile))
+    }
+
+    /** The viewer's "Keep in app" pick: the engine keep, exactly as the tap would have done. */
+    fun chooseHlsKeepInApp() {
+        val pending = _uiState.value.hlsDownloadChoice ?: return
+        _uiState.update { it.copy(hlsDownloadChoice = null) }
+        startKeep(pending)
+    }
+
+    /** The choice sheet dismissed without choosing: nothing started. */
+    fun dismissHlsDownloadChoice() {
+        _uiState.update { it.copy(hlsDownloadChoice = null) }
+    }
+
+    /**
      * 2-button detail (Nov 2026): start the download a sheet row chose.
      * The device-file path checks free space first (the engine path
      * already checks its own storage): the size plus a 500 MB floor must
@@ -3545,7 +3612,10 @@ class DetailViewModel @Inject constructor(
                 keepViaEngine(pending.handle, pending.printLabel, pending.title, pending.sizeBytes, pending.resumable)
                 return@launch
             }
-            when (val room = deviceFileRoom(pending.sizeBytes)) {
+            // HLS-to-file (9 Dec 2026): a playlist names no size — the ~1 KB manifest size
+            // would misname the "needs" figure — so the floor-only check runs (null size),
+            // the same rule the repository's own enqueue applies.
+            when (val room = deviceFileRoom(if (pending.target == KeepTarget.HlsFile) null else pending.sizeBytes)) {
                 is FreeSpaceVerdict.NotEnough -> {
                     lastDownload = null
                     _uiState.update {
@@ -3572,25 +3642,54 @@ class DetailViewModel @Inject constructor(
             // along too (1-21): a retry after a transport stall fails over
             // to the next copy for this quality instead of re-trying the
             // same stalled one.
-            when (val outcome = deviceDownloads.enqueue(
-                pending.handle,
-                pending.title,
-                pending.printLabel,
-                pending.posterUrl,
-                pending.backupHandles,
-                // Verified-only downloads (Dec 2026): the prepare
-                // answer's own filename, verbatim.
-                fileName = pending.fileName,
-                // 7 Dec 2026 (flaky failed-load retry, Defect C): the
-                // picked band — a same-quality failover substitution is
-                // acceptable against it.
-                band = pending.band,
-                // Reuse-proven-play-link (Dec 2026): the descriptor the
-                // keep already fetched (or the player's own, for the
-                // handle it streams now) — the enqueue reuses it instead
-                // of asking again.
-                resolvedMeta = pending.meta,
-            )) {
+            // HLS-to-file (9 Dec 2026): the same keep, on the HLS-file path — a real
+            // public file instead of an engine keep. The outcome handling below is
+            // shared: the banner, the reuse message, the permission and refusal
+            // answers are the same for both device-file paths.
+            val outcome = if (pending.target == KeepTarget.HlsFile) {
+                deviceDownloads.enqueueHlsFile(
+                    pending.handle,
+                    pending.title,
+                    pending.printLabel,
+                    pending.posterUrl,
+                    // Verified-only downloads (Dec 2026): the prepare
+                    // answer's own filename, verbatim.
+                    fileName = pending.fileName,
+                    // 7 Dec 2026 (flaky failed-load retry, Defect C): the
+                    // picked band — a same-quality failover substitution is
+                    // acceptable against it.
+                    band = pending.band,
+                    // HLS-to-file (9 Dec 2026): the playing rung's own per-stream
+                    // headers — the fix #1 seam, fed from PlaybackInfo.httpHeaders.
+                    headers = pending.httpHeaders,
+                    // Reuse-proven-play-link (Dec 2026): the descriptor the
+                    // keep already fetched (or the player's own, for the
+                    // handle it streams now) — the enqueue reuses it instead
+                    // of asking again.
+                    resolvedMeta = pending.meta,
+                )
+            } else {
+                deviceDownloads.enqueue(
+                    pending.handle,
+                    pending.title,
+                    pending.printLabel,
+                    pending.posterUrl,
+                    pending.backupHandles,
+                    // Verified-only downloads (Dec 2026): the prepare
+                    // answer's own filename, verbatim.
+                    fileName = pending.fileName,
+                    // 7 Dec 2026 (flaky failed-load retry, Defect C): the
+                    // picked band — a same-quality failover substitution is
+                    // acceptable against it.
+                    band = pending.band,
+                    // Reuse-proven-play-link (Dec 2026): the descriptor the
+                    // keep already fetched (or the player's own, for the
+                    // handle it streams now) — the enqueue reuses it instead
+                    // of asking again.
+                    resolvedMeta = pending.meta,
+                )
+            }
+            when (outcome) {
                 is DeviceDownloadResult.Enqueued -> {
                     lastDownload = null
                     when (val decision = reuseDecision) {
@@ -5107,7 +5206,17 @@ internal fun chooseKeepDownload(
 }
 
 /** Which download system owns a copy. */
-enum class KeepTarget { DeviceFile, EngineHls }
+enum class KeepTarget {
+    DeviceFile,
+    EngineHls,
+    /**
+     * HLS-to-file (9 Dec 2026): a segmented playlist the viewer chose to "Save as file" —
+     * a real `.mp4`/`.ts` file in Movies/RaddStream, fetched by [HlsFileDownloader].
+     * Explicit only: nothing routes here without the viewer's own choice, and the mime
+     * gate that refuses playlists as files still stands for every other path.
+     */
+    HlsFile,
+}
 
 /**
  * Reuse-proven-play-link (Dec 2026): the rung facts a Download tap
@@ -5180,6 +5289,16 @@ internal fun playingKeepChoice(
         meta = meta,
     )
 }
+
+/**
+ * HLS-to-file (9 Dec 2026): whether a download tap offers the viewer the choice between
+ * the engine keep and "Save as file". Only a genuine playlist (EngineHls) has anything
+ * to choose — a file keep has one path, and the choice is the explicit gate that keeps
+ * the mime gate honest: HLS never becomes a public file without the viewer asking for
+ * it. Pure, so a unit test pins it without a ViewModel.
+ */
+internal fun hlsFileChoiceOffered(target: KeepTarget): Boolean =
+    target == KeepTarget.EngineHls
 
 /**
  * Which download system owns a copy, from its resolved descriptor — not its mime alone.

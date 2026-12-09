@@ -833,6 +833,110 @@ fun DetailScreen(
             downloadProgressByHandle = state.downloadProgressByHandle,
         )
     }
+
+    // HLS-to-file (9 Dec 2026): the choice sheet for an HLS-only tap — "Keep in app"
+    // or "Save as file". It only ever opens from the viewer's own download tap, and
+    // dismissing it starts nothing. "Save as file" writes a public file, so it goes
+    // through the storage-permission gate like every other download tap; the in-app
+    // keep needs none.
+    state.hlsDownloadChoice?.let { pending ->
+        HlsDownloadChoiceSheet(
+            printLabel = pending.printLabel,
+            onKeepInApp = viewModel::chooseHlsKeepInApp,
+            onSaveAsFile = { downloadWithStoragePermission { viewModel.chooseHlsSaveAsFile() } },
+            onDismiss = viewModel::dismissHlsDownloadChoice,
+        )
+    }
+}
+
+/**
+ * HLS-to-file (9 Dec 2026): the choice sheet for a segmented stream — two rows, one tap
+ * each. "Keep in app" is the engine keep the tap would have started (offline play
+ * inside the app); "Save as file" is a real video file in Movies/RaddStream, playable
+ * outside the app. The sheet never opens unasked: only a direct download tap on an
+ * HLS-only rung sets the state, and dismissing it starts nothing.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun HlsDownloadChoiceSheet(
+    printLabel: String,
+    onKeepInApp: () -> Unit,
+    onSaveAsFile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        HlsDownloadChoiceSheetBody(
+            printLabel = printLabel,
+            onKeepInApp = onKeepInApp,
+            onSaveAsFile = onSaveAsFile,
+        )
+    }
+}
+
+/**
+ * The sheet's content on its own, so the rows are pinned by a test without opening a
+ * sheet (the report sheet does the same).
+ */
+@Composable
+internal fun HlsDownloadChoiceSheetBody(
+    printLabel: String,
+    onKeepInApp: () -> Unit,
+    onSaveAsFile: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Save this video",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "This version streams in pieces${if (printLabel.isNotBlank()) " ($printLabel)" else ""}. Choose how to save it.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Surface(
+            onClick = onKeepInApp,
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 2.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text(
+                    text = "Keep in app",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Watch offline inside the app.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        Surface(
+            onClick = onSaveAsFile,
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 2.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text(
+                    text = "Save as file",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "A real video file in Movies/RaddStream — play it in any player, share it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
 }
 
 /**
