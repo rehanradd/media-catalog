@@ -17,6 +17,17 @@ Key Features:
        Captures HTTP 302/303 Location headers pointing directly to Google CDN
        (video-downloads.googleusercontent.com / lh3.googleusercontent.com)
        in <50ms with ZERO video payload download.
+     - The legacy server pages carry their real downloads as
+       /verified/<token>/server_N/ — the token ROTATES (chqv on the old
+       trace, 5ry live 2026-12-09) and is parsed from the page, never
+       hardcoded. The /verified/ -> /dl/ hop itself 403s headlessly
+       (needs JS), so a page whose only route is /verified/ keeps its
+       gateway rows and no fabricated file.
+     - The mfilmyzilla template serves per-quality fzsdl.xyz/cloud/<id>
+       anchors instead (`<div class="dlink dl">`, label
+       "Download 440Mb {480p-HEVC}"); those resolve via
+       importers.unwrap_fzsdl (R2 Cloud Direct / fffast -> GDrive), merged
+       2026-12-09; a missing module still falls back to bridges.
   5. 100% Python Standard Library. Zero external pip packages.
   6. Resumable via sitemap_cache table in staging SQLite database.
 
@@ -425,6 +436,78 @@ def parse_quality_and_codec(label_text: str) -> tuple[str, str, str]:
     return qual, res, codec
 
 
+#: An fzsdl cloud anchor on an mfilmyzilla-template post page:
+#: <div class="dlink dl"><a href="https://fzsdl.xyz/cloud/7OMzuVp1qE">
+#: <div class="dll">Download 440Mb {480p-HEVC}</div></a></div>
+#: (probed live 2026-12-09: 4 anchors on the How to Rob a Bank post.)
+_FZSDL_CLOUD_ANCHOR_RE = re.compile(
+    r"""<a\s[^>]*?href\s*=\s*["'](?P<href>https?://(?:www\.)?fzsdl\.xyz/cloud/
+        (?P<id>[A-Za-z0-9_-]+))["'][^>]*?>(?P<label>.*?)</a>""",
+    re.I | re.S | re.X,
+)
+
+#: A post lists one cloud anchor per quality — 4 on the traced post.
+_MAX_FZSDL_ANCHORS = 8
+
+
+def extract_fzsdl_cloud_links(html_text: str | None, page_url: str = "") -> list[dict]:
+    """Per-quality fzsdl.xyz/cloud/<id> anchors on a post page.
+
+    Returns ``[{"cloud_url", "cloud_id", "label", "quality", "resolution",
+    "codec", "size_bytes"}, ...]`` in page order, deduped by cloud id.
+    An empty list means the post uses the other template (filmyzilla95
+    /server/ links) — not an error, just the other layout.
+    """
+    if not html_text:
+        return []
+    links: list[dict] = []
+    seen: set[str] = set()
+    for m in _FZSDL_CLOUD_ANCHOR_RE.finditer(html_text):
+        cloud_id = m.group("id")
+        if cloud_id in seen:
+            continue
+        seen.add(cloud_id)
+        label = re.sub(r"<[^>]+>", " ", m.group("label") or "")
+        label = re.sub(r"\s+", " ", html.unescape(label)).strip()
+        qual, res, codec = parse_quality_and_codec(label)
+        size_m = re.search(r"([\d\.]+\s*(?:GB|MB|KB))", label, re.I)
+        links.append({
+            "cloud_url": html.unescape(m.group("href")).strip(),
+            "cloud_id": cloud_id,
+            "label": label,
+            "quality": qual,
+            "resolution": res,
+            "codec": codec,
+            "size_bytes": parse_size_string(size_m.group(1)) if size_m else None,
+        })
+        if len(links) >= _MAX_FZSDL_ANCHORS:
+            break
+    return links
+
+
+def _resolve_fzsdl_cloud(cloud_url: str) -> list[dict]:
+    """Resolves one fzsdl cloud URL to direct media rows, or [].
+
+    Uses ``importers.unwrap_fzsdl`` (sibling branch fix/fzsdl-r2-resolver:
+    R2 Cloud Direct / fffast -> GDrive, both Range-probed; merged
+    2026-12-09 as 659427cc). The module's absence is still NOT an error
+    — the caller keeps the cloud URL as a bridge instead. Any resolver
+    failure also yields []: a failed resolve never becomes a dressed-up
+    media row.
+    """
+    try:
+        from importers.unwrap_fzsdl import unwrap_fzsdl
+    except ImportError:
+        try:
+            from unwrap_fzsdl import unwrap_fzsdl  # type: ignore[no-redef]
+        except ImportError:
+            return []
+    try:
+        return unwrap_fzsdl(cloud_url) or []
+    except Exception:
+        return []
+
+
 def parse_filmyzilla_movie_page(html_text: str, page_url: str) -> dict | None:
     """Parses movie page HTML to extract title, metadata, and server download links."""
     if not html_text:
@@ -564,7 +647,10 @@ def parse_filmyzilla_movie_page(html_text: str, page_url: str) -> dict | None:
             "codec": codec,
         })
 
-    if not servers and not modern_server_page:
+    # fzsdl cloud anchors (mfilmyzilla template): one per quality.
+    fzsdl_links = extract_fzsdl_cloud_links(html_text, page_url)
+
+    if not servers and not modern_server_page and not fzsdl_links:
         return None
 
     synopsis_text = story if story else (f"Released: {release_date}" if release_date else None)
@@ -588,6 +674,7 @@ def parse_filmyzilla_movie_page(html_text: str, page_url: str) -> dict | None:
         "languages": json.dumps(languages),
         "servers": servers,
         "modern_server_page": modern_server_page,
+        "fzsdl_links": fzsdl_links,
     }
 
 
@@ -663,11 +750,14 @@ def extract_post_data_filmyzilla(client: FilmyZillaClient, movie_url: str, resol
             download_gateway = f"{base_url}/download/{server_id}/server_1"
             sources = []
             if resolve_direct:
-                # FZ80 server pages carry their real downloads as /verified/chqv/server_N/
-                # buttons, not /download/<id>/server_N. Follow each to its real host.
+                # FZ80 server pages carry their real downloads as
+                # /verified/<token>/server_N/ buttons, not
+                # /download/<id>/server_N. The token ROTATES (chqv on the
+                # old trace, 5ry live 2026-12-09), so it is parsed from the
+                # page itself — never hardcoded. Follow each to its real host.
                 _sc, _, _shtml = client.get_text(server_url)
                 if _sc == 200 and _shtml:
-                    for _vpath in dict.fromkeys(re.findall(r'href=[\"\'](/verified/chqv/server_\d+/?)[\"\']', _shtml, re.I)):
+                    for _vpath in dict.fromkeys(re.findall(r'href=[\"\'](/verified/[^/\"\']+/server_\d+/?)[\"\']', _shtml, re.I)):
                         _vurl = urllib.parse.urljoin(server_url, _vpath)
                         _vcdn = client.resolve_direct_cdn(_vurl, referer=server_url)
                         if _vcdn:
@@ -731,6 +821,47 @@ def extract_post_data_filmyzilla(client: FilmyZillaClient, movie_url: str, resol
                 "audio_languages": parsed["languages"],
                 "codec": s["codec"],
                 "bridge_url": download_gateway,
+                "sources": sources,
+            })
+
+    # fzsdl cloud anchors (mfilmyzilla template): one release per quality.
+    # Resolved via importers.unwrap_fzsdl (merged 2026-12-09); if the
+    # module is absent the cloud URL is stored as a bridge (service
+    # fzsdl, is_temporary 0) and the resolver picks it up after the
+    # merge — nothing is fabricated.
+    if not releases_data and parsed.get("fzsdl_links"):
+        for link in parsed["fzsdl_links"]:
+            sources = []
+            if resolve_direct:
+                for row in _resolve_fzsdl_cloud(link["cloud_url"]):
+                    sources.append({
+                        "source_name": row.get("source_name") or "Fzsdl Direct",
+                        "service": row.get("service") or "fzsdl",
+                        "resource_id": row.get("resource_id") or link["cloud_id"],
+                        "source_url": row.get("source_url") or link["cloud_url"],
+                        "final_url": row.get("final_url") or link["cloud_url"],
+                        "is_temporary": row.get("is_temporary", 1),
+                        "quality": row.get("quality") or link["quality"],
+                    })
+            sources.append({
+                "source_name": "Fzsdl Cloud Gateway",
+                "service": "fzsdl",
+                "resource_id": link["cloud_id"],
+                "source_url": link["cloud_url"],
+                "final_url": link["cloud_url"],
+                "is_temporary": 0,
+                "quality": link["quality"],
+            })
+            releases_data.append({
+                "label": link["label"] or f"{parsed['title']} {link['quality']}",
+                "quality": link["quality"],
+                "resolution": link["resolution"],
+                "size_bytes": link["size_bytes"],
+                "season_number": parsed.get("season_number"),
+                "episode_number": None,
+                "audio_languages": parsed["languages"],
+                "codec": link["codec"],
+                "bridge_url": link["cloud_url"],
                 "sources": sources,
             })
 
