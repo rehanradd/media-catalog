@@ -449,10 +449,17 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
     title_node = payload.get("title") or {}
     raw_name = title_node.get("rendered") if isinstance(title_node, dict) else title_node
     raw_name = _plain(str(raw_name or ""))
-    name_title = re.sub(r"\[E\d+\s*Added\]", "", raw_name, flags=re.I)
+    name_title = re.sub(
+        r"\[(?:S\d+E\d+|E\d+)\s*Added\]", "", raw_name, flags=re.I)
+    name_title = re.sub(r"\(Season\s*\d+\)", "", name_title, flags=re.I)
     name_title = re.sub(r"\s+S\d+(?:\s*-\s*E\d+)?\s*", " ", name_title)
     title, year, rest = split_title(name_title)
     if title:
+        # Live titles end "... Hindi TV-Show [S20E94 Added] 1080p | ...":
+        # after the quality cut the name still carries the TV-Show shelf
+        # label, then the language.
+        title = re.sub(r"\s+(?:TV[\s\-]?Show|Web[\s\-]?Series|TV\s+Series)"
+                       r"\s*$", "", title, flags=re.I)
         title = re.sub(
             r"\s+(?:" + "|".join(LANGUAGE_NAMES) + r")\s*$", "",
             title, flags=re.I).strip(" -|:,")

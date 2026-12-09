@@ -21,7 +21,9 @@ GAZE_POST = {
     "slug": "bigg-boss-s20",
     "link": "https://movies4u.fly/bigg-boss-s20/",
     "date": "2026-12-09T02:00:00",
-    "title": {"rendered": "Bigg Boss S20 [E94 Added] Hindi TV Show 720p"},
+    # Real live title shape (probed 9 Dec 2026): season in parens, the
+    # episode-added marker with SxxEyy, TV-Show shelf label, quality list.
+    "title": {"rendered": "Bigg Boss (Season 20) Hindi TV-Show [S20E94 Added] 1080p | 720p | 480p"},
     "content": {
         "rendered": """
 <p>Bigg Boss S20 Hindi TV Show - storyline paragraph long enough to be a
