@@ -1631,6 +1631,20 @@ jobs:
         run: python3 -S Fast_Fetch/importers/test_moviesmod_import.py
       - name: 🧪 importers/test_movies4u_import.py
         run: python3 -S Fast_Fetch/importers/test_movies4u_import.py
+      - name: 🧪 importers/test_4khdhub_import.py
+        run: python3 -S Fast_Fetch/importers/test_4khdhub_import.py
+      - name: 🧪 importers/test_uhdmovies_import.py
+        run: python3 -S Fast_Fetch/importers/test_uhdmovies_import.py
+      - name: 🧪 importers/test_topmovies_import.py
+        run: python3 -S Fast_Fetch/importers/test_topmovies_import.py
+      - name: 🧪 importers/test_eonmovies_import.py
+        run: python3 -S Fast_Fetch/importers/test_eonmovies_import.py
+      - name: 🧪 importers/test_gokuhd_import.py
+        run: python3 -S Fast_Fetch/importers/test_gokuhd_import.py
+      - name: 🧪 importers/test_moviezwap_import.py
+        run: python3 -S Fast_Fetch/importers/test_moviezwap_import.py
+      - name: 🧪 importers/test_joya9tv_import.py
+        run: python3 -S Fast_Fetch/importers/test_joya9tv_import.py
       - name: 🧪 importers/test_levidia_import.py
         run: python3 -S Fast_Fetch/importers/test_levidia_import.py
       - name: 🧪 importers/test_moviecok_import.py
