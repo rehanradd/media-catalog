@@ -1022,6 +1022,8 @@ jobs:
         run: python3 -S Fast_Fetch/importers/test_convert_mp4moviez.py
       - name: 🧪 test_mp4moviez_import.py
         run: python3 -S Fast_Fetch/importers/test_mp4moviez_import.py
+      - name: 🧪 importers/test_mp4moviez_live_import.py
+        run: python3 -S Fast_Fetch/importers/test_mp4moviez_live_import.py
 
       # The admin panel's write gate (6bfbd5c). Timed, because this box measured 65 tests
       # in 266 s and CI's wall time is the open question about running it here at all.
