@@ -282,6 +282,10 @@ object AudioTrackMatcher {
         "ml" to "mal", "kn" to "kan", "bn" to "ben", "pa" to "pan", "mr" to "mar",
         "gu" to "guj", "ur" to "urd", "es" to "spa", "fr" to "fra", "ko" to "kor",
         "zh" to "zho",
+        // B1 (9 Dec 2026): the catalog's other dubs — Russian/Ukrainian first
+        // (insertunit's 9-track case), then Portuguese, German, Arabic, Turkish.
+        "ru" to "rus", "uk" to "ukr", "pt" to "por", "de" to "deu", "ar" to "ara",
+        "tr" to "tur",
     )
 
     /** 639-2/B and retired forms still emitted by old muxers. */
@@ -295,6 +299,9 @@ object AudioTrackMatcher {
         "tel" to "Telugu", "mal" to "Malayalam", "kan" to "Kannada", "ben" to "Bengali",
         "pan" to "Punjabi", "mar" to "Marathi", "guj" to "Gujarati", "urd" to "Urdu",
         "spa" to "Spanish", "fra" to "French", "kor" to "Korean", "zho" to "Chinese",
+        // B1 (9 Dec 2026): matches the TWO_TO_THREE additions above.
+        "rus" to "Russian", "ukr" to "Ukrainian", "por" to "Portuguese",
+        "deu" to "German", "ara" to "Arabic", "tur" to "Turkish",
     )
 
     private val NAME_TO_CODE = CODE_TO_NAME.entries.associate { it.value.lowercase() to it.key }

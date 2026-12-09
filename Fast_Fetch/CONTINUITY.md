@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 354 session files (351 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 355 session files (352 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
 - **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
 - **2026-12-09:** Multimovies /download/ page parser + /api/auto_heal probe — `checkpoints/20261209-multimovies-download-parser.md`.
 - **2026-12-09:** argon _juicycodes decoder — `checkpoints/20261209-argon-juicycodes-decoder.md`.
@@ -87,9 +88,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-08 — rotated out:** the prepare Phase 2 session entry (per-candidate bound + host skip) — verbatim in `checkpoints/20261208-continuity-rotation-prepare-phase2-bound-hostskip.md`.
 - **2026-12-08 — rotated out:** the prepare-fallback session entry — verbatim in `checkpoints/20261208-continuity-rotation-prepare-fallback-next-print.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (PL-14 server: a 429 is not a dead link) — verbatim in `checkpoints/20261207-continuity-rotation-pl14-rate-limit-retry.md`.
-- **2026-12-07 — rotated out:** the oldest session entry (Auto-grow build: dub_status migration) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-build.md`.
-- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
-- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

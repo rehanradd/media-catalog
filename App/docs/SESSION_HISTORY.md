@@ -5148,3 +5148,12 @@ Fix (branch `fix/stall-watchdog`, base main `6496fba5`): pure policy `MidPlaySta
 Tests (new, pure JUnit, no wall-clock sleep): `MidPlayStallWatchdogTest` (14 tests — 30 s threshold, no-sighting never stalls, progress restarts the clock, seek grace, seek landing, 3-failover cap, progress breaks the chain, load keeps the chain, new title resets, stall hops skipping retry, stall steps down a rank, stall on last copy hands off, ordinary error still retries first, stalled kept copy falls back to live link).
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip. Not merged by this lane — awaiting the parent's gate (merge, fresh APK from the merge-tip CI run on main).
+## Language table: Russian/Ukrainian + the catalog's other dubs (B1, 9 Dec 2026, ~07:15 PKT)
+
+Branch `fix/lang-table-ru-uk` from main `dbc8a899`. Player-universality lane-C gap B1 — app fix item 1 of 8 (user order 07:11 PKT 9 Dec, slot in after the current 7 app items, smallest first).
+
+What changed (App only, 2 files, +79/−0): `AudioTrackMatcher.kt` `TWO_TO_THREE` gains `"ru" to "rus"`, `"uk" to "ukr"`, `"pt" to "por"`, `"de" to "deu"`, `"ar" to "ara"`, `"tr" to "tur"`; `CODE_TO_NAME` gains `"rus" to "Russian"`, `"ukr" to "Ukrainian"`, `"por" to "Portuguese"`, `"deu" to "German"`, `"ara" to "Arabic"`, `"tur" to "Turkish"`. Pure table change, no logic touched — `canonicalLanguageCode`, `displayName`, `displayAudioName`, `match` and the label fallback all read these two tables. A Russian-preferring user can now match by tag or name, and `displayName("rus")` returns "Russian" instead of null, so the Tracks sheet prints the name instead of the raw tag. The insertunit 9-track case is exactly this.
+
+Tests: `AudioTrackMatcherTest` gains 4 B1 tests — new display names, new two-letter folds, a Russian preference matching by tag/name/label-only pack, and the original sixteen languages re-asserted unchanged.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Android CI (workflow 398476977) dispatched on the exact tip; run id + conclusion in the lane's final report to the parent. Not merged by this lane — the parent merges.

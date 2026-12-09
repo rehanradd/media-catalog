@@ -324,6 +324,78 @@ class AudioTrackMatcherTest {
         assertFalse(AudioTrackMatcher.isSiteTagLabel(""))
     }
 
+    // ── B1 (9 Dec 2026): Russian/Ukrainian + the catalog's other dubs ───────
+    // A Russian-preferring user could never match by tag or name before this:
+    // displayName("rus") was null, so the sheet fell back to the raw tag. The
+    // insertunit 9-track case is exactly this.
+
+    @Test
+    fun `displayName knows the new languages`() {
+        assertEquals("Russian", AudioTrackMatcher.displayName("rus"))
+        assertEquals("Russian", AudioTrackMatcher.displayName("ru"))
+        assertEquals("Ukrainian", AudioTrackMatcher.displayName("ukr"))
+        assertEquals("Ukrainian", AudioTrackMatcher.displayName("uk"))
+        assertEquals("Portuguese", AudioTrackMatcher.displayName("por"))
+        assertEquals("German", AudioTrackMatcher.displayName("deu"))
+        assertEquals("Arabic", AudioTrackMatcher.displayName("ara"))
+        assertEquals("Turkish", AudioTrackMatcher.displayName("tur"))
+    }
+
+    @Test
+    fun `canonicalLanguageCode folds the new two letter codes`() {
+        assertEquals("rus", AudioTrackMatcher.canonicalLanguageCode("ru"))
+        assertEquals("ukr", AudioTrackMatcher.canonicalLanguageCode("uk"))
+        assertEquals("por", AudioTrackMatcher.canonicalLanguageCode("pt"))
+        assertEquals("deu", AudioTrackMatcher.canonicalLanguageCode("de"))
+        assertEquals("ara", AudioTrackMatcher.canonicalLanguageCode("ar"))
+        assertEquals("tur", AudioTrackMatcher.canonicalLanguageCode("tr"))
+        assertEquals("rus", AudioTrackMatcher.canonicalLanguageCode("RU"))
+        assertEquals("rus", AudioTrackMatcher.canonicalLanguageCode("Russian"))
+    }
+
+    @Test
+    fun `a Russian preference matches a Russian track by tag or label`() {
+        val tracks = listOf(
+            track("g0-t0", language = "eng", label = "English"),
+            track("g0-t1", language = "rus", label = "Russian"),
+        )
+        assertEquals("g0-t1", AudioTrackMatcher.match(tracks, preferred = "ru"))
+        assertEquals("g0-t1", AudioTrackMatcher.match(tracks, preferred = "rus"))
+        assertEquals("g0-t1", AudioTrackMatcher.match(tracks, preferred = "Russian"))
+        // Label-only pack: no atom, the name still finds it.
+        val unlabeled = listOf(
+            track("g0-t0", label = "English"),
+            track("g0-t1", label = "Russian"),
+        )
+        assertEquals("g0-t1", AudioTrackMatcher.match(unlabeled, preferred = "ru"))
+        // The sheet prints the name, never the raw tag.
+        assertEquals("Russian", AudioTrackMatcher.displayAudioName("rus", "audio_0"))
+    }
+
+    @Test
+    fun `the original sixteen languages still resolve unchanged`() {
+        val expected = mapOf(
+            "hi" to "hin", "en" to "eng", "ja" to "jpn", "ta" to "tam",
+            "te" to "tel", "ml" to "mal", "kn" to "kan", "bn" to "ben",
+            "pa" to "pan", "mr" to "mar", "gu" to "guj", "ur" to "urd",
+            "es" to "spa", "fr" to "fra", "ko" to "kor", "zh" to "zho",
+        )
+        for ((two, three) in expected) {
+            assertEquals(three, AudioTrackMatcher.canonicalLanguageCode(two))
+        }
+        val names = mapOf(
+            "hin" to "Hindi", "eng" to "English", "jpn" to "Japanese",
+            "tam" to "Tamil", "tel" to "Telugu", "mal" to "Malayalam",
+            "kan" to "Kannada", "ben" to "Bengali", "pan" to "Punjabi",
+            "mar" to "Marathi", "guj" to "Gujarati", "urd" to "Urdu",
+            "spa" to "Spanish", "fra" to "French", "kor" to "Korean",
+            "zho" to "Chinese",
+        )
+        for ((code, name) in names) {
+            assertEquals(name, AudioTrackMatcher.displayName(code))
+        }
+    }
+
     @Test
     fun `displayAudioName never prints a site tag`() {
         // The device case: label "MoviezGuru.vip", language "hi" — the
