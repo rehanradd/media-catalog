@@ -28,7 +28,7 @@ class InManifestVariantTest {
             .setId("v$height-$bitrate")
             .setSampleMimeType(MimeTypes.VIDEO_H264)
             .setHeight(height)
-            .setBitrate(bitrate)
+            .setPeakBitrate(bitrate)
             .build()
 
     private fun audioFormat() =

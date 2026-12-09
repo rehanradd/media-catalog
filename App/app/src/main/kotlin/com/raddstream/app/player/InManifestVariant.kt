@@ -3,6 +3,7 @@ package com.raddstream.app.player
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 
 /**
  * A2 (9 Dec 2026, player universality): the in-manifest half of an Auto rung move.
@@ -16,6 +17,7 @@ import androidx.media3.common.Tracks
  * the wiring — applying the override, the director bookkeeping, and clearing the pin
  * when a new item loads — see [PlaybackService.switchRungTo].
  */
+@OptIn(UnstableApi::class)
 internal object InManifestVariant {
 
     /**
