@@ -319,7 +319,6 @@ class DeviceTrialTest {
         assertNotNull(first)
         assertTrue("d_ plus 16 hex: $first", first!!.matches(Regex("d_[0-9a-f]{16}")))
         assertNotEquals(
-            "the two namespaces must never collide on the same device",
             DeviceTrial.deviceId("android-id-aaaa", "qcom", "BUILD-1"),
             first,
         )

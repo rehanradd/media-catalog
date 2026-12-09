@@ -72,7 +72,7 @@ class RecipeWireTest {
     }
 
     @Test
-    fun `a /play response decodes its recipes and clock`() {
+    fun `a play response decodes its recipes and clock`() {
         val json = """
             {
               "playable": true, "release_id": 555,

@@ -12,6 +12,8 @@ import org.junit.Test
 import retrofit2.Response
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Hybrid recipe engine — failure/play reports (spec §3). Ids and error classes only: a report
