@@ -574,3 +574,14 @@ back under its 12,000-byte budget.
 - **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
 - **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
 - **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.
+
+---
+
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the vega-city.vip genxfm bridge session, to bring the
+index back under its 12,000-byte budget.
+
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
+- **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.

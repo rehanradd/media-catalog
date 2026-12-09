@@ -1302,6 +1302,15 @@ jobs:
       - name: 🧪 test_multiup_unwrap.py
         run: python3 -S Fast_Fetch/test_multiup_unwrap.py
 
+      # NexDrive-family bridges (get-everything §2B, 2026-12-09): mdrive.sbs
+      # /mdisk/<id>, vega-city.vip /genxfm<id>/ and joya9links.com /view/<id>
+      # mirror lists fanned out through the shared resolver (fastdl /
+      # filebee / vcloud / vegadrive / hubcloud / gdflix / pixeldrain /
+      # multicloudlinks, rest as-is, vglist as a redirect). Offline —
+      # mocked http_get and downstream unwrappers.
+      - name: 🧪 test_nexdrive_family_bridges.py
+        run: python3 -S Fast_Fetch/test_nexdrive_family_bridges.py
+
       # VCloud _cy-first (sweep H1, 2026-11-23): when the api page has no
       # atob(atob()), fetch the _cy page first and decode there; old
       # first-page path kept as fallback. Offline - mocked http_get.

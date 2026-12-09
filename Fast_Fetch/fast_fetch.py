@@ -5755,7 +5755,7 @@ _DIRECT_MEDIA_MARKERS = ("pixeldrain.com/api/file/",)
 #: hides. Returning one of these as a "stream" is what this pair of helpers is
 #: here to prevent.
 _BRIDGE_HOST_MARKERS = (
-    "nexdrive", "vcloud", "vegadrive", "linkszilla", "greenmotors",
+    "nexdrive", "vega-city", "vcloud", "vegadrive", "linkszilla", "greenmotors",
     "mobilejsr", "10moviesz",
     # Both packer hosts answer with an HTML page that holds a signed media URL;
     # only `importers/host_resolvers.py` may turn one into a stream, and a failed
@@ -8494,6 +8494,240 @@ def unwrap_greenmotors(greenmotors_url: str, timeout: int = 10) -> list[dict]:
 
     return results
 
+
+# ---------------------------------------------------------------------------
+# NexDrive-family bridge pages (mdrive.sbs / vega-city.vip / joya9links.com).
+#
+# Proven live from the Oracle VM egress (curl + Obscura --stealth, 9 Dec 2026):
+#   Movies4U post -> https://mdrive.sbs/mdisk/<id> -> 200, mirror list:
+#     40x fastdl.beer/embed.php?download=<token>, 41x filebee.live/file/<id>,
+#     40x vcloud.my/<id>, 40x one.vegadrive.app/s/<id>, 60x hubcloud.mov/...,
+#     60x gdflix.vip/file/<id> (sampled mdisk 103727, Bigg Boss S20E01 post;
+#     anchors carry labels "G-Direct [Instant]" / "Filepress [G-Drive]" /
+#     "V-Cloud [Resumable]" / "V-Drive [Multi]"; page title ends "NEX DRIVE").
+#   Zeefliz post -> https://vega-city.vip/genxfm<digits>/ -> 200, the same
+#   fan-out shape (fastdl-family zee-dl.lol embed, vegadrive, filebee,
+#   zcloud.lat as-is, vglist.cv bookmark redirect; the page title itself
+#   reads "Nexdrive.Beer - Nexdrive").
+#   Joya9tv post -> /links/<id>/ -> 301 -> https://joya9links.com/view/<id>
+#   -> 200, plain <li><a href="<mirror>"> list (gdflix, filepress,
+#   multicloudlinks /view/, gdxfiles); anchor text is the URL itself, no
+#   quality headings on the view page — one /links/ id per quality on the post.
+# The fan-out below is shared: known final hosts are unwrapped with the
+# existing resolvers, everything else is recorded as-is with the domain as
+# the service, and vglist.cv is recorded as a redirect, never a file
+# (xprimehub Lane B retry §1.3, 2026-12-09: 301/302 to 1vegamovies.pics).
+# ---------------------------------------------------------------------------
+
+#: Anchor hrefs that are navigation, not mirrors, on NexDrive-family pages.
+_BRIDGE_MIRROR_NOISE = (
+    "javascript:", "telegram", "whatsapp", "facebook.com", "twitter.com",
+    "instagram.com", "t.me/", "how-to-download", "disclaimer", "dmca",
+    "privacy-policy", "login", "register",
+)
+
+
+def extract_bridge_mirror_anchors(html: str, bridge_host: str = "") -> list[tuple[str, str]]:
+    """Plain ``<a href>`` mirrors off a NexDrive-family bridge page.
+
+    Returns ``(href, label)`` pairs in page order, deduplicated, with the
+    bridge's own nav/self-links and social/login noise dropped. The label
+    is the anchor's visible text with tags stripped (empty when the anchor
+    carries only the URL itself, as on joya9links view pages).
+    """
+    anchors = re.findall(
+        r"""<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>""",
+        html or "", re.S | re.I)
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for href, text in anchors:
+        href = (href or "").strip()
+        if not href or not href.lower().startswith("http"):
+            continue
+        low = href.lower()
+        if any(bad in low for bad in _BRIDGE_MIRROR_NOISE):
+            continue
+        host = urllib.parse.urlsplit(low).hostname or ""
+        if bridge_host and host == bridge_host.lower():
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        label = html_module.unescape(
+            re.sub(r"<[^>]+>", "", text or "").strip())
+        out.append((href, label))
+    return out
+
+
+def _nexdrive_family_fallback(page_url: str, service: str,
+                              resource_id: str) -> dict:
+    """The bridge itself, as a last resort, when its page gives no mirrors."""
+    return {
+        "source_name": f"⚡ {service.capitalize()} Bridge",
+        "service": service,
+        "resource_id": resource_id,
+        "source_url": page_url,
+        "final_url": page_url,
+        "is_temporary": 0,
+    }
+
+
+def resolve_nexdrive_family_anchors(anchor_list: list[tuple[str, str]],
+                                    timeout: int = 10) -> list[dict]:
+    """Turn raw bridge-page mirrors into sources (known hosts unwrapped).
+
+    The fan-out is the one ``import_xprimehub._resolve_nexdrive_anchors``
+    uses for nexdrive.beer pages, extended with the hosts the mdrive /
+    vega-city / joya9links pages actually list (hubcloud, gdflix,
+    pixeldrain, multicloudlinks). A fastdl-family embed is recognised by
+    shape (``/embed.php?download=``), not by hostname, so the zee-dl.lol
+    twin on vega-city pages takes the same path as fastdl.beer. A host
+    with no resolver here is recorded as-is — the importer, not this
+    function, decides whether it is playable.
+    """
+    sources: list[dict] = []
+    for href, text in anchor_list:
+        href_l = href.lower()
+        label = (text or "").strip()
+        res_id = href.rstrip("/").split("/")[-1].split("?")[0]
+        if "fastdl." in href_l or "/embed.php?download=" in href_l:
+            direct_url, fd_id, is_tmp = unwrap_fastdl(href)
+            sources.append({
+                "source_name": label or "G-Direct [Instant]",
+                "service": "fastdl",
+                "resource_id": fd_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": is_tmp,
+            })
+        elif "vcloud." in href_l:
+            for s_name, s_srv, s_fin, is_tmp in unwrap_vcloud(href):
+                sources.append({
+                    "source_name": s_name,
+                    "service": s_srv,
+                    "resource_id": res_id,
+                    "source_url": href,
+                    "final_url": s_fin,
+                    "is_temporary": is_tmp,
+                })
+        elif "vegadrive." in href_l:
+            direct_url, vd_id, is_tmp = unwrap_vegadrive(href)
+            sources.append({
+                "source_name": label or "V-Drive [Multi]",
+                "service": "vegadrive",
+                "resource_id": vd_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": is_tmp,
+            })
+        elif "filebee." in href_l or "filepress." in href_l:
+            final_fp, fp_id, is_tmp = unwrap_filepress(href)
+            sources.append({
+                "source_name": label or "Filepress [G-Drive]",
+                "service": "filepress",
+                "resource_id": fp_id,
+                "source_url": href,
+                "final_url": final_fp,
+                "is_temporary": is_tmp,
+            })
+        elif "hubcloud." in href_l:
+            direct_url, svc, is_tmp = unwrap_hubcloud(href)
+            sources.append({
+                "source_name": label or "HubCloud [10Gbps]",
+                "service": svc,
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": is_tmp,
+            })
+        elif "gdflix." in href_l or "gdtot." in href_l:
+            direct_url, gd_id, is_tmp = unwrap_gdflix(href)
+            sources.append({
+                "source_name": label or "GDFlix [Google Drive]",
+                "service": "gdflix",
+                "resource_id": gd_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": is_tmp,
+            })
+        elif "pixeldrain." in href_l:
+            direct_pd, pd_id, is_tmp = unwrap_pixeldrain(href)
+            sources.append({
+                "source_name": label or "PixelDrain [CDN]",
+                "service": "pixeldrain",
+                "resource_id": pd_id,
+                "source_url": href,
+                "final_url": direct_pd,
+                "is_temporary": is_tmp,
+            })
+        elif "multicloudlinks." in href_l:
+            mc = unwrap_multicloudlinks(href, timeout=timeout)
+            if mc:
+                sources.append(mc)
+            else:
+                sources.append({
+                    "source_name": label or "MultiCloud [Direct]",
+                    "service": "multicloud",
+                    "resource_id": res_id,
+                    "source_url": href,
+                    "final_url": href,
+                    "is_temporary": 0,
+                })
+        elif "vglist." in href_l:
+            # vglist.cv is a bookmark redirect (301/302 to
+            # 1vegamovies.pics), not a file host (xprimehub Lane B
+            # retry §1.3, 2026-12-09): record the redirect itself,
+            # never resolve it to a file.
+            sources.append({
+                "source_name": "VgList [Redirect]",
+                "service": "vglist",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        else:
+            domain = urllib.parse.urlsplit(href).netloc.replace("www.", "")
+            sources.append({
+                "source_name": label if label and label != href else domain,
+                "service": domain.split(".")[0] if domain else "unknown",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+    return sources
+
+
+def _unwrap_nexdrive_family_page(page_url: str, service: str,
+                                timeout: int = 10) -> list[dict]:
+    """GET one NexDrive-family bridge page and fan its mirror list out."""
+    resource_id = page_url.rstrip("/").split("/")[-1].split("?")[0]
+    code, _fin, html = http_get(page_url, timeout=timeout,
+                                max_retries=RESOLVE_UNWRAP_MAX_RETRIES)
+    if code != 200 or not html:
+        return [_nexdrive_family_fallback(page_url, service, resource_id)]
+    host = (urllib.parse.urlsplit(page_url).hostname or "").lower()
+    anchors = extract_bridge_mirror_anchors(html, bridge_host=host)
+    sources = resolve_nexdrive_family_anchors(anchors, timeout=timeout)
+    if not sources:
+        return [_nexdrive_family_fallback(page_url, service, resource_id)]
+    return sources
+
+
+def unwrap_vegacity(genxfm_url: str, timeout: int = 10) -> list[dict]:
+    """vega-city.vip ``/genxfm<digits>/`` page (Zeefliz bridge) -> mirror sources.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Zeefliz Banaras
+    2026 post, genxfm784776524775): GET the genxfm page (200, ~48 KB)
+    and fan its mirror list out through
+    :func:`resolve_nexdrive_family_anchors` — fastdl-family zee-dl.lol
+    embed (matched by shape), vegadrive, filebee, zcloud.lat as-is,
+    vglist.cv as a redirect. The page title itself reads
+    "Nexdrive.Beer - Nexdrive": it is a NexDrive page on a new domain.
+    A dead page answers with the bridge itself, never an exception.
+    """
+    return _unwrap_nexdrive_family_page(genxfm_url, "vegacity", timeout)
 
 # ---------------------------------------------------------------------------
 # multiup (Phase C, 2026-11-20) — multi-host mirror hub.

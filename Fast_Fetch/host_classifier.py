@@ -225,6 +225,9 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     # needs the getdownload ajax to yield the superduperload file.
     ("download.bbupload.to", CATEGORY_BRIDGE, "bbupload"),
     ("nexdrive", CATEGORY_BRIDGE, "nexdrive"),
+    # vega-city.vip — Zeefliz's NexDrive-family bridge (genxfm pages fan
+    # out like nexdrive.beer), verified live 2026-12-09.
+    ("vega-city", CATEGORY_BRIDGE, "nexdrive"),
     ("mobilejsr", CATEGORY_BRIDGE, "mobilejsr"),
     ("linkszilla", CATEGORY_BRIDGE, "linkszilla"),
     ("greenmotors", CATEGORY_BRIDGE, "greenmotors"),
