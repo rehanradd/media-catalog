@@ -4,7 +4,7 @@ import_moviezguru.py — High-Performance MoviezGuru Scraper & 10Gbps Google CDN
 
 Scrapes catalog from MoviezGuru (https://moviezguru.technology) via WordPress REST API,
 parses high-resolution posters, IMDb IDs, multi-tier releases (1080p, 720p, 480p),
-and resolves mzgserver.shop media links directly into 10Gbps Google CDN / Google Drive
+and resolves mzgserver bridge links directly into 10Gbps Google CDN / Google Drive
 streaming and download sources.
 
 Constraints:
@@ -152,10 +152,17 @@ class MoviezGuruClient:
 
     def unwrap_mzgserver(self, mzg_url: str) -> list[dict]:
         """
-        Unwraps mzgserver.shop/file/<ID> into 10Gbps Google Drive / Google CDN stream.
+        Unwraps mzgserver/file/<ID> into 10Gbps Google Drive / Google CDN stream.
         1. Fetch file page -> find /dl/<TOKEN>
-        2. GET /dl/<TOKEN> -> follow redirect to drive.usercontent.google.com
+        2. GET /dl/<TOKEN> on the SAME host the file page landed on -> follow
+           redirect to drive.usercontent.google.com
         3. Extract Google Drive file ID
+        The bridge host rotates TLDs (live: .sbs, 2026-12-09; the old .shop
+        front is gone from live posts), so the /dl/ base is derived from the
+        fetched final URL, never hardcoded. The download page also carries a
+        single vikingfile.com/f/<ID> link, returned as an extra source row —
+        the resolver stops there, because VikingFile's own download is
+        Turnstile-gated and not headless.
         """
         sources = []
         try:
@@ -165,51 +172,78 @@ class MoviezGuruClient:
             if status != 200 or not html_text:
                 return sources
 
-            dl_m = re.search(r'href=[\'"](?:\.\./dl/|/dl/)([a-f0-9]+)[\'"]', html_text)
-            if not dl_m:
-                return sources
-
-            dl_token = dl_m.group(1)
-            dl_url = f"https://mzgserver.shop/dl/{dl_token}"
-
-            # Request dl endpoint to trigger redirect to Google Drive
-            status2, redirect_url, _, _ = self.get_text(
-                dl_url, referer=mzg_url, timeout=12.0
+            # The download page's vikingfile mirror, kept as a source row
+            # even when the /dl/ -> Drive route below also succeeds.
+            viking_m = re.search(
+                r"""href=["'](https?://vikingfile\.com/f/[A-Za-z0-9_-]+)["']""",
+                html_text,
             )
+            viking_url = viking_m.group(1) if viking_m else None
 
-            # Look for Google Drive ID in final redirected URL
-            g_m = re.search(r"[?&]id=([A-Za-z0-9_-]{20,})", redirect_url)
-            if g_m:
-                gdrive_id = g_m.group(1)
-                sources.append(
-                    {
-                        "source_name": "⚡ Google CDN 10Gbps Direct",
-                        "service": "google_drive",
-                        "resource_id": gdrive_id,
-                        "source_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
-                        "final_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
-                        "is_temporary": 0,
-                    }
+            dl_m = re.search(r"""href=["'](?:\.\./dl/|/dl/)([a-f0-9]+)["']""", html_text)
+            if dl_m:
+                dl_token = dl_m.group(1)
+                # Same host the file page landed on (.sbs live; .shop was
+                # hardcoded here until 2026-12-09 and is now stale).
+                mzg_host = (
+                    urllib.parse.urlsplit(final_url).hostname
+                    or urllib.parse.urlsplit(mzg_url).hostname
+                    or "mzgserver.sbs"
                 )
-                sources.append(
-                    {
-                        "source_name": "📁 Google Drive Direct Stream",
-                        "service": "google_drive",
-                        "resource_id": gdrive_id,
-                        "source_url": f"https://drive.google.com/uc?id={gdrive_id}&export=download",
-                        "final_url": f"https://drive.google.com/uc?id={gdrive_id}&export=download",
-                        "is_temporary": 0,
-                    }
+                dl_url = f"https://{mzg_host}/dl/{dl_token}"
+
+                # Request dl endpoint to trigger redirect to Google Drive
+                status2, redirect_url, _, _ = self.get_text(
+                    dl_url, referer=mzg_url, timeout=12.0
                 )
-            elif redirect_url.startswith("http") and "mzgserver.shop" not in redirect_url:
-                # Other direct mirror
+
+                # Look for Google Drive ID in final redirected URL
+                g_m = re.search(r"""[?&]id=([A-Za-z0-9_-]{20,})""", redirect_url)
+                if g_m:
+                    gdrive_id = g_m.group(1)
+                    sources.append(
+                        {
+                            "source_name": "⚡ Google CDN 10Gbps Direct",
+                            "service": "google_drive",
+                            "resource_id": gdrive_id,
+                            "source_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
+                            "final_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
+                            "is_temporary": 0,
+                        }
+                    )
+                    sources.append(
+                        {
+                            "source_name": "📁 Google Drive Direct Stream",
+                            "service": "google_drive",
+                            "resource_id": gdrive_id,
+                            "source_url": f"https://drive.google.com/uc?id={gdrive_id}&export=download",
+                            "final_url": f"https://drive.google.com/uc?id={gdrive_id}&export=download",
+                            "is_temporary": 0,
+                        }
+                    )
+                elif redirect_url.startswith("http") and (
+                    urllib.parse.urlsplit(redirect_url).hostname or ""
+                ) not in (mzg_host,):
+                    # Other direct mirror
+                    sources.append(
+                        {
+                            "source_name": "🔗 Direct Stream",
+                            "service": "direct",
+                            "resource_id": redirect_url.split("/")[-1],
+                            "source_url": redirect_url,
+                            "final_url": redirect_url,
+                            "is_temporary": 0,
+                        }
+                    )
+
+            if viking_url:
                 sources.append(
                     {
-                        "source_name": "🔗 Direct Stream",
-                        "service": "direct",
-                        "resource_id": redirect_url.split("/")[-1],
-                        "source_url": redirect_url,
-                        "final_url": redirect_url,
+                        "source_name": "📦 VikingFile Mirror",
+                        "service": "vikingfile",
+                        "resource_id": viking_url.split("/")[-1],
+                        "source_url": viking_url,
+                        "final_url": viking_url,
                         "is_temporary": 0,
                     }
                 )
