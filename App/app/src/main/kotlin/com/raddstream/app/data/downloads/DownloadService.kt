@@ -624,11 +624,14 @@ class DownloadService : Service() {
         notifyProgress(id, entry, downloaded, total)
         val engine = SegmentedDownloader(
             // G1: the per-URL headers registered for this download's URL
-            // ride the probe and every segment request.
+            // ride the probe and every segment request. The tracker is
+            // passed by name: a trailing lambda here would bind to the
+            // last constructor parameter (headers), not to the tracker.
             OkHttpSegmentFetcher(
                 client,
+                callTracker = { call, active -> trackCall(id, call, active) },
                 headers = UrlHeaderRegistry.shared.resolve(entry.url),
-            ) { call, active -> trackCall(id, call, active) },
+            ),
         )
         val outcome = try {
             engine.download(entry.url, tempFile, latestJournal) { done, snapshot ->

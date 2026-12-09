@@ -222,9 +222,12 @@ object V1CatalogMapper {
                     linkScore = rendition.score,
                     scoreScale = rendition.scoreScale,
                     ephemeral = rendition.assessment.ephemeral,
-                    // G1: the link's own per-URL headers, when the wire
-                    // served any — empty otherwise, exactly as before.
-                    headers = rendition.headers,
+                    // G1: the v1 fallback carries no per-URL headers — the
+                    // v1 catalog wire serves none for these links, so the
+                    // rendition keeps its empty default and plays exactly
+                    // as before. Headers ride the v2 bundle (see
+                    // V2Wire.toDomain) and the resolve answer
+                    // (resolvedRendition below).
                 )
             }
         return PlayBundle(
