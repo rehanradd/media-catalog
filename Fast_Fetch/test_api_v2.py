@@ -1592,10 +1592,17 @@ class V2PlayMergedTiersTests(V2WireFixture):
             "SELECT id FROM cat_links WHERE resource_id = 'LT-SIBLING'"),
             "the 1080p winner is the unfailed copy, not the dead one")
         self.assertEqual(reply.json["auto"]["band"], "1080p")
-        dead_handles = {self.handle(self._one(
+        # The handles are v2 expiring tokens: mint_token embeds the
+        # expiry second, so two mintings of the same link id straddling
+        # a second boundary mint DIFFERENT tokens (Backend CI run
+        # 48213806746 failed exactly this way; the re-run passed).
+        # Compare the link ids the handles address, not the raw tokens.
+        dead_ids = {int(self._one(
             "SELECT id FROM cat_links WHERE resource_id = ?", (tag,)))
             for tag in ("LT-CDN", "LT-CDN2")}
-        self.assertEqual(set(tiers[0]["backup_handles"]), dead_handles,
+        backup_ids = {redact.parse_token(h, self.secret)
+                      for h in tiers[0]["backup_handles"]}
+        self.assertEqual(backup_ids, dead_ids,
                          "the dead winner is demoted to a backup, not discarded")
 
     def test_merged_ladder_keeps_a_dead_winner_when_nothing_is_unfailed(self):
