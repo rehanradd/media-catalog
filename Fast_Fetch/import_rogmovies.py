@@ -352,15 +352,20 @@ def extract_post_data_rogmovies(
                             "playback_type": "direct" if "r2.dev" in s_fin else "download",
                         })
                 elif "vegadrive." in href_l:
-                    direct_url, res_id, is_temp = fast_fetch.unwrap_vegadrive(href)
-                    sources.append({
-                        "source_name": "⚡ V-Drive [10Gbps]",
-                        "service": "vegadrive",
-                        "resource_id": res_id,
-                        "source_url": href,
-                        "final_url": direct_url,
-                        "playback_type": "direct",
-                    })
+                    # Reworked unwrap returns a 4-tuple; a resolved file
+                    # (is_temp 1) is "direct", the bridge fallback (is_temp
+                    # 0) is a page to re-resolve at press, not a file. An
+                    # empty answer (no id in the URL) records nothing.
+                    direct_url, res_id, is_temp, _vd_verdict = fast_fetch.unwrap_vegadrive(href)
+                    if direct_url:
+                        sources.append({
+                            "source_name": "⚡ V-Drive [10Gbps]",
+                            "service": "vegadrive",
+                            "resource_id": res_id,
+                            "source_url": href,
+                            "final_url": direct_url,
+                            "playback_type": "direct" if is_temp == 1 else "url",
+                        })
                 elif "filebee." in href_l or "filepress." in href_l:
                     final_fp, res_id, is_temp = fast_fetch.unwrap_filepress(href)
                     sources.append({

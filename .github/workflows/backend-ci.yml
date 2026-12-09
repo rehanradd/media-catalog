@@ -1339,6 +1339,13 @@ jobs:
       # canned API answers via the fetch seam.
       - name: 🧪 test_transferit_unwrap.py
         run: python3 -S Fast_Fetch/test_transferit_unwrap.py
+      # VegaDrive rework (Tier 2 item 11, 2026-12-09): /s/<id> file page,
+      # /d/<id>/gofile mirror with Referer -> __vega_bridge -> gofile.io/d/<id>
+      # -> unwrap_gofile, fanned out in parallel with the buzzheavier mirror;
+      # skydrop (JS-gated) and VikingFile (Turnstile-gated) never fetched.
+      # Offline — canned pages via the _http seam, stub resolvers.
+      - name: 🧪 test_vegadrive_unwrap.py
+        run: python3 -S Fast_Fetch/test_vegadrive_unwrap.py
 
       # VCloud _cy-first (sweep H1, 2026-11-23): when the api page has no
       # atob(atob()), fetch the _cy page first and decode there; old

@@ -4877,15 +4877,277 @@ def unwrap_hubcloud(hub_url: str, clearance=None) -> tuple[str, str, int]:
     return hub_url, "hubcloud", 0
 
 
-def unwrap_vegadrive(vegadrive_url: str) -> tuple[str, str, int]:
+#: VegaDrive rework (2026-12-09): the file page is cheap; the mirror hops
+#: are not — the ``__vega_bridge`` hop held ~30 s live — so the two budgets
+#: differ. The landing fetch rides ``http_get`` (5 s, no retries, same as the
+#: vcloud landing); the mirror hops ride a per-leg session so the Referer the
+#: bridge requires can be sent.
+_VEGADRIVE_LANDING_TIMEOUT = 5
+_VEGADRIVE_MIRROR_TIMEOUT = 45
+
+#: File extensions that mark a buzzheavier page href as the file itself
+#: rather than another page on the host.
+_VEGADRIVE_MEDIA_EXTS = (".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v")
+
+
+def _vegadrive_extract_id(vegadrive_url: str) -> str:
+    """Canonical file id from a vegadrive /s/<id> or /d/<id>/… address.
+
+    The host must be vegadrive: a bare /d/<id> on another host (a gofile
+    page, a stored bridge from elsewhere) is not this host's file, and
+    the old stub's host-blind match would have minted a vegadrive address
+    for it.
     """
-    Extracts canonical ID and maps to direct 10Gbps stream URL (/d/<id>/skyd).
+    try:
+        host = urllib.parse.urlparse(vegadrive_url or "").netloc or ""
+    except Exception:
+        host = ""
+    if "vegadrive" not in host.lower():
+        return ""
+    m = re.search(r"/(?:s|d)/([A-Za-z0-9_-]+)", vegadrive_url or "")
+    if m:
+        return m.group(1)
+    tail = (vegadrive_url or "").rstrip("/").split("/")[-1].split("?")[0]
+    return tail if re.fullmatch(r"[A-Za-z0-9_-]+", tail or "") else ""
+
+
+def _vegadrive_file_page_url(vegadrive_url: str, res_id: str) -> str:
+    """Canonical /s/<id> page on the input's own vegadrive host."""
+    try:
+        host = urllib.parse.urlparse(vegadrive_url).netloc or "one.vegadrive.me"
+    except Exception:
+        host = "one.vegadrive.me"
+    if "vegadrive" not in host.lower():
+        host = "one.vegadrive.me"
+    return f"https://{host}/s/{res_id}"
+
+
+def _vegadrive_session():
+    """A vegadrive request function with one cookie jar for its whole lifetime.
+
+    The mirror hop is only honoured with the file page as Referer, so the
+    session carries it (the multiup session's shape, re-implemented for this
+    host: (method, url, data, referer, timeout) -> (status, final_url, body)).
+    A 404 fails fast — the file is gone, retrying cannot revive it. Any other
+    HTTP error is returned as its status with an empty body.
     """
-    m = re.search(r"/(?:s|d)/([A-Za-z0-9_-]+)", vegadrive_url)
-    res_id = m.group(1) if m else vegadrive_url.split("/")[-1]
-    # Fast direct endpoint on Vegadrive
-    direct_url = f"https://one.vegadrive.me/d/{res_id}/skyd"
-    return direct_url, res_id, 0
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        urllib.request.HTTPSHandler(context=_tls_context("https://one.vegadrive.me")))
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+    def _request(method: str, url: str, data: bytes | None = None,
+                 referer: str | None = None,
+                 timeout: int = _VEGADRIVE_MIRROR_TIMEOUT) -> tuple[int, str, str]:
+        req_headers = dict(headers)
+        if referer:
+            req_headers["Referer"] = referer
+        last_status = 0
+        for _ in range(2):
+            req = urllib.request.Request(url, data=data, headers=req_headers,
+                                         method=method)
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    charset = resp.headers.get_content_charset() or "utf-8"
+                    return (resp.status, resp.geturl(),
+                            resp.read().decode(charset, errors="replace"))
+            except urllib.error.HTTPError as e:
+                last_status = e.code
+                if e.code == 404:
+                    return (404, url, "")
+                time.sleep(1)
+            except Exception:
+                last_status = 0
+                time.sleep(1)
+        return (last_status, url, "")
+
+    return _request
+
+
+def _vegadrive_mirror_links(page: str, res_id: str,
+                            page_url: str) -> tuple[str | None, str | None]:
+    """(gofile, buzzheavier) mirror addresses for this file.
+
+    The file page prints both as /d/<id>/<mirror> anchors; when the page
+    carries no anchors (JS-rendered mirrors, or a parse miss) the same
+    addresses are built from the id on the page's own host, which is the
+    shape the live page uses. Skydrop and VikingFile are deliberately not
+    offered: skydrop is JS-gated and VikingFile is Turnstile-gated, so
+    neither can be followed by a fetcher.
+    """
+    found: dict[str, str] = {}
+    for href in re.findall(r"""href=["']([^"']+)["']""", page or ""):
+        link = urllib.parse.urljoin(page_url, href.strip())
+        m = re.search(r"/d/([A-Za-z0-9_-]+)/(gofile|buzzheavier)\b", link)
+        if m and m.group(1) == res_id and m.group(2) not in found:
+            found[m.group(2)] = link
+    if "gofile" not in found or "buzzheavier" not in found:
+        base = urllib.parse.urlparse(page_url)
+        host = f"{base.scheme or 'https'}://{base.netloc or 'one.vegadrive.me'}"
+        for name in ("gofile", "buzzheavier"):
+            found.setdefault(name, f"{host}/d/{res_id}/{name}")
+    return found.get("gofile"), found.get("buzzheavier")
+
+
+def _vegadrive_gofile_leg(mirror_url: str, page_url: str, http,
+                          resolvers, timeout: int):
+    """One fan-out leg: /d/<id>/gofile -> gofile.io/d/<id> -> direct file.
+
+    Returns (final_url, verdict) only when the gofile resolver's own Range
+    probe just read real bytes (status ``active``); anything else is None.
+    ``http`` may be None, in which case the leg builds its own session so
+    the two legs never share a cookie jar across threads.
+    """
+    if resolvers is None:
+        return None
+    fetch = http if http is not None else _vegadrive_session()
+    try:
+        status, final, body = fetch("GET", mirror_url, None, page_url, timeout)
+    except Exception:
+        return None
+    gofile_page = None
+    if "gofile.io/d/" in (final or ""):
+        gofile_page = final
+    else:
+        # The hop answered 200 HTML instead of the 302 (a JS/meta step the
+        # fetcher cannot run): follow a bridge or gofile link printed in it.
+        bridge_m = re.search(
+            r"""href=["']([^"']*__vega_bridge/link/[^"']*provider=gofile[^"']*)["']""",
+            body or "")
+        direct_m = re.search(
+            r"""href=["'](https?://gofile\.io/d/[A-Za-z0-9_-]+[^"']*)["']""",
+            body or "")
+        target = None
+        if bridge_m:
+            target = urllib.parse.urljoin(final or mirror_url,
+                                          bridge_m.group(1).strip())
+        elif direct_m:
+            target = direct_m.group(1).strip()
+        if target:
+            try:
+                _s2, final2, _b2 = fetch("GET", target, None, page_url, timeout)
+            except Exception:
+                return None
+            if "gofile.io/d/" in (final2 or ""):
+                gofile_page = final2
+    if not gofile_page:
+        return None
+    try:
+        verdict = resolvers.unwrap_gofile(gofile_page, verify=True)
+    except Exception:
+        return None
+    if (isinstance(verdict, dict) and verdict.get("status") == "active"):
+        direct = verdict.get("final_url") or ""
+        if direct.lower().startswith("https://"):
+            return (direct, verdict)
+    return None
+
+
+def _vegadrive_is_direct_file_link(link: str) -> bool:
+    """Whether a buzzheavier page href points at the file, not another page."""
+    try:
+        parsed = urllib.parse.urlparse(link or "")
+    except Exception:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    return parsed.path.lower().endswith(_VEGADRIVE_MEDIA_EXTS)
+
+
+def _vegadrive_buzzheavier_leg(mirror_url: str, page_url: str, http,
+                               timeout: int):
+    """One fan-out leg: /d/<id>/buzzheavier -> bzzhr.co/<id> -> direct file.
+
+    Best effort: the buzzheavier download step was never extracted live, so
+    the leg only wins when the file page prints a plain direct-file href.
+    Returns the href, or None. ``http`` may be None (own session per leg).
+    """
+    fetch = http if http is not None else _vegadrive_session()
+    try:
+        status, final, body = fetch("GET", mirror_url, None, page_url, timeout)
+    except Exception:
+        return None
+    if status != 200 or not body:
+        return None
+    for href in re.findall(r"""href=["']([^"']+)["']""", body):
+        link = urllib.parse.urljoin(final or mirror_url, href.strip())
+        if _vegadrive_is_direct_file_link(link):
+            return link
+    return None
+
+
+def unwrap_vegadrive(vegadrive_url: str, timeout: int = _VEGADRIVE_MIRROR_TIMEOUT,
+                     _http=None, _resolvers=None
+                     ) -> tuple[str, str, int, dict | None]:
+    """vegadrive file URL -> (direct_url, resource_id, is_temp, verdict).
+
+    The old stub only built ``/d/<id>/skyd`` and never fetched: that address
+    is a JS download trigger, not a file, so every row banked it as a
+    permanent "direct" link that could never play. The rework walks the
+    chain the live file page actually offers (measured 2026-12-09):
+
+      /s/<id> file page -> /d/<id>/gofile (Referer required) -> 302 ->
+      __vega_bridge/link/<token>?provider=gofile -> 302 -> gofile.io/d/<id>
+      -> the existing ``unwrap_gofile`` (verify=True; its auth'd Range probe
+      is the gate evidence, since the bare gofile link 302s without it).
+
+    The two fetchable mirrors (gofile + buzzheavier) are fanned out in
+    parallel and the gofile leg wins when its verdict is ``active``; a
+    buzzheavier direct-file href wins only when gofile yields nothing.
+    Skydrop is JS-gated and VikingFile is Turnstile-gated, so neither leg
+    is attempted. Anything else is (canonical /s/ page, <id>, 0, None):
+    the bridge itself, re-resolvable at press time — never a fake file URL.
+
+    ``_http`` is the test seam: (method, url, data, referer, timeout) ->
+    (status, final_url, body). ``_resolvers`` is the test seam for the
+    host_resolvers module (unwrap_gofile). Both default to the live paths.
+    """
+    res_id = _vegadrive_extract_id(vegadrive_url)
+    if not res_id:
+        return ("", "", 0, None)
+    s_url = _vegadrive_file_page_url(vegadrive_url, res_id)
+    if _http is not None:
+        status, final_page, page = _http(
+            "GET", s_url, None, None, _VEGADRIVE_LANDING_TIMEOUT)
+    else:
+        status, final_page, page = http_get(
+            s_url, timeout=_VEGADRIVE_LANDING_TIMEOUT, max_retries=0)
+    if status != 200 or not page:
+        return (s_url, res_id, 0, None)
+    page_url = (final_page if (final_page or "").lower().startswith("https://")
+                else s_url)
+    gofile_mirror, buzz_mirror = _vegadrive_mirror_links(page, res_id, page_url)
+    resolvers = _resolvers if _resolvers is not None else _embed_resolvers()
+    results: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = {}
+        if gofile_mirror:
+            futs["gofile"] = pool.submit(
+                _vegadrive_gofile_leg, gofile_mirror, page_url,
+                _http, resolvers, timeout)
+        if buzz_mirror:
+            futs["buzzheavier"] = pool.submit(
+                _vegadrive_buzzheavier_leg, buzz_mirror, page_url,
+                _http, timeout)
+        for name, fut in futs.items():
+            try:
+                results[name] = fut.result()
+            except Exception:
+                results[name] = None
+    gofile_win = results.get("gofile")
+    if isinstance(gofile_win, tuple):
+        direct, verdict = gofile_win
+        if (direct or "").lower().startswith("https://"):
+            return (direct, res_id, 1, verdict)
+    buzz_win = results.get("buzzheavier")
+    if isinstance(buzz_win, str) and buzz_win.lower().startswith("https://"):
+        return (buzz_win, res_id, 1, None)
+    return (page_url, res_id, 0, None)
 
 
 def unwrap_filepress(filepress_url: str) -> tuple[str, str, int]:
@@ -11150,15 +11412,20 @@ def extract_post_data(post_url: str, verbose: bool = True) -> dict | None:
                             "is_temporary": is_temp,
                         })
                 elif "vegadrive." in href_lower:
-                    direct_url, res_id, is_temp = unwrap_vegadrive(href)
-                    sources.append({
-                        "source_name": "⚡ V-Drive [10Gbps]",
-                        "service": "vegadrive",
-                        "resource_id": res_id,
-                        "source_url": href,
-                        "final_url": direct_url,
-                        "is_temporary": is_temp,
-                    })
+                    # Reworked unwrap returns a 4-tuple; an empty answer
+                    # (no id in the URL) records nothing — the old stub
+                    # always minted a /d/<id>/skyd address, so this branch
+                    # never had to check.
+                    direct_url, res_id, is_temp, _vd_verdict = unwrap_vegadrive(href)
+                    if direct_url:
+                        sources.append({
+                            "source_name": "⚡ V-Drive [10Gbps]",
+                            "service": "vegadrive",
+                            "resource_id": res_id,
+                            "source_url": href,
+                            "final_url": direct_url,
+                            "is_temporary": is_temp,
+                        })
                 elif "filebee." in href_lower or "filepress." in href_lower:
                     final_fp, res_id, is_temp = unwrap_filepress(href)
                     sources.append({
@@ -14952,10 +15219,22 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                 fresh_temp = is_temp
             elif (service == "vegadrive" or "vegadrive" in source_u.lower()
                   or "vegadrive" in cached_u.lower()):
+                # Reworked unwrap returns a 4-tuple; only a resolved file
+                # (is_temp 1) is a fresh address. The bridge fallback
+                # (is_temp 0) is refused here — the bridge guard below
+                # would null it anyway — and the gofile verdict, when
+                # present, is the gate evidence: the bare gofile link
+                # 302s without its guest Authorization header, so a
+                # generic bare probe would fail a proven link.
                 _unwrap_branch_taken = True
-                direct_u, _, is_temp = unwrap_vegadrive(hoster_input("vegadrive"))
-                fresh_url = direct_u
-                fresh_temp = is_temp
+                direct_u, _, is_temp, _vd_verdict = unwrap_vegadrive(
+                    hoster_input("vegadrive"))
+                if direct_u and is_temp == 1:
+                    fresh_url = direct_u
+                    fresh_temp = is_temp
+                    if _vd_verdict is not None:
+                        embed_verdict = _vd_verdict
+                        _gate_from_verdict = True
             elif hr and (service == hr.SERVICE_MXDROP or service == "mixdrop"
                          or "mxdrop" in source_u.lower()
                          or "mxdrop" in cached_u.lower()
