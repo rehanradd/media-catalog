@@ -7063,12 +7063,19 @@ class TestVidmolyTrembed(unittest.TestCase):
     shortened; every fetch is mocked, nothing here touches the network.
     """
 
+    # The signed token's `s` is minted at import time, never frozen: the
+    # fixed 2026-12-09 value (s=1796773486) expired 16:44 PKT 9 Dec and
+    # broke every Backend CI run after it (expires_in went negative).
+    # e=43200 (12 h) still bounds the expiry; the assertions below pin
+    # 0 < expires_in <= 43200.
+    _S = str(int(time.time()))
+
     POST_URL = "https://hindidubbedmovies.pk/movies/orijinal/"
     TREMBED_URL = "https://hindidubbedmovies.pk/?trembed=0&trid=7837&trtype=1"
     EMBED_URL = "https://vidmoly.org/embed-5gtvmhdkdem4.html"
     MASTER_URL = ("https://prx-am-s-1.vmpx.online/hls2/04/03125/"
                   "5gtvmhdkdem4_,n,l,.urlset/master.m3u8"
-                  "?t=TOKEN&s=1796773486&e=43200")
+                  "?t=TOKEN&s=" + _S + "&e=43200")
 
     POST_HTML = """
     <html><body>
@@ -7089,21 +7096,21 @@ class TestVidmolyTrembed(unittest.TestCase):
     EMBED_HTML = """
     <html><body><script>
     jwplayer("player").setup({sources: [{ file:
-    'https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_,n,l,.urlset/master.m3u8?t=TOKEN&s=1796773486&e=43200'
+    'https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_,n,l,.urlset/master.m3u8?t=TOKEN&s=__VIDMOLY_S__&e=43200'
     }]});
     </script></body></html>
-    """
+    """.replace("__VIDMOLY_S__", _S)
 
     MASTER_PLAYLIST = """#EXTM3U
 
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="हिन्दी",LANGUAGE="hi",AUTOSELECT=YES,DEFAULT=YES,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a1.m3u8?t=TOKEN&s=1796773486&e=43200"
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="മലയാളം",LANGUAGE="ml",AUTOSELECT=NO,DEFAULT=NO,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a2.m3u8?t=TOKEN&s=1796773486&e=43200"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="हिन्दी",LANGUAGE="hi",AUTOSELECT=YES,DEFAULT=YES,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a1.m3u8?t=TOKEN&s=__VIDMOLY_S__&e=43200"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="മലയാളം",LANGUAGE="ml",AUTOSELECT=NO,DEFAULT=NO,CHANNELS="2",URI="https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-a2.m3u8?t=TOKEN&s=__VIDMOLY_S__&e=43200"
 
 #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1259352,RESOLUTION=1280x534,FRAME-RATE=24.390,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio0"
-https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-v1-a1.m3u8?t=TOKEN&s=1796773486&e=43200
+https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_n/index-v1-a1.m3u8?t=TOKEN&s=__VIDMOLY_S__&e=43200
 #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=484392,RESOLUTION=864x360,FRAME-RATE=24.000,CODECS="avc1.4d401f,mp4a.40.2",VIDEO-RANGE=SDR,AUDIO="audio0"
-https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_l/index-v1-a1.m3u8?t=TOKEN&s=1796773486&e=43200
-"""
+https://prx-am-s-1.vmpx.online/hls2/04/03125/5gtvmhdkdem4_l/index-v1-a1.m3u8?t=TOKEN&s=__VIDMOLY_S__&e=43200
+    """.replace("__VIDMOLY_S__", _S)
 
     def _fake_fetch(self, pages):
         def fetch(url, timeout=15, max_retries=0):
