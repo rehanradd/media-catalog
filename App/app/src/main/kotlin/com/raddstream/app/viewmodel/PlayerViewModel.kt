@@ -3379,14 +3379,18 @@ class PlayerViewModel @Inject constructor(
      * cached value, so the write re-arms itself when the service
      * rebuilds its player underneath (the rebuilt player starts with
      * the default parameters, and the next tracks report re-applies).
-     * The override a manual pick installed is untouched: the builder
-     * copies it, and an override outranks a preference on the item it
-     * was set for.
+     * Media3 holds the preference as a language LIST
+     * ([TrackSelectionParameters.preferredAudioLanguages] — no singular
+     * getter exists), so a null tag is an empty list and a tag is a
+     * one-element list; the setter stays the singular
+     * `setPreferredAudioLanguage`. The override a manual pick installed
+     * is untouched: the builder copies it, and an override outranks a
+     * preference on the item it was set for.
      */
     private fun applyPreferredAudioLanguageToSelector(preference: String?) {
         val c = controller ?: return
         val tag = AudioTrackPolicy.preferredAudioLanguageTag(preference)
-        if (c.trackSelectionParameters.preferredAudioLanguage == tag) return
+        if (c.trackSelectionParameters.preferredAudioLanguages == listOfNotNull(tag)) return
         c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage(tag)
             .build()

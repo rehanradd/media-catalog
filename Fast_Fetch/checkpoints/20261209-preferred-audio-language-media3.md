@@ -33,6 +33,19 @@ relied on the re-application path.
   rebuilds its player underneath. The manual override is untouched:
   the builder copies it, and an override outranks a preference.
 
+## CI fix (same branch, 07:52 PKT)
+
+Android CI run 48213199355 on the first tip FAILED at
+`:app:compileDebugKotlin` — one error, mine: `Unresolved reference
+'preferredAudioLanguage'` at `PlayerViewModel.kt:3319`. Media3
+1.11 holds the preference as a language LIST
+(`TrackSelectionParameters.preferredAudioLanguages`, verified
+against the API reference) — no singular getter exists, while the
+singular `setPreferredAudioLanguage` setter does. Fixed: the
+skip-guard now compares `preferredAudioLanguages` against
+`listOfNotNull(tag)` (null tag = empty list). Backend CI on the
+same tip was SUCCESS (run 48212555618).
+
 ## Tests
 
 3 new tests in `AudioTrackMatcherTest`

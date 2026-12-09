@@ -5180,3 +5180,5 @@ Fix: `AudioTrackMatcher.preferredAudioLanguageTag` resolves the stored/region pr
 Tests: 3 new in `AudioTrackMatcherTest`, 1 in `PlayerPolicyBridgeTest`. No ViewModel-level test (no MediaController mock harness exists in this suite). No device proof needed — a selector parameter, not a new playback path. Does NOT fix B1 (ru/uk table), C1 (bare pairs), or A-21/A-22 (device proof).
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip. `Fast_Fetch/test_docs_invariants.py`: 22 tests OK. The branch is NOT merged by this lane — merging is the parent's gate call.
+
+CI fix (07:52 PKT): Android CI run 48213199355 on the first tip FAILED at `:app:compileDebugKotlin` — one error, mine: `Unresolved reference 'preferredAudioLanguage'`. Media3 1.11 holds the preference as a language LIST (`preferredAudioLanguages`) — no singular getter exists. Fixed: the skip-guard compares `preferredAudioLanguages` against `listOfNotNull(tag)`. Backend CI on the same tip was SUCCESS (run 48212555618).
