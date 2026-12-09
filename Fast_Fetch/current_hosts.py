@@ -1440,19 +1440,84 @@ def _unwrap_pixeldrain(saved_url: str, fetch) -> tuple:
                            "kind_hint": "file"}], None
 
 
+#: fastdl hop-skip (netcap rollout §5, 2026-12-09): the embed page mints
+#: the direct file address as ``dl.php?link=<googleusercontent URL>`` —
+#: as a 3xx Location in a browser session, or as ``var reurl`` in the
+#: embed page itself (server-side probe, 2026-12-09: the embed answers
+#: 200 with ``var reurl = "https://fastdl.beer/dl.php?link=<gu>"`` and
+#: no redirect). Either way the dl.php landing page ("Vglist 10Gbps
+#: Server / Download Now") is never fetched: the direct URL is read out
+#: of the embed response and the chain stops there. The minted URL is
+#: short-lived and is never fetched here — the host ignores Range and
+#: answers 200 with the whole file (Lane B retry §9) — so the only fetch
+#: is the embed page itself; the caller probes the minted address
+#: through probe_media's capped Range read.
+_FASTDL_EMBED_RE = re.compile(
+    r"""fastdl\.[a-z]+/embed(?:\.php)?\?download=([A-Za-z0-9_-]+)""", re.I)
+_FASTDL_GU_RE = re.compile(
+    r"""https?://video-downloads\.googleusercontent\.com/[^\s"'<>\\]+""")
+
+
+def _fastdl_direct_from_dlphp_url(url: str) -> str:
+    """Direct file URL out of a ``dl.php?link=<url>`` address (a redirect
+    Location or a ``var reurl`` value), or "" when it carries no link=.
+    A Location without link= is not the hop-skip shape: the caller falls
+    back to the followed fetch instead of trusting it."""
+    if not url or "link=" not in url:
+        return ""
+    return urllib.parse.unquote(url.split("link=", 1)[1]).strip()
+
+
+def _fastdl_direct_from_page(html: str) -> str:
+    """Direct file URL out of a fastdl embed/dl page body, or "".
+
+    ``var reurl = "https://fastdl.beer/dl.php?link=<gu>"`` decodes the
+    link= value (a reurl without link= is returned as-is, the old
+    behaviour); a bare googleusercontent URL in the page is the same
+    file address without the wrapper (xprimehub embed variant)."""
+    match = re.search(r'var\s+reurl\s*=\s*["\']([^"\']+)["\']', html or "")
+    if match:
+        raw = match.group(1).strip()
+        if "link=" in raw:
+            return urllib.parse.unquote(raw.split("link=", 1)[1])
+        return raw
+    gu_m = _FASTDL_GU_RE.search(html or "")
+    if gu_m:
+        return urllib.parse.unquote(gu_m.group(0))
+    return ""
+
+
 def _unwrap_fastdl(saved_url: str, fetch) -> tuple:
+    if _FASTDL_EMBED_RE.search(saved_url or ""):
+        # Hop-skip: ask for the embed page without following redirects,
+        # so a 3xx to dl.php?link= hands us the direct URL with the
+        # landing page never fetched. A 200 answers the same question
+        # from its own var reurl — the already-fetched page is reused,
+        # never fetched twice.
+        resp = fetch(saved_url, follow_redirects=False)
+        if 300 <= resp.status < 400:
+            direct = _fastdl_direct_from_dlphp_url(
+                (resp.headers or {}).get("location") or "")
+            if direct:
+                return "fastdl-beer", [{"url": direct, "referer": None,
+                                        "kind_hint": "file"}], None
+            # Redirect elsewhere (no link=): fall through to the
+            # followed fetch + page parse below.
+        elif resp.status == 200:
+            direct = _fastdl_direct_from_page(resp.text())
+            if direct:
+                return "fastdl-beer", [{"url": direct, "referer": None,
+                                        "kind_hint": "file"}], None
+            return "fastdl-beer", [], "unverified"
+        else:
+            return "fastdl-beer", [], ("blocked" if resp.status == 403 else
+                                       "transport" if resp.status == 0 else
+                                       "unverified")
     page = fetch(saved_url)
     if page.status != 200:
         return "fastdl-beer", [], ("blocked" if page.status == 403 else
                                    "transport" if page.status == 0 else "unverified")
-    match = re.search(r'var\s+reurl\s*=\s*["\']([^"\']+)["\']', page.text())
-    if not match:
-        return "fastdl-beer", [], "unverified"
-    raw = match.group(1).strip()
-    if "link=" in raw:
-        direct = urllib.parse.unquote(raw.split("link=", 1)[1])
-    else:
-        direct = raw
+    direct = _fastdl_direct_from_page(page.text())
     if not direct:
         return "fastdl-beer", [], "unverified"
     # Probe ONLY the decoded file address: probing the dl.php page itself

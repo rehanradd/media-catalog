@@ -67,6 +67,15 @@ page-fetch + ``var q`` path. The URLs are signed (Expires + Signature),
 so every resolve fetches fresh. Fixture signatures are redacted
 placeholders — the shape (hosts, kinds, qualities, server) is the
 measured live capture (/tmp/warp-vb-resolve2.json, Oracle VM).
+
+fastdl hop-skip (2026-12-09, netcap rollout §5): the embed page mints
+the direct file address as ``dl.php?link=<googleusercontent URL>`` —
+as a 3xx Location in a browser session, or as ``var reurl`` in the embed
+page itself (server-side probe, 2026-12-09: the embed answers 200 with
+the reurl and no redirect). Either way the dl.php landing page is never
+fetched. Fixture googleusercontent addresses are obvious fakes, not live
+mints; the minted URL itself is never fetched in any test (the host
+ignores Range and answers 200 with the whole file).
 """
 
 from __future__ import annotations
@@ -674,6 +683,139 @@ class MegaupUnwrapTests(unittest.TestCase):
             MU_SAVED, fetch, sleep=lambda s: None)
         self.assertEqual((backend, cands, failure),
                          ("megaup", [], "blocked"))
+
+
+class FastdlHopskipTests(unittest.TestCase):
+    """fastdl hop-skip (netcap rollout §5, 2026-12-09).
+
+    The embed page mints the direct file address as
+    ``dl.php?link=<googleusercontent URL>`` — as a 3xx Location in a
+    browser session, or as ``var reurl`` in the embed page itself
+    (server-side probe, 2026-12-09: the embed answers 200 with the
+    reurl and no redirect). Either way the dl.php landing page is never
+    fetched. Fixture googleusercontent addresses are obvious fakes, not
+    live mints; the minted URL itself is never fetched in any test (the
+    host ignores Range and answers 200 with the whole file)."""
+
+    EMBED = "https://fastdl.beer/embed.php?download=hopskip1"
+    EMBED_OLD = "https://fastdl.beer/embed?download=hopskip2"
+    DL_PAGE = "https://fastdl.beer/dl.php"
+    GU = "https://video-downloads.googleusercontent.com/TESTFIXTURE-hopskip"
+    DL_LINK = ("https://fastdl.beer/dl.php?link=" + GU)
+
+    def _page(self, body):
+        return ('<html><head><title>redirecting ...</title></head><body>'
+                '<script>var reurl = "' + self.DL_LINK + '";</script>'
+                '</body></html>') if body == "reurl" else body
+
+    def test_embed_302_location_skips_dlphp_page(self):
+        fetch = StubFetch({
+            self.EMBED: FetchResult(status=302,
+                                    headers={"location": self.DL_LINK}),
+        })
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(backend, "fastdl-beer")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(cands[0]["kind_hint"], "file")
+        # One fetch, no-redirect, and the landing page was never asked for.
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertFalse(fetch.calls[0][1]["follow_redirects"])
+        self.assertNotIn("dl.php", fetch.calls[0][0])
+
+    def test_embed_200_reurl_uses_fetched_page_once(self):
+        fetch = StubFetch({self.EMBED: _html(self._page("reurl"))})
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertFalse(fetch.calls[0][1]["follow_redirects"])
+
+    def test_embed_302_without_link_falls_back_to_followed_fetch(self):
+        seen = []
+
+        def fetch(url, referer=None, follow_redirects=True, **_kw):
+            seen.append((url, follow_redirects))
+            if not follow_redirects:
+                return FetchResult(status=302,
+                                   headers={"location": self.DL_PAGE})
+            return _html(self._page("reurl"))
+
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(seen, [(self.EMBED, False), (self.EMBED, True)])
+
+    def test_embed_200_bare_google_url_resolves(self):
+        page = ('<html><body><a href="' + self.GU + '">Download</a>'
+                '</body></html>')
+        fetch = StubFetch({self.EMBED: _html(page)})
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_embed_200_without_reurl_is_unverified(self):
+        fetch = StubFetch({self.EMBED: _html("<html><body>empty</body></html>")})
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("fastdl-beer", [], "unverified"))
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_embed_403_is_blocked(self):
+        fetch = StubFetch({self.EMBED: _html("", status=403)})
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED, fetch)
+        self.assertEqual((backend, cands, failure),
+                         ("fastdl-beer", [], "blocked"))
+
+    def test_dlphp_saved_url_uses_followed_fetch(self):
+        # A saved dl.php page is not an embed URL: the old followed
+        # fetch + var-reurl parse still applies, unchanged.
+        fetch = StubFetch({self.DL_PAGE: _html(self._page("reurl"))})
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.DL_PAGE, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertTrue(fetch.calls[0][1]["follow_redirects"])
+
+    def test_old_embed_form_hopskip(self):
+        fetch = StubFetch({
+            self.EMBED_OLD: FetchResult(
+                status=302, headers={"location": self.DL_LINK}),
+        })
+        backend, cands, failure = current_hosts._unwrap_fastdl(
+            self.EMBED_OLD, fetch)
+        self.assertIsNone(failure, (backend, failure))
+        self.assertEqual(cands[0]["url"], self.GU)
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_resolve_copy_probes_only_the_minted_url(self):
+        probed = []
+
+        def probe(url, referer, kind):
+            probed.append((url, kind))
+            return {"ok": True, "kind": "file", "mime": "video/mp4",
+                    "size": 1234, "resumable": False, "renditions": [],
+                    "failure": None}
+
+        fetch = StubFetch({
+            self.EMBED: FetchResult(status=302,
+                                    headers={"location": self.DL_LINK}),
+        })
+        result = current_hosts.resolve_copy(self.EMBED, fetch=fetch,
+                                            probe=probe)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result.get("url"), self.GU)
+        self.assertEqual(probed, [(self.GU, "file")])
+        self.assertEqual(len(fetch.calls), 1)
 
 
 class HubdriveMegaupRegistryTests(unittest.TestCase):

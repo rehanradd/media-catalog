@@ -2150,7 +2150,9 @@ class DatabaseSaveTests(unittest.TestCase):
         attempts (45 s) on the legacy http_get default."""
         getter = Mock(return_value=(0, "https://fastdl.beer/embed.php?download=x",
                                     "ERROR: timeout"))
-        with patch.object(fast_fetch, "http_get", getter):
+        probe = Mock(return_value=(0, "", ""))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
             direct, _res_id, _temp = fast_fetch.unwrap_fastdl(
                 "https://fastdl.beer/embed.php?download=x")
         self.assertEqual(direct, "https://fastdl.beer/embed.php?download=x")
@@ -2211,7 +2213,93 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertEqual(res_id, "bare")
         self.assertEqual(is_temp, 1)
         self.assertEqual(getter.call_count, 1, getter.call_args_list)
+    def test_unwrap_fastdl_hopskip_302_location_never_fetches_dlphp(self):
+        """Hop-skip (netcap rollout §5, 2026-12-09): the embed answers
+        302 to ``dl.php?link=<googleusercontent>`` — the direct URL is
+        read out of the Location and the dl.php landing page is never
+        fetched (http_get is never called); temporary, re-mint at play
+        time, never store."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "TESTFIXTURE-hopskip302")
+        location = "https://fastdl.beer/dl.php?link=" + gu
+        getter = Mock(side_effect=AssertionError("dl.php page must not be fetched"))
+        probe = Mock(return_value=(302, location, ""))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed.php?download=hop302")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "hop302")
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(probe.call_count, 1)
 
+    def test_unwrap_fastdl_hopskip_200_reurl_uses_probe_body(self):
+        """The server-side shape (live probe 2026-12-09): the embed
+        answers 200 with ``var reurl`` in the page — the direct URL is
+        read out of the already-fetched probe body, no second fetch."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "TESTFIXTURE-hopskip200")
+        page = ('<html><head><title>redirecting ...</title></head><body>'
+                '<script>var reurl = "https://fastdl.beer/dl.php?link='
+                + gu + '";</script></body></html>')
+        getter = Mock(side_effect=AssertionError("embed page must not be re-fetched"))
+        probe = Mock(return_value=(200, "", page))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed.php?download=hop200")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "hop200")
+        self.assertEqual(is_temp, 1)
+
+    def test_unwrap_fastdl_hopskip_302_without_link_falls_back(self):
+        """A 302 to a Location without link= is not the hop-skip shape:
+        the old followed http_get path still resolves it."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "TESTFIXTURE-hopskipfb")
+        page = ('var reurl = "https://fastdl.beer/dl.php?link=' + gu + '";')
+        getter = Mock(return_value=(200, "https://fastdl.beer/dl.php", page))
+        probe = Mock(return_value=(302, "https://fastdl.beer/dl.php", ""))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed.php?download=hopfb")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "hopfb")
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(getter.call_count, 1)
+
+    def test_unwrap_fastdl_hopskip_old_embed_form(self):
+        """The old ``/embed?download=`` form (no ``.php``) hop-skips
+        identically."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "TESTFIXTURE-hopskipold")
+        location = "https://fastdl.beer/dl.php?link=" + gu
+        getter = Mock(side_effect=AssertionError("dl.php page must not be fetched"))
+        probe = Mock(return_value=(302, location, ""))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed?download=hopold")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "hopold")
+        self.assertEqual(is_temp, 1)
+
+    def test_unwrap_fastdl_non_embed_url_skips_probe(self):
+        """A saved dl.php page is not an embed URL: the probe never runs
+        and the old http_get + page-parse path applies, unchanged."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "TESTFIXTURE-hopskipdl")
+        page = ('var reurl = "https://fastdl.beer/dl.php?link=' + gu + '";')
+        getter = Mock(return_value=(200, "https://fastdl.beer/dl.php", page))
+        probe = Mock(side_effect=AssertionError("probe must not run here"))
+        with patch.object(fast_fetch, "http_get", getter), \
+                patch.object(fast_fetch, "_fastdl_embed_probe", probe):
+            direct, _res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/dl.php?link=stale")
+        self.assertEqual(direct, gu)
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(getter.call_count, 1)
     def test_unwrap_vcloud_dead_page_uses_short_single_fetches(self):
         """Both V-Cloud hops (landing page, token URL) cost one 5 s
         fetch each, not 15 s x 3 attempts."""

@@ -4579,15 +4579,125 @@ def parse_release_info(nex_title: str) -> dict:
 
 # ── Direct Navigators & Link Unwrappers ────────────────────────────────────────
 
+# ── Direct Navigators & Link Unwrappers ────────────────────────────────────────
+
+#: fastdl hop-skip (netcap rollout §5, 2026-12-09): the embed page mints
+#: the direct file address as ``dl.php?link=<googleusercontent URL>`` —
+#: as a 3xx Location in a browser session, or as ``var reurl`` in the
+#: embed page itself (server-side probe, 2026-12-09: the embed answers
+#: 200 with ``var reurl = "https://fastdl.beer/dl.php?link=<gu>"`` and
+#: no redirect). Either way the dl.php landing page ("Vglist 10Gbps
+#: Server / Download Now") is never fetched: the direct URL is read out
+#: of the embed response and the chain stops there.
+_FASTDL_EMBED_RE = re.compile(
+    r"""fastdl\.[a-z]+/embed(?:\.php)?\?download=([A-Za-z0-9_-]+)""", re.I)
+_FASTDL_GU_RE = re.compile(
+    r"""https?://video-downloads\.googleusercontent\.com/[^\s"'<>\\]+""")
+
+
+def _fastdl_direct_from_dlphp_url(url: str) -> str:
+    """Direct file URL out of a ``dl.php?link=<url>`` address (a redirect
+    Location or a ``var reurl`` value), or "" when it carries no link=.
+    A Location without link= is not the hop-skip shape: the caller falls
+    back to the followed fetch instead of trusting it."""
+    if not url or "link=" not in url:
+        return ""
+    return urllib.parse.unquote(url.split("link=", 1)[1]).strip()
+
+
+def _fastdl_direct_from_page(html: str) -> str:
+    """Direct file URL out of a fastdl embed/dl page body, or "".
+
+    ``var reurl = "https://fastdl.beer/dl.php?link=<gu>"`` decodes the
+    link= value (a reurl without link= is returned as-is, the old
+    behaviour); a bare googleusercontent URL in the page is the same
+    file address without the wrapper (xprimehub embed variant)."""
+    reurl_m = re.search(r'var\s+reurl\s*=\s*["\']([^"\']+)["\']', html or "")
+    if reurl_m:
+        raw = reurl_m.group(1).strip()
+        if "link=" in raw:
+            return urllib.parse.unquote(raw.split("link=", 1)[1])
+        return raw
+    gu_m = _FASTDL_GU_RE.search(html or "")
+    if gu_m:
+        return html_module.unescape(gu_m.group(0))
+    return ""
+
+
+class _FastdlNoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that refuses to follow: the caller wants the
+    ``Location`` header, not the body behind it (following the embed hop
+    would fetch the dl.php landing page the hop-skip avoids)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _fastdl_embed_probe(url: str,
+                        timeout: int | None = None,
+                        clearance=None) -> tuple[int, str, str]:
+    """One no-redirect GET of a fastdl embed page.
+
+    Returns (status, location, body): the 3xx Location when the server
+    redirects, the page body (capped at 64 KiB — the embed page is ~2.5
+    KB) on a 200, else ("", "") for that half. A transport failure is
+    (0, "", ""). Same UA/clearance posture as ``http_get``; through the
+    WARP tunnel the hop is capped like the gdflix probe (API-14). The
+    minted file address itself is never fetched here (the host ignores
+    Range and answers 200 with the whole file)."""
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if clearance is not None:
+        try:
+            c_header, c_ua = clearance.header_for(url)
+        except Exception:
+            c_header, c_ua = None, None
+        if c_header:
+            headers["Cookie"] = c_header
+        if c_ua:
+            headers["User-Agent"] = c_ua
+    opener = urllib.request.build_opener(_FastdlNoRedirect())
+    req = urllib.request.Request(url, headers=headers)
+    if timeout is None:
+        # Default evaluated here, not in the signature: the constant is
+        # defined below this function in the module (same reason the
+        # gdflix probe takes a literal default).
+        timeout = RESOLVE_LANDING_TIMEOUT_SECONDS
+    timeout = warp_proxy.capped_timeout(timeout)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            body = resp.read(65536 + 1)[:65536 + 1]
+            return resp.status, "", body.decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        if err.code in (301, 302, 303, 307, 308):
+            try:
+                return err.code, err.headers.get("Location") or "", ""
+            except Exception:
+                return err.code, "", ""
+        return err.code, "", ""
+    except Exception:
+        return 0, "", ""
+
+
 def unwrap_fastdl(fastdl_url: str) -> tuple[str, str, int]:
     """
     Navigates FastDL embed page -> direct Google CDN download link.
     Returns: (final_url, resource_id, is_temporary)
 
-    Shapes (both live, Lane B retry §1.3, 2026-12-09, xprimehub bridges):
-    ``/embed.php?download=<token>`` (new) and ``/embed?download=<token>``
-    (old) both answer a small HTML page carrying
-    ``var reurl = "https://fastdl.beer/dl.php?link=<googleusercontent URL>"``.
+    Hop-skip (netcap rollout §5, 2026-12-09): the embed page mints the
+    direct file address as ``dl.php?link=<googleusercontent URL>`` — as
+    a 3xx Location in a browser session, or as ``var reurl`` in the embed
+    page itself (server-side probe, 2026-12-09). Either way the dl.php
+    landing page ("Vglist 10Gbps Server / Download Now") is never
+    fetched: the direct URL is read out of the embed response and the
+    chain stops there.
+
+    Shapes (both live, xprimehub bridges): ``/embed.php?download=<token>``
+    (new) and ``/embed?download=<token>`` (old) both answer a small HTML
+    page carrying ``var reurl = "https://fastdl.beer/dl.php?link=<gu>"``.
     An embed variant that drops the ``var reurl`` wrapper and carries the
     Google Drive URL bare falls through to the bare-URL scan below (the
     same pattern ``unwrap_gdflix`` already uses).
@@ -4604,21 +4714,29 @@ def unwrap_fastdl(fastdl_url: str) -> tuple[str, str, int]:
     m = re.search(r"download=([A-Za-z0-9_-]+)", fastdl_url)
     res_id = m.group(1) if m else fastdl_url.split("/")[-1]
 
+    if _FASTDL_EMBED_RE.search(fastdl_url):
+        # Hop-skip first: one no-redirect embed fetch. A 3xx Location
+        # carrying dl.php?link= IS the direct URL; a 200 carries it in
+        # var reurl in the already-fetched body. Anything else (redirect
+        # elsewhere, non-200, empty body, probe failure) falls through
+        # to the http_get path below, unchanged.
+        status, location, body = _fastdl_embed_probe(fastdl_url)
+        direct = _fastdl_direct_from_dlphp_url(location)
+        if direct:
+            return direct, res_id, 1
+        if status == 200 and body:
+            direct = _fastdl_direct_from_page(body)
+            if direct:
+                return direct, res_id, 1
+
     code, _, html = http_get(fastdl_url, timeout=RESOLVE_LANDING_TIMEOUT_SECONDS,
                              max_retries=RESOLVE_LANDING_MAX_RETRIES)
     if code != 200:
         return fastdl_url, res_id, 0
 
-    # FastDL places the destination link inside var reurl = "..."
-    reurl_m = re.search(r'var\s+reurl\s*=\s*["\']([^"\']+)["\']', html)
-    if reurl_m:
-        raw_reurl = reurl_m.group(1).strip()
-        # Check if direct link is embedded in dl.php?link=...
-        if "link=" in raw_reurl:
-            direct_part = raw_reurl.split("link=", 1)[1]
-            direct_url = urllib.parse.unquote(direct_part)
-            return direct_url, res_id, 1
-        return raw_reurl, res_id, 1
+    direct = _fastdl_direct_from_page(html)
+    if direct:
+        return direct, res_id, 1
 
     # Bare Google Drive URL, no `var reurl` wrapper: the embed page
     # itself carries the file address (xprimehub embed variant).
