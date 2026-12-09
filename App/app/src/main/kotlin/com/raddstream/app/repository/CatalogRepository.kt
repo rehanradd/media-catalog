@@ -32,8 +32,10 @@ import com.raddstream.app.network.models.DownloadPrepareResponse
 import com.raddstream.app.network.models.EpisodeOffsetRequest
 import com.raddstream.app.network.models.LinkReportRequest
 import com.raddstream.app.network.models.WirePlayRequest
+import com.raddstream.app.network.models.WireRecipe
 import com.raddstream.app.player.Coverage
 import com.raddstream.app.player.MediaSegment
+import com.raddstream.app.player.recipe.RecipePlan
 import com.raddstream.app.player.toMediaSegment
 import com.raddstream.app.player.toPlayerCoverage
 import java.io.IOException
@@ -1091,7 +1093,13 @@ class CatalogRepository @Inject constructor(
         } catch (_: IOException) {
             return null
         }
-        if (!response.playable || response.streamCandidates.isEmpty()) return null
+        if (!response.playable) return null
+        // Hybrid recipe engine (10 Dec 2026): a recipe-only answer has no
+        // stream candidates — the file URL is minted at play time — so an
+        // empty candidate list is only a dead print when there are no
+        // recipes either. The caller falls back to the client-side ladder
+        // in both cases, exactly as before.
+        if (response.streamCandidates.isEmpty() && response.recipes.isEmpty()) return null
         val baseUrl = try {
             apiProvider.currentBaseUrl()
         } catch (ex: CancellationException) {
@@ -1107,7 +1115,13 @@ class CatalogRepository @Inject constructor(
         val coverage = response.coverage?.toPlayerCoverage() ?: Coverage()
         val segments = response.segments.mapNotNull { it.toMediaSegment() }
         return V2PlayResult(bundle = response.toDomain(baseUrl), coverage = coverage,
-                            segments = segments)
+                            segments = segments,
+                            recipes = response.recipes,
+                            serverTimeSeconds = response.serverTime,
+                            reportEndpoint = response.reportEndpoint,
+                            recommendedRecipeId = response.recommendedRecipeId,
+                            releaseId = response.releaseId,
+                            band = response.tiers.firstOrNull()?.label ?: response.printLabel)
     }
 
     /**
@@ -1284,7 +1298,36 @@ data class V2PlayResult(
     val coverage: Coverage,
     /** Skip windows for this play, in file coordinates; empty when nothing is stored. */
     val segments: List<MediaSegment> = emptyList(),
-)
+    /**
+     * Hybrid recipe engine (10 Dec 2026): ranked mint recipes for the
+     * requested band, when the server served them. Empty on the
+     * candidate path — the bundle above is then the whole answer. The
+     * recipes are data, never executed here: the caller mints at Play
+     * time (the mint TTL is short) and the pre-resolve path only carries
+     * them along.
+     */
+    val recipes: List<WireRecipe> = emptyList(),
+    /** Server unix seconds from /play — the recipe staleness clock. */
+    val serverTimeSeconds: Long? = null,
+    /** Report endpoint from /play, or the default when absent. */
+    val reportEndpoint: String? = null,
+    val recommendedRecipeId: String? = null,
+    val releaseId: Long? = null,
+    val band: String? = null,
+) {
+    /** The ranked recipe plan for this play, or null when there are no recipes. */
+    fun recipePlan(): RecipePlan? {
+        if (recipes.isEmpty()) return null
+        return RecipePlan(
+            recipes = recipes,
+            releaseId = releaseId,
+            band = band,
+            serverTimeSeconds = serverTimeSeconds,
+            reportEndpoint = reportEndpoint,
+            recommendedRecipeId = recommendedRecipeId,
+        )
+    }
+}
 
 /**
  * One page of a v2 list (Phase 7, M1): the mapped rows plus the keyset cursor

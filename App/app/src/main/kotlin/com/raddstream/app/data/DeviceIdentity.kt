@@ -45,4 +45,22 @@ object DeviceIdentity {
             fingerprint = Build.FINGERPRINT,
         )?.takeIf { DeviceTrial.isStorableDeviceId(it) }
     }
+
+    /**
+     * Hybrid recipe engine (spec §3): the opaque per-install id recipe
+     * reports carry — the same three device strings hashed under the
+     * recipe-report namespace, so it can never collide with the trial
+     * id. Null when the device cannot name itself; the reporter then
+     * skips reporting instead of inventing an id.
+     */
+    fun recipeReportDeviceId(context: Context): String? {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()
+        return DeviceTrial.recipeReportDeviceId(
+            androidId = androidId,
+            hardware = Build.HARDWARE,
+            fingerprint = Build.FINGERPRINT,
+        )
+    }
 }

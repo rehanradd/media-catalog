@@ -44,14 +44,17 @@ import com.raddstream.app.network.models.ProbeReportResponse
 import com.raddstream.app.network.models.WireBrowseResponse
 import com.raddstream.app.network.models.WirePlayRequest
 import com.raddstream.app.network.models.WirePlayResponse
+import com.raddstream.app.network.models.WireRecipeReport
 import com.raddstream.app.network.models.WireResolveResponse
 import com.raddstream.app.network.models.WireWorkDetailResponse
+import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Url
 
 /**
  * How many rows a list route is asked for. The server default is 200 and its ceiling is
@@ -589,6 +592,22 @@ interface RaddStreamApi {
         @Path("handle") handle: String,
         @Body body: LinkReportRequest,
     ): LinkReportResponse
+
+    /**
+     * Hybrid recipe engine (spec `hybrid-recipe-wire-spec-20261210.md` §3):
+     * POST /api/v2/recipe/report — one outcome per recipe attempt
+     * (`failed` / `played` / `stale`). Ids and error classes only — never
+     * a raw URL, header, or token. Best-effort like the link report: the
+     * caller treats ANY failure as "dropped", never as a viewer error.
+     * The URL comes from the /play response (`report_endpoint`) so the
+     * server can move it without an app update; the default is the
+     * documented `/api/v2/recipe/report`.
+     */
+    @POST
+    suspend fun reportRecipe(
+        @Url url: String,
+        @Body body: WireRecipeReport,
+    ): Response<Unit>
 
     // ── Device prober (design device-probe-ranking-design-20261208.md §2) ──
     //

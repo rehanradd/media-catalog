@@ -13,6 +13,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.raddstream.app.brand.Brand
+import com.raddstream.app.data.DeviceIdentity
 import com.raddstream.app.data.PreferredPrintStore
 import com.raddstream.app.data.ServerSettingsRepository
 import com.raddstream.app.data.UserRegion
@@ -62,6 +64,10 @@ import com.raddstream.app.player.PreviewRequest
 import com.raddstream.app.player.QualityLadder
 import com.raddstream.app.player.QualityOption
 import com.raddstream.app.player.SubtitleTrackInfo
+import com.raddstream.app.player.recipe.MintedRecipe
+import com.raddstream.app.player.recipe.RecipePlan
+import com.raddstream.app.player.recipe.RecipeReporter
+import com.raddstream.app.player.recipe.RecipeRunner
 import com.raddstream.app.repository.CatalogRepository
 import com.raddstream.app.repository.FavoritesRepository
 import com.raddstream.app.repository.FollowedSeriesRepository
@@ -4840,7 +4846,10 @@ class DetailViewModel @Inject constructor(
                     )
                 }
             }.getOrNull()
-            val playedV2 = v2 != null && v2.bundle.renditions.isNotEmpty() &&
+            // Hybrid recipe engine (10 Dec 2026): a recipe-only answer
+            // has no renditions — the file URL is minted at Play time —
+            // so the gate accepts it on its recipes, not its renditions.
+            val playedV2 = v2 != null && (v2.bundle.renditions.isNotEmpty() || v2.recipes.isNotEmpty()) &&
                 playV2Bundle(v2, print, external)
             if (playedV2) {
                 // MM top-10 #6: this print launched — remember it for the next visit.
@@ -4936,7 +4945,102 @@ class DetailViewModel @Inject constructor(
      * Returns false when the bundle cannot be played after all, so the caller falls
      * back to the client-side link instead of leaving the viewer with nothing.
      */
-    private fun playV2Bundle(result: V2PlayResult, print: RankedPrint, external: Boolean): Boolean {
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the runner for one play. Built
+     * per play because the report call needs the live API client
+     * (`apiProvider.current()` is suspend) — the runner itself holds no
+     * state between plays, so a fresh one is the honest shape.
+     */
+    private suspend fun recipeRunner(): RecipeRunner {
+        val reporter = RecipeReporter(
+            api = apiProvider.current(),
+            scope = viewModelScope,
+            deviceId = DeviceIdentity.recipeReportDeviceId(appContext),
+            appVersion = Brand.versionCode.toString(),
+        )
+        return RecipeRunner(reporter = reporter)
+    }
+
+    /**
+     * Hybrid recipe engine (10 Dec 2026): launch a recipe-minted URL.
+     * The minted URL is staged as a direct URL under a fresh key
+     * (`direct-<uuid>`) — the same in-memory-only staging a pasted link
+     * uses, so the address never enters the back stack, a deep link, or
+     * a log — and the recipe's headers, coverage, segments and plan are
+     * staged under the same key for the player to read when it opens it.
+     * The `played` report goes out once the launch is issued (the mint
+     * worked and play started); a player that then fails to load reports
+     * through the service's own failover path.
+     */
+    private fun playRecipeMint(
+        minted: MintedRecipe,
+        plan: RecipePlan,
+        runner: RecipeRunner,
+        result: V2PlayResult,
+        print: RankedPrint,
+        external: Boolean,
+    ): Boolean {
+        val title = _uiState.value.post?.let { it.cleanTitle ?: it.title } ?: "Stream"
+        val key = PlayerSessionStore.Instance.stageDirectUrl(minted.fileUrl)
+        PlayerSessionStore.Instance.stageHeaders(key, minted.headers)
+        PlayerSessionStore.Instance.stageCoverage(key, result.coverage)
+        PlayerSessionStore.Instance.stageSegments(key, result.segments)
+        PlayerSessionStore.Instance.stageRecipePlan(key, plan.copy(mintedRecipeId = minted.recipe.recipeId))
+        val scope = stageSyncScope(key, print.season, print.episodeFrom)
+        rememberWatchStart(scope)
+        // G5 (9 Dec 2026): the winner's band is the print the server
+        // ranked first — stage it as a non-explicit start, so the
+        // player's auto default outranks it when Auto is on, exactly as
+        // the candidate path does above.
+        val scopeLadder = if (print.season != null && print.episodeFrom != null && !print.isPacked) {
+            ladderForEpisode(print.season, print.episodeFrom)
+        } else {
+            _uiState.value.ladder
+        }
+        rungForBand(scopeLadder, print.resolution.wire)?.let {
+            stageAutoLadder(it, scopeLadder, explicitStart = false)
+        }
+        advancePlayResolve(PlayResolveStage.STARTING_PLAYBACK)
+        viewModelScope.launch {
+            if (external) _navEvents.emit(DetailNavigationEvent.OpenExternal(key, minted.fileUrl))
+            else _navEvents.emit(DetailNavigationEvent.PlayStream(key, title))
+        }
+        runner.reportPlayed(plan, minted.recipe)
+        return true
+    }
+
+    private suspend fun playV2Bundle(result: V2PlayResult, print: RankedPrint, external: Boolean): Boolean {
+        // Hybrid recipe engine (10 Dec 2026): a recipe answer mints at
+        // Play time, never at pre-resolve time — the mint TTL is short
+        // (minutes for some hosts), so a mint from the detail-open
+        // pre-resolve would be dead by the tap. The mint runs here, in
+        // the Play-press launch, before the candidate path below; a
+        // recipe-only answer has no renditions at all, so the candidate
+        // path would return false without ever trying.
+        val plan = result.recipePlan()
+        if (plan != null) {
+            val runner = recipeRunner()
+            // The mint is bounded: past RECIPE_MINT_TIMEOUT_MS it is
+            // abandoned and Play falls through to the candidate path, so
+            // a dead recipe never holds the button. A timeout reports
+            // nothing — no recipe failed, the walk simply ran out of time.
+            val attempt = withTimeoutOrNull(RECIPE_MINT_TIMEOUT_MS) { runner.mintForPlay(plan) }
+            when (attempt) {
+                is RecipeRunner.MintAttempt.Minted -> {
+                    if (playRecipeMint(attempt.minted, plan, runner, result, print, external)) {
+                        return true
+                    }
+                }
+                is RecipeRunner.MintAttempt.AllFailed -> {
+                    // Fall through to the candidate path when the server
+                    // also sent candidates; a recipe-only answer lands
+                    // on the "No verified copy" exit below.
+                }
+                null -> {
+                    // Mint timed out: same fall-through as all-failed.
+                }
+            }
+        }
         val winner = result.bundle.renditions.firstOrNull() ?: return false
         val streamId = winner.streamId?.takeIf { it.isNotBlank() } ?: return false
         val playUrl = winner.playUrl?.takeIf { it.isNotBlank() } ?: return false

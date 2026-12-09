@@ -71,6 +71,8 @@ import com.raddstream.app.player.PlaybackRendition
 import com.raddstream.app.player.PlayTarget
 import com.raddstream.app.player.PlayerOrientation
 import com.raddstream.app.player.PlayerSessionStore
+import com.raddstream.app.player.recipe.RecipeReporter
+import com.raddstream.app.player.recipe.RecipeRunner
 import com.raddstream.app.player.PrintInfo
 import com.raddstream.app.player.SessionInfo
 import com.raddstream.app.player.ShareMoment
@@ -111,6 +113,7 @@ import com.raddstream.app.player.subtitle.SubtitleLineJump
 import com.raddstream.app.player.subtitle.SubtitleParser
 import com.raddstream.app.player.subtitles.AudioOffset
 import com.raddstream.app.player.subtitles.SubtitleOffset
+import com.raddstream.app.data.DeviceIdentity
 import com.raddstream.app.data.LocalResumeRepository
 import com.raddstream.app.data.isLocalResumeUri
 import com.raddstream.app.data.ServerSettingsRepository
@@ -978,6 +981,15 @@ class PlayerViewModel @Inject constructor(
                 if (action != null) handleCrossEpisodeAction(action)
             }
         }
+        // Hybrid recipe engine (10 Dec 2026): the service asks for a
+        // mid-play re-mint when a recipe-minted URL expires. The service
+        // holds no API client, so the re-mint runs here — the same recipe
+        // re-runs, the fresh URL swaps into the rendition in place, and
+        // the load re-fires at the saved position. A failed re-mint hands
+        // off honestly instead of looping on a dead address.
+        viewModelScope.launch {
+            store.recipeRemintRequests.collect { request -> handleRecipeRemint(request) }
+        }
     }
 
     private var watchedBingeKey: String? = null
@@ -1555,7 +1567,63 @@ class PlayerViewModel @Inject constructor(
      * the player must not claim a Range resume it never measured; and the
      * protocol and mime come from the address itself, so Media3 picks the
      * right reader for a playlist versus a single file.
+     *
+     * The staged data rides the same key: headers (a pasted link's, or a
+     * recipe's per-URL headers), coverage, tracks and segments.
+     *
+     * Hybrid recipe engine (10 Dec 2026): the staged recipe plan rides it
+     * too — the plan is what lets a mid-play expiry re-mint the SAME recipe
+     * instead of re-pressing a URL whose window already closed. A
+     * non-recipe key simply has no plan, exactly as before.
      */
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the mid-play re-mint the
+     * service requested when a recipe-minted URL expired. Re-runs the
+     * SAME recipe that minted the playing URL (never a different one
+     * mid-title), swaps the fresh URL + headers into the rendition in
+     * place, and re-loads at the saved position. The failover machine's
+     * cap bounds how often the service asks; a re-mint that fails hands
+     * off as EXPIRED_LINK with the `expired` report sent, so the server
+     * learns the recipe's mint went stale.
+     */
+    private fun handleRecipeRemint(request: PlayerSessionStore.RecipeRemintRequest) {
+        viewModelScope.launch {
+            val runner = recipeRunner()
+            val minted = runner.remintPlan(request.plan)
+            if (minted == null) {
+                request.plan.remintRecipe()?.let { runner.reportExpired(request.plan, it) }
+                store.markGaveUp("This link expired and could not be refreshed", HandoffWhy.EXPIRED_LINK)
+                return@launch
+            }
+            val current = store.renditions().getOrNull(request.index) ?: return@launch
+            val fresh = current.copy(
+                playback = current.playback.copy(
+                    playUrl = minted.fileUrl,
+                    httpHeaders = minted.headers,
+                ),
+            )
+            store.replaceRendition(request.index, fresh)
+            val title = _ui.value.pendingTitle ?: _ui.value.activeRendition?.displayLabel() ?: Brand.name
+            store.requestLoad(title = title, resumePositionMs = request.positionMs)
+        }
+    }
+
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the runner for one re-mint.
+     * Built per request because the report call needs the live API
+     * client (`apiProvider.current()` is suspend); the runner holds no
+     * state between plays, so a fresh one is the honest shape.
+     */
+    private suspend fun recipeRunner(): RecipeRunner {
+        val reporter = RecipeReporter(
+            api = apiProvider.current(),
+            scope = viewModelScope,
+            deviceId = DeviceIdentity.recipeReportDeviceId(appContext),
+            appVersion = Brand.versionCode.toString(),
+        )
+        return RecipeRunner(reporter = reporter)
+    }
+
     private fun directPlaybackBundle(key: String, url: String): PlaybackBundle {
         val isHls = directVideoIsHls(url)
         return PlaybackBundle(
@@ -1577,7 +1645,11 @@ class PlayerViewModel @Inject constructor(
                     ),
                 ),
             ),
-        )
+        ).withStagedHeaders(key)
+            .withStagedCoverage(key)
+            .withStagedTracks(key)
+            .withStagedSegments(key)
+            .copy(recipePlan = store.peekRecipePlan(key))
     }
 
     /**

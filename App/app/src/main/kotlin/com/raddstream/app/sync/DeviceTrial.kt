@@ -110,6 +110,27 @@ object DeviceTrial {
      */
     const val DEVICE_ID_NAMESPACE = "device-trial/v1"
 
+    /**
+     * Hybrid recipe engine (spec §3, open decision 1): the recipe-report
+     * id is the same shape as the trial id — SHA-256 of a namespace plus
+     * the three device strings — but under its OWN namespace, so a
+     * recipe report can never be mistaken for a trial row (or vice versa)
+     * by anything that hashes the same inputs. `d_` + 16 hex keeps it
+     * short: the server needs a per-device rate-limit key and a
+     * distinct-device count for demotion, not a full digest. A fresh id
+     * per install is acceptable; the server counts distinct ids, never
+     * tracks one across installs.
+     */
+    const val RECIPE_REPORT_NAMESPACE = "recipe-report/v1"
+
+    fun recipeReportDeviceId(androidId: String?, hardware: String?, fingerprint: String?): String? {
+        val id = androidId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val joined = listOf(RECIPE_REPORT_NAMESPACE, id, hardware.orEmpty().trim(), fingerprint.orEmpty().trim())
+            .joinToString(separator = "|")
+        val digest = MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8))
+        return "d_" + digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
     /** `accounts.MIN_DEVICE_ID_CHARS` / `MAX_DEVICE_ID_CHARS`. */
     const val MIN_DEVICE_ID_CHARS = 8
     const val MAX_DEVICE_ID_CHARS = 128

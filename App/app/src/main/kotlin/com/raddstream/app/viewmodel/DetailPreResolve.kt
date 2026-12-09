@@ -734,6 +734,15 @@ internal const val PRERESOLVE_TIMEOUT_MS: Long = 10_000L
 internal const val PLAY_V2_TIMEOUT_MS: Long = 6_000L
 
 /**
+ * Hybrid recipe engine (10 Dec 2026): the ceiling on the play-time mint
+ * walk (up to 3 recipes × 2 attempts, each step up to a 30 s call
+ * timeout). Past it the mint is abandoned and Play falls through to the
+ * candidate path — a dead recipe must never hold the Play button longer
+ * than a slow network already would.
+ */
+internal const val RECIPE_MINT_TIMEOUT_MS: Long = 20_000L
+
+/**
  * Verified-only downloads (Dec 2026): the client safety ceiling on the
  * prepare call. The backend guarantees an answer within 15 s; at 20 s the
  * call is abandoned and treated as zero qualities — a disabled "No

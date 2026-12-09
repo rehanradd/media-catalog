@@ -7,6 +7,7 @@ import com.raddstream.app.network.models.LinkAssessment
 import com.raddstream.app.network.models.LinkClassification
 import com.raddstream.app.network.models.Playability
 import com.raddstream.app.network.models.SourceDetail
+import com.raddstream.app.player.recipe.RecipePlan
 
 /**
  * Client-side model of the backend **PlayBundle** contract
@@ -365,6 +366,17 @@ data class PlaybackBundle(
      * Empty on every other path: no segments, no button.
      */
     @SerializedName("segments") val segments: List<MediaSegment> = emptyList(),
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the ranked recipe plan this
+     * bundle was minted from, when the rendition plays a recipe-minted
+     * URL instead of one of our redirector handles. `@Transient` — it is
+     * in-memory session state, never serialised, never persisted: the
+     * minted URL dies with the session, and so does the plan. The
+     * service reads it on a mid-play expiry to re-mint the SAME recipe
+     * (and resume from the saved position) instead of re-pressing a URL
+     * whose window already closed. Null on every non-recipe path.
+     */
+    @Transient val recipePlan: RecipePlan? = null,
 ) {
     /** Session-level expiry — never persist or replay a bundle beyond its lifetime (§5). */
     fun isStale(nowEpochMillis: Long): Boolean =
