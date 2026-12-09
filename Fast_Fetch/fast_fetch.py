@@ -9114,6 +9114,452 @@ def _display_runtime_minutes(value: str | None) -> int | None:
     return total or None
 
 
+#: Genre slugs that are franchise/collection pseudo-genres in the
+#: MultiMovies filter list (checkup §1: genres + networks + franchises
+#: flattened into one list; 8 /collection/* pages, 18 franchises in
+#: nav). Only a TITLE's own genres are ever matched against this set:
+#: the /collection/ and /genre/ links on a title page are nav (the same
+#: 8 collections and 55 genre slugs on every page, verified on the Elio
+#: and House of the Dragon pages) and are ignored.
+MULTIMOVIES_FRANCHISE_GENRE_SLUGS = frozenset({
+    "american-pie", "dc-universe", "doraemon",
+    "fast-and-furious-franchise", "fast-and-furious-movies",
+    "harry-potter-movies", "james-bond", "marvel-collection",
+    "men-in-black", "mission-impossible-collection", "naruto-movies",
+    "pirates-of-the-caribbean-collection", "rambo", "scary-movie",
+    "star-wars", "tom-and-jerry-the-classic-collection",
+    "transformers-collection", "twilight", "x-men-collection",
+})
+
+#: Hero meta pills that are a content rating (exact match only — the
+#: other pills are a year, a runtime and a quality badge).
+MULTIMOVIES_CONTENT_RATINGS = frozenset({
+    "G", "PG", "PG-13", "R", "NC-17", "U", "U/A", "A",
+    "12", "15", "18", "18+",
+})
+
+
+def _multimovies_vote_count(value: str | None) -> int | None:
+    """Votes in a hero pill (\"19.2K\" -> 19200, \"6.1K\" -> 6100)."""
+    if not value:
+        return None
+    text = str(value).strip().strip("()").replace(",", "")
+    if not text:
+        return None
+    multiplier = 1
+    if text[-1:] in ("K", "k"):
+        multiplier = 1000
+        text = text[:-1]
+    elif text[-1:] in ("M", "m"):
+        multiplier = 1000000
+        text = text[:-1]
+    try:
+        return int(round(float(text) * multiplier))
+    except ValueError:
+        return None
+
+
+def _multimovies_ld_blocks(page_html: str):
+    """Parsed Schema.org JSON-LD blocks on the page, in order."""
+    for ld_m in re.finditer(
+            r'<script\s+type=[\"\']application/ld\+json[\"\'][^>]*>(.*?)</script>',
+            page_html, re.DOTALL):
+        try:
+            data = json.loads(ld_m.group(1))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            yield data
+        elif isinstance(data, list):
+            yield from (item for item in data if isinstance(item, dict))
+
+
+def _multimovies_genre_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+
+
+def _multimovies_director_name(value) -> str | None:
+    """A JSON-LD director (string, Person dict, or list) as one name."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        return _multimovies_director_name(value.get("name"))
+    if isinstance(value, list):
+        for item in value:
+            name = _multimovies_director_name(item)
+            if name:
+                return name
+    return None
+
+
+def parse_multimovies_metadata(page_html: str, page_url: str) -> dict:
+    """Parse one MultiMovies title page into backfill-ready metadata.
+
+    Field sources (verified live on the Elio movie page and the House
+    of the Dragon series page, 2026-12-09):
+
+    - JSON-LD Movie/TVSeries block: title, synopsis (description),
+      genres, year + exact release date (datePublished), runtime
+      (duration), TMDb rating + votes (aggregateRating), director when
+      present. The TYPE comes from ``@type`` here — never from the URL
+      prefix (a series can live under ``/movie/``).
+    - JSON-LD VideoObject block: trailer YouTube id (embedUrl).
+    - ``watchItem`` JSON: internal id (titleId), poster/backdrop.
+    - Hero pills: IMDb rating + votes (``imdb-chip``), content rating
+      when present, runtime/quality fallbacks.
+    - Spec box (``cinejoy-spec-row``): Runtime / Release Date / First
+      Aired / Status / Available seasons / Available episodes.
+    - Cast grid (``cinejoy-cast-card``): actor + CHARACTER name, the
+      ``/person/`` link and the photo — the only source with roles.
+    - ``cinejoy-spec-network`` anchors: network/OTT (``/provider/``
+      links are title-specific; the nav uses ``/genre/<network>``).
+    - Episode cards (``id="ep-item-<season>-<episode>"``): per-episode
+      title, runtime, synopsis and URL, as rendered on the page.
+
+    What is NOT here, deliberately: no tagline (not on the page);
+    franchises come only from the title's OWN genres matched against
+    the known franchise slugs — the /collection/ links on the page are
+    nav, so a title with no franchise genre reports ``[]``. No DB
+    writes and no schema change: this returns a dict; the migration
+    that stores these fields is a separate parent decision.
+    """
+    html_text = page_html or ""
+    ld_main = None
+    ld_trailer = None
+    for block in _multimovies_ld_blocks(html_text):
+        block_type = block.get("@type")
+        if block_type in ("Movie", "TVSeries", "TVEpisode") and ld_main is None:
+            ld_main = block
+        elif block_type == "VideoObject" and ld_trailer is None:
+            ld_trailer = block
+
+    # watchItem embedded JSON: internal id + poster/backdrop.
+    internal_id = None
+    poster_url = None
+    backdrop_url = None
+    item_m = re.search(r"watchItem\s*=\s*(\{.*?\});", html_text, re.DOTALL)
+    if item_m:
+        try:
+            item_data = json.loads(item_m.group(1))
+            if isinstance(item_data, dict):
+                raw_id = item_data.get("titleId")
+                internal_id = int(raw_id) if raw_id is not None else None
+                poster_url = item_data.get("poster") or None
+                backdrop_url = item_data.get("backdrop") or None
+        except Exception:
+            pass
+    if internal_id is None:
+        tail_m = re.search(r"-(\d+)(?:[/?#]|$)", page_url or "")
+        if tail_m:
+            internal_id = int(tail_m.group(1))
+
+    # Title: JSON-LD name, else <title> minus the site suffix, else slug.
+    title = None
+    if ld_main:
+        title = str(ld_main.get("name") or "").strip() or None
+    if not title:
+        title_m = re.search(r"<title>(.*?)</title>", html_text, re.IGNORECASE)
+        if title_m:
+            title = html_module.unescape(title_m.group(1)).split(
+                " - MultiMovies")[0].strip() or None
+    if not title:
+        title = (page_url or "").rstrip("/").split("/")[-1] or None
+
+    # Type from JSON-LD @type first; watchItem type next; URL last.
+    type_by_ld = {"Movie": "movie", "TVSeries": "tv", "TVEpisode": "tv"}
+    work_type = type_by_ld.get(ld_main.get("@type") if ld_main else None)
+    if not work_type and item_m:
+        try:
+            item_type = json.loads(item_m.group(1)).get("type")
+            work_type = {"movie": "movie", "tv": "tv"}.get(item_type)
+        except Exception:
+            pass
+    if not work_type:
+        work_type = "tv" if "/series/" in (page_url or "") else "movie"
+
+    # Synopsis: JSON-LD description, else the overview div, else meta.
+    synopsis = None
+    if ld_main:
+        synopsis = str(ld_main.get("description") or "").strip() or None
+    if not synopsis:
+        ov_m = re.search(
+            r'id="cinejoyOverview"[^>]*>(.*?)</(?:div|p)>',
+            html_text, re.DOTALL | re.IGNORECASE)
+        if ov_m:
+            synopsis = re.sub(
+                r"<[^>]+>", "", html_module.unescape(ov_m.group(1))).strip() or None
+    if not synopsis:
+        meta_m = re.search(
+            r'<meta\s+name=[\"\']description[\"\']\s+content=[\"\']([^\"\']+)[\"\']',
+            html_text, re.IGNORECASE)
+        if meta_m:
+            synopsis = html_module.unescape(meta_m.group(1)).strip() or None
+
+    # Genres: JSON-LD genre list, else the detail-genres div text.
+    genres = []
+    if ld_main:
+        raw_genres = ld_main.get("genre")
+        if isinstance(raw_genres, list):
+            genres = [str(g).strip() for g in raw_genres if str(g).strip()]
+        elif raw_genres:
+            genres = [str(raw_genres).strip()]
+    if not genres:
+        g_m = re.search(r'cinejoy-detail-genres">([^<]+)</', html_text)
+        if g_m:
+            genres = [part.strip() for part in
+                      html_module.unescape(g_m.group(1)).split("•") if part.strip()]
+
+    # TMDb rating + votes: the aggregateRating the page renders as ★.
+    tmdb_rating = None
+    tmdb_votes = None
+    if ld_main:
+        rating = ld_main.get("aggregateRating") or {}
+        if isinstance(rating, dict):
+            try:
+                tmdb_rating = float(rating["ratingValue"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            try:
+                tmdb_votes = int(rating["ratingCount"])
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    # Hero pills: year / runtime / quality, plus a content rating.
+    pills = [html_module.unescape(p).strip() for p in re.findall(
+        r'cinejoy-meta-pill[^>]*>([^<]+)<', html_text)]
+    content_rating = None
+    for pill in pills:
+        if pill in MULTIMOVIES_CONTENT_RATINGS:
+            content_rating = pill
+            break
+    hero_year = None
+    hero_runtime = None
+    hero_quality = None
+    for pill in pills:
+        if hero_year is None and re.fullmatch(r"(?:19|20)\d{2}", pill):
+            hero_year = int(pill)
+        elif hero_year is None and re.fullmatch(r"(?:19|20)\d{2}–", pill):
+            hero_year = int(pill[:4])
+        elif hero_runtime is None and _display_runtime_minutes(pill):
+            hero_runtime = pill
+        elif hero_quality is None and re.fullmatch(
+                r"(?:480|720|1080|2160)p", pill, re.IGNORECASE):
+            hero_quality = pill
+
+    # IMDb rating + votes from the hero pill.
+    imdb_rating = None
+    imdb_votes = None
+    imdb_m = re.search(
+        r'imdb-chip">IMDb</strong>\s*<span>([\d.]+)</span>'
+        r'\s*<small class="imdb-votes">\(([^)]+)\)</small>',
+        html_text)
+    if imdb_m:
+        try:
+            imdb_rating = float(imdb_m.group(1))
+        except ValueError:
+            pass
+        imdb_votes = _multimovies_vote_count(imdb_m.group(2))
+
+    # Spec box: label -> raw value ("Not specified" means absent).
+    specs = {}
+    for label, value in re.findall(
+            r'cinejoy-spec-label">([^<]+)</span>\s*'
+            r'<span class="cinejoy-spec-val">([^<]+)</span>', html_text):
+        clean = html_module.unescape(value).strip()
+        if clean and clean.lower() != "not specified":
+            specs[label.strip().lower()] = clean
+
+    # Trailer: VideoObject embedUrl first, then contentUrl, then any
+    # youtube embed on the page.
+    trailer_youtube_id = None
+    if ld_trailer:
+        for key in ("embedUrl", "contentUrl"):
+            url = str(ld_trailer.get(key) or "")
+            yt_m = re.search(
+                r"youtube\.com/(?:embed/|watch\?v=)([A-Za-z0-9_-]{6,})", url)
+            if yt_m:
+                trailer_youtube_id = yt_m.group(1)
+                break
+    if not trailer_youtube_id:
+        yt_m = re.search(
+            r"youtube\.com/embed/([A-Za-z0-9_-]{6,})", html_text)
+        if yt_m:
+            trailer_youtube_id = yt_m.group(1)
+
+    # Cast grid: one card per actor — name, character, /person/ link,
+    # photo. Attribute order varies, so cards are found by class and
+    # each field is read out of the card's own markup.
+    cast = []
+    for card_m in re.finditer(
+            r'<a\s[^>]*class="cinejoy-cast-card"[^>]*>(.*?)</a>',
+            html_text, re.DOTALL):
+        opening = card_m.group(0)
+        href_m = re.search(r'href="(/person/[^"]+)"', opening)
+        body = card_m.group(1)
+        name_m = re.search(r'cinejoy-cast-name">([^<]+)<', body)
+        role_m = re.search(r'cinejoy-cast-role">([^<]+)<', body)
+        img_m = re.search(
+            r'<img\s[^>]*src="([^"]+)"[^>]*class="cinejoy-cast-img"',
+            body)
+        if not img_m:
+            img_m = re.search(
+                r'<img\s[^>]*class="cinejoy-cast-img"[^>]*src="([^"]+)"',
+                body)
+        name = html_module.unescape(name_m.group(1)).strip() if name_m else ""
+        if not name:
+            continue
+        cast.append({
+            "name": name,
+            "character": (html_module.unescape(role_m.group(1)).strip()
+                          if role_m else None),
+            "person_url": href_m.group(1) if href_m else None,
+            "photo": img_m.group(1) if img_m else None,
+        })
+        if len(cast) >= 20:
+            break
+
+    # Network/OTT: the title-specific spec-network anchors only.
+    networks = []
+    for href, slug, label in re.findall(
+            r'<a\s[^>]*class="cinejoy-spec-network"[^>]*href="(/provider/([^"]+))"'
+            r'[^>]*>([^<]+)</a>', html_text):
+        networks.append({"slug": slug,
+                         "name": html_module.unescape(label).strip()})
+
+    # Franchises: only the title's own genres, matched by slug.
+    franchises = sorted({
+        _multimovies_genre_slug(genre) for genre in genres
+        if _multimovies_genre_slug(genre)
+        in MULTIMOVIES_FRANCHISE_GENRE_SLUGS
+    })
+
+    # Year / dates / runtime / quality / counts.
+    year = None
+    release_date = None
+    if ld_main and ld_main.get("datePublished"):
+        release_date = str(ld_main["datePublished"]).strip() or None
+        year_m = re.match(r"((?:19|20)\d{2})", release_date or "")
+        if year_m:
+            year = int(year_m.group(1))
+    if not release_date:
+        release_date = specs.get("release date")
+    if year is None:
+        year = hero_year
+    if year is None and title:
+        year_m = re.search(r"\b((?:19|20)\d{2})\b", title)
+        if year_m:
+            year = int(year_m.group(1))
+    first_aired = specs.get("first aired")
+    status = specs.get("status")
+    runtime_minutes = None
+    if ld_main and ld_main.get("duration"):
+        runtime_minutes = _iso8601_duration_minutes(
+            str(ld_main["duration"]))
+    if runtime_minutes is None and specs.get("runtime"):
+        runtime_minutes = _display_runtime_minutes(specs["runtime"])
+    if runtime_minutes is None and hero_runtime:
+        runtime_minutes = _display_runtime_minutes(hero_runtime)
+    quality = specs.get("quality") or hero_quality
+
+    def _spec_int(label):
+        try:
+            return int(specs[label])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    seasons = _spec_int("available seasons")
+    episode_count = _spec_int("available episodes")
+
+    # Episodes: one block per ep-item card, in page order. Each card's
+    # own fields are read from the slice up to the next card, so the
+    # inline player script (which also names these classes) is never
+    # mistaken for an episode.
+    episodes = []
+    markers = list(re.finditer(r'id="ep-item-(\d+)-(\d+)"', html_text))
+    for index, marker in enumerate(markers):
+        start = marker.end()
+        end = (markers[index + 1].start() if index + 1 < len(markers)
+               else min(len(html_text), start + 6000))
+        chunk = html_text[start:end]
+        season = int(marker.group(1))
+        episode = int(marker.group(2))
+        url_m = re.search(
+            r'href="(/series/[^"]+/season/\d+/episode/\d+)"', chunk)
+        name_m = re.search(r'cinejoy-ep-name"[^>]*>\s*([^<]+?)\s*<', chunk)
+        desc_m = re.search(
+            r'cinejoy-ep-desc"[^>]*>\s*(.*?)\s*</', chunk, re.DOTALL)
+        time_m = re.search(r'cinejoy-ep-badge-time">([^<]+)<', chunk)
+        runtime_raw = time_m.group(1).strip() if time_m else None
+        episodes.append({
+            "season": season,
+            "episode": episode,
+            "title": (html_module.unescape(name_m.group(1)).strip()
+                      if name_m else None),
+            "runtime_minutes": _display_runtime_minutes(runtime_raw),
+            "runtime_raw": runtime_raw,
+            "synopsis": (
+                re.sub(r"<[^>]+>", "",
+                       html_module.unescape(desc_m.group(1))).strip()
+                if desc_m else None),
+            "url": url_m.group(1) if url_m else None,
+        })
+
+    if not poster_url and ld_main and ld_main.get("image"):
+        poster_url = str(ld_main["image"])
+    if not backdrop_url and ld_main and ld_main.get("thumbnailUrl"):
+        backdrop_url = str(ld_main["thumbnailUrl"])
+
+    return {
+        "title": title,
+        "internal_id": internal_id,
+        "type": work_type,
+        "url": page_url,
+        "year": year,
+        "genres": genres,
+        "synopsis": synopsis,
+        "tmdb_rating": tmdb_rating,
+        "tmdb_votes": tmdb_votes,
+        "imdb_rating": imdb_rating,
+        "imdb_votes": imdb_votes,
+        "trailer_youtube_id": trailer_youtube_id,
+        "cast": cast,
+        "director": _multimovies_director_name(
+            ld_main.get("director") if ld_main else None),
+        "networks": networks,
+        "franchises": franchises,
+        "content_rating": content_rating,
+        "release_date": release_date,
+        "first_aired": first_aired,
+        "status": status,
+        "runtime_minutes": runtime_minutes,
+        "quality": quality,
+        "seasons": seasons,
+        "episode_count": episode_count,
+        "episodes": episodes,
+        "poster_url": poster_url,
+        "backdrop_url": backdrop_url,
+    }
+
+
+def fetch_multimovies_metadata(page_url: str, _get=None) -> dict | None:
+    """Fetch one MultiMovies title page and parse it.
+
+    One fetch per title; returns None on any non-200, empty body or
+    fetch error. ``_get`` is the offline-test seam and mimics
+    :func:`http_get`: (url) -> (status, final_url, body). No DB writes
+    and no schema change — the parsed dict is for a future backfill,
+    whose storage migration is a separate parent decision.
+    """
+    get = _get or http_get
+    try:
+        status, final_url, body = get(page_url)
+    except Exception:
+        return None
+    if status != 200 or not body:
+        return None
+    return parse_multimovies_metadata(body, final_url or page_url)
+
+
 # The trailer is a YouTube id printed in the page HTML (trace §1.2.30 /
 # lane-F, 2026-12-09: Friends Sex and Games wu8fg04W3VA, How to Rob a
 # Bank SNDUEuZAYTU, Geek Girl KdZBcsIWhbY). It is a free trailer source

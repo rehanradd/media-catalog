@@ -1088,5 +1088,165 @@ class MultiMoviesSitemapIncrementalTests(unittest.TestCase):
         self.assertTrue(args.incremental)
         self.assertFalse(args.dry_run)
 
+MM_META_ELIO_HTML = """<html><head><title>Elio (2025) - MultiMovies</title>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Movie", "name": "Elio", "url": "https://m1.multimovies.bar/movie/elio-91792", "description": "Elio, a space fanatic with an active imagination, finds himself on a cosmic misadventure.", "image": "https://image.tmdb.org/t/p/w1280/elio.jpg", "thumbnailUrl": "https://image.tmdb.org/t/p/w1280/elio.jpg", "genre": ["Adventure", "Animation", "Comedy", "Science Fiction", "Family"], "datePublished": "2025-06-18", "duration": "PT1H38M", "aggregateRating": {"@type": "AggregateRating", "ratingValue": 6.9, "ratingCount": 430}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "VideoObject", "name": "Elio Trailer", "embedUrl": "https://www.youtube.com/embed/2w_K3CB8PuE", "contentUrl": "https://www.youtube.com/watch?v=2w_K3CB8PuE"}</script>
+</head><body>
+<script>watchItem = {"titleId":91792,"title":"Elio","poster":"https://image.tmdb.org/t/p/w342/elio-p.jpg","backdrop":"https://image.tmdb.org/t/p/w780/elio-b.jpg","type":"movie","url":"/movie/elio-91792"};</script>
+<span class="cinejoy-meta-pill">2025</span><span class="cinejoy-meta-pill">1h 38m</span><span class="cinejoy-meta-pill">1080p</span>
+<strong class="imdb-chip">IMDb</strong><span>6.8</span><small class="imdb-votes">(19.2K)</small>
+<div class="cinejoy-detail-genres">Adventure • Animation</div>
+<div class="cinejoy-spec-box">
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Runtime</span><span class="cinejoy-spec-val">1h 38m</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Language</span><span class="cinejoy-spec-val">Not specified</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Release Date</span><span class="cinejoy-spec-val">Jun 18, 2025</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Quality</span><span class="cinejoy-spec-val">1080p</span></div>
+</div>
+<a href="/person/2986863-yonas-kibreab" class="cinejoy-cast-card"><img src="https://image.tmdb.org/t/p/w185/yonas.jpg" alt="Yonas Kibreab" class="cinejoy-cast-img" /><div class="cinejoy-cast-name">Yonas Kibreab</div><div class="cinejoy-cast-role">Elio / Other Elio (voice)</div></a>
+<a href="/person/8691-zoe-saldana" class="cinejoy-cast-card"><img src="https://image.tmdb.org/t/p/w185/zoe.jpg" alt="Zoe Saldaña" class="cinejoy-cast-img" /><div class="cinejoy-cast-name">Zoe Saldaña</div><div class="cinejoy-cast-role">Olga Solis (voice)</div></a>
+</body></html>"""
+
+MM_META_HOTD_HTML = """<html><head><title>House of the Dragon (2026) - MultiMovies</title>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TVSeries", "name": "House of the Dragon", "url": "https://m1.multimovies.bar/series/house-of-the-dragon-15700", "description": "The Targaryen dynasty is at the absolute apex of its power.", "image": "https://image.tmdb.org/t/p/w1280/hotd.jpg", "genre": ["Adventure", "Thriller", "Drama", "Science Fiction"], "datePublished": "2026-06-22"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "VideoObject", "name": "House of the Dragon Trailer", "embedUrl": "https://www.youtube.com/embed/l9vfyN1LltY", "contentUrl": "https://www.youtube.com/watch?v=l9vfyN1LltY"}</script>
+</head><body>
+<script>watchItem = {"titleId":15700,"title":"House of the Dragon","poster":"https://image.tmdb.org/t/p/w342/hotd-p.jpg","backdrop":"https://image.tmdb.org/t/p/w780/hotd-b.jpg","type":"tv","url":"/series/house-of-the-dragon-15700"};</script>
+<span class="cinejoy-meta-pill">2026–</span><span class="cinejoy-meta-pill">1080p</span>
+<strong class="imdb-chip">IMDb</strong><span>8.3</span><small class="imdb-votes">(6.1K)</small>
+<div class="cinejoy-detail-genres">Adventure • Thriller</div>
+<div class="cinejoy-spec-box">
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Status</span><span class="cinejoy-spec-val">TV Series</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Language</span><span class="cinejoy-spec-val">Not specified</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">First Aired</span><span class="cinejoy-spec-val">Jun 22, 2026</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Available seasons</span><span class="cinejoy-spec-val">3</span></div>
+<div class="cinejoy-spec-row"><span class="cinejoy-spec-label">Available episodes</span><span class="cinejoy-spec-val">26</span></div>
+</div>
+<a class="cinejoy-spec-network" href="/provider/jio-ott">Jio OTT</a>
+<a href="/person/136532-matt-smith" class="cinejoy-cast-card"><img src="https://image.tmdb.org/t/p/w185/matt.jpg" alt="Matt Smith" class="cinejoy-cast-img" /><div class="cinejoy-cast-name">Matt Smith</div><div class="cinejoy-cast-role">Prince Daemon Targaryen</div></a>
+<a href="/person/2121005-emma-darcy" class="cinejoy-cast-card"><img src="https://image.tmdb.org/t/p/w185/emma.jpg" alt="Emma D'Arcy" class="cinejoy-cast-img" /><div class="cinejoy-cast-name">Emma D'Arcy</div><div class="cinejoy-cast-role">Queen Rhaenyra Targaryen</div></a>
+<div class="cinejoy-ep-card " id="ep-item-1-1"><a href="/series/house-of-the-dragon-15700/season/1/episode/1" class="cinejoy-ep-thumb-link"><div class="cinejoy-ep-thumb-box"><img src="https://image.tmdb.org/t/p/w500/ep1.jpg" class="cinejoy-ep-img" alt="The Heirs of the Dragon" /><span class="cinejoy-ep-badge-num">E1</span><span class="cinejoy-ep-badge-time">66m</span></div></a><div class="cinejoy-ep-body"><a href="/series/house-of-the-dragon-15700/season/1/episode/1" class="cinejoy-ep-name" title="The Heirs of the Dragon">The Heirs of the Dragon</a><p class="cinejoy-ep-desc">Viserys hosts a tournament to celebrate the birth of his second child.</p></div></div>
+<div class="cinejoy-ep-card " id="ep-item-1-2"><a href="/series/house-of-the-dragon-15700/season/1/episode/2" class="cinejoy-ep-thumb-link"><div class="cinejoy-ep-thumb-box"><img src="https://image.tmdb.org/t/p/w500/ep2.jpg" class="cinejoy-ep-img" alt="The Rogue Prince" /><span class="cinejoy-ep-badge-num">E2</span><span class="cinejoy-ep-badge-time">54m</span></div></a><div class="cinejoy-ep-body"><a href="/series/house-of-the-dragon-15700/season/1/episode/2" class="cinejoy-ep-name" title="The Rogue Prince">The Rogue Prince</a><p class="cinejoy-ep-desc">Princess Rhaenyra dives deep into the prophecies of her house.</p></div></div>
+</body></html>"""
+
+
+class MultiMoviesMetadataTests(unittest.TestCase):
+    def test_elio_movie_full_fields(self):
+        data = fast_fetch.parse_multimovies_metadata(
+            MM_META_ELIO_HTML, "https://m1.multimovies.bar/movie/elio-91792")
+        self.assertEqual(data["title"], "Elio")
+        self.assertEqual(data["internal_id"], 91792)
+        self.assertEqual(data["type"], "movie")
+        self.assertEqual(data["year"], 2025)
+        self.assertEqual(data["genres"],
+                         ["Adventure", "Animation", "Comedy",
+                          "Science Fiction", "Family"])
+        self.assertTrue(data["synopsis"].startswith("Elio, a space fanatic"))
+        self.assertEqual(data["tmdb_rating"], 6.9)
+        self.assertEqual(data["tmdb_votes"], 430)
+        self.assertEqual(data["imdb_rating"], 6.8)
+        self.assertEqual(data["imdb_votes"], 19200)
+        self.assertEqual(data["trailer_youtube_id"], "2w_K3CB8PuE")
+        self.assertEqual(data["release_date"], "2025-06-18")
+        self.assertEqual(data["runtime_minutes"], 98)
+        self.assertEqual(data["quality"], "1080p")
+        self.assertIsNone(data["director"])
+        self.assertEqual(data["networks"], [])
+        self.assertEqual(data["franchises"], [])
+        self.assertIsNone(data["content_rating"])
+        self.assertEqual(data["episodes"], [])
+        self.assertEqual(data["poster_url"],
+                         "https://image.tmdb.org/t/p/w342/elio-p.jpg")
+        # No tagline is ever invented: the page carries none.
+        self.assertNotIn("tagline", data)
+
+    def test_elio_cast_roles_and_person_links(self):
+        data = fast_fetch.parse_multimovies_metadata(
+            MM_META_ELIO_HTML, "https://m1.multimovies.bar/movie/elio-91792")
+        self.assertEqual(len(data["cast"]), 2)
+        first, second = data["cast"]
+        self.assertEqual(first["name"], "Yonas Kibreab")
+        self.assertEqual(first["character"], "Elio / Other Elio (voice)")
+        self.assertEqual(first["person_url"], "/person/2986863-yonas-kibreab")
+        self.assertTrue(first["photo"].endswith("/yonas.jpg"))
+        self.assertEqual(second["character"], "Olga Solis (voice)")
+
+    def test_hotd_series_fields_and_episodes(self):
+        data = fast_fetch.parse_multimovies_metadata(
+            MM_META_HOTD_HTML,
+            "https://m1.multimovies.bar/series/house-of-the-dragon-15700")
+        self.assertEqual(data["title"], "House of the Dragon")
+        self.assertEqual(data["internal_id"], 15700)
+        self.assertEqual(data["type"], "tv")
+        self.assertEqual(data["year"], 2026)
+        self.assertIsNone(data["tmdb_rating"])
+        self.assertIsNone(data["tmdb_votes"])
+        self.assertEqual(data["imdb_rating"], 8.3)
+        self.assertEqual(data["imdb_votes"], 6100)
+        self.assertEqual(data["trailer_youtube_id"], "l9vfyN1LltY")
+        self.assertEqual(data["first_aired"], "Jun 22, 2026")
+        self.assertEqual(data["status"], "TV Series")
+        self.assertEqual(data["seasons"], 3)
+        self.assertEqual(data["episode_count"], 26)
+        self.assertEqual(data["networks"],
+                         [{"slug": "jio-ott", "name": "Jio OTT"}])
+        self.assertEqual(len(data["episodes"]), 2)
+        first, second = data["episodes"]
+        self.assertEqual(first, {
+            "season": 1, "episode": 1,
+            "title": "The Heirs of the Dragon",
+            "runtime_minutes": 66, "runtime_raw": "66m",
+            "synopsis": "Viserys hosts a tournament to celebrate "
+                        "the birth of his second child.",
+            "url": "/series/house-of-the-dragon-15700/season/1/episode/1",
+        })
+        self.assertEqual(second["title"], "The Rogue Prince")
+        self.assertEqual(second["runtime_minutes"], 54)
+
+    def test_type_comes_from_json_ld_not_the_url_prefix(self):
+        # A series can live under /movie/ — the URL prefix misclassifies
+        # it; the JSON-LD @type is the authority.
+        html = MM_META_HOTD_HTML.replace(
+            "https://m1.multimovies.bar/series/house-of-the-dragon-15700",
+            "https://m1.multimovies.bar/movie/fool-night-1")
+        data = fast_fetch.parse_multimovies_metadata(
+            html, "https://m1.multimovies.bar/movie/fool-night-1")
+        self.assertEqual(data["type"], "tv")
+
+    def test_franchise_only_from_the_title_own_genres(self):
+        html = MM_META_ELIO_HTML.replace(
+            '"genre": ["Adventure", "Animation", "Comedy", "Science Fiction", "Family"]',
+            '"genre": ["Adventure", "Science Fiction", "Star Wars"]')
+        data = fast_fetch.parse_multimovies_metadata(
+            html, "https://m1.multimovies.bar/movie/elio-91792")
+        self.assertEqual(data["franchises"], ["star-wars"])
+        # The nav /collection/ links on the same page are ignored.
+        plain = fast_fetch.parse_multimovies_metadata(
+            MM_META_ELIO_HTML, "https://m1.multimovies.bar/movie/elio-91792")
+        self.assertEqual(plain["franchises"], [])
+
+    def test_vote_count_suffixes(self):
+        parse = fast_fetch._multimovies_vote_count
+        self.assertEqual(parse("19.2K"), 19200)
+        self.assertEqual(parse("(6.1K)"), 6100)
+        self.assertEqual(parse("1.2M"), 1200000)
+        self.assertEqual(parse("430"), 430)
+        self.assertIsNone(parse(""))
+        self.assertIsNone(parse("n/a"))
+
+    def test_fetcher_uses_the_seam_and_returns_none_on_failure(self):
+        def fake_get(url):
+            return (200, url, MM_META_ELIO_HTML)
+
+        data = fast_fetch.fetch_multimovies_metadata(
+            "https://m1.multimovies.bar/movie/elio-91792", _get=fake_get)
+        self.assertEqual(data["title"], "Elio")
+        self.assertEqual(data["trailer_youtube_id"], "2w_K3CB8PuE")
+        self.assertIsNone(fast_fetch.fetch_multimovies_metadata(
+            "https://m1.multimovies.bar/movie/elio-91792",
+            _get=lambda url: (403, url, "")))
+        self.assertIsNone(fast_fetch.fetch_multimovies_metadata(
+            "https://m1.multimovies.bar/movie/elio-91792",
+            _get=lambda url: (_ for _ in ()).throw(RuntimeError("down"))))
+
 if __name__ == "__main__":
     unittest.main()
