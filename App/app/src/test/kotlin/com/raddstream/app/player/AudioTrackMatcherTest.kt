@@ -497,5 +497,4 @@ class AudioTrackMatcherTest {
         // A word that is neither a name nor a code is not a language.
         assertNull(AudioTrackMatcher.preferredAudioLanguageTag("Unknown"))
     }
-    }
 }
