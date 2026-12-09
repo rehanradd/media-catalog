@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 394 session files (391 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 395 session files (392 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** vidxone server-list poll — `checkpoints/20261209-vidxone-server-list.md`.
 - **2026-12-09:** theneozen HLS — `checkpoints/20261209-theneozen-hls.md`.
 - **2026-12-09:** HarPal Geo via AMP — `checkpoints/20261209-harpalgeo-amp-hls.md`.
 - **2026-12-09:** animeworld WP-JSON / llms.txt guide-only harvest — `checkpoints/20261209-animeworld-wpjson-guide.md`.
