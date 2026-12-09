@@ -23,11 +23,11 @@ class HeaderAwareHttpDataSourceTest {
 
     /** A recording HttpDataSource: no network, just the properties it was asked to send. */
     private class RecordingDataSource(
-        override val responseHeaders: Map<String, List<String>> = emptyMap(),
+        private val responseHeadersMap: Map<String, List<String>> = emptyMap(),
     ) : HttpDataSource {
         val properties = LinkedHashMap<String, String>()
         var openedUris = ArrayList<String>()
-        override val responseCode: Int = 200
+        private val responseCodeValue: Int = 200
 
         override fun open(dataSpec: DataSpec): Long {
             openedUris += dataSpec.uri.toString()
@@ -39,8 +39,7 @@ class HeaderAwareHttpDataSourceTest {
 
         override fun close() = Unit
 
-        override val uri: Uri?
-            get() = openedUris.lastOrNull()?.let { Uri.parse(it) }
+        override fun getUri(): Uri? = openedUris.lastOrNull()?.let { Uri.parse(it) }
 
         override fun addTransferListener(transferListener: TransferListener) = Unit
 
@@ -55,6 +54,10 @@ class HeaderAwareHttpDataSourceTest {
         override fun clearAllRequestProperties() {
             properties.clear()
         }
+
+        override fun getResponseHeaders(): Map<String, List<String>> = responseHeadersMap
+
+        override fun getResponseCode(): Int = responseCodeValue
     }
 
     private fun factoryFor(
@@ -144,7 +147,7 @@ class HeaderAwareHttpDataSourceTest {
     fun `a Set-Cookie on the response is harvested into the session`() {
         val session = CookieSessionStore(nowMillis = { 1_000L })
         val delegate = RecordingDataSource(
-            responseHeaders = mapOf("Set-Cookie" to listOf("sess=harvested; Max-Age=3600")),
+            responseHeadersMap = mapOf("Set-Cookie" to listOf("sess=harvested; Max-Age=3600")),
         )
         val (factory, _) = factoryFor(
             PlaybackInfo(httpHeaders = mapOf("Referer" to "https://example.com/")),

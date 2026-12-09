@@ -729,9 +729,14 @@ class SegmentedDownloadTest {
                 .body(body)
                 .build()
         }.build()
-        val fetcher = OkHttpSegmentFetcher(client) { call, active ->
-            if (active) tracked.set(call)
-        }
+        // G1: the tracker is passed by name — a trailing lambda would
+        // bind to the last constructor parameter (headers), not the tracker.
+        val fetcher = OkHttpSegmentFetcher(
+            client,
+            callTracker = { call, active ->
+                if (active) tracked.set(call)
+            },
+        )
         var written = 0L
         // The fetch's terminal state, captured by the coroutine
         // itself: asserting on this — not on job.join() timing — is

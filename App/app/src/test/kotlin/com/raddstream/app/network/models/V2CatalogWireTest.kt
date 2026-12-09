@@ -343,7 +343,7 @@ class V2CatalogWireTest {
         )
         assertEquals(
             mapOf("Referer" to "https://example.com/", "Origin" to "https://example.com"),
-            candidate.toDomain(baseUrl, "1080p").httpHeaders,
+            candidate.toDomain(baseUrl, "1080p").headers,
         )
     }
 
@@ -353,7 +353,7 @@ class V2CatalogWireTest {
             """{"link_id": 5, "stream_id": "s.x", "playable": true}""",
             WirePlayCandidate::class.java,
         )
-        assertEquals(emptyMap<String, String>(), candidate.toDomain(baseUrl, "1080p").httpHeaders)
+        assertEquals(emptyMap<String, String>(), candidate.toDomain(baseUrl, "1080p").headers)
     }
 
     @Test
