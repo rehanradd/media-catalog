@@ -1009,10 +1009,11 @@
       "notes": "WordPress + Dooplay; catalogue in the movies CPT. sitemap_index 200 (2,962 B) 2026-11-21; root 200, 105 KB."
     },
     "bollyflix": {
-      "active_base_url": "https://thebollyflix.io.in",
-      "last_verified": "2026-11-21T16:00:00Z",
-      "verified_by": "redirect",
+      "active_base_url": "https://bollyflix3.asia",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "verified_by": "http_200",
       "known_mirrors": [
+        "https://bollyflix3.asia",
         "https://thebollyflix.io.in",
         "https://thebollyflix.gen.in"
       ],
@@ -1022,10 +1023,11 @@
       ],
       "tld_history": [
         "gen.in",
-        "io.in"
+        "io.in",
+        "bollyflix3.asia"
       ],
-      "api_type": "wp_rest_api",
-      "status": "unverifiable",
+      "api_type": "nextjs_listing",
+      "status": "live",
       "rotation_history": [
         {
           "domain": "https://thebollyflix.gen.in",
@@ -1033,12 +1035,17 @@
         },
         {
           "domain": "https://thebollyflix.io.in",
-          "seen_from": "2026-11-21"
+          "seen_from": "2026-11-21",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://bollyflix3.asia",
+          "seen_from": "2026-12-09"
         }
       ],
-      "last_checked": "2026-11-23T00:00:00Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "gen.in redirects to io.in; io.in 403s plain curl AND Chrome UA (Cloudflare) from Oracle egress 2026-11-21 - move real, content unverifiable from here. Post list comes from the open WP REST route once reachable. Site-API hunt 2026-11-23: CF 403 (Just a moment) on root, /wp-json/ and /wp/v2/posts from Oracle egress, both io.in and gen.in \u2014 WP REST likely present underneath but still unproven. Do NOT treat as down.",
+      "last_checked": "2026-12-09T07:00:00Z",
+      "api_endpoint": "/movie/",
+      "notes": "gen.in and io.in are both Cloudflare-403 dead (verified 2026-12-09 from Frankfurt). Live base is bollyflix3.asia, a Next.js app, not WordPress: /wp-json/ 404s, no sitemap; enumeration walks homepage pagination (/?page=N) collecting /movie/ links; the only download route is /download/<slug> -> bfdl.link (?v=0/?v=1).",
       "site_name": "bollyflix"
     },
     "animeworld": {

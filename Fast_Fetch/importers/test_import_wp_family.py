@@ -8,6 +8,7 @@ into a temp staging file.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import sys
 import tempfile
@@ -1017,16 +1018,16 @@ class ParseRestPostTests(unittest.TestCase):
 
 
 class ResolverWiringTests(unittest.TestCase):
-    def test_resolved_config_moves_bollyflix_to_io_in(self):
+    def test_resolved_config_moves_bollyflix_to_bollyflix3_asia(self):
         with mock.patch.object(wp, "get_active_base_url",
-                               return_value="https://thebollyflix.io.in"):
+                               return_value="https://bollyflix3.asia"):
             cfg = wp._resolved_config("bollyflix")
-        self.assertEqual(cfg["base"], "https://thebollyflix.io.in")
-        self.assertEqual(cfg["rest"],
-                         "https://thebollyflix.io.in/wp-json/wp/v2/posts")
+        self.assertEqual(cfg["base"], "https://bollyflix3.asia")
+        # Next.js, not WordPress: no WP-JSON route survives resolution.
+        self.assertNotIn("rest", cfg)
         # The live SITES dict is never mutated by resolution.
         self.assertEqual(wp.SITES["bollyflix"]["base"],
-                         "https://thebollyflix.gen.in")
+                         "https://bollyflix3.asia")
 
     def test_resolved_config_keeps_hardcoded_when_resolver_matches(self):
         with mock.patch.object(wp, "get_active_base_url",
@@ -1133,6 +1134,142 @@ class ResolverWiringTests(unittest.TestCase):
                               "https://www.moviesmela.com/jawan-2023/",
                               "hindidubbedmovies")
         self.assertEqual(plain["is_animated"], 0)
+
+
+# Bollyflix (2026-12-09): the live base is bollyflix3.asia, a Next.js app —
+# no WP-JSON, no sitemap. Enumeration walks /?page=N collecting /movie/
+# links; the post page's only download route is /download/<slug>, which
+# hands off to bfdl.link (?v=0/?v=1). Fixtures mirror the live shapes
+# probed from Frankfurt on 2026-12-09 (home 200, /download/ 200 with a
+# bfdl ?v=0 link, no WP-JSON).
+BOLLYFLIX_POST_PAGE = """<html><head>
+<title>Watch Aadarsha Kutumbam House No: 47 - AK47 (2026) Telugu Full Movie - BollyFlix</title>
+<meta property="og:title" content="Watch Aadarsha Kutumbam House No: 47 - AK47 (2026) Telugu Full Movie">
+<meta property="og:description" content="Aadarsha Kutumbam House No: 47 - AK47 (2026) Telugu movie.">
+<meta property="og:image" content="https://bollyflix3.asia/img/t/poster.jpg">
+</head><body>
+<h1>Aadarsha Kutumbam House No: 47 - AK47 (2026)</h1>
+<a href="/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd">Download</a>
+<a href="/category/bollywood-movies">Bollywood Movies</a>
+</body></html>"""
+
+BOLLYFLIX_DOWNLOAD_PAGE = """<html><head><title>Download - BollyFlix</title></head><body>
+<a href="https://bfdl.link/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd?v=0">Download [720p]</a>
+<a href="https://bfdl.link/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd?v=1">Download [1080p]</a>
+<a href="/category/bollywood-movies">Bollywood Movies</a>
+</body></html>"""
+
+
+def _bollyflix_listing_page(movie_slugs, extra_hrefs=()):
+    links = "".join(
+        f'<a href="/movie/{slug}">Title</a>' for slug in movie_slugs)
+    links += "".join(f'<a href="{href}">Nav</a>' for href in extra_hrefs)
+    return f"<html><body>{links}</body></html>"
+
+
+class BollyflixTests(unittest.TestCase):
+    def test_site_config_is_nextjs_not_wordpress(self):
+        cfg = wp.SITES["bollyflix"]
+        self.assertEqual(cfg["base"], "https://bollyflix3.asia")
+        self.assertNotIn("rest", cfg)
+        self.assertEqual(cfg["listing_pages"]["path_prefix"], "/movie/")
+
+    def test_listing_pages_collect_movie_links_across_pages(self):
+        pages = {
+            "https://bollyflix3.asia/": _bollyflix_listing_page(
+                ["watch-one-2026-hindi-hd", "watch-two-2026-hindi-hd"],
+                ["/category/bollywood-movies", "/genre/action"]),
+            "https://bollyflix3.asia/?page=2": _bollyflix_listing_page(
+                ["watch-three-2026-hindi-hd"]),
+            "https://bollyflix3.asia/?page=3": _bollyflix_listing_page([]),
+            "https://bollyflix3.asia/?page=4": _bollyflix_listing_page([]),
+        }
+
+        def fake_get(url, **_kw):
+            return (200, url, pages.get(url, ""))
+
+        cfg = dict(wp.SITES["bollyflix"])
+        locs: list = []
+        by_loc: dict = {}
+        with mock.patch.object(wp, "http_get", side_effect=fake_get):
+            added = wp._seed_listing_pages(
+                cfg, re.compile(cfg["exclude"], re.I),
+                set(), by_loc, locs, "bollyflix", verbose=False)
+        self.assertEqual(added, 3)
+        self.assertEqual(
+            sorted(loc for loc, _, _ in locs),
+            ["https://bollyflix3.asia/movie/watch-one-2026-hindi-hd",
+             "https://bollyflix3.asia/movie/watch-three-2026-hindi-hd",
+             "https://bollyflix3.asia/movie/watch-two-2026-hindi-hd"])
+
+    def test_parse_page_keeps_the_download_bridge(self):
+        post = wp.parse_page(
+            BOLLYFLIX_POST_PAGE,
+            "https://bollyflix3.asia/movie/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd",
+            "bollyflix")
+        self.assertIsNotNone(post)
+        urls = [s["source_url"] for rel in post["releases"]
+                for s in rel["sources"]]
+        self.assertIn(
+            "https://bollyflix3.asia/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd",
+            urls)
+
+    def test_follow_downloads_captures_every_bfdl_link(self):
+        post = wp.parse_page(
+            BOLLYFLIX_POST_PAGE,
+            "https://bollyflix3.asia/movie/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd",
+            "bollyflix")
+        self.assertIsNotNone(post)
+
+        def fake_fetch(url):
+            self.assertIn("/download/", url)
+            return 200, url, BOLLYFLIX_DOWNLOAD_PAGE
+
+        added = wp._follow_bollyflix_downloads(post, fetch=fake_fetch)
+        self.assertEqual(added, 2)
+        urls = [s["source_url"] for rel in post["releases"]
+                for s in rel["sources"]]
+        self.assertIn(
+            "https://bfdl.link/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd?v=0",
+            urls)
+        self.assertIn(
+            "https://bfdl.link/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd?v=1",
+            urls)
+
+    def test_follow_downloads_keeps_bridge_when_download_page_fails(self):
+        post = wp.parse_page(
+            BOLLYFLIX_POST_PAGE,
+            "https://bollyflix3.asia/movie/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd",
+            "bollyflix")
+        self.assertIsNotNone(post)
+
+        def failing_fetch(url):
+            return 404, url, ""
+
+        added = wp._follow_bollyflix_downloads(post, fetch=failing_fetch)
+        self.assertEqual(added, 0)
+        urls = [s["source_url"] for rel in post["releases"]
+                for s in rel["sources"]]
+        self.assertIn(
+            "https://bollyflix3.asia/download/watch-aadarsha-kutumbam-house-no-47-ak47-2026-telugu-hd",
+            urls)
+
+    def test_sync_seeds_from_listing_pages(self):
+        pages = {
+            "https://bollyflix3.asia/": _bollyflix_listing_page(
+                ["watch-one-2026-hindi-hd"]),
+            "https://bollyflix3.asia/?page=2": _bollyflix_listing_page([]),
+            "https://bollyflix3.asia/?page=3": _bollyflix_listing_page([]),
+        }
+
+        def fake_get(url, **_kw):
+            return (200, url, pages.get(url, ""))
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(wp, "http_get", side_effect=fake_get):
+            db = Path(tmp) / "x.db"
+            fresh = wp.sync_catalog("bollyflix", db, verbose=False)
+        self.assertEqual(fresh, 1)
 
 
 if __name__ == "__main__":

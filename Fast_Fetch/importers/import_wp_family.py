@@ -17,6 +17,12 @@ Measured on 2026-10-29 (see /tmp/new_site_candidates_20261028.json):
   so the anchor/iframe patterns accept quoted and bare values alike.
 * thebollyflix.gen.in — WP, X-WP-Total 17,827, one bflixcdn.xyz iframe per post;
   the family hops domains, so identity is title+year, never the host.
+  SUPERSEDED 2026-12-09 (Frankfurt probes): gen.in and io.in are both
+  Cloudflare-403 dead; the live base is bollyflix3.asia, a Next.js app, not
+  WordPress — WP-JSON 404s there and there is no sitemap. Enumeration walks
+  the homepage pagination (/?page=N) collecting /movie/ links, and the only
+  download route is /download/<slug> -> bfdl.link (?v=0/?v=1), which the
+  importer now follows (see _follow_bollyflix_downloads).
 * animeworld.live — WP, 895 posts (550 in Anime/Movies/Series/Cartoon;
   Blog editorials excluded), Hindi-dub episode pages; the player is
   injected by page script, so only server-rendered iframes/anchors are stored.
@@ -178,15 +184,16 @@ SITES = {
                    r"movies|tv-shows)/?$",
     },
     "bollyflix": {
-        "base": "https://thebollyflix.gen.in",
+        "base": "https://bollyflix3.asia",
         "db": DATA_DIR / "bollyflix.db",
-        # The published sitemaps are pages/categories only (measured 2026-10-29),
-        # so the post list comes from the open WP REST route.
+        # Next.js, not WordPress (measured 2026-12-09): /wp-json/ 404s and
+        # there is no sitemap. Enumeration walks the homepage pagination
+        # (/?page=N) collecting /movie/ links; the post page links only to
+        # /download/<slug>, which hands off to bfdl.link (?v=0/?v=1).
         "sitemaps": [],
-        "rest": "https://thebollyflix.gen.in/wp-json/wp/v2/posts",
+        "listing_pages": {"path_prefix": "/movie/", "max_pages": 500},
         "display_names": ["Bollyflix"],
         "generic_titles": ["bollyflix"],
-        "internal_hosts": ["bollyflix.co.za"],
         "exclude": r"/(?:category|tag|author|page|genre|about|contact|dmca|"
                    r"privacy|disclaimer|request|how-to|feed|wp-json|sitemap)",
     },
@@ -242,14 +249,14 @@ def _resolved_config(site: str, base_url: str | None = None,
 
     The registry is the domain authority: for 4 of the 5 family sites the
     registry base equals the hardcoded one (behaviour-identical), while
-    bollyflix moves gen.in -> io.in (gen.in 301s there; io.in is the live
-    domain, Cloudflare-403 from Oracle egress so the registry marks it
-    "unverifiable" — that is not a down verdict). An explicit base_url
-    overrides the resolver; a falsy resolved base (retired site, or no
-    registry entry) keeps the hardcoded config so the run still targets
-    the documented domain instead of "". sitemaps/rest are full URLs built
-    from the hardcoded base, so they are re-derived by swapping the
-    old-base prefix for the new one; every other key rides along unchanged.
+    bollyflix moves to bollyflix3.asia (gen.in and io.in are both
+    Cloudflare-403 dead; the live base is the Next.js app, verified
+    2026-12-09). An explicit base_url overrides the resolver; a falsy
+    resolved base (retired site, or no registry entry) keeps the hardcoded
+    config so the run still targets the documented domain instead of "".
+    sitemaps/rest are full URLs built from the hardcoded base, so they are
+    re-derived by swapping the old-base prefix for the new one; every other
+    key rides along unchanged.
     """
     cfg = dict(SITES[site])
     resolved = (base_url or get_active_base_url(
@@ -653,6 +660,85 @@ def _size_bytes(text: str | None) -> int | None:
     return int(value * (1024 ** 3 if m.group(2).lower() == "gb" else 1024 ** 2))
 
 
+_BOLLYFLIX_DOWNLOAD_HREF_RE = re.compile(
+    r"""href=["']([^"']*/download/[^"'?#]+)["']""", re.I)
+_BFDL_RE = re.compile(
+    r"""https?://bfdl\.link/download/[^"'\s<>\\]+""", re.I)
+
+
+def _bollyflix_download_sources(html: str, page_url: str) -> list[dict]:
+    """The site's only download route, as bridge sources.
+
+    A bollyflix3 post page links only to ``/download/<slug>`` (a relative
+    href, which the generic anchor pass drops, and which carries no quality
+    label, so it would fail the label gate too). The bridge itself is the
+    durable route; _follow_bollyflix_downloads resolves it to bfdl links
+    at crawl time.
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    for href in _BOLLYFLIX_DOWNLOAD_HREF_RE.findall(html or ""):
+        absolute = urllib.parse.urljoin(page_url, href.strip())
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        out.append({
+            "release_title": "Download",
+            "quality": None,
+            "playback_type": "download",
+            "source_name": "bollyflix",
+            "service": "bollyflix",
+            "resource_id": _slug_of(absolute),
+            "source_url": absolute,
+            "final_url": None,
+        })
+    return out
+
+
+def _follow_bollyflix_downloads(post: dict, fetch=None) -> int:
+    """Resolves each /download/ bridge on a bollyflix post to bfdl links.
+
+    GETs the download page and captures EVERY ``bfdl.link/download/<slug>``
+    link it carries (``?v=0`` and ``?v=1`` when both are published — the
+    count varies per post, so nothing is assumed). The bfdl URL is the
+    bridge to the direct file (6 h signed at the file level, resolved at
+    play time); it is stored unverified, never probed. A bridge that fails
+    to load simply keeps its bridge source — the post is not failed for it.
+    Returns the number of bfdl sources added.
+    """
+    fetch = fetch or http_get
+    added = 0
+    for rel in post.get("releases") or []:
+        for src in list(rel.get("sources") or []):
+            bridge = src.get("source_url") or ""
+            if "/download/" not in bridge or "bollyflix" not in (src.get("service") or ""):
+                continue
+            try:
+                status, _final, body = fetch(bridge)
+            except Exception:
+                continue
+            if status != 200 or not body:
+                continue
+            known = {s.get("source_url") for s in rel.get("sources") or []}
+            for link in sorted(set(_BFDL_RE.findall(body))):
+                link = link.rstrip("\\")
+                if link in known:
+                    continue
+                known.add(link)
+                rel.setdefault("sources", []).append({
+                    "source_name": "bfdl.link",
+                    "service": "bfdl.link",
+                    "resource_id": _slug_of(link),
+                    "source_url": link,
+                    "final_url": None,
+                    "playback_type": "download",
+                    "is_temporary": 0,
+                    "status": "unverified",
+                })
+                added += 1
+    return added
+
+
 def parse_page(html: str, page_url: str, site: str,
                config: dict | None = None) -> dict | None:
     """Maps a server-rendered detail page onto the staging post shape."""
@@ -679,6 +765,13 @@ def parse_page(html: str, page_url: str, site: str,
     languages = [w.title() for w in LANGUAGE_WORDS
                  if re.search(rf"\b{w}\b", searchable, re.I)]
     sources = _sources_from_html(html, page_url, cfg)
+    if site == "bollyflix":
+        # The post page's only download route is /download/<slug>; the
+        # generic anchor pass drops it (relative href, no quality label).
+        known = {s["source_url"] for s in sources}
+        sources.extend(
+            s for s in _bollyflix_download_sources(html, page_url)
+            if s["source_url"] not in known)
     if cfg.get("dooplay"):
         known = {s["source_url"] for s in sources}
         sources.extend(s for s in _dooplay_player_sources(html, page_url, cfg)
@@ -1045,6 +1138,7 @@ def _enumerate(site: str, cfg: dict,
         pending = nxt
         depth += 1
     rest_seeded = _seed_rest(cfg, exclude, seen, by_loc, locs, site, verbose)
+    _seed_listing_pages(cfg, exclude, seen, by_loc, locs, site, verbose)
     return locs, by_loc, rest_seeded
 
 
@@ -1234,6 +1328,60 @@ def _seed_rest(cfg: dict, exclude: re.Pattern, seen: set[str],
     return added
 
 
+def _seed_listing_pages(cfg: dict, exclude: re.Pattern, seen: set[str],
+                        by_loc: dict[str, list], locs: list[list], site: str,
+                        verbose: bool) -> int:
+    """Seeds the queue from paginated listing pages (Next.js sites).
+
+    ``cfg["listing_pages"]`` is ``{"path_prefix": "/movie/",
+    "max_pages": 500}``: page 1 is the base itself, page N >= 2 is
+    ``{base}/?page=N``. Every href under ``{base}{path_prefix}`` on a page
+    is a post. Stops after two consecutive pages add nothing new (the tail
+    past the last page is empty or repeats), so an unknown total needs no
+    count up front. A non-200 page ends the walk: page 1 failing means the
+    base itself is down, and a later failure means the pagination ended.
+    """
+    spec = cfg.get("listing_pages")
+    if not spec:
+        return 0
+    base = (cfg.get("base") or "").rstrip("/")
+    prefix = spec.get("path_prefix") or "/"
+    max_pages = int(spec.get("max_pages") or 500)
+    added = 0
+    empty_streak = 0
+    for page in range(1, max_pages + 1):
+        url = base + "/" if page == 1 else f"{base}/?page={page}"
+        status, _final, text = http_get(url)
+        if status != 200:
+            if verbose:
+                print(f"[!] [{site}] listing {url} -> {status}", flush=True)
+            break
+        fresh: set[str] = set()
+        for href in re.findall(r"""href=["']([^"']+)["']""", text or "", re.I):
+            absolute = urllib.parse.urljoin(base + "/", href.strip())
+            if not absolute.startswith(base + prefix):
+                continue
+            if exclude.search(absolute):
+                continue
+            fresh.add(absolute.rstrip("/"))
+        new = sorted(u for u in fresh if u not in seen)
+        if not new:
+            empty_streak += 1
+            if empty_streak >= 2:
+                break
+            continue
+        empty_streak = 0
+        for loc in new:
+            seen.add(loc)
+            entry = [loc, None, None]
+            locs.append(entry)
+            by_loc[loc] = entry
+            added += 1
+    if verbose and added:
+        print(f"[*] [{site}] listing pages: {added} post URLs", flush=True)
+    return added
+
+
 def _bump(db_path: Path, loc: str, note: str, *, park: bool = False) -> None:
     conn = sqlite3.connect(db_path, timeout=60)
     try:
@@ -1343,6 +1491,10 @@ def crawl(site: str, db_path: Path | str, limit: int | None = None,
             totals["declined_by_reason"]["no-playable-object"] = \
                 totals["declined_by_reason"].get("no-playable-object", 0) + 1
             continue
+        if site == "bollyflix":
+            # Resolve each /download/ bridge to its bfdl links before
+            # staging, so the post carries the site's only download route.
+            _follow_bollyflix_downloads(post)
         written = export_staging(db_path, site, [post])
         totals["posts"] += written["posts_written"]
         totals["releases"] += written["releases_written"]
