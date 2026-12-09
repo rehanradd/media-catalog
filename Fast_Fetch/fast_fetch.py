@@ -3675,12 +3675,16 @@ def _multimovies_json_request(method: str, url: str, payload: dict | None = None
 
 
 def _fix_multimovies_poster(poster: str | None) -> str:
-    """Split a glued poster URL (live data bug, checkup §1/§8).
+    """Split a glued poster URL — defensive only.
 
-    Some /api/search ``poster`` values are two URLs concatenated, e.g.
+    The checkup (§1/§8) reported some /api/search ``poster`` values as
+    two URLs concatenated, e.g.
     ``…/t/p/w185https://image.tmdb.org/t/p/original/…`` — the head ends
     mid-path (``…/w185`` with no filename) and the tail is the complete
-    URL, so the tail wins. A single well-formed URL passes through.
+    URL, so the tail wins. The double-verify (2026-12-09) did NOT
+    reproduce the bug in 5 fresh samples, so this is kept only as a
+    defensive measure: nothing relies on the bug existing. A single
+    well-formed URL passes through unchanged.
     """
     if not poster or not isinstance(poster, str):
         return poster or ""
@@ -3731,7 +3735,9 @@ def search_multimovies_api(query: str, limit: int = 20,
     server; the site sends ``limit=6``. Queries under 2 chars return the
     empty payload without a call (live: ``q=a`` -> empty arrays, no total
     key); a missing ``total`` is recomputed as len(results)+len(people).
-    Posters pass through :func:`_fix_multimovies_poster` (glued-URL bug).
+    Posters pass through :func:`_fix_multimovies_poster` (defensive split
+    for glued poster URLs; the bug was not reproduced in 5 fresh
+    double-verify samples).
     ``_get``/``_base`` are the offline-test seams (``_get`` mimics
     :func:`http_get`: (url) -> (status, final_url, body)).
     """

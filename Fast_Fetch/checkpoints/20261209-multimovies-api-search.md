@@ -17,10 +17,13 @@ broken live in three ways plus two missing pieces:
   verified 2026-12-08), falling back to that m1 host.
 - No minimum-length guard: the live API returns empty arrays for 1-char
   queries, so the client short-circuits under 2 chars without a call.
-- The concatenated-poster-URL data bug was passed through raw. New
-  `_fix_multimovies_poster()` splits a glued value on `https://` and
-  keeps the complete tail URL (the head ends mid-path, e.g. `…/t/p/w185`
-  with no filename).
+- The concatenated-poster-URL data bug reported in the checkup was
+  passed through raw. New `_fix_multimovies_poster()` splits a glued
+  value on `https://` and keeps the complete tail URL (the head ends
+  mid-path, e.g. `…/t/p/w185` with no filename). DOUBLE-VERIFY
+  CORRECTION (2026-12-09): the bug was NOT reproduced in 5 fresh
+  samples — the split is kept ONLY as a defensive measure, nothing
+  relies on the bug existing, and no test embeds it as a live fact.
 - People results were dropped entirely. New `search_multimovies_api()`
   returns the full payload `{movies, tv_shows, people, results, total}`;
   the legacy `search_multimovies()` wrapper keeps its list shape and now
@@ -47,7 +50,16 @@ history_art, comments) to reuse.
 - `search_multimovies_api("bank")` → total 13, 6 movies / 3 TV /
   4 people — exactly the checkup's sample.
 - `_fix_multimovies_poster()` on the live glued shape returns the
-  `…/t/p/original/…` tail.
+  `…/t/p/original/…` tail (synthetic check of the defensive split).
+
+## Double-verify correction (2026-12-09, after the first push)
+
+The double-verify (145 claims) found the concatenated-poster bug NOT
+reproduced in 5 fresh samples. Correcting commit on this branch: the
+split handling stays as a defensive-only measure; the Venom glued-poster
+entry was removed from the shared test fixture, the helper test is
+relabeled defensive-only on a synthetic input, and no test requires the
+bug to exist live. Item 4 itself is VERIFIED, no other change.
 
 ## Code
 
@@ -61,7 +73,8 @@ history_art, comments) to reuse.
 - `Fast_Fetch/test_multimovies_import.py`: `MultiMoviesSearchApiTests`
   (7 new tests, mocked HTTP, offline): short query never calls the API,
   full payload keeps categories/people/total, missing total recomputed,
-  glued poster split, wrapper merges without duplicates, non-200/bad
+  glued-poster split (defensive-only, synthetic input — the bug was not
+  reproduced in 5 fresh double-verify samples), wrapper merges without duplicates, non-200/bad
   JSON → empty, API base is the live m1 host, not garden.
 
 ## Tests
