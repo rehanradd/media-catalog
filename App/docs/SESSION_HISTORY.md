@@ -5195,3 +5195,19 @@ Tests: 4 new cases in `PlayerDefaultsTest` — a manual pick writes the cap, re-
 Not built: no C1 bare pairs, no A-21/A-22 device proof, no auto rung-switch override (lane A2), no recipe engine, no resolver.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the exact tip (workflow 398476977). This branch is NOT merged by this lane — merging is the parent's gate call. Full note: `Fast_Fetch/checkpoints/20261209-manual-rung-pins-variant.md` (count 349→350 / 346→347 dated; `test_docs_invariants.py` 22 tests OK firsthand).
+## A2: Auto rung-switch no longer reloads when the variant is in the manifest (9 Dec 2026, ~07:25 PKT)
+
+Player universality A2 (lane A2, item 5 of 8 app items, after the current 7). Every Auto move was a reload — new item + prepare + seek — even when the master already playing contains a variant at the target band, which Media3 switches to for free.
+
+Fix (branch `fix/auto-rung-switch-no-reload`, base dbc8a899):
+- New pure helper `player/InManifestVariant.kt`: `heightForBand` (band name → pixel height; null for "sd"/"auto"/"unspecified") and `overrideForHeight` (scans `exo.currentTracks` video groups for a variant at the target height; highest-bitrate copy wins when several share the height; unsupported variants never pinned; null when absent).
+- `PlaybackService.switchRungTo` now checks the manifest first: when Auto is enabled, not casting, and the target height is in the current manifest, it applies a `TrackSelectionOverride` instead of swapping handles — no reload, no failover-plan rebuild, no `loadRenditionOf`. When the height is absent, the existing handle-swap path runs unchanged.
+- Manual-pick respect: the in-manifest path is gated on `director.isEnabled()` (false while a manual pick is active), so a hand-picked band always keeps its handle swap. Casting is excluded too — the local player's tracks say nothing about the receiver.
+- Bookkeeping mirrors the swap path: director `markPlaying(targetBand)`, `store.setAutoBand`, `announceQualityChange`, and a failover audit record naming the move "(same master, no reload)". The rendition and failover plan are left untouched, so a later error hops from the rung actually playing.
+- The pin's own state: `inManifestBand` keeps the next tick's `evaluateAutoQuality` re-sync from reading the old rung off the untouched print; `inManifestPinnedGroup` is cleared (only that group — audio/subtitle picks and lane A1's manual pin survive) by `loadRenditionOf` when any new item loads.
+
+Tests (new `player/InManifestVariantTest.kt`, 12 tests, pure JUnit + Media3 `Tracks`/`TrackGroup`/`Format` construction): band→height mapping incl. null bands, override pins the variant at the target height, null when the height is absent (the handle swap still happens), audio groups ignored, highest-bitrate copy at one height wins, override names the video group, unsupported variants never pinned, empty tracks null. The service wiring itself (override applied, no `loadRenditionOf`) is not reachable from a JVM test — the service holds a real player — so the tests pin the decision the wiring acts on.
+
+Not built: A1 manual rung pinning (parallel lane), C1 bare pairs, A-21/A-22 device proof. No Fast_Fetch changes. No live systems touched.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip. Not merged by this lane — merging is the parent's gate call.

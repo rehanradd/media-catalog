@@ -12,6 +12,8 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -184,7 +186,6 @@ class PlaybackService : MediaSessionService() {
      */
     private var firstFrameSeen: Boolean = false
 
-    /**
      * The mid-play stall watchdog (9 Dec 2026, AirFlix §3 parity): thirty
      * seconds with no playhead advance after the first frame, and the
      * source is failed over through the same machine a player error uses.
@@ -195,6 +196,16 @@ class PlaybackService : MediaSessionService() {
      * titles and a hop onto a copy that stalls at once stays one chain.
      */
     private val midPlayWatchdog = MidPlayStallWatchdog()
+
+    /**
+     * A2 (9 Dec 2026): the band an in-manifest Auto move pinned, and the video track
+     * group it pinned. The rendition still names the old rung after such a move — no
+     * handle was swapped — so [evaluateAutoQuality]'s re-sync reads this, not the
+     * print, until a new item loads. Both are cleared by [loadRenditionOf]: a new
+     * item supersedes the pin, and the pinned group belongs to the old master.
+     */
+    private var inManifestBand: String? = null
+    private var inManifestPinnedGroup: TrackGroup? = null
 
     /**
      * PL-16 (7 Dec 2026): which title [lastKnownPositionMs] belongs to
@@ -956,6 +967,17 @@ class PlaybackService : MediaSessionService() {
         midPlayWatchdog.resetProgress()
         val exo = player ?: return
         rendition ?: return
+        // A2: a new item supersedes any in-manifest pin — the pinned group belongs
+        // to the old master, and the band it named is no longer playing. Only the
+        // recorded group is cleared, so an audio/subtitle pick — or a manual pin
+        // (lane A1) — survives the load.
+        inManifestPinnedGroup?.let { group ->
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .clearOverride(group)
+                .build()
+        }
+        inManifestPinnedGroup = null
+        inManifestBand = null
         if (rendition.playback.isExpired(System.currentTimeMillis())) {
             // Never play a rotted URL silently — §5: re-request instead.
             // 9 Dec 2026 (re-mint, G2): the machine re-presses the SAME
@@ -1475,7 +1497,9 @@ class PlaybackService : MediaSessionService() {
         val active = bundle.renditions.getOrNull(index) ?: return
         lastKnownPositionMs = maxOf(lastKnownPositionMs, runCatching { exo.currentPosition }.getOrDefault(0L))
         // Re-sync with reality first: a silent hop or a rank failover may have moved the rung.
-        director.markPlaying(bandOfRendition(active))
+        // A2: after an in-manifest Auto move the rendition still names the old rung — the
+        // pin, not the print, says what is playing — so the pin wins the re-sync.
+        director.markPlaying(inManifestBand ?: bandOfRendition(active))
         val from = director.currentBand
         // Stall step-down (auto default, 8 Dec 2026): repeated stalls drop
         // one rung and set a session ceiling, so Auto never climbs back
@@ -1603,6 +1627,26 @@ class PlaybackService : MediaSessionService() {
         val director = store.autoQuality
         val rung = director.rungFor(targetBand) ?: return
         if (rung.streamId == active.playback.streamId) return
+        // A2 (9 Dec 2026): the target band may already be inside the master now
+        // playing — swapping handles then would pay a reload for a variant Media3
+        // can switch to for free. Only Auto may take this path: the director is
+        // disabled while a manual pick is active, so a hand-picked band always
+        // keeps its handle swap below. Casting is out too — while the receiver
+        // plays, the local player's tracks say nothing about what is on the TV.
+        // A master that does not carry the band falls through to the swap.
+        if (director.isEnabled() && !store.castIsCasting.value) {
+            val exo = player
+            val targetHeight = InManifestVariant.heightForBand(targetBand)
+            val override = if (exo != null && targetHeight != null) {
+                InManifestVariant.overrideForHeight(exo.currentTracks, targetHeight)
+            } else {
+                null
+            }
+            if (override != null && exo != null) {
+                applyInManifestVariant(exo, override, active, targetBand, fromBand, reason)
+                return
+            }
+        }
         val newUrl = streamUrlForHandle(active.playback.playUrl, rung.streamId)
         if (newUrl == null) {
             director.markPlaying(fromBand)
@@ -1659,6 +1703,48 @@ class PlaybackService : MediaSessionService() {
             runCatching { it.currentPosition }.getOrDefault(lastKnownPositionMs)
         } ?: lastKnownPositionMs).takeIf { it > 0 }
         loadRenditionOf(updated, swapped, countAsAttempt = false)
+    }
+
+    /**
+     * A2 (9 Dec 2026): the in-manifest half of [switchRungTo] — pin the variant at the
+     * target band inside the master already playing, with no reload. No handle is
+     * swapped, so the rendition and the failover plan are left exactly as they are:
+     * the plan's runner-ups still belong to the rung now playing, and a later error
+     * hops from the same rung, not from a rung the move never left. The director and
+     * the store are told the new band — [inManifestBand] is what keeps the next
+     * tick's re-sync from reading the old rung off the untouched print.
+     */
+    private fun applyInManifestVariant(
+        exo: Player,
+        override: TrackSelectionOverride,
+        active: PlaybackRendition,
+        targetBand: String,
+        fromBand: String?,
+        reason: String?,
+    ) {
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .addOverride(override)
+            .build()
+        inManifestPinnedGroup = override.mediaTrackGroup
+        inManifestBand = targetBand
+        val director = store.autoQuality
+        director.markPlaying(targetBand)
+        store.setAutoBand(targetBand)
+        // The audit record names the band now playing, like the swap path's
+        // swapped rendition does — the untouched print still names the old one.
+        val moved = active.copy(print = active.print.copy(resolution = targetBand))
+        // Hate-audit H9, same as the swap path: Auto moved the band mid-title.
+        store.announceQualityChange(targetBand)
+        store.appendFailover(
+            listOf(
+                FailoverRecord(
+                    moved.rank, moved.releaseId, moved.displayLabel(),
+                    reason ?: "measured ${formatBitrate(director.estimateBps)}",
+                    reason?.let { "stepped down to $targetBand (same master, no reload)" }
+                        ?: "auto moved ${fromBand ?: "the current rung"} → $targetBand (same master, no reload)",
+                ),
+            ),
+        )
     }
 
     private fun formatBitrate(bps: Long): String = when {
