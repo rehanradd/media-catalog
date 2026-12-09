@@ -725,18 +725,40 @@ def _send_ok_layer2(handler, result: dict, *, rid: str, cache: str,
                     operator: bool = False) -> tuple[bytes, str]:
     """Serialize an ok Layer-2 result once and send it.
 
-    The validator is hashed from the exact wire bytes (one `sha1`, C speed),
+    The validator is hashed from the wire bytes (one `sha1`, C speed),
     not from a second full serialization: the same body always yields the same
     validator, a different body a different one, and the revision vector still
-    moves it when the catalog moves. Returns the (body, etag) it sent, so a
-    detail route can memoize them.
+    moves it when the catalog moves — except art-handle tokens, which
+    :func:`_etag_body` blanks first (a re-minted handle is the same artwork,
+    see below). Returns the (body, etag) it sent, so a detail route can
+    memoize them.
     """
     clean = result if operator else scrub_public(result)
     body = json.dumps(clean, ensure_ascii=False).encode("utf-8")
-    etag = etag_for(f"{etag_seed}|{hashlib.sha1(body).hexdigest()}", rev)
+    etag = etag_for(f"{etag_seed}|{hashlib.sha1(_etag_body(body)).hexdigest()}", rev)
     _send_json_bytes(handler, body, rid=rid, cache=cache, etag=etag,
                      last_modified=last_modified)
     return body, etag
+
+
+#: §16.2: the one volatile byte range in an otherwise stable body. An art
+#: handle mints `expires_at = int(time.time() + ttl)` (`redact.mint_token`,
+#: second granularity), so a listing rebuilt a second later carries
+#: different `poster.src` bytes for the same artwork — and a conditional
+#: GET that straddles the boundary answers 200 with a full page instead
+#: of 304 (Backend CI 48204413129: `200 != 304` on `/api/v2/browse`,
+#: a pre-existing flake, not a poster-handling regression — the failing
+#: commit changed docstrings only). The validator is weak (`W/"..."`,
+#: byte-equivalence not promised), so the hash covers the body with art
+#: tokens blanked: the token's target id is already in the body as the
+#: work id, and only the expiry instant is noise. The revision vector
+#: still moves the validator whenever the catalog moves.
+_ART_TOKEN_RE = re.compile(rb"/api/v1/art\?id=[A-Za-z0-9_-]+")
+
+
+def _etag_body(body: bytes) -> bytes:
+    """The bytes a weak validator hashes: art-handle tokens blanked."""
+    return _ART_TOKEN_RE.sub(b"/api/v1/art?id=", body)
 
 
 def send_detail(handler, *, build, rid: str, path: str, cache: str,

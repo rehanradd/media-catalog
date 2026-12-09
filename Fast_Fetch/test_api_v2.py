@@ -4040,6 +4040,37 @@ class V2CachingTests(V2WireFixture):
                                           headers={"If-None-Match": 'W/"cat-1-nope"'}
                                           ).status, 200)
 
+    def test_browse_etag_survives_art_handle_remint(self):
+        """A browse body re-minted a second later must still answer 304.
+
+        Art handles carry a per-second expiry (`redact.mint_token`), so
+        two back-to-back /browse bodies differ in `poster.src` bytes
+        alone — and a revalidation straddling the boundary answered 200
+        (Backend CI 48204413129: `200 != 304` on `/api/v2/browse`, a
+        pre-existing flake: the failing commit changed docstrings only).
+        The weak validator hashes the body with art tokens blanked, so
+        the re-mint does not move it. Same pattern as the feed test
+        below, which pins the identical fix for /feed.m3u.
+        """
+        first = self.get("/api/v2/browse", {"limit": 5})
+        etag = first.header("etag")
+        self.assertTrue(etag and etag.startswith('W/"'), etag)
+        real_mint = redact.mint_token
+
+        def later(number, secret, ttl_seconds=86400, now=None):
+            return real_mint(number, secret, ttl_seconds,
+                             now=time.time() + 2)
+
+        with unittest.mock.patch.object(api_v2.redact, "mint_token",
+                                        side_effect=later):
+            again = self.get("/api/v2/browse", {"limit": 5},
+                             headers={"If-None-Match": etag})
+        self.assertEqual(again.status, 304,
+                         "a second-boundary revalidation answered 200: "
+                         "the etag is over the minted body, not the listing")
+        self.assertEqual(again.header("etag"), etag)
+        self.assertEqual(again.body, b"", "a 304 with a body is a cache poison")
+
     def test_feed_etag_survives_a_second_boundary(self):
         """The feed validator is over stable playlist content, not the
         per-second-minted handles — a revalidation straddling a second

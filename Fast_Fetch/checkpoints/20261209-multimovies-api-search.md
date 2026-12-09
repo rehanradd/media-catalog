@@ -91,3 +91,56 @@ bug to exist live. Item 4 itself is VERIFIED, no other change.
   out verbatim into
   `Fast_Fetch/checkpoints/20261209-continuity-rotation-oldest-pointers.md`
   (CONTINUITY.md was at 11,931 of 12,000 bytes).
+
+## Fix: browse 304 flake — art-handle re-mint moves the ETag (2026-12-09)
+
+Backend CI 48204413129 failed on exactly 1 test out of 195:
+`V2CachingTests.test_if_none_match_answers_304_with_validators_and_no_body`
+(`test_api_v2.py:4032`), `200 != 304` on `/api/v2/browse`. The previous
+run on this branch (48202524755) was green.
+
+### Root cause (proven firsthand, NOT the poster change)
+
+The correcting commit `ab5cfe78` changed docstrings only in
+`fast_fetch.py` — it cannot move a validator. The real cause is
+pre-existing on main: a browse body is time-varying. Every item's
+`poster.src` is an art handle minted by `redact.mint_token`, which
+embeds `expires_at = int(time.time() + 86400)` at second granularity,
+so a body rebuilt a second later carries different bytes for the same
+artwork. `_send_ok_layer2` hashed the exact body bytes for the weak
+ETag, so a conditional GET straddling a second boundary answered 200
+with a full page. Reproduced locally (200 != 304 once, then 3 passes),
+and proven with two GETs 1.5 s apart: bodies differed ONLY in
+`poster.src` tokens (5 items). `send_detail` never shows this — it
+memoizes (body, etag) per (db, path, seed, rev) — but `send_layer2`
+(browse/search/suggest) rebuilds every time. The feed route already
+solved the identical problem with a stable seed
+(`feed_playlist_seed`); browse follows the same principle.
+
+### Fix
+
+`Fast_Fetch/api_v2.py`: `_send_ok_layer2` now hashes the body through
+`_etag_body()`, which blanks art-handle tokens
+(`/api/v1/art?id=<token>` → `/api/v1/art?id=`) before the sha1. The
+validator is weak (`W/"..."`, byte-equivalence not promised), so this
+is correct: the token's target id is already in the body as the work
+id, and only the expiry instant is noise. The revision vector still
+moves the validator whenever the catalog moves, and any semantic body
+change (order, rating, availability, page) still changes the hash.
+No token semantics changed anywhere else (stream/download handle
+expiry stays exact); no test was weakened or deleted.
+
+### Regression test
+
+`Fast_Fetch/test_api_v2.py`: new
+`V2CachingTests.test_browse_etag_survives_art_handle_remint` — first
+GET, then a second GET with `redact.mint_token` patched to mint 2 s
+later, asserting 304 + same ETag + empty body (same pattern as the
+existing feed test). Verified it FAILS on the pre-fix `api_v2.py`
+and PASSES with the fix.
+
+### Tests
+
+- `python3 -S Fast_Fetch/test_api_v2.py`: 196 tests OK (195 + 1 new).
+- `python3 -S Fast_Fetch/test_multimovies_import.py`: 21 OK.
+- `python3 -S Fast_Fetch/test_docs_invariants.py`: OK.
