@@ -232,6 +232,17 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     ("mzgserver", CATEGORY_BRIDGE, "shortener"),
     ("10moviesz", CATEGORY_BRIDGE, "shortener"),
     ("vcloud", CATEGORY_BRIDGE, "vcloud"),
+    # cm7.online / MovCloud (host-recrack report §3.5, 2026-12-09): the
+    # bolly4u "DIRECT [G-DRIVE]" bridge. cm7.online/download/<id> +
+    # ?source=f1&go=1 redirects straight to a Cloudflare R2 presigned
+    # URL (1 h life, minted fresh per play). Stable registered domain,
+    # so the strict dotted marker. movcloud.click is the same family's
+    # successor front (new4.movcloud.click, live linkskeep unlocks) and
+    # its fronts rotate, so it keeps the bare-label treatment; its /s/
+    # page is JS-gated ("Generate Secure Download Link"), so the label
+    # classifies but has no headless unwrapper yet.
+    ("cm7.online", CATEGORY_BRIDGE, "cm7"),
+    ("movcloud", CATEGORY_BRIDGE, "movcloud"),
     ("mxdrop", CATEGORY_BRIDGE, "mxdrop"),
     ("pkembed", CATEGORY_BRIDGE, "pkembed"),
 )
@@ -267,6 +278,12 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     # as "hubcloud-ist" from the hostname. Same backend as "hubcloud".
     "hubcloud-ist": (CATEGORY_BRIDGE, "hubcloud"),
     "hubcdn": (CATEGORY_BRIDGE, "hubcdn"),
+    # cm7 / MovCloud (host-recrack report §3.5, 2026-12-09): the label
+    # fallback for rows whose stored URL carries no recognised host.
+    # "cm7" is the service unwrap_cm7 serves; "movcloud" is the label
+    # the bolly4u importer already stamps for movcloud.click links.
+    "cm7": (CATEGORY_BRIDGE, "cm7"),
+    "movcloud": (CATEGORY_BRIDGE, "movcloud"),
     "fastdl": (CATEGORY_DIRECT_FILE, "fastdl"),
     "fastdl-beer": (CATEGORY_DIRECT_FILE, "fastdl"),
     # Hubdrive: same precedent — the label maps direct_file, but the AND

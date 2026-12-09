@@ -1333,6 +1333,13 @@ jobs:
       # _fetch/_probe seams, loopback probe server, temp-DB dispatch.
       - name: 🧪 test_vidmoly_unwrap.py
         run: python3 -S Fast_Fetch/test_vidmoly_unwrap.py
+
+      # cm7 / MovCloud resolver (repo-learnings item 2, 2026-12-09):
+      # download page -> ?source=f1&go=1 -> R2 presigned URL (1 h life,
+      # minted fresh per play). Offline — scripted http_request fake,
+      # synthetic presigned shape, dispatcher + classifier wiring.
+      - name: 🧪 test_cm7_unwrap.py
+        run: python3 -S Fast_Fetch/test_cm7_unwrap.py
       # vidxone server-list poll (re-verify §5 item 11, 2026-12-09): mint a
       # fresh 15-minute session from a katmoviehd /go/ link, poll
       # GET /session/<id>/servers until ready, return the 6-server list.

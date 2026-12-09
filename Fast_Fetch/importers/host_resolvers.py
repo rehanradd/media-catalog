@@ -589,6 +589,7 @@ SERVICE_PHOTOJIN = "photojin"
 SERVICE_PHOTOLINX = "photolinx"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
+SERVICE_CM7 = "cm7"
 SERVICE_ARGON = "argon"
 SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
@@ -6179,6 +6180,136 @@ def unwrap_bfdl(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# cm7.online / MovCloud — download page -> ?source=f1&go=1 -> R2 presigned file
+# ---------------------------------------------------------------------------
+
+#: A cm7 download page: the id is the only variable part; the f1 hop is a
+#: fixed query, not a token read off the page.
+CM7_DOWNLOAD_RE = re.compile(r"""^/download/([A-Za-z0-9_-]+)/?$""", re.I)
+#: Redirect hops followed for one f1 link; the live chain is two
+#: (cm7 -> R2 presigned URL).
+CM7_MAX_HOPS = 5
+
+
+def is_cm7_url(url: str) -> bool:
+    """True for a ``cm7.online/download/<id>`` page URL (query ignored)."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except Exception:
+        return False
+    if (parts.hostname or "").lower() != "cm7.online":
+        return False
+    return bool(CM7_DOWNLOAD_RE.match(parts.path or ""))
+
+
+def _cm7_file_id(url: str) -> str:
+    """The download id of a cm7 URL, or "" when it is not one."""
+    try:
+        match = CM7_DOWNLOAD_RE.match(
+            urllib.parse.urlsplit(url or "").path or "")
+    except Exception:
+        return ""
+    return match.group(1) if match else ""
+
+
+def _cm7_follow(fetch, go_url: str) -> str | None:
+    """Follow one f1 link's redirect chain to its file URL, or None.
+
+    Every hop is a redirect-disabled request carrying a Range header,
+    so a hop that answers the file itself (no further redirect) comes
+    back 206 with a header-sized slice — the chain never downloads a
+    body. A hop that answers with a terminal status (403 on an expired
+    signature, 404 on a deleted file) is still a landing: the URL is
+    returned and the caller's Range probe names the verdict, so an
+    expired mint reads "blocked" and a deleted file reads "dead"
+    instead of both collapsing to "unknown". Only a redirect without
+    a Location, a transport failure, or a 5xx ends the chain with None.
+    The fetch layer additionally caps every body at
+    ``PROBE_READ_BYTES``.
+    """
+    url = go_url
+    for _ in range(CM7_MAX_HOPS):
+        status, _body, headers, _final = fetch(
+            url, headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT},
+            follow=False)
+        if status in (301, 302, 303, 307, 308):
+            loc = {str(k).lower(): v for k, v in (headers or {}).items()}.get(
+                "location", "")
+            if not isinstance(loc, str) or not loc.strip():
+                return None
+            url = urllib.parse.urljoin(url, loc.strip())
+            continue
+        if status == 0 or 500 <= status <= 599:
+            return None
+        return url
+    return None
+
+
+def unwrap_cm7(url: str, fetch=None, verify: bool = True,
+               referer: str | None = None) -> dict:
+    """
+    cm7.online URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM egress, bolly4u
+    Bloodlines S01E01 720p, host-recrack report §3.5): GET the download
+    page ``cm7.online/download/<id>`` — it offers "Fast Cloud Download
+    ?source=f1" — then follow ``?source=f1&go=1``. That hop redirects
+    straight to the file: a Cloudflare R2 presigned URL
+    (``<acct>.r2.cloudflarestorage.com/cm8/1/<file>?X-Amz-Expires=3600``,
+    HTTP 206 video/x-matroska, Range works). The signature lives one
+    hour, so the link is a result, never stored durably; the resolver
+    re-mints it on every press. No signature is ever forged here — the
+    presigned URL is harvested fresh from the redirect, per play.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_CM7, url)
+    _withheld_referrer(result, referer)
+    file_id = _cm7_file_id(result["embed_url"])
+    if not file_id:
+        result["status"] = "unknown"
+        result["notes"].append("not a cm7 download URL")
+        return result
+    page_url = f"https://cm7.online/download/{file_id}"
+    status, _body, _headers, _final = fetch(page_url)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"download page HTTP {status}")
+        return result
+    final = _cm7_follow(fetch, f"{page_url}?source=f1&go=1")
+    if not final:
+        result["status"] = "unknown"
+        result["notes"].append("?source=f1&go=1 did not redirect to a file")
+        return result
+    result["final_url"] = final
+    _expires_at, expires_in = r2_presigned_expiry(final)
+    result["expires_in"] = expires_in
+    if expires_in is None:
+        result["notes"].append(
+            "final URL carries no parsable presigned expiry — treat as short-lived")
+    else:
+        result["notes"].append(
+            "presigned URL minted fresh; expires in ~%d s — re-mint per play, "
+            "never store" % expires_in)
+    filename = urllib.parse.unquote(
+        urllib.parse.urlsplit(final).path.rstrip("/").split("/")[-1] or "")
+    result["sources"] = [{"url": final, "mime": "", "label": filename}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    probe = probe_range(final, fetch=fetch)
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # filesdl — filmiyin / moviecok bridge: mirror page -> Pixeldrain (verified)
 # ---------------------------------------------------------------------------
 
@@ -7739,6 +7870,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_PHOTOLINX, is_photolinx_url, unwrap_photolinx),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
+    (SERVICE_CM7, is_cm7_url, unwrap_cm7),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_LPLAYGO, is_lplaygo_url, unwrap_lplaygo),
@@ -7775,6 +7907,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_PHOTOLINX: unwrap_photolinx,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
+    SERVICE_CM7: unwrap_cm7,
     SERVICE_ARGON: unwrap_argon,
     SERVICE_FILESDL: unwrap_filesdl,
     SERVICE_LPLAYGO: unwrap_lplaygo,

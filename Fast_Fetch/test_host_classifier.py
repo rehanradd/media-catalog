@@ -259,6 +259,11 @@ class TestCategoryC(unittest.TestCase):
             ("https://direct-cloud.to/x", "direct-cloud"),
             ("https://vcloud.vote/embed-abc", "vcloud"),
             ("https://download.bbupload.to/download?v=BG863REX", "bbupload"),
+            # cm7 / MovCloud (host-recrack report §3.5, 2026-12-09):
+            # cm7.online is the strict registered domain; movcloud.click
+            # is the rotating successor front (new4 today).
+            ("https://cm7.online/download/fz9LJFcq0pL", "cm7"),
+            ("https://new4.movcloud.click/s/4f229a7dcf1db1a6", "movcloud"),
         )
         for url, backend in cases:
             with self.subTest(url=url):
@@ -279,6 +284,17 @@ class TestCategoryC(unittest.TestCase):
         self.assertEqual(c.category, hc.CATEGORY_BRIDGE)
         self.assertEqual(c.backend, "hubcloud")
         self.assertEqual(c.source, "label")
+
+    def test_cm7_and_movcloud_labels_route_to_bridge(self):
+        # The bolly4u importer stamps "movcloud" for movcloud.click
+        # links; "cm7" is the service unwrap_cm7 serves. Both are
+        # bridges: a label-only row must not read as a direct file.
+        for label, backend in (("cm7", "cm7"), ("movcloud", "movcloud")):
+            with self.subTest(label=label):
+                c = hc.classify("", label)
+                self.assertEqual(c.category, hc.CATEGORY_BRIDGE)
+                self.assertEqual(c.backend, backend)
+                self.assertEqual(c.source, "label")
 
 
 class TestLabelsLie(unittest.TestCase):
