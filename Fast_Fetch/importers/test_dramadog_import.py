@@ -778,5 +778,158 @@ class TestSearchClient(unittest.TestCase):
         self.assertEqual(dd.search_dramas(""), [])
 
 
+SUGGEST_JSON = json.dumps([
+    {"t": "My Prison Girlfriend", "s": "my-prison-girlfriend",
+     "c": "/c/10001.webp", "e": 7},
+    {"t": "Prison Love Story", "s": "prison-love-story",
+     "c": "/c/10002.webp", "e": 12},
+    {"t": "Behind Bars", "s": "behind-bars", "c": None, "e": 30},
+])
+
+# Netcap 2026-12-09: /api/eps/21726 → 2 host groups (v.73920583.xyz +
+# v.dramadog.app); /api/eps/33475 → 1 group (video-v1.mydramawave.com).
+# URL ids below are synthetic placeholders, not live manifest URLs.
+EPS_TWO_HOST_JSON = json.dumps([
+    {"host": "v.73920583.xyz",
+     "urls": ["https://v.73920583.xyz/pk/21726/e001/playlist.m3u8",
+              "https://v.73920583.xyz/pk/21726/e002/playlist.m3u8"]},
+    {"host": "v.dramadog.app",
+     "urls": ["https://v.dramadog.app/hls/blinkdrama/21726/ep1.m3u8",
+              "https://v.dramadog.app/hls/blinkdrama/21726/ep2.m3u8"]},
+])
+EPS_ONE_HOST_JSON = json.dumps([
+    {"host": "video-v1.mydramawave.com",
+     "urls": ["https://video-v1.mydramawave.com/vt/aaaaaaaa-1111-1111-1111-111111111111/"
+              "h264-bbbbbbbb-2222-2222-2222-222222222222.m3u8"]},
+])
+
+GEO_JSON = json.dumps({"tg": 1, "bot": "dramadog_app_bot", "low": 1})
+
+
+class TestDramadogApis(unittest.TestCase):
+    def test_parse_suggest_results_maps_t_s_c_e(self):
+        results = dd.parse_suggest_results(SUGGEST_JSON)
+        self.assertEqual([r["slug"] for r in results], [
+            "my-prison-girlfriend", "prison-love-story", "behind-bars"])
+        self.assertEqual(results[0]["title"], "My Prison Girlfriend")
+        self.assertEqual(results[0]["episodes"], 7)
+        self.assertEqual(results[0]["cover"], "/c/10001.webp")
+        self.assertEqual(results[0]["url"],
+                         "https://dramadog.app/drama/my-prison-girlfriend")
+        self.assertIsNone(results[2]["cover"])
+
+    def test_parse_suggest_results_accepts_a_wrapper_object(self):
+        wrapped = json.dumps({"results": json.loads(SUGGEST_JSON)})
+        self.assertEqual(len(dd.parse_suggest_results(wrapped)), 3)
+
+    def test_parse_suggest_results_skips_slugless_and_bad_items(self):
+        body = json.dumps([
+            {"t": "No Slug", "e": 5},
+            {"t": "Good One", "s": "good-one", "e": 2},
+            "not a dict",
+            {"t": "Bad Episodes", "s": "bad-episodes", "e": "n/a"},
+        ])
+        results = dd.parse_suggest_results(body)
+        self.assertEqual([r["slug"] for r in results],
+                         ["good-one", "bad-episodes"])
+        self.assertIsNone(results[1]["episodes"])
+
+    def test_parse_suggest_results_fails_closed(self):
+        for body in ("", "not json", "[]", "{}", "null",
+                     json.dumps({"results": "not a list"})):
+            self.assertEqual(dd.parse_suggest_results(body), [], body)
+
+    def test_suggest_dramas_builds_encoded_url_and_limits(self):
+        seen = []
+
+        def fake_fetch(url):
+            seen.append(url)
+            return (200, SUGGEST_JSON)
+
+        results = dd.suggest_dramas("prison break", fetch=fake_fetch, limit=2)
+        self.assertEqual(seen,
+                         ["https://dramadog.app/api/suggest?q=prison+break"])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["slug"], "my-prison-girlfriend")
+
+    def test_suggest_dramas_fails_closed(self):
+        for fetch in (lambda url: (404, ""),
+                      lambda url: (200, ""),
+                      lambda url: (403, "blocked")):
+            self.assertEqual(dd.suggest_dramas("prison", fetch=fetch), [])
+        self.assertEqual(dd.suggest_dramas("   "), [])
+        self.assertEqual(dd.suggest_dramas(""), [])
+
+    def test_fetch_episode_groups_keeps_two_host_groups(self):
+        groups = dd.fetch_episode_groups(
+            "https://dramadog.app", "21726",
+            fetch=lambda url: (200, EPS_TWO_HOST_JSON))
+        self.assertEqual([g["host"] for g in groups],
+                         ["v.73920583.xyz", "v.dramadog.app"])
+        self.assertEqual(len(groups[0]["urls"]), 2)
+        self.assertEqual(len(groups[1]["urls"]), 2)
+
+    def test_fetch_episode_groups_keeps_one_host_group(self):
+        groups = dd.fetch_episode_groups(
+            "https://dramadog.app", "33475",
+            fetch=lambda url: (200, EPS_ONE_HOST_JSON))
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["host"], "video-v1.mydramawave.com")
+        self.assertEqual(len(groups[0]["urls"]), 1)
+
+    def test_fetch_episode_groups_fails_closed(self):
+        for fetch in (lambda url: (404, ""),
+                      lambda url: (200, "not json"),
+                      lambda url: (200, "[]"),
+                      lambda url: (200, json.dumps([{"host": "x"}]))):
+            self.assertEqual(
+                dd.fetch_episode_groups("https://dramadog.app", "21726",
+                                        fetch=fetch), [])
+        self.assertEqual(
+            dd.fetch_episode_groups("https://dramadog.app", ""), [])
+
+    def test_fetch_geo_returns_flags(self):
+        self.assertEqual(
+            dd.fetch_geo(fetch=lambda url: (200, GEO_JSON)),
+            {"tg": 1, "bot": "dramadog_app_bot", "low": 1})
+
+    def test_fetch_geo_fails_closed(self):
+        for fetch in (lambda url: (404, ""),
+                      lambda url: (200, "not json"),
+                      lambda url: (200, "[1, 2]")):
+            self.assertEqual(dd.fetch_geo(fetch=fetch), {})
+
+    def test_post_telemetry_sends_uid_and_events_as_json(self):
+        seen = {}
+
+        def fake_post(url, payload):
+            seen["url"] = url
+            seen["payload"] = payload
+            return (200, "ok")
+
+        events = [{"type": "pageview", "path": "/drama/my-prison-girlfriend"},
+                  {"type": "img", "src": "/c/10001.webp", "ms": 120}]
+        result = dd.post_telemetry(events, "synthetic-test-uid-0001",
+                                   post=fake_post)
+        self.assertEqual(seen["url"], "https://dramadog.app/api/e")
+        self.assertEqual(seen["payload"]["uid"], "synthetic-test-uid-0001")
+        self.assertEqual(seen["payload"]["events"], events)
+        self.assertEqual(result, {"status": 200, "body": "ok"})
+
+    def test_post_telemetry_sends_nothing_without_uid_or_events(self):
+        called = []
+
+        def fake_post(url, payload):
+            called.append(url)
+            return (200, "ok")
+
+        self.assertEqual(
+            dd.post_telemetry([{"type": "pageview"}], "", post=fake_post),
+            {"status": 0, "body": ""})
+        self.assertEqual(
+            dd.post_telemetry([], "synthetic-test-uid-0001", post=fake_post),
+            {"status": 0, "body": ""})
+        self.assertEqual(called, [])
+
 if __name__ == "__main__":
     unittest.main()

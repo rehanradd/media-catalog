@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 411 session files (408 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 412 session files (409 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Dramadog API clients: suggest / eps / geo / e — `checkpoints/20261209-dramadog-apis.md`.
 - **2026-12-09:** MultiMovies metadata backfill fetcher + parser — `checkpoints/20261209-multimovies-metadata-backfill.md`.
 - **2026-12-09:** MultiMovies sitemap full-pull: episodes + lastmod incremental — `checkpoints/20261209-multimovies-sitemap-fullpull.md`.
 - **2026-12-09:** MultiMovies /api/discover client — `checkpoints/20261209-multimovies-api-discover.md`.

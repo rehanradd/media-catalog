@@ -64,6 +64,17 @@ episodes free, no sign-up. Measured live 2026-11-10 from the Oracle VM:
     unique ``/drama/<slug>`` hits), while ``/api/eps`` needs a
     CF-passing fetcher. ``search_dramas`` + ``parse_search_results``
     implement it; top ~10 per query, pagination untested.
+  * The site also exposes JSON APIs (netcap 2026-12-09): discovery
+    ``GET /api/suggest?q=<term>`` → items ``{t, s, c, e}`` (title,
+    slug, cover, episode count); episodes ``GET /api/eps/<id>`` →
+    ``[{host, urls}]`` with a PER-DRAMA host set (never hardcode a
+    mirror list); flags ``GET /api/geo`` → ``{"tg", "bot", "low"}``;
+    telemetry ``POST /api/e`` (page-view + image-performance events
+    with a caller-supplied uid). ``suggest_dramas``,
+    ``fetch_episode_groups``, ``fetch_geo`` and ``post_telemetry``
+    implement them. The /px/ relay fetcher for the manifests those
+    APIs return lives on branch ``fix/dramadog-px-relay`` (robots
+    re-check §2 F1) and converges at merge time.
 
 One post per series (media_type "series"), one release per episode
 (season 1, episode N), one source per release: source_url is the drama
@@ -453,6 +464,168 @@ def search_dramas(query: str, base_url: str = DEFAULT_BASE_URL, fetch=None,
     if status != 200 or not body:
         return []
     return parse_search_results(body, base_url)[:max(0, limit)]
+
+
+def parse_suggest_results(body: str, base_url: str = DEFAULT_BASE_URL) -> list:
+    """Discovery hits off ``GET /api/suggest?q=``: [{title, slug, cover,
+    episodes, url}].
+
+    Items carry ``{t, s, c, e}`` (title, slug, cover, episode count) —
+    netcap 2026-12-09: ``q=prison`` → 200, 6 results, first hit "My
+    Prison Girlfriend" (slug ``my-prison-girlfriend``, 7 eps). Accepts
+    a bare JSON array or a ``{"results"|"data"|"items"|"suggestions":
+    [...]}`` wrapper. Unparsable, empty, or slug-less items return [].
+    """
+    try:
+        data = json.loads(body or "")
+    except Exception:
+        return []
+    items = None
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for key in ("results", "data", "items", "suggestions"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        slug = item.get("s") or ""
+        if not slug:
+            continue
+        try:
+            episodes = int(item.get("e") or 0) or None
+        except (TypeError, ValueError):
+            episodes = None
+        out.append({"title": _clean_title(item.get("t")) or str(slug),
+                    "slug": str(slug),
+                    "cover": item.get("c") or None,
+                    "episodes": episodes,
+                    "url": base_url.rstrip("/") + "/drama/" + str(slug)})
+    return out
+
+
+def suggest_dramas(query: str, base_url: str = DEFAULT_BASE_URL, fetch=None,
+                   limit: int = 10) -> list:
+    """Title discovery via ``GET <base>/api/suggest?q=<query>``.
+
+    Netcap 2026-12-09: ``q=prison`` → 200, 6 results. Needs a
+    CF-passing fetcher headlessly (unlike ``/search``, which passes
+    with a plain curl) — the ``/search`` client stays the CF-free
+    fallback. Fails closed: blank query, non-200, or empty body → [].
+    """
+    if not (query or "").strip():
+        return []
+    fetch = fetch or (lambda url: http_get(url, timeout=PAGE_TIMEOUT)[0:2])
+    url = "%s/api/suggest?q=%s" % (base_url.rstrip("/"),
+                                   urllib.parse.quote_plus(query.strip()))
+    status, body = fetch(url)
+    if status != 200 or not body:
+        return []
+    return parse_suggest_results(body, base_url)[:max(0, limit)]
+
+
+def fetch_episode_groups(base_url: str, drama_id: str, fetch=None) -> list:
+    """The ``/api/eps/<drama_id>`` answer preserved per host:
+    [{host, urls}].
+
+    The host set is PER-DRAMA — netcap 2026-12-09: id 21726 → 2 items
+    (``v.73920583.xyz`` + ``v.dramadog.app``, 51 URLs each); id 33475
+    → 1 item only (``video-v1.mydramawave.com``, 7 URLs). Never
+    hardcode a mirror list; never assume a fixed host count. Any
+    transport failure, non-200, unparsable body, or empty list
+    returns [] — the caller then skips the title, never stages a guess.
+    """
+    fetch = fetch or (lambda url: http_get(url, timeout=SITEMAP_TIMEOUT)[0:2])
+    if not drama_id:
+        return []
+    status, body = fetch("%s/api/eps/%s" % (base_url.rstrip("/"), drama_id))
+    if status != 200 or not body:
+        return []
+    try:
+        data = json.loads(body)
+    except Exception:
+        return []
+    groups = None
+    if isinstance(data, list):
+        groups = data
+    elif isinstance(data, dict):
+        for key in ("results", "data", "items", "episodes"):
+            if isinstance(data.get(key), list):
+                groups = data[key]
+                break
+    if not isinstance(groups, list):
+        return []
+    out = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        urls = [u for u in (group.get("urls") or [])
+                if isinstance(u, str) and u.startswith("http")
+                and u.endswith(".m3u8")]
+        if urls:
+            out.append({"host": group.get("host") or None, "urls": urls})
+    return out
+
+
+def fetch_geo(base_url: str = DEFAULT_BASE_URL, fetch=None) -> dict:
+    """``GET <base>/api/geo`` — the site's geo/flags probe.
+
+    Netcap 2026-12-09: → 200 ``{"tg": 1, "bot": "dramadog_app_bot",
+    "low": 1}``. A flags answer, not content. Fails closed: any
+    transport failure, non-200, or unparsable body returns {}.
+    """
+    fetch = fetch or (lambda url: http_get(url, timeout=PAGE_TIMEOUT)[0:2])
+    status, body = fetch(base_url.rstrip("/") + "/api/geo")
+    if status != 200 or not body:
+        return {}
+    try:
+        data = json.loads(body)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def http_post_json(url: str, payload: dict, timeout: int = PAGE_TIMEOUT) -> tuple:
+    """One JSON POST. Returns (status, text). Transport failure is (0, "")."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={
+        "User-Agent": USER_AGENT, "Content-Type": "application/json",
+        "Accept": "application/json, */*;q=0.8"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, e.read().decode("utf-8", "ignore")
+        except Exception:
+            return e.code, ""
+    except Exception:
+        return 0, ""
+
+
+def post_telemetry(events, uid: str, base_url: str = DEFAULT_BASE_URL,
+                   post=None) -> dict:
+    """``POST <base>/api/e`` — page-view + image-performance telemetry
+    with a uid (netcap 2026-12-09).
+
+    The caller supplies the uid and the event list; nothing is
+    hardcoded here — no live uid, CSRF value, or signed URL from any
+    capture is copied into this module. A blank uid or an empty event
+    list sends nothing ({"status": 0, "body": ""}). Returns
+    {"status", "body"}; the server's answer is telemetry
+    acknowledgement, not content, so no body shape is assumed.
+    """
+    if not (uid or "").strip() or not events:
+        return {"status": 0, "body": ""}
+    post = post or http_post_json
+    status, body = post(base_url.rstrip("/") + "/api/e",
+                        {"uid": uid, "events": list(events)})
+    return {"status": status, "body": body or ""}
 
 
 def episode_url(platform: str, stream_id: str, episode: int) -> str:
