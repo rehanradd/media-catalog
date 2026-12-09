@@ -5092,7 +5092,8 @@ def unwrap_streamtape(embed_url: str, fetch=None, verify: bool = True) -> dict:
 # Packer HLS hosts of the streamwish family (stream / streamwish)
 # ---------------------------------------------------------------------------
 
-def _probe_playlist_or_file(url: str, fetch, referer: str) -> dict:
+def _probe_playlist_or_file(url: str, fetch, referer: str,
+                          origin: str | None = None) -> dict:
     """
     The Range probe for a host whose answer may be a playlist, not a file.
 
@@ -5101,10 +5102,17 @@ def _probe_playlist_or_file(url: str, fetch, referer: str) -> dict:
     body starting #EXTM3U) is real playable media too, so it is accepted
     here with `is_playlist` set. Anything else follows probe_range's own
     status map, so a dead file and a blocked host are named the same way.
+
+    `origin` is sent only when the caller supplies it: some CDNs key the
+    grant on the page origin as well as the Referer, and a caller that
+    knows its embed origin passes it so the probe looks like the player.
     """
+    headers = {"Range": f"bytes=0-{RANGE_PROBE_BYTES - 1}",
+               "Referer": referer}
+    if origin:
+        headers["Origin"] = origin
     status, body, headers, final_url = fetch(
-        url, headers={"Range": f"bytes=0-{RANGE_PROBE_BYTES - 1}",
-                      "Referer": referer}, method="GET")
+        url, headers=headers, method="GET")
     content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
     total = None
     match = re.search(r"/(\d+)\s*$", headers.get("content-range") or "")
@@ -5405,6 +5413,15 @@ def unwrap_streamwish(url: str, fetch=None, verify: bool = True,
 # `source` is an HLS master that Range-probes 206 application/vnd.apple.
 # mpegurl. The voe.sx page itself is a JS redirect (window.location.href)
 # to the mirror — followed once, the same way mediaflow-proxy does.
+#
+# The loader script's LUTs are drawn from one small fixed set of
+# two-character pairs: the same seven showed up on two unrelated videos
+# sharing one loader build (loader.a40897e.js, live 2026-12-09), so the
+# decode is tried against that fixed set FIRST — when it works the loader
+# script is never fetched and the unwrap costs one request instead of
+# two. The loader fetch stays as the fallback for any video whose LUTs
+# fall outside the fixed set.
+VOE_FIXED_PATTERNS = ("@$", "^^", "~@", "%?", "*~", "!!", "#&")
 VOE_PAYLOAD_RE = re.compile(
     r"""json">\["([^"]+)"]</script>\s*<script\s*src="([^"]+)""", re.DOTALL)
 VOE_LUTS_RE = re.compile(r"""(\[(?:'\W{2}'[,\]]){1,9})""", re.DOTALL)
@@ -5432,15 +5449,52 @@ def voe_decode(code: str, luts: str) -> dict:
     return json.loads(base64.b64decode(shifted[::-1]).decode("utf-8"))
 
 
+def _voe_decode_fixed(code: str) -> dict:
+    """First decode attempt: strip the fixed pair set (VOE_FIXED_PATTERNS)
+    instead of the loader script's LUTs. Raises exactly like voe_decode
+    when the payload's real pairs fall outside the fixed set, so the
+    caller falls back to fetching the loader script."""
+    luts = "[" + ",".join("'%s'" % pair for pair in VOE_FIXED_PATTERNS) + "]"
+    return voe_decode(code, luts)
+
+
+def _voe_media_url(value) -> str:
+    """A decoded VOE value is a media URL only as a non-empty string.
+    Live payloads carry `fallback` as an empty list, not a string, and a
+    list must never be treated as a URL — take its first string item, or
+    nothing at all."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return ""
+
+
+def _voe_source_entry(url: str) -> dict:
+    """One entry for the unwrapper's `sources` list, in the shape the
+    other multi-source unwrappers use: the HLS master is labelled hls,
+    a direct mp4 carries its mime."""
+    path = urllib.parse.urlparse(url).path.lower()
+    return {"url": url,
+            "mime": "video/mp4" if path.endswith(".mp4") else "",
+            "label": "hls" if path.endswith(".m3u8") else ""}
+
+
 def unwrap_voe(embed_url: str, fetch=None, verify: bool = True) -> dict:
     """
     VOE embed URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
 
     One GET of the embed page (following the voe.sx JS redirect to the
-    mirror once), one GET of the loader script the page names, decode the
-    obfuscated payload, one Range probe of the decoded source (an HLS
-    master; the probe accepts it as playable media). The decoded JSON also
-    carries a `fallback` mp4 — used only when `source` is absent.
+    mirror once), then the decode: the fixed pair set is tried first, and
+    the loader script the page names is fetched only when that attempt
+    fails. One Range probe of the decoded source (an HLS master; the probe
+    accepts it as playable media) carrying the player page as Referer and
+    its origin. The decoded JSON also carries `direct_access_url` (a
+    direct mp4) and a `fallback` mp4: the first present of `source`,
+    `direct_access_url`, `fallback` is the primary URL, and any other
+    present one is emitted as a second source instead of being dropped.
     """
     fetch = fetch or http_request
     result = _new_result(SERVICE_VOE, embed_url)
@@ -5470,32 +5524,48 @@ def unwrap_voe(embed_url: str, fetch=None, verify: bool = True) -> dict:
         result["notes"].append("VOE payload not found after the mirror redirect")
         return result
     code, script_src = match.group(1), match.group(2)
-    script_url = urllib.parse.urljoin(page_url, script_src)
-    status, body, _headers, _final = fetch(script_url)
-    if status != 200:
-        result["status"] = "unknown"
-        result["notes"].append(f"loader script HTTP {status}")
-        return result
-    luts_match = VOE_LUTS_RE.search(_page_text(body))
-    if not luts_match:
-        result["status"] = "unknown"
-        result["notes"].append("loader script carries no LUTs")
-        return result
     try:
-        data = voe_decode(code, luts_match.group(1))
-    except Exception as exc:  # noqa: BLE001 - a bad payload must not crash
-        result["status"] = "unknown"
-        result["notes"].append(f"VOE decode failed: {exc}")
-        return result
-    media = data.get("source") or data.get("fallback") or ""
-    if not media:
+        data = _voe_decode_fixed(code)
+        if not any(_voe_media_url(data.get(key)) for key in
+                   ("source", "direct_access_url", "fallback")):
+            # A decode that yields no media URL is not a usable decode:
+            # let the loader-script path have its turn.
+            data = None
+        else:
+            result["notes"].append("decoded with the fixed pair set; "
+                                   "the loader script was not fetched")
+    except Exception:  # noqa: BLE001 - the loader fallback owns the verdict
+        data = None
+    if data is None:
+        script_url = urllib.parse.urljoin(page_url, script_src)
+        status, body, _headers, _final = fetch(script_url)
+        if status != 200:
+            result["status"] = "unknown"
+            result["notes"].append(f"loader script HTTP {status}")
+            return result
+        luts_match = VOE_LUTS_RE.search(_page_text(body))
+        if not luts_match:
+            result["status"] = "unknown"
+            result["notes"].append("loader script carries no LUTs")
+            return result
+        try:
+            data = voe_decode(code, luts_match.group(1))
+        except Exception as exc:  # noqa: BLE001 - a bad payload must not crash
+            result["status"] = "unknown"
+            result["notes"].append(f"VOE decode failed: {exc}")
+            return result
+    candidates = []
+    for key in ("source", "direct_access_url", "fallback"):
+        url = _voe_media_url(data.get(key))
+        if url and url not in candidates:
+            candidates.append(url)
+    if not candidates:
         result["status"] = "unknown"
         result["notes"].append("decoded VOE payload carries no source URL")
         return result
-    result["final_url"] = absolutize(media)
-    result["sources"] = [{"url": result["final_url"], "mime": "",
-                          "label": "hls" if result["final_url"].endswith(".m3u8")
-                          else ""}]
+    result["final_url"] = absolutize(candidates[0])
+    result["sources"] = [_voe_source_entry(absolutize(url))
+                         for url in candidates]
     _expires_at, result["expires_in"] = expiry_from_url(result["final_url"])
     if result["expires_in"] is None:
         _expires_at, result["expires_in"] = duration_param_expiry(
@@ -5504,7 +5574,10 @@ def unwrap_voe(embed_url: str, fetch=None, verify: bool = True) -> dict:
     if not verify:
         result["notes"].append("decoded only; the byte endpoint was not probed")
         return result
-    probe = _probe_playlist_or_file(result["final_url"], fetch, page_url)
+    page_origin = urllib.parse.urlparse(page_url)
+    origin = f"{page_origin.scheme}://{page_origin.netloc}/"
+    probe = _probe_playlist_or_file(result["final_url"], fetch, page_url,
+                                    origin=origin)
     result["http_status"] = probe["http_status"]
     result["content_type"] = probe["content_type"]
     result["size_bytes"] = probe["size_bytes"]

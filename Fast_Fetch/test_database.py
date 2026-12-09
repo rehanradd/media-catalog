@@ -4197,6 +4197,158 @@ seg-00002.ts
         probe_headers = seen.get("https://cdn.example/hls/master.m3u8") or {}
         self.assertEqual(probe_headers.get("Referer"), mirror)
 
+    @staticmethod
+    def _voe_encode_luts(data, inserts):
+        """Like _voe_encode, but the inserted pairs are the caller's: a
+        fixture can use the live fixed set (decodable without the loader)
+        or a pair outside it (only the loader LUTs decode it)."""
+        raw = json.dumps(data, separators=(",", ":"))
+        step = base64.b64encode(raw.encode()).decode()[::-1]
+        step = "".join(chr(ord(c) + 3) for c in step)
+        step = base64.b64encode(step.encode()).decode()
+        text = step
+        pos = 5
+        for ins in inserts:
+            text = text[:pos] + ins + text[pos:]
+            pos += 5 + len(ins)
+        out = []
+        for ch in text:
+            x = ord(ch)
+            if 65 <= x <= 90:
+                x = (x - 78) % 26 + 65
+            elif 97 <= x <= 122:
+                x = (x - 110) % 26 + 97
+            out.append(chr(x))
+        luts = "[" + ",".join("'%s'" % i for i in inserts) + "]"
+        return "".join(out), luts
+
+    def _voe_chain(self, data, inserts):
+        """Fake fetch for the voe.sx -> mirror -> loader -> probe chain.
+        The mirror page carries `data` encoded with `inserts`; the loader
+        script carries those pairs as its LUTs; the master probe answers
+        206 mpegurl and an mp4 probe 206 video/mp4. Returns (fetch, seen)
+        with seen mapping every requested URL to its headers."""
+        code, luts = self._voe_encode_luts(data, inserts)
+        mirror = "https://shannoncoldalready.example/e/n15ncgjxnnbx"
+        page = ('<html><script type="application/json">["' + code
+                + '"]</script><script src="/js/loader.test.js">'
+                '</script></html>')
+        seen = {}
+
+        def fake_fetch(url, headers=None, timeout=25, method="GET",
+                       follow=True):
+            seen[url] = dict(headers or {})
+            if url == "https://voe.sx/n15ncgjxnnbx":
+                return (200, ("<script>window.location.href = '"
+                              + mirror + "';</script>").encode(),
+                        {}, url)
+            if url == mirror:
+                return (200, page.encode(), {}, url)
+            if url.endswith("/js/loader.test.js"):
+                return (200, ("var x = " + luts + ";").encode(), {}, url)
+            if url.endswith(".m3u8"):
+                return (206, b"#EXTM3U\n#EXT-X-VERSION:3\n",
+                        {"content-type": "application/vnd.apple.mpegurl",
+                         "content-range": "bytes 0-0/281"}, url)
+            if url.endswith(".mp4"):
+                return (206, b"\x00\x00\x00\x18ftypisom",
+                        {"content-type": "video/mp4",
+                         "content-range": "bytes 0-0/999"}, url)
+            return (404, b"", {}, url)
+
+        return fake_fetch, seen
+
+    def test_voe_fixed_patterns_decode_without_a_loader_fetch(self):
+        """The fixed pair set decodes a payload whose LUTs are those
+        seven: the loader script is never requested, so the unwrap costs
+        two requests (embed + mirror) instead of three."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"source": "https://cdn.example/hls/master.m3u8"}
+        fetch, seen = self._voe_chain(data, list(hr.VOE_FIXED_PATTERNS))
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/hls/master.m3u8")
+        self.assertFalse([u for u in seen if u.endswith("loader.test.js")],
+                         seen)
+        self.assertIn("fixed pair set", " ".join(verdict["notes"]))
+
+    def test_voe_direct_access_url_is_the_mp4_second_source(self):
+        """The decoded JSON's direct_access_url is the mp4 second source:
+        the HLS master stays primary and both are emitted. The live
+        payload carries fallback as an empty list, which emits nothing."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"source": "https://cdn.example/hls/master.m3u8",
+                "direct_access_url": "https://cdn.example/d.mp4",
+                "fallback": []}
+        fetch, _seen = self._voe_chain(data, ["@#", "~!"])
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/hls/master.m3u8")
+        self.assertEqual(
+            [s["url"] for s in verdict["sources"]],
+            ["https://cdn.example/hls/master.m3u8",
+             "https://cdn.example/d.mp4"])
+        self.assertEqual(verdict["sources"][1]["mime"], "video/mp4")
+
+    def test_voe_direct_access_url_used_when_source_is_absent(self):
+        """Key order is source, then direct_access_url, then fallback:
+        with no source the mp4 becomes the primary URL and probes active."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"direct_access_url": "https://cdn.example/d.mp4"}
+        fetch, _seen = self._voe_chain(data, ["@#", "~!"])
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"], "https://cdn.example/d.mp4")
+        self.assertEqual([s["url"] for s in verdict["sources"]],
+                         ["https://cdn.example/d.mp4"])
+        self.assertEqual(verdict["content_type"], "video/mp4")
+
+    def test_voe_fallback_mp4_is_the_second_source(self):
+        """A string fallback is the second source behind the master,
+        instead of being dropped or used only when source is absent."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"source": "https://cdn.example/hls/master.m3u8",
+                "fallback": "https://cdn.example/f.mp4"}
+        fetch, _seen = self._voe_chain(data, ["@#", "~!"])
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(
+            [s["url"] for s in verdict["sources"]],
+            ["https://cdn.example/hls/master.m3u8",
+             "https://cdn.example/f.mp4"])
+
+    def test_voe_loader_fallback_runs_when_fixed_patterns_fail(self):
+        """A payload whose pairs include '+/' — a base64-alphabet pair the
+        fixed set cannot strip — defeats the first attempt, so the loader
+        script IS fetched and its LUTs decode the payload."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"source": "https://cdn.example/hls/master.m3u8",
+                "fallback": "https://cdn.example/f.mp4"}
+        fetch, seen = self._voe_chain(data, ["+/", "!!"])
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example/hls/master.m3u8")
+        self.assertTrue([u for u in seen if u.endswith("loader.test.js")],
+                        seen)
+
+    def test_voe_master_probe_sends_the_player_origin(self):
+        """The master Range probe carries the player page as Referer and
+        its origin, so a CDN keying the grant on Origin answers."""
+        hr = fast_fetch._embed_resolvers()
+        data = {"source": "https://cdn.example/hls/master.m3u8"}
+        fetch, seen = self._voe_chain(data, ["@#", "~!"])
+        verdict = hr.unwrap_voe("https://voe.sx/n15ncgjxnnbx", fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        probe_headers = seen.get("https://cdn.example/hls/master.m3u8") or {}
+        self.assertEqual(
+            probe_headers.get("Referer"),
+            "https://shannoncoldalready.example/e/n15ncgjxnnbx")
+        self.assertEqual(probe_headers.get("Origin"),
+                         "https://shannoncoldalready.example/")
+
     def test_resolve_live_source_unwraps_a_voe_embed_to_its_hls_master(self):
         """Session 103: a voe row resolves through unwrap_voe; the gate
         probe is stubbed to FAIL on purpose — success anyway proves the
