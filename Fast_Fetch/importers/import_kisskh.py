@@ -45,17 +45,22 @@ queryable and auditable, and as a per-episode map in `raw_meta` so a merge tool
 that only understands video rows still loses nothing.
 
 Retrieval is not neutral: the theme's player.js says it outright — *"hlscdn.vip
+Retrieval is not neutral: the theme's player.js says it outright — *"hlscdn.vip
 needs our Referer (403 without it), imostatic answers 204 with it"* — so the
 per-host referer rule lives in NEEDS_REFERER_HOSTS and is what decides a probe's
 verdict, rather than being rediscovered as a wave of false "dead" links.
 
-Measured 2026-12-09 (exhaustive site trace, lane I): that player.js claim about
-imostatic is stale. Stored `chat.imostatic.com` URLs answer **404 on 3/3** and
-**0 imostatic URLs occur in any live post page** — the host is gone and the
-stored bridges are stale. `is_dead_video_host()` drops them before they become
-a source row or a bridge URL, so they are never served; the blob parser still
-reads them (a dead server group is still a group), only the serving layer
-refuses them. The live page carries the same blob inline (see
+Measured 2026-12-09 (exhaustive site trace, lane I, then re-verified at
+merge time): the trace's dead verdict on imostatic was wrong — it rested on
+STALE stored `chat.imostatic.com` URLs 404ing (3/3), which says those files
+moved, never that the host is dead. Fresh live pages still carry imostatic
+(`bigf.imostatic.com` on 7 of the 12 newest posts' player-data), the bare
+host answers **204**, a live-page URL answered **206 (377,663,990 B)** with
+AND without a Referer, and only hlscdn.vip needs one. imostatic is therefore
+NOT in NEEDS_REFERER_HOSTS and was REMOVED from `DEAD_VIDEO_HOSTS`
+(`is_dead_video_host()` no longer refuses it); a stale stored imostatic URL
+is still dropped by its own 404 when probed, never by a rule against the
+host. The live page carries the same blob inline (see
 `extract_player_blob`), and its verified hosts are `hugh.cdn.rumble.cloud`
 (Range 206, no Referer) and `hlscdn.vip` (Range 206 with `Referer:
 https://kisskh.asia/`), ranked in that order by `rank_video_servers()`.
@@ -153,13 +158,19 @@ IMAGE_EXT_RE = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:[?#]|$)", re.I)
 # answer 204 when it does. The site's own default list, from player.js.
 NEEDS_REFERER_HOSTS = ("hlscdn.vip",)
 
-# Video hosts measured dead on 2026-12-09 (exhaustive site trace, lane I):
-# `chat.imostatic.com` 404 on 3/3 stored URLs and 0 occurrences in any live
-# post page. Their URLs are dropped by `is_dead_video_host()` before they can
-# become a source row, a bridge URL, or an unwrap result — never served, never
-# probed. The host is named by suffix, not by one stored URL, so a new
-# subdomain of the same dead family is refused the same way.
-DEAD_VIDEO_HOSTS = ("imostatic.com",)
+# Video hosts measured dead — the list is EMPTY right now. It held
+# "imostatic.com" (merged branch 5, on the 2026-12-09 trace's stale-URL
+# evidence), but live re-probe at merge time proved the host alive: fresh
+# live pages still carry `bigf.imostatic.com` (7 of the 12 newest posts),
+# the bare host answers 204, and a live-page URL answered 206. The 404s
+# were per-file staleness, never a host verdict, so imostatic was removed
+# here. The mechanism stays: a host goes on this list ONLY on measured-dead
+# evidence (multiple live samples failing), and its URLs are then dropped by
+# `is_dead_video_host()` before they can become a source row, a bridge URL,
+# or an unwrap result — never served, never probed. A host is named by
+# suffix, not by one stored URL, so a new subdomain of the same dead family
+# is refused the same way.
+DEAD_VIDEO_HOSTS = ()
 
 # Preferred video hosts, in serving order (measured 2026-12-09): rumble.cloud
 # answers a bare Range probe, hlscdn.vip needs the on-site Referer. Any other
@@ -423,10 +434,11 @@ def needs_referrer(url: str, hosts=NEEDS_REFERER_HOSTS) -> bool:
 def is_dead_video_host(url: str) -> bool:
     """True when the URL's host is a measured-dead video host (see DEAD_VIDEO_HOSTS).
 
-    A dead host is refused before storage, not after a probe: the 2026-12-09
-    trace proved imostatic 404 on every stored URL, so probing it again would
-    spend a request to re-learn a verdict. Subtitle and poster hosts are never
-    matched here — this is a video-host rule only.
+    A dead host is refused before storage, not after a probe: probing it again
+    would spend a request to re-learn a verdict. Subtitle and poster hosts are
+    never matched here — this is a video-host rule only. The list is empty
+    right now: imostatic was removed 2026-12-09 after live re-probe proved it
+    alive (its 404s were per-file staleness).
     """
     host = _host_of(url)
     return any(host == h or host.endswith("." + h) for h in DEAD_VIDEO_HOSTS)
@@ -861,10 +873,10 @@ def releases_for(wp_post: dict, episodes: dict, media_type: str = "series") -> l
 def sources_for(row: dict) -> list[dict]:
     """Video sources first (honest status per server), then one row per subtitle track.
 
-    Dead video hosts never become a row (see `is_dead_video_host`): a stored
-    imostatic URL is a 404 the trace already proved, and serving it would hand
-    a client a file that does not exist. The surviving servers are ranked
-    best-first, so the first video row is the copy a player should try first.
+    Dead video hosts never become a row (see `is_dead_video_host`): serving a
+    measured-dead host would hand a client a file that does not exist. The
+    surviving servers are ranked best-first, so the first video row is the
+    copy a player should try first.
     """
     out: list[dict] = []
     for server in rank_video_servers(row["servers"]):

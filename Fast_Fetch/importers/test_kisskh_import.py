@@ -370,6 +370,47 @@ class TestHostRules(unittest.TestCase):
         self.assertFalse(kk.needs_referrer(""))
 
 
+class TestImostaticNotDead(unittest.TestCase):
+    """Re-verify 2026-12-09, Lane A §9: the report's dead verdict was
+    on STALE stored imostatic URLs (they 404), but a live-page
+    imostatic URL answers 206 (377,663,990 B) with AND without a
+    Referer. The host is alive; only the stored file moved. It WAS on
+    DEAD_VIDEO_HOSTS (merged branch 5, on that stale-URL evidence) and
+    was REMOVED at merge time after live re-probe proved it alive —
+    these tests pin the classification that must stay: video, temporary
+    (re-mint per play), no Referer needed, not a dead host."""
+
+    LIVE = "https://chat.imostatic.com/asia_live/V4s1/a.mp4"
+    LIVE_MEDIA = "https://chat.imostatic.com/media/V4s1/b.m3u8"
+    STALE_STORED = "https://chat.imostatic.com/asia_live/V4s0/old.mp4"
+
+    def test_a_live_page_imostatic_url_is_a_video_not_a_drop(self):
+        for url in (self.LIVE, self.LIVE_MEDIA):
+            with self.subTest(url=url):
+                self.assertEqual(kk._media_kind(url), "video")
+
+    def test_a_live_page_imostatic_url_is_temporary_so_it_is_re_minted(self):
+        for url in (self.LIVE, self.LIVE_MEDIA):
+            with self.subTest(url=url):
+                self.assertEqual(kk._is_temporary(url), 1)
+
+    def test_imostatic_needs_no_referer_and_is_on_no_deny_list(self):
+        self.assertNotIn("imostatic", ",".join(kk.NEEDS_REFERER_HOSTS))
+        self.assertFalse(kk.needs_referrer(self.LIVE))
+        self.assertTrue(kk.VIDEO_HOST_RE.search("chat.imostatic.com"))
+        self.assertNotIn("imostatic.com", kk.DEAD_VIDEO_HOSTS)
+        self.assertFalse(kk.is_dead_video_host(self.LIVE))
+        self.assertFalse(kk.is_dead_video_host(self.LIVE_MEDIA))
+
+    def test_a_stale_stored_url_classifies_exactly_like_a_live_one(self):
+        # The 404 is per-URL staleness, not a host verdict: the stale
+        # row is still a video row (dropped by its own 404 when probed,
+        # never by a rule against the host).
+        self.assertEqual(kk._media_kind(self.STALE_STORED), "video")
+        self.assertEqual(kk._is_temporary(self.STALE_STORED), 1)
+        self.assertFalse(kk.needs_referrer(self.STALE_STORED))
+
+
 class TestWpRecord(unittest.TestCase):
     def test_terms_are_resolved_by_taxonomy_and_deduplicated(self):
         terms = kk.terms_from_embed(wp_record(terms=[
@@ -499,17 +540,23 @@ class TestSourcesAndReleases(unittest.TestCase):
         self.assertEqual(kk.sources_for(bare[3])[0]["playback_type"], "iframe")
         self.assertEqual(kk.sources_for(bare[3])[0]["status"], "blocked")
 
-    def test_a_dead_video_host_never_becomes_a_source(self):
-        # Measured 2026-12-09: imostatic 404 on every stored URL and 0 in live
-        # pages, so its rows are dropped before storage, never served.
+    def test_a_live_imostatic_host_becomes_a_source(self):
+        # The 2026-12-09 trace called imostatic dead on stale stored URLs
+        # 404ing; live re-probe at merge time proved the host alive (fresh
+        # live pages carry bigf.imostatic.com, bare host answers 204), so
+        # its rows are served again — the dead-host mechanism itself is
+        # unchanged, the list is just empty until a host is measured dead.
         row = {"servers": [{"server_index": 1, "kind": "jw",
                             "url": "https://chat.imostatic.com/asia_live/V4s1/a.mp4",
                             "hidden": False, "scheduled": None}],
                "subtitles": {"English": track("1", "en")}}
-        self.assertEqual([s for s in kk.sources_for(row)
-                          if s["playback_type"] == "stream"], [])
-        self.assertTrue(kk.is_dead_video_host("https://bigf.imostatic.com/x.mp4"))
-        self.assertTrue(kk.is_dead_video_host("https://chat.imostatic.com/asia_live/a.mp4"))
+        streams = [s for s in kk.sources_for(row)
+                   if s["playback_type"] == "stream"]
+        self.assertEqual(len(streams), 1)
+        self.assertEqual(streams[0]["url"],
+                         "https://chat.imostatic.com/asia_live/V4s1/a.mp4")
+        self.assertFalse(kk.is_dead_video_host("https://bigf.imostatic.com/x.mp4"))
+        self.assertFalse(kk.is_dead_video_host("https://chat.imostatic.com/asia_live/a.mp4"))
         self.assertFalse(kk.is_dead_video_host("https://hugh.cdn.rumble.cloud/video/a.mp4"))
         self.assertFalse(kk.is_dead_video_host("https://res.cloudinary.com/x/1.en.vtt"))
 
