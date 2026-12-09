@@ -11,7 +11,11 @@ Measured live 2026-11-10 from the Oracle VM:
   * ``/wp-json/wp/v2/posts`` works (200, real posts: "Woo-oo!",
     "Daytrip of Doom!"). Each post carries a ``video-series`` taxonomy
     term id (e.g. 123 = DuckTales) resolvable via
-    ``/wp-json/wp/v2/video-series?include=<ids>``.
+    ``/wp-json/wp/v2/video-series?include=<ids>``. The WP-JSON fetch
+    asks for ``content`` too: ``content.rendered`` is the episode synopsis
+    (the only synopsis source on the site) and the post ``date`` gives the
+    year. The site publishes no per-post genre taxonomy (the only
+    category is "Cartoons"), so genres stay NULL.
   * ``/sitemap_index.xml`` lists post-sitemap 1-3 + video-sitemap 1-3
     (400 locs each) + video-series-sitemap (31 series).
   * The video itself is NOT in wp-json content (synopsis only). The post
@@ -25,8 +29,11 @@ One post per series (media_type "series", ``is_animated=1``), one release
 per episode (season 1, episode N = the post's date-ascending position
 inside its series — the site publishes no S/E numbers, so the position
 is recorded in raw_meta with the wp post id for a later numbering pass),
-one source per release: source_url is the post page, final_url is the
-.mp4, playback_type "direct". The play gate is the legal-catalog gate:
+one source per mp4 on the post page (a page that lists more than one mp4
+gets one source each — the first-only capture missed the rest). The
+series synopsis is the earliest episode's ``content.rendered`` and the
+year is its post date; ``size_bytes`` comes from the Range probe's
+``Content-Range`` total. The play gate is the legal-catalog gate:
 Range 206 + video/mp4 AND ffprobe (video stream + audio stream +
 duration > 0). A file that passes Range but not ffprobe is stored
 ``unverified``, never ``active``; a missing ffprobe binary fails closed
@@ -42,11 +49,15 @@ Stdlib only. Polite by default (sequential fetches, a 0.25 s floor between
 request starts) because this runs on a one-core box.
 
 Usage:
-    python3 -S Fast_Fetch/importers/import_megacartoons.py sync --limit 200
+    python3 -S Fast_Fetch/importers/import_megacartoons.py sync
     python3 -S Fast_Fetch/importers/import_megacartoons.py sync --limit 20 --db /tmp/megacartoons.db
     python3 -S Fast_Fetch/importers/import_megacartoons.py sync --limit 20 --no-ffprobe
     python3 -S Fast_Fetch/importers/import_megacartoons.py verify
     python3 -S Fast_Fetch/importers/import_megacartoons.py stats
+
+The default sync limit (3,000) covers the whole catalog: the site holds
+2,823 posts (WP-JSON X-WP-Total, verified 2026-12-09) and the old
+default of 200 staged only the newest 200.
 """
 
 from __future__ import annotations
@@ -94,6 +105,11 @@ RANGE_TIMEOUT = 15
 FFPROBE_TIMEOUT = 15
 DEFAULT_DELAY = 0.25
 PER_PAGE = 100
+# The site holds 2,823 posts (WP-JSON X-WP-Total, verified 2026-12-09);
+# the old default of 200 staged only the newest 200 and left the catalog
+# holding 12 of 2,823. 3,000 covers the whole catalog with headroom.
+DEFAULT_LIMIT = 3000
+SYNOPSIS_MAX_CHARS = 2000
 
 SERVICE = "megacartoons"
 SERVICE_TIER = 1
@@ -148,7 +164,13 @@ def http_get_json(url: str, timeout: int = JSON_TIMEOUT) -> object:
 
 def probe_range(url: str, opener=None) -> dict:
     """Range-probe one .mp4: expect 206 + video/* (200 + video/* + a
-    Content-Length also counts — a direct file, not a redirect)."""
+    Content-Length also counts — a direct file, not a redirect).
+
+    ``size_bytes`` is the file's total size: the ``Content-Range`` total
+    on a 206 (``bytes 0-4095/<total>``), or the Content-Length on a 200.
+    The 206's Content-Length is the range length (4,096), never the file
+    size — reading it as the size is how size_bytes stayed wrong.
+    """
     if opener is None:
         opener = urllib.request.urlopen
     req = urllib.request.Request(
@@ -159,14 +181,24 @@ def probe_range(url: str, opener=None) -> dict:
             headers = getattr(resp, "headers", None)
             content_type = (headers.get("Content-Type", "") or "") if headers else ""
             length = (headers.get("Content-Length", "") or "") if headers else ""
+            content_range = (headers.get("Content-Range", "") or "") if headers else ""
             ok = (status == 206 and content_type.lower().startswith("video/")) or (
                 status == 200 and content_type.lower().startswith("video/")
                 and length not in ("", "0"))
-            return {"ok": ok, "status": status, "content_type": content_type}
+            size_bytes = None
+            total = re.search(r"/(\d+)\s*$", content_range)
+            if total:
+                size_bytes = int(total.group(1))
+            elif status == 200 and length.isdigit():
+                size_bytes = int(length)
+            return {"ok": ok, "status": status, "content_type": content_type,
+                    "size_bytes": size_bytes}
     except urllib.error.HTTPError as exc:
-        return {"ok": False, "status": exc.code, "content_type": ""}
+        return {"ok": False, "status": exc.code, "content_type": "",
+                "size_bytes": None}
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return {"ok": False, "status": 0, "content_type": "", "error": str(exc)}
+        return {"ok": False, "status": 0, "content_type": "", "error": str(exc),
+                "size_bytes": None}
 
 
 def _run_ffprobe(url: str):
@@ -218,16 +250,48 @@ def probe_ffprobe(url: str, runner=None) -> dict | None:
 
 
 def parse_post_page(html: str) -> dict:
-    """Direct .mp4 + poster off one cartoon post page."""
-    mp4_m = MP4_RE.search(html or "")
+    """Direct .mp4s + poster off one cartoon post page.
+
+    ``mp4_urls`` is EVERY direct mp4 on the page, in page order, deduped —
+    the old first-only capture dropped the rest when a page listed more
+    than one. ``mp4_url`` stays as the first, for callers that only need
+    one.
+    """
+    mp4_urls: list[str] = []
+    for url in MP4_RE.findall(html or ""):
+        if url not in mp4_urls:
+            mp4_urls.append(url)
     poster = None
     for pattern in (OG_IMAGE_RE, OG_IMAGE_RE2):
         poster_m = pattern.search(html or "")
         if poster_m:
             poster = poster_m.group(1)
             break
-    return {"mp4_url": mp4_m.group(0) if mp4_m else None,
+    return {"mp4_url": mp4_urls[0] if mp4_urls else None,
+            "mp4_urls": mp4_urls,
             "poster_url": poster}
+
+
+def _synopsis_from_content(content) -> str | None:
+    """The episode synopsis out of a WP-JSON ``content`` value.
+
+    ``content`` is ``{"rendered": "<p>…</p>…"}`` from the API (or a plain
+    string in tests). The rendered HTML is synopsis paragraphs; tags are
+    stripped, whitespace collapsed, and the text capped — a series record
+    takes the earliest episode's synopsis.
+    """
+    rendered = ""
+    if isinstance(content, dict):
+        rendered = content.get("rendered") or ""
+    elif isinstance(content, str):
+        rendered = content
+    text = _strip_tags(rendered)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    if len(text) > SYNOPSIS_MAX_CHARS:
+        text = text[:SYNOPSIS_MAX_CHARS].rsplit(" ", 1)[0].rstrip() + "…"
+    return text or None
 
 
 def fetch_series_names(base: str, term_ids: list,
@@ -284,29 +348,31 @@ def build_series_records(posts: list, series_names: dict,
         poster = None
         first_date = None
         for n, post in enumerate(eps, start=1):
-            mp4_url = post.get("_mp4_url")
-            if not mp4_url:
+            mp4_urls = post.get("_mp4_urls") or (
+                [post["_mp4_url"]] if post.get("_mp4_url") else [])
+            if not mp4_urls:
                 continue
             if poster is None and post.get("_poster_url"):
                 poster = post["_poster_url"]
             if first_date is None and post.get("date"):
                 first_date = str(post["date"])[:10]
-            ranged = range_probe(mp4_url)
-            ff = ffprobe_probe(mp4_url) if use_ffprobe else None
-            proven = ranged["ok"] and ff is not None
-            status = "active" if proven else "unverified"
             title = _clean_title((post.get("title") or {}).get("rendered"))
-            releases.append({
-                "label": "Episode %d" % n, "quality": None, "resolution": None,
-                "size_bytes": None,
-                "codec": (ff or {}).get("codec") if ff else None,
-                "season": 1, "episode": n, "audio": None,
-                "bridge_url": post.get("link"),
-                "raw_meta": {"wp_post_id": post.get("id"),
-                             "wp_title": title,
-                             "ffprobe": ff,
-                             "range_status": ranged.get("status")},
-                "sources": [{
+            sources = []
+            size_bytes = None
+            codec = None
+            ff_first = None
+            range_first = None
+            for mp4_url in mp4_urls:
+                ranged = range_probe(mp4_url)
+                ff = ffprobe_probe(mp4_url) if use_ffprobe else None
+                proven = ranged["ok"] and ff is not None
+                status = "active" if proven else "unverified"
+                if range_first is None:
+                    range_first = ranged
+                    ff_first = ff
+                    size_bytes = ranged.get("size_bytes")
+                    codec = (ff or {}).get("codec") if ff else None
+                sources.append({
                     "source_name": SERVICE, "service": SERVICE,
                     "service_tier": SERVICE_TIER,
                     "resource_id": post.get("slug"),
@@ -316,17 +382,36 @@ def build_series_records(posts: list, series_names: dict,
                     "mime_type": "video/mp4",
                     "last_checked": int(time.time()),
                     "raw_meta": {"ffprobe_proven": proven},
-                }],
+                })
+            releases.append({
+                "label": "Episode %d" % n, "quality": None, "resolution": None,
+                "size_bytes": size_bytes,
+                "codec": codec,
+                "season": 1, "episode": n, "audio": None,
+                "bridge_url": post.get("link"),
+                "raw_meta": {"wp_post_id": post.get("id"),
+                             "wp_title": title,
+                             "mp4_count": len(mp4_urls),
+                             "ffprobe": ff_first,
+                             "range_status": (range_first or {}).get("status")},
+                "sources": sources,
             })
         if not releases:
             continue
+        year = None
+        if first_date:
+            try:
+                year = int(first_date[:4])
+            except ValueError:
+                year = None
         records.append({
             "canonical_key": key,
             "title": series["name"], "clean_title": series["name"],
-            "year": None, "media_type": "series",
+            "year": year, "media_type": "series",
             "poster_url": poster, "backdrop_url": None,
             "backdrop_urls": None, "imdb_id": None, "tmdb_id": None,
-            "imdb_rating": None, "synopsis": None,
+            "imdb_rating": None,
+            "synopsis": _synopsis_from_content(eps[0].get("content")),
             "genres": None, "director": None, "cast_names": None,
             "duration": None, "release_date": first_date,
             "languages": None, "industry": None, "country": None,
@@ -621,7 +706,7 @@ def sync(db_path: Path | str = DEFAULT_DB_PATH, limit: int | None = None,
     totals = {"posts_written": 0, "releases_written": 0, "sources_written": 0,
               "skipped": 0, "pages_fetched": 0, "pages_failed": 0,
               "base_url": base}
-    limit = limit if limit is not None else 200
+    limit = limit if limit is not None else DEFAULT_LIMIT
 
     def _run_once(base_url_: str) -> list:
         collected: list = []
@@ -629,7 +714,7 @@ def sync(db_path: Path | str = DEFAULT_DB_PATH, limit: int | None = None,
         while len(collected) < limit:
             url = ("%s/wp-json/wp/v2/posts?per_page=%d&page=%d"
                    "&orderby=date&order=desc&_fields=id,slug,link,title,date,"
-                   "video-series" % (base_url_, PER_PAGE, page))
+                   "video-series,content" % (base_url_, PER_PAGE, page))
             try:
                 data = json_get(url)
             except Exception:
@@ -666,11 +751,13 @@ def sync(db_path: Path | str = DEFAULT_DB_PATH, limit: int | None = None,
             continue
         parsed = parse_post_page(html)
         post["_mp4_url"] = parsed["mp4_url"]
+        post["_mp4_urls"] = parsed["mp4_urls"]
         post["_poster_url"] = parsed["poster_url"]
         if not parsed["mp4_url"]:
             totals["pages_failed"] += 1
     records = build_series_records(
-        [p for p in wp_posts if p.get("_mp4_url")], series_names,
+        [p for p in wp_posts if p.get("_mp4_urls") or p.get("_mp4_url")],
+        series_names,
         range_probe=range_probe, ffprobe_probe=ffprobe_probe,
         use_ffprobe=use_ffprobe)
     for record in records:
@@ -691,7 +778,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     sync_cmd = sub.add_parser("sync", help="enumerate + stage cartoon episodes")
     sync_cmd.add_argument("--db", default=str(DEFAULT_DB_PATH))
-    sync_cmd.add_argument("--limit", type=int, default=200)
+    sync_cmd.add_argument("--limit", type=int, default=DEFAULT_LIMIT,
+                          help="Max posts to sync (default %d — the whole "
+                          "catalog)" % DEFAULT_LIMIT)
     sync_cmd.add_argument("--base-url", default=None)
     sync_cmd.add_argument("--delay", type=float, default=DEFAULT_DELAY)
     sync_cmd.add_argument("--registry", default=None)

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 349 session files (346 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 350 session files (347 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** B2 megacartoons — default sync limit 200 → 3,000 (2,823 posts), synopsis/year from `content.rendered`/post date, one source per mp4, `size_bytes` from `Content-Range` — `checkpoints/20261209-b2-megacartoons.md`.
 - **2026-12-09:** harpalgeo Google sitemaps enumeration — `checkpoints/20261209-harpalgeo-google-sitemaps.md`.
 - **2026-12-09:** Host-priority table — `checkpoints/20261209-host-priority-table.md`.
 - **2026-12-09:** MediaFire resolver — `checkpoints/20261209-mediafire-resolver.md`.

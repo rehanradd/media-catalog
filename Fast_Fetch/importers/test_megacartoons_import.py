@@ -21,6 +21,14 @@ fact each one exists because of:
   binary fails closed the same way.
 * cartoons are ``is_animated=1``; a post with no series term becomes its
   own one-episode series named by its title.
+* the default sync limit (3,000) covers the whole catalog (2,823 posts);
+  the WP-JSON fetch asks for ``content`` so the series synopsis comes
+  from the earliest episode's ``content.rendered`` and the year from its
+  post date. Genres stay NULL — the site publishes no genre taxonomy.
+* a post page listing more than one direct .mp4 gets one source per mp4
+  (first-only dropped the rest); ``size_bytes`` is the Range probe's
+  ``Content-Range`` total, never the 206's Content-Length (the 4,096-byte
+  range length).
 """
 
 from __future__ import annotations
@@ -39,6 +47,8 @@ import import_megacartoons as mc  # noqa: E402
 WP_POSTS = [
     {"id": 101, "slug": "woo-oo", "link": "https://www.megacartoons.net/woo-oo/",
      "title": {"rendered": "Woo-oo!"}, "date": "2024-12-17T20:52:00",
+     "content": {"rendered": "<p>Donald Duck leaves his nephews with "
+                  "Scrooge McDuck.</p><p>Adventure follows.</p>"},
      "video-series": [123]},
     {"id": 102, "slug": "daytrip-of-doom",
      "link": "https://www.megacartoons.net/daytrip-of-doom/",
@@ -78,11 +88,13 @@ POST_HTML_NO_VIDEO = """<!DOCTYPE html><html><head>
 
 
 def range_ok(url):
-    return {"ok": True, "status": 206, "content_type": "video/mp4"}
+    return {"ok": True, "status": 206, "content_type": "video/mp4",
+            "size_bytes": 12345678}
 
 
 def range_fail(url):
-    return {"ok": False, "status": 404, "content_type": ""}
+    return {"ok": False, "status": 404, "content_type": "",
+            "size_bytes": None}
 
 
 def ffprobe_ok(url):
@@ -113,9 +125,22 @@ class TestParsePage(unittest.TestCase):
         self.assertEqual(parsed["poster_url"],
                          "https://www.megacartoons.net/wp-content/uploads/DuckTales-Woo-oo.jpg")
 
+    def test_mp4_urls_lists_every_mp4(self):
+        html = POST_HTML.replace(
+            "woo-oo.mp4",
+            "woo-oo.mp4\" />\n<source src=\"https://ww.megacartoons.net/"
+            "cartoons/ducktales/woo-oo-720p.mp4")
+        parsed = mc.parse_post_page(html)
+        self.assertEqual(parsed["mp4_urls"], [
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo.mp4",
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo-720p.mp4",
+        ])
+        self.assertEqual(parsed["mp4_url"], parsed["mp4_urls"][0])
+
     def test_no_video_on_page(self):
         parsed = mc.parse_post_page(POST_HTML_NO_VIDEO)
         self.assertIsNone(parsed["mp4_url"])
+        self.assertEqual(parsed["mp4_urls"], [])
         self.assertEqual(parsed["poster_url"],
                          "https://www.megacartoons.net/wp-content/uploads/x.jpg")
 
@@ -197,6 +222,30 @@ class TestBuildSeriesRecords(unittest.TestCase):
         self.assertEqual(records[0]["releases"][0]["sources"][0]["status"],
                          "unverified")
 
+    def test_synopsis_year_size_and_every_mp4(self):
+        posts = enrich(WP_POSTS[:1])
+        posts[0]["_mp4_urls"] = [
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo.mp4",
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo-720p.mp4",
+        ]
+        records = mc.build_series_records(
+            posts, {123: ("ducktales", "DuckTales")},
+            range_probe=range_ok, ffprobe_probe=ffprobe_ok)
+        duck = records[0]
+        self.assertEqual(duck["year"], 2024)
+        self.assertEqual(
+            duck["synopsis"],
+            "Donald Duck leaves his nephews with Scrooge McDuck. "
+            "Adventure follows.")
+        self.assertIsNone(duck["genres"])
+        release = duck["releases"][0]
+        self.assertEqual(release["size_bytes"], 12345678)
+        self.assertEqual(release["raw_meta"]["mp4_count"], 2)
+        self.assertEqual([s["final_url"] for s in release["sources"]],
+                         posts[0]["_mp4_urls"])
+        self.assertEqual([s["status"] for s in release["sources"]],
+                         ["active", "active"])
+
 
 class TestProbes(unittest.TestCase):
     def test_probe_ffprobe_needs_video_audio_duration(self):
@@ -227,6 +276,29 @@ class TestProbes(unittest.TestCase):
             raise FileNotFoundError("no ffprobe")
 
         self.assertIsNone(mc.probe_ffprobe("https://x/y.mp4", runner=missing))
+
+    def test_probe_range_reads_content_range_total_not_length(self):
+        class Resp:
+            status = 206
+            headers = {"Content-Type": "video/mp4",
+                       "Content-Length": "4096",
+                       "Content-Range": "bytes 0-4095/12345678"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        probed = mc.probe_range("https://x/y.mp4", opener=lambda req, timeout: Resp())
+        self.assertTrue(probed["ok"])
+        self.assertEqual(probed["size_bytes"], 12345678)
+
+
+class TestCliDefaults(unittest.TestCase):
+    def test_sync_default_limit_covers_the_catalog(self):
+        self.assertEqual(mc.parse_args(["sync"]).limit, 3000)
+        self.assertEqual(mc.DEFAULT_LIMIT, 3000)
 
 
 class TestExportAndSync(unittest.TestCase):
