@@ -234,6 +234,12 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     ("vcloud", CATEGORY_BRIDGE, "vcloud"),
     ("mxdrop", CATEGORY_BRIDGE, "mxdrop"),
     ("pkembed", CATEGORY_BRIDGE, "pkembed"),
+    # transfer.it (repo-learnings item 5, 2026-12-09): MEGA's transfer
+    # front — a share page naming a transfer id, unwrapped by
+    # host_resolvers.unwrap_transferit via the MEGA JSON API. Single
+    # registered domain, no TLD rotation proven, so the strict dotted
+    # marker — the bare-label treatment is for rotating families only.
+    ("transfer.it", CATEGORY_BRIDGE, "transferit"),
 )
 
 #: Service labels -> (category, backend). Only consulted when there is no URL,
@@ -306,6 +312,10 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     "filelions": (CATEGORY_HLS_EMBED, "filelions"),
     "streamvin": (CATEGORY_HLS_EMBED, "streamvin"),
     "streamwish": (CATEGORY_HLS_EMBED, "streamwish"),
+    # transferit (repo-learnings item 5, 2026-12-09): the label-only
+    # fallback for a stored transfer.it URL with no recognised host —
+    # the pagalmovies importer already stamps "transferit".
+    "transferit": (CATEGORY_BRIDGE, "transferit"),
 }
 
 # ---------------------------------------------------------------------------

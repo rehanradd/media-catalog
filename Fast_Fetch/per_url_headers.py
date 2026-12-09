@@ -250,6 +250,14 @@ _RULES = (
                   "Referer: https://vidly.pro/.",
     ),
     _Rule(
+        services={"transferit"},
+        host_res=[re.compile(r"(?:^|\.)transfer\.it$", re.I)],
+        kind="referer_static", value="https://transfer.it/",
+        grounding="host_resolvers.unwrap_transferit: the media probe "
+                  "carries Referer: https://transfer.it/ — the minted "
+                  "MEGA address 403s a bare request.",
+    ),
+    _Rule(
         services={"kisskh"},
         host_res=[re.compile(r"(?:^|\.)kisskh\.[a-z]{2,}$", re.I)],
         kind="referer_embed",
