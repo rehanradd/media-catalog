@@ -19,7 +19,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import fast_fetch
 import import_xprimehub
@@ -86,6 +86,128 @@ class TestXprimeHubExtract(unittest.TestCase):
             fast_fetch.is_adult_title("Midnight Web Series S01", source_site="xprimehub"), 1)
         self.assertEqual(
             fast_fetch.is_adult_title("Midnight Web Series S01", source_site="rogmovies"), 0)
+
+
+class TestXprimeHubNexdriveBridge(unittest.TestCase):
+    """Lane B retry §1.3 (2026-12-09): the nexdrive bridge carries 5 host
+    links in static HTML — fastdl, vcloud, vegadrive, filebee, vglist.
+    vglist.cv sits OUTSIDE the download <p> block (bookmark div) and is a
+    redirect to 1vegamovies.pics, not a file host: it must be recorded as
+    a redirect, never resolved. Old bridges add dgdrive.pro (DNS-dead)
+    and gdtot (JS-driven): both recorded as-is, never resolved.
+    Fixtures model the live bridge pages (post 29146 newest, post 11835
+    oldest); all fetches are mocked — no live network in tests."""
+
+    BRIDGE_POST_HTML = """
+<!DOCTYPE html>
+<html>
+<head><title>Sample Title 2026 English Adult Short Film 720p Download - XprimeHub</title></head>
+<body>
+    <h1>Sample Title 2026 English Adult Short Film 720p Download</h1>
+    <div class="entry-content">
+        <p><a href="https://nexdrive.beer/genxfm_xp_bridge/">\u26a1 Download Now \u26a1</a></p>
+    </div>
+</body>
+</html>
+"""
+
+    BRIDGE_NEW_HTML = """
+<html><head><title>Sample Title (2026) English WEB-DL Movie 720p [920MB] - Nexdrive.Beer</title></head>
+<body>
+<div class="entry-inner">
+<div class="fittextedtextn2">Please Bookmark Our Websites <span><a href="https://vglist.cv">VgList.cv</a></span></div>
+<p style="text-align: center;"><a href="https://fastdl.beer/embed.php?download=XPNEW123" target="_blank"><button>\u26a1 G-Direct [Instant]</button></a>
+<a href="https://vcloud.my/afuumbg-55-wknh" target="_blank"><button>\u26a1 V-Cloud [Resumable]</button></a>
+<a href="https://one.vegadrive.app/s/UrXEFfYUMRSY" target="_blank"><button>\u26a1 V-Drive [Multi]</button></a>
+<a href="https://filebee.live/file/6b1707ca687b1ded0272945b" target="_blank"><button>\u26a1 Filepress [G-Drive]</button></a></p>
+</div>
+</body></html>
+"""
+
+    BRIDGE_OLD_HTML = """
+<html><head><title>Sample Old Title (2024) Hindi 720p [170MB] - Nexdrive.Beer</title></head>
+<body>
+<div class="entry-inner">
+<div class="fittextedtextn2">Please Bookmark Our Websites <span><a href="https://vglist.cv">VgList.cv</a></span></div>
+<p style="text-align: center;"><a href="https://dgdrive.pro/t0tw1huc8hhm" target="_blank"><button>DropGalaxy</button></a>
+<a href="https://fastdl.beer/embed?download=XPOLD456" target="_blank"><button>\u26a1 G-Direct [Instant]</button></a>
+<a href="https://filebee.xyz/file/65bfe17f9a09a5c511c1c123" target="_blank"><button>\u26a1 Filepress [G-Drive]</button></a>
+<a href="https://new26.gdtot.dad/file/182221831" target="_blank"><button>\u26a1 GDToT [G-Drive]</button></a>
+<a href="https://vcloud.my/fjcjuv1vmn0jf_j" target="_blank"><button>\u26a1 V-Cloud [Resumable]</button></a></p>
+</div>
+</body></html>
+"""
+
+    FASTDL_EMBED_HTML = """
+<html><head><title>redirecting ...</title></head><body>
+<script>
+var reurl = "https://fastdl.beer/dl.php?link=https://video-downloads.googleusercontent.com/ADGPM2testTOKEN123";
+</script>
+</body></html>
+"""
+
+    def _extract(self, bridge_html):
+        class FakeClient:
+            def get_text(self, url, referer=None, timeout=15):
+                return 200, url, bridge_html
+
+        def fake_http_get(url, timeout=10, max_retries=1, clearance=None):
+            if "fastdl.beer" in url:
+                return 200, url, self.FASTDL_EMBED_HTML
+            return 0, url, ""
+
+        with patch.object(fast_fetch, "http_get", side_effect=fake_http_get):
+            return import_xprimehub.extract_post_data_xprimehub(
+                "https://xprimehub.pics/sample-title-2026-english-adult-short-film-720p-download/",
+                self.BRIDGE_POST_HTML,
+                client=FakeClient(), resolve_bridges=True)
+
+    def test_new_bridge_extracts_all_five_hosts(self):
+        data = self._extract(self.BRIDGE_NEW_HTML)
+        self.assertIsNotNone(data)
+        self.assertEqual(data["is_18_plus"], 1)
+        self.assertEqual(len(data["releases"]), 1)
+        sources = data["releases"][0]["sources"]
+        self.assertEqual([s["service"] for s in sources],
+                         ["fastdl", "vcloud", "vegadrive", "filepress", "vglist"])
+
+    def test_new_bridge_fastdl_resolves_to_googleusercontent(self):
+        data = self._extract(self.BRIDGE_NEW_HTML)
+        fastdl = data["releases"][0]["sources"][0]
+        self.assertEqual(fastdl["service"], "fastdl")
+        self.assertEqual(fastdl["final_url"],
+                         "https://video-downloads.googleusercontent.com/ADGPM2testTOKEN123")
+        self.assertEqual(fastdl["playback_type"], "direct")
+
+    def test_new_bridge_vglist_is_a_redirect_not_a_file(self):
+        data = self._extract(self.BRIDGE_NEW_HTML)
+        vglist = data["releases"][0]["sources"][-1]
+        self.assertEqual(vglist["service"], "vglist")
+        self.assertEqual(vglist["source_name"], "VgList [Redirect]")
+        self.assertEqual(vglist["final_url"], "https://vglist.cv")
+        self.assertEqual(vglist["playback_type"], "url")
+        self.assertNotIn("1vegamovies", vglist["final_url"])
+
+    def test_old_bridge_records_dead_and_js_hosts_as_is(self):
+        data = self._extract(self.BRIDGE_OLD_HTML)
+        sources = data["releases"][0]["sources"]
+        by_service = {s["service"]: s for s in sources}
+        self.assertEqual(by_service["dgdrive"]["final_url"],
+                         "https://dgdrive.pro/t0tw1huc8hhm")
+        self.assertEqual(by_service["dgdrive"]["playback_type"], "url")
+        self.assertEqual(by_service["new26"]["final_url"],
+                         "https://new26.gdtot.dad/file/182221831")
+        self.assertEqual(by_service["new26"]["playback_type"], "url")
+        self.assertIn("vglist", by_service)
+        self.assertEqual(by_service["vglist"]["playback_type"], "url")
+
+    def test_old_bridge_fastdl_old_embed_form_resolves(self):
+        data = self._extract(self.BRIDGE_OLD_HTML)
+        fastdl = [s for s in data["releases"][0]["sources"]
+                  if s["service"] == "fastdl"][0]
+        self.assertEqual(fastdl["final_url"],
+                         "https://video-downloads.googleusercontent.com/ADGPM2testTOKEN123")
+        self.assertEqual(fastdl["playback_type"], "direct")
 
 
 class TestXprimeHubSave(unittest.TestCase):

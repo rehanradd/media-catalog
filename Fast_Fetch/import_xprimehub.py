@@ -25,7 +25,8 @@ Key Features:
       this way; the sitemap seed is the full enumeration.
   3. Nexdrive bridge extraction (one per post, "Download Now") with mirror
      resolution (fastdl / vcloud / vegadrive / filepress via fast_fetch unwrappers,
-     everything else stored as-is with the domain as the service).
+     everything else stored as-is with the domain as the service; vglist.cv is
+     recorded as a redirect, never resolved to a file — Lane B retry §1.3).
   4. TV Series: episode blocks (-:Episodes: N:-) become one release per episode.
   5. Resumable via sitemap_cache table.
   6. 100% Python Standard Library. Zero external pip packages.
@@ -371,12 +372,18 @@ def sync_wp_rest_to_db(client: XprimeHubClient, db_path: Path, per_page: int = 1
 
 
 def is_valid_download_link(href: str) -> bool:
-    """Validates real download mirror URLs and filters out noise/placeholders."""
+    """Validates real download mirror URLs and filters out noise/placeholders.
+
+    vglist.cv is NOT filtered here even though it is not a file host: it is
+    the bridge's bookmark redirect (301/302 to 1vegamovies.pics, Lane B
+    retry §1.3, 2026-12-09) and ``_resolve_nexdrive_anchors`` records it
+    as a redirect, never as a file.
+    """
     if not href or not href.startswith("http"):
         return False
     href_l = href.lower()
     if any(bad in href_l for bad in [
-        "javascript:", "telegram", "whatsapp", "vglist.cv", "facebook.com",
+        "javascript:", "telegram", "whatsapp", "facebook.com",
         "twitter.com", "instagram.com", "how-to-download", "disclaimer", "dmca", "privacy-policy"
     ]):
         return False
@@ -433,6 +440,19 @@ def _resolve_nexdrive_anchors(anchor_list: list[tuple[str, str]]) -> list[dict]:
                 "source_url": href,
                 "final_url": final_fp,
                 "playback_type": "download",
+            })
+        elif "vglist." in href_l:
+            # vglist.cv is a bookmark redirect (301/302 to
+            # 1vegamovies.pics), not a file host (Lane B retry §1.3,
+            # 2026-12-09, 3/3 sampled bridges): record the redirect
+            # itself, never resolve it to a file.
+            sources.append({
+                "source_name": "VgList [Redirect]",
+                "service": "vglist",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "playback_type": "url",
             })
         else:
             domain = urllib.parse.urlparse(href).netloc.replace("www.", "")
@@ -532,6 +552,7 @@ def extract_post_data_xprimehub(
 
         # Check for explicit episode blocks: -:Episodes: X:- followed by <p> anchors
         ep_blocks = re.findall(r'-:Episodes?:\s*(\d+):-.*?</(?:h[1-6]|p)>\s*<p[^>]*>(.*?)</p>', n_html, re.S | re.I)
+        n_before = len(releases)
         if ep_blocks:
             season_str = rel_base["season"] or "S01"
             for ep_num_str, p_content in ep_blocks:
@@ -566,6 +587,22 @@ def extract_post_data_xprimehub(
                 single_entry["episode"] = "Batch"
             single_entry["sources"] = _resolve_nexdrive_anchors(all_anchors)
             releases.append(single_entry)
+
+        # vglist.cv lives OUTSIDE the download <p> blocks (a "Please
+        # Bookmark Our Websites" div), so the <p> scan above never sees
+        # it — on the live bridges it is the 5th host link. Record the
+        # redirect once, on this bridge's first release; a bridge
+        # variant that puts it inside a <p> is already caught by the
+        # filter + resolver above, and the service check here keeps it
+        # from being recorded twice.
+        vg_m = re.search(r"""href=["'](https?://vglist\.[a-z]+/?[^"'<>]*)["']""",
+                         n_html, re.I)
+        if vg_m and len(releases) > n_before:
+            first = releases[n_before]
+            if not any(s.get("service") == "vglist"
+                       for s in first.get("sources", [])):
+                first["sources"].extend(
+                    _resolve_nexdrive_anchors([(vg_m.group(1), "VgList")]))
 
     return {
         "url": post_url,

@@ -215,3 +215,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Protector CSRF unlocks (mobilejsr.me + linkskeep) — `checkpoints/20261209-protector-csrf-unlocks.md`.
 - **2026-12-09:** Archive.org resolver — `checkpoints/20261209-archive-org-resolver.md`.
 - **2026-12-09:** Animahd sec_route + gdrive_tracks — `checkpoints/20261209-animahd-sec-route.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the xprimehub nexdrive bridge session (stacked onto hubcloud tip 63e38434), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.
+- **2026-12-09:** Preferred subtitle language reaches Media3 (D4) — `checkpoints/20261209-preferred-subtitle-language-media3.md`.
+- **2026-12-09:** filesdl resolver (Pixeldrain-preferred mirror unwrap) — `checkpoints/20261209-filesdl-resolver.md`.
