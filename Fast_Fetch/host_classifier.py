@@ -163,6 +163,11 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     ("vidly", CATEGORY_HLS_EMBED, "vidly"),
     ("filmu", CATEGORY_HLS_EMBED, "vidly"),
     ("vidmoly", CATEGORY_HLS_EMBED, "vidmoly"),
+    # desiserials episode player (trace §1.2.33, lane-J, 2026-12-09):
+    # vkspeed.com/embed-<id>.html. The embed URL is the durable row;
+    # unwrap_vkspeed reads its /dl hop and stops there — classification
+    # is routing, not a play promise.
+    ("vkspeed.com", CATEGORY_HLS_EMBED, "vkspeed"),
     ("streamtape", CATEGORY_HLS_EMBED, "streamtape"),
     ("mixdrop", CATEGORY_HLS_EMBED, "mixdrop"),
     ("dood", CATEGORY_HLS_EMBED, "dood"),
@@ -269,6 +274,9 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     "mixdrop": (CATEGORY_HLS_EMBED, "mixdrop"),
     "doodstream": (CATEGORY_HLS_EMBED, "dood"),
     "vidmoly": (CATEGORY_HLS_EMBED, "vidmoly"),
+    # desiserials episode player (trace §1.2.33): the embed URL is the
+    # durable row; unwrap_vkspeed reads its /dl hop and stops there.
+    "vkspeed": (CATEGORY_HLS_EMBED, "vkspeed"),
 }
 
 # ---------------------------------------------------------------------------

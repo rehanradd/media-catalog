@@ -12930,6 +12930,26 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_VKSPEED
+                         or hr.is_vkspeed_embed(source_u)
+                         or hr.is_vkspeed_embed(cached_u)):
+                # Trace §1.2.33 (2026-12-09): desiserials episode iframes
+                # are vkspeed embeds. unwrap_vkspeed reads the embed's
+                # /dl hop and stops there — the hop answers 200 with an
+                # empty body headlessly (direct + WARP), so a press from
+                # here answers "unknown", never a file, until a browser
+                # play (J-B8) proves the file step. The wiring is still
+                # correct: the verdict is honest instead of unrouted, and
+                # the resolver serves the moment the hop answers media.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_vkspeed(hoster_input("vkspeed"),
+                                            verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
             elif hr and service in (hr.SERVICE_ARYZAP_VOD,
                                     hr.SERVICE_BCDNXW):
                 # Phase 5 (2026-11-29): direct-media identity rows.

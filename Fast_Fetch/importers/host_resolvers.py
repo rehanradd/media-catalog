@@ -587,6 +587,7 @@ SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
+SERVICE_VKSPEED = "vkspeed"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -5443,6 +5444,152 @@ def unwrap_photojin(url: str, fetch=None, verify: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# vkspeed — embed page -> /dl hop -> (headlessly, nothing)
+# ---------------------------------------------------------------------------
+# Chain (verified live 2026-12-09 from the Mumbai VM, trace §1.2.33 /
+# lane-J): a desiserials episode page carries the iframe
+# //vkspeed.com/embed-<id>.html in its HTML (no JS). GET of the embed
+# answers 200 and the page prints the next hop inside a JS call:
+# $.get('https://vkspeed.com/dl?op=view&file_code=<id>&hash=<hash>
+#        &embed=1&adb='+adb, ...). The hop is the end of the headless
+# chain: GET on it answers HTTP 200 with a 0-byte body (direct AND via
+# WARP, with cookies + Referer, for adb empty, 0 and 1) — no Location,
+# no media URL, no packed script on the embed page either (the
+# importer's docstring used to expect a Dean-Edwards packer there; the
+# live page carries none). So this unwrapper extracts the embed and the
+# /dl link, follows the hop once, and reports "unknown" when the hop is
+# empty — the file step needs a browser play (assignment J-B8). A hop
+# that DOES answer with a redirect to media, or an HTML body carrying a
+# media URL, is followed and Range-probed like any other unwrapper, so
+# the code stays correct if the host ever answers headlessly.
+VKSPEED_HOST_RE = re.compile(r"(?:^|\.)vkspeed\.com$", re.I)
+VKSPEED_EMBED_RE = re.compile(r"^/embed-[A-Za-z0-9_-]+\.html$", re.I)
+# The hop is printed inside a JS call, not an href:
+#   $.get('https://vkspeed.com/dl?op=view&file_code=<id>&hash=<hash>
+#          &embed=1&adb='+adb, ...)
+# so the pattern takes the absolute form as well as a bare /dl path,
+# and stops at the closing quote — the runtime '+adb suffix (0/1) is
+# NOT part of the printed URL, and every adb value answers the same
+# empty 200 (probed 2026-12-09), so the printed URL is the hop.
+VKSPEED_DL_RE = re.compile(
+    r"""["']((?:https?://[A-Za-z0-9.-]+)?/dl\?op=view[^"']*)["']""", re.I)
+VKSPEED_MEDIA_RE = re.compile(
+    r"""["'](https?://[^"']+\.(?:mp4|mkv|m3u8)(?:\?[^"']*)?)["']""", re.I)
+
+
+def is_vkspeed_embed(url: str) -> bool:
+    """vkspeed.com/embed-<id>.html — the desiserials episode player."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    return bool(VKSPEED_HOST_RE.search(parts.hostname or "")
+                and VKSPEED_EMBED_RE.match(parts.path or ""))
+
+
+def vkspeed_dl_url(embed_html: str, embed_url: str) -> str:
+    """The /dl hop the vkspeed embed page prints, or "" when it prints none."""
+    m = VKSPEED_DL_RE.search(embed_html or "")
+    if not m:
+        return ""
+    return urllib.parse.urljoin(
+        embed_url, m.group(1).replace("&amp;", "&"))
+
+
+def unwrap_vkspeed(url: str, fetch=None, verify: bool = True) -> dict:
+    """
+    vkspeed embed URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, dl_url, …}.
+
+    GET the embed page, read its /dl hop, GET the hop with Referer: the
+    embed page. The hop is expected to answer 200 with an empty body
+    (measured 2026-12-09, direct + WARP) — that is "unknown", never
+    "dead": an empty hop says nothing about the file, only that the
+    headless chain stops here. `dl_url` carries the hop so a browser
+    assignment (J-B8) starts from the exact link, and the importer
+    keeps storing the embed URL as the durable identifier.
+    """
+    result = _new_result(SERVICE_VKSPEED, url)
+    if not is_vkspeed_embed(url):
+        result["status"] = "unknown"
+        result["notes"].append("not a vkspeed embed URL")
+        return result
+    fetch = fetch or http_request
+    status, body, _headers, _final = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"embed page HTTP {status}")
+        return result
+    page = _page_text(body)
+    dl_url = vkspeed_dl_url(page, result["embed_url"])
+    if not dl_url:
+        result["status"] = "unknown"
+        result["notes"].append("embed page carries no /dl download link")
+        return result
+    result["dl_url"] = dl_url
+    if not verify:
+        result["status"] = "unverified"
+        result["notes"].append("unpacked only; the /dl hop was not fetched")
+        return result
+    status, body, _headers, final_url = fetch(
+        dl_url, headers={"Referer": result["embed_url"]})
+    if status in (404, 410):
+        result["status"] = "dead"
+        result["notes"].append(f"/dl hop HTTP {status} — the file is gone")
+        return result
+    if status in (401, 403, 429):
+        result["status"] = "blocked"
+        result["notes"].append(f"/dl hop HTTP {status}")
+        return result
+    if status != 200:
+        result["status"] = "unknown"
+        result["notes"].append(f"/dl hop HTTP {status}")
+        return result
+    data = body if isinstance(body, bytes) else (body or b"").encode("utf-8", "ignore")
+    if final_url and final_url != dl_url:
+        # The hop redirected somewhere else: probe that URL.
+        probe = _probe_playlist_or_file(final_url, fetch, result["embed_url"])
+        result["http_status"] = probe["http_status"]
+        result["content_type"] = probe["content_type"]
+        result["size_bytes"] = probe["size_bytes"]
+        result["status"] = probe["status"]
+        if probe["status"] == "active":
+            result["final_url"] = probe["final_url"] or final_url
+            result["sources"] = [{"url": result["final_url"],
+                                  "mime": probe["content_type"], "label": ""}]
+        if probe["reason"]:
+            result["notes"].append(probe["reason"])
+        return result
+    if not data:
+        result["status"] = "unknown"
+        result["notes"].append(
+            "/dl answers 200 with an empty body headlessly — the file step "
+            "needs a browser play (J-B8)")
+        return result
+    media_m = VKSPEED_MEDIA_RE.search(
+        data.decode("utf-8", "replace"))
+    if not media_m:
+        result["status"] = "unknown"
+        result["notes"].append("/dl body carries no media URL")
+        return result
+    media_url = media_m.group(1)
+    probe = _probe_playlist_or_file(media_url, fetch, result["embed_url"])
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["status"] == "active":
+        result["final_url"] = probe["final_url"] or media_url
+        result["sources"] = [{"url": result["final_url"],
+                              "mime": probe["content_type"], "label": ""}]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # mediafire — file page -> Download button href -> direct file
 # ---------------------------------------------------------------------------
 
@@ -6440,6 +6587,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
+    (SERVICE_VKSPEED, is_vkspeed_embed, unwrap_vkspeed),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
@@ -6470,6 +6618,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
+    SERVICE_VKSPEED: unwrap_vkspeed,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

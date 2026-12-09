@@ -206,6 +206,17 @@ class TestPlayers(unittest.TestCase):
         players = ds.players_from_page(page)
         self.assertEqual([p["service"] for p in players], ["vkspeed", "upbolt"])
 
+    def test_the_live_anupama_episode_pair_both_survive(self):
+        # Trace §1.2.33 / lane-J (2026-12-09): the Anupama 1 Dec 2026
+        # episode carries exactly these two iframes, in this order.
+        page = ('<iframe src="https://upbolt.to/emb-0rcbfxpczw4c"></iframe>'
+                '<iframe src="//vkspeed.com/embed-szie0zx4uvis.html"></iframe>')
+        players = ds.players_from_page(page)
+        self.assertEqual([p["service"] for p in players],
+                         ["upbolt", "vkspeed"])
+        self.assertEqual(players[1]["url"],
+                         "https://vkspeed.com/embed-szie0zx4uvis.html")
+
     def test_a_frame_that_is_not_a_real_url_is_skipped(self):
         self.assertEqual(ds.players_from_page('<iframe src="javascript:void(0)">'
                                               '</iframe>'), [])

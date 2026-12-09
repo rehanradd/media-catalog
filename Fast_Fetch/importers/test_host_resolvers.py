@@ -2467,6 +2467,142 @@ class TestUnwrapBfdl(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# vkspeed (trace §1.2.33, 2026-12-09): desiserials episode player.
+#
+# Fixtures model the live Anupama 1 Dec 2026 episode: the embed page
+# (200, 7,041 B) prints the /dl hop in plain HTML — no packed script —
+# and the hop answers 200 with an empty body headlessly, direct and via
+# WARP. The file_code/hash below are the live ones; they name a real
+# episode's hop, not a file, so they carry no playable bytes.
+# ---------------------------------------------------------------------------
+
+VK_EMBED = "https://vkspeed.com/embed-szie0zx4uvis.html"
+VK_DL = ("https://vkspeed.com/dl?op=view&file_code=yaxbaqe34zpq"
+         "&hash=374825-95-192-1561558545-17dbb57b7627215b30f6c335aaf17e37"
+         "&embed=1&adb=")
+VK_EMBED_PAGE = """<html><head><title>vkspeed</title></head><body>
+<script>function vv(){ if(vvplay)return; vvplay=1; adb=0;
+if( window.cRAds === undefined ){ adb=1; }
+$.get('https://vkspeed.com/dl?op=view&file_code=yaxbaqe34zpq&hash=374825-95-192-1561558545-17dbb57b7627215b30f6c335aaf17e37&embed=1&adb='+adb, function(data) {$('#fviews').html(data);} ); }</script>
+</body></html>"""
+
+
+class TestUnwrapVkspeed(unittest.TestCase):
+    def test_embed_shape_recognition(self):
+        self.assertTrue(hr.is_vkspeed_embed(VK_EMBED))
+        self.assertTrue(hr.is_vkspeed_embed(
+            "https://www.vkspeed.com/embed-8i6f58m6to0g.html"))
+        self.assertFalse(hr.is_vkspeed_embed(
+            "https://vkspeed.com/redirect?a=1"))
+        self.assertFalse(hr.is_vkspeed_embed(
+            "https://upbolt.to/emb-0rcbfxpczw4c"))
+
+    def test_dl_link_is_read_off_the_embed_page(self):
+        self.assertEqual(hr.vkspeed_dl_url(VK_EMBED_PAGE, VK_EMBED), VK_DL)
+        self.assertEqual(hr.vkspeed_dl_url("<html></html>", VK_EMBED), "")
+
+    def test_a_bare_relative_dl_path_is_resolved_too(self):
+        page = ('<a href="/dl?op=view&amp;file_code=abc123'
+                '&amp;hash=9-1-2&amp;embed=1&amp;adb=">Download</a>')
+        self.assertEqual(
+            hr.vkspeed_dl_url(page, VK_EMBED),
+            "https://vkspeed.com/dl?op=view&file_code=abc123"
+            "&hash=9-1-2&embed=1&adb=")
+
+    def test_empty_dl_hop_is_unknown_not_dead(self):
+        # The measured live outcome: /dl answers 200 with a 0-byte body.
+        # An empty hop says nothing about the file — only that the
+        # headless chain stops here (browser play J-B8 is the next step).
+        fetch = scripted_fetch({
+            VK_EMBED: (200, VK_EMBED_PAGE, {}),
+            "vkspeed.com/dl": (200, b"", {}),
+        })
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(verdict["service"], "vkspeed")
+        self.assertEqual(verdict["dl_url"], VK_DL)
+        self.assertIn("J-B8", json.dumps(verdict["notes"]))
+        self.assertEqual(len(fetch.calls), 2)
+        self.assertEqual(fetch.calls[1][1].get("Referer"), VK_EMBED)
+
+    def test_dl_body_carrying_a_media_url_is_probed(self):
+        fetch = scripted_fetch({
+            VK_EMBED: (200, VK_EMBED_PAGE, {}),
+            "vkspeed.com/dl": (
+                200, b'<a href="https://cdn.example.com/f.mp4">file</a>', {}),
+            ".mp4": (206, b"\x00\x00\x00\x18ftypisom",
+                     {"content-type": "video/mp4",
+                      "content-range": "bytes 0-511/999"}),
+        })
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], "https://cdn.example.com/f.mp4")
+        self.assertEqual(verdict["size_bytes"], 999)
+
+    def test_dl_redirect_to_media_is_probed(self):
+        media = "https://cdn.example.com/f.mp4"
+
+        def fetch(url, headers=None, timeout=None, method="GET", follow=True,
+                  data=None, transport_retries=None):
+            if "embed-" in url:
+                return 200, VK_EMBED_PAGE, {"content-type": "text/html"}, url
+            if url.startswith("https://vkspeed.com/dl"):
+                return 200, b"", {"content-type": "text/html"}, media
+            if url == media:
+                return 206, b"\x00\x00\x00\x18ftypisom", {
+                    "content-type": "video/mp4",
+                    "content-range": "bytes 0-511/999"}, url
+            return 404, b"", {}, url
+
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], media)
+
+    def test_embed_page_without_a_dl_link_is_unknown(self):
+        fetch = scripted_fetch({VK_EMBED: (200, "<html></html>", {})})
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no /dl download link", json.dumps(verdict["notes"]))
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_non_vkspeed_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_vkspeed("https://upbolt.to/emb-0rcbfxpczw4c",
+                                    fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(fetch.calls, [])
+
+    def test_embed_page_failure_shapes(self):
+        for status, want in ((404, "dead"), (403, "blocked"), (500, "unknown")):
+            with self.subTest(status=status):
+                fetch = scripted_fetch({VK_EMBED: (status, b"", {})})
+                verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+                self.assertEqual(verdict["status"], want)
+
+    def test_dl_hop_404_is_dead(self):
+        fetch = scripted_fetch({
+            VK_EMBED: (200, VK_EMBED_PAGE, {}),
+            "vkspeed.com/dl": (404, b"", {}),
+        })
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_verify_off_extracts_without_touching_the_hop(self):
+        fetch = scripted_fetch({VK_EMBED: (200, VK_EMBED_PAGE, {})})
+        verdict = hr.unwrap_vkspeed(VK_EMBED, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["dl_url"], VK_DL)
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("vkspeed"),
+                         hr.unwrap_vkspeed)
+        self.assertTrue(any(
+            pred(VK_EMBED) and fn is hr.unwrap_vkspeed
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a

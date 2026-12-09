@@ -28,13 +28,16 @@ Every player here is an `<iframe>` of a third-party host, published in plaintext
     https://upbolt.to/emb-y1q5jqsfgotr         (measured: answers 403, Cloudflare
                                                 "Just a moment" challenge)
 
-Neither host is implemented in `host_resolvers`, and this module does not pretend
-otherwise. `playback_type` is therefore `iframe` for every row, which `viewer.py`
+Vkspeed IS implemented in `host_resolvers` (`unwrap_vkspeed`, trace §1.2.33,
+2026-12-09): it reads the embed's /dl hop and stops there, because the hop
+answers 200 with an empty body headlessly (direct + WARP, cookies + Referer)
+— the file step needs a browser play (assignment J-B8). Upbolt is not: it is
+behind a JS challenge and this project ships no browser and no challenge-solver.
+`playback_type` is therefore still `iframe` for every row, which `viewer.py`
 maps to `kind='external'`, `playable=false`: catalog evidence, never a promise.
-Measured and recorded for whoever picks this up next: the vkspeed embed document
-carries a Dean-Edwards packed script (`eval(function(p,a,c,k,e,d)`), the same
-family the mxdrop unpacker already handles, while upbolt is behind a JS challenge
-and this project ships no browser and no challenge-solver.
+Correction, measured 2026-12-09: the vkspeed embed document carries NO packed
+script — the earlier note expecting a Dean-Edwards packer there was wrong; the
+page prints the /dl link in plain HTML.
 
 The embed URL is the durable identifier — `embed-<id>.html` / `emb-<id>` — so it
 is stored verbatim, and `is_temporary=0`. A resolved byte URL, if one is ever

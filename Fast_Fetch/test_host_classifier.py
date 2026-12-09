@@ -202,6 +202,17 @@ class TestCategoryB(unittest.TestCase):
                 self.assertEqual(c.category, hc.CATEGORY_HLS_EMBED)
                 self.assertEqual(c.backend, backend)
 
+    def test_vkspeed_embed(self):
+        # Trace §1.2.33: the desiserials episode player. The embed URL
+        # is the durable row; unwrap_vkspeed reads its /dl hop and stops.
+        c = hc.classify("https://vkspeed.com/embed-szie0zx4uvis.html")
+        self.assertEqual(c.category, hc.CATEGORY_HLS_EMBED)
+        self.assertEqual(c.backend, "vkspeed")
+        self.assertEqual(c.source, "host")
+        label = hc.classify("", "vkspeed")
+        self.assertEqual(label.category, hc.CATEGORY_HLS_EMBED)
+        self.assertEqual(label.backend, "vkspeed")
+
 
 class TestCategoryC(unittest.TestCase):
     """Category C — bridges needing unwrapping."""
