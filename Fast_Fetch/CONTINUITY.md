@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 405 session files (402 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 406 session files (403 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
 - **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
 - **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.
 - **2026-12-09:** world4ufree llms.txt enumeration — `checkpoints/20261209-world4ufree-llms-enumeration.md`.

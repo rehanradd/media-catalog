@@ -1263,6 +1263,9 @@ jobs:
       - name: 🧪 test_host_classifier.py
         run: python3 -S Fast_Fetch/test_host_classifier.py
 
+      - name: 🧪 test_haz_accounts.py
+        run: python3 -S Fast_Fetch/test_haz_accounts.py
+
       - name: 🧪 test_hubcdn_unwrap.py
         run: python3 -S Fast_Fetch/test_hubcdn_unwrap.py
 
