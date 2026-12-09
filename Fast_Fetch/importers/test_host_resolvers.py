@@ -4570,7 +4570,7 @@ class TestUnwrapMovieboxSubjectPlay(unittest.TestCase):
         self.assertEqual(verdict["final_url"],
                          "https://cdn.example/bt/480.mp4?sign=fake&t=1")
         self.assertEqual([s["label"] for s in verdict["sources"]],
-                         ["480p", "360p"])
+                         ["360p", "480p"])
         self.assertEqual([(s["language"], s["url"]) for s in verdict["subtitles"]],
                          [("en", "https://cacdn.example/en.srt"),
                           ("ar", "https://cacdn.example/ar.srt")])

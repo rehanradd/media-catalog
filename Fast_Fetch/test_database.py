@@ -3910,6 +3910,23 @@ seg-00002.ts
             "freeNum": 999, "limited": False, "dash": [], "hls": [],
             "hasResource": True, "vipLocked": False,
             "playConfig": {"adFree": False, "maxResolution": 480}}}
+    _MOVIEBOX_DOWNLOAD = {
+        "code": 0, "message": "ok",
+        "data": {
+            "captions": [
+                {"delay": 0, "id": "c1", "lan": "en", "lanName": "English",
+                 "size": 1234, "url": "https://cacdn.example/en.srt"}],
+            "downloads": [
+                {"format": "MP4", "id": "d480", "resolution": 480,
+                 "size": "979275210",
+                 "url": "https://bcdnxw.example/bt/aaa.mp4?sign=s1&t=1",
+                 "vipLocked": False},
+                {"format": "MP4", "id": "d1080", "resolution": 1080,
+                 "size": "3466489425",
+                 "url": "https://bcdnxw.example/resource/bbb.mp4?sign=s2&t=1",
+                 "vipLocked": False}],
+            "freeNum": 999, "limited": False, "hasResource": True,
+            "vipLocked": False}}
 
     def test_moviebox_unwrap_picks_the_highest_free_mp4(self):
         """Session 104b: detail API for the subjectId, play API with
@@ -3936,6 +3953,13 @@ seg-00002.ts
                     "?id=7723849637673029968&type=/movie/detail&detailSe=&detailEp=&lang=en")
                 return (200, json.dumps(self._MOVIEBOX_PLAY).encode(),
                         {}, url)
+            if "/wefeed-h5api-bff/subject/download" in url:
+                self.assertEqual(
+                    headers.get("Referer"),
+                    "https://123moviesfree.club/movies/dhurandhar-hindi-iRsvvgqjzc9"
+                    "?id=7723849637673029968&type=/movie/detail&detailSe=&detailEp=&lang=en")
+                return (200, json.dumps(self._MOVIEBOX_DOWNLOAD).encode(),
+                        {}, url)
             if "bbb.mp4" in url:
                 self.assertIn("Range", headers)
                 return (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
@@ -3954,6 +3978,12 @@ seg-00002.ts
         self.assertEqual(
             [item["label"] for item in verdict["sources"]],
             ["480p", "1080p"])
+        self.assertEqual(
+            [(item["language"], item["url"]) for item in verdict["subtitles"]],
+            [("en", "https://cacdn.example/en.srt")])
+        self.assertEqual(
+            [item["label"] for item in verdict["downloads"]],
+            ["1080p", "480p"])
 
     def test_moviebox_unwrap_all_vip_locked_is_unknown(self):
         """themoviebox's 1080p is vipLocked with an empty URL and its

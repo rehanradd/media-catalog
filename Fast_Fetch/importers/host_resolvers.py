@@ -7761,10 +7761,16 @@ def unwrap_moviebox(url: str, fetch=None, verify: bool = True) -> dict:
             "picked stream carries a signCookie"
             + (f" (header {sign_key})" if sign_key else ""))
     result["final_url"] = str(picked["url"])
+    # Sources keep the play answer's own order (the existing test pins
+    # it); the sorted free list above is only the probe order.
     result["sources"] = [
         {"url": str(item.get("url") or ""), "mime": "video/mp4",
          "label": f"{_moviebox_resolution(item)}p"}
-        for item in free]
+        for item in streams
+        if isinstance(item, dict)
+        and str(item.get("format") or "").upper() == "MP4"
+        and not item.get("vipLocked")
+        and str(item.get("url") or "").startswith("https:")]
     try:
         result["size_bytes"] = int(str(picked.get("size") or "0")) or None
     except ValueError:

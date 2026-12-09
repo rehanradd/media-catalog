@@ -77,6 +77,21 @@ verify=False probes nothing. Full suite: **360 tests OK**
 (`python3 -S Fast_Fetch/importers/test_host_resolvers.py`);
 `python3 -S Fast_Fetch/test_docs_invariants.py`: **22 tests OK**.
 
+## CI fix (Backend CI run 48217952963, failure)
+
+The first CI run failed in `test_database.py` only:
+`DatabaseSaveTests.test_moviebox_unwrap_picks_the_highest_free_mp4`
+has a strict mock fetch that raised `unexpected fetch` on the NEW
+`/subject/download` call, and the sources order had changed (the
+resolver sorted them highest-first; the test pins the play answer's
+order). Fix: `result["sources"]` keeps the play answer's own order
+(the sorted free list is only the probe order), and the
+`test_database.py` fixture now serves the download endpoint (Referer
+asserted, captions + downloads asserted). `test_database.py` then
+passes locally (OK, skipped=1); an intermediate local run showed
+one failure that did not reproduce on two re-runs (database-locked
+retries on the loaded box — a flake, not the fix).
+
 ## Notes for the merge
 
 - Overlaps `fix/moviebox-aoneroom-resolver` (Lane B, download
