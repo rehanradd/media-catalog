@@ -155,3 +155,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
 - **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
 - **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the ssrmovies linkszilla session (rebase onto 6850b376), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
+- **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
+- **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.

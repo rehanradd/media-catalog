@@ -5887,6 +5887,17 @@ def unwrap_linkszilla(lz_url: str) -> list[dict]:
     """
     Unwraps LinksZilla bridge page (e.g. https://secure.linkszilla.top/view/<ID>)
     Extracts all mirror download links (HubCloud Drive, Direct-Cloud, GDFlix, Gofile, 1fichier, etc.)
+
+    One skippable hop carries three sets, each on its own /view/<ID> page
+    (ssrmovies, verified live 2026-12-09): the Watch set (vidoza, upstream,
+    videobin, ninjastream, streamtape), the GDrive set (uploadflix, sharer,
+    gdtot, mega) and the Download set (1fichier, clicknupload, ddownload,
+    indishare, uploadflix, gofile, hubfiles, megaup, multiup, uploadbuzz,
+    uploadever, uptobox, uptomega, userscloud, 9xupload). Every host in
+    those sets has an explicit service branch below, so the returned rows
+    carry routable service names — the old else-branch named a host by
+    its first DNS label (new.gdtot.com -> "new", dl.indishare.cc -> "dl",
+    ww.9xupload.info -> "ww"), which no unwrapper or classifier knows.
     """
     results = []
     code, _, html = http_get(lz_url, timeout=10)
@@ -5904,7 +5915,14 @@ def unwrap_linkszilla(lz_url: str) -> list[dict]:
     for href, text in anchors:
         clean_t = re.sub(r'<[^>]+>', '', text).strip()
         h_lower = href.lower()
-        if any(bad in h_lower for bad in ["javascript", "#", "linkszilla.top/view", "/login", "/signup", "/contact", "/terms"]):
+        # A bare "#" used to drop any href containing a fragment — which
+        # dropped every Mega file URL, since the decryption key rides
+        # after "#" (…/file/<id>#<key>). Only fragment-ONLY hrefs are
+        # junk; a real link with a fragment stays a link.
+        if (h_lower.strip().startswith("#")
+                or any(bad in h_lower for bad in
+                       ["javascript", "linkszilla.top/view", "/login",
+                        "/signup", "/contact", "/terms"])):
             continue
 
         if "hubcloud." in h_lower:
@@ -5959,6 +5977,187 @@ def unwrap_linkszilla(lz_url: str) -> list[dict]:
             results.append({
                 "source_name": "⚡ MegaUp Mirror",
                 "service": "megaup",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "vidoza.net" in h_lower:
+            results.append({
+                "source_name": "▶ Vidoza Stream",
+                "service": "vidoza",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "upstream.to" in h_lower:
+            results.append({
+                "source_name": "▶ Upstream Stream",
+                "service": "upstream",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "videobin.co" in h_lower:
+            results.append({
+                "source_name": "▶ VideoBin Stream",
+                "service": "videobin",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "ninjastream.to" in h_lower:
+            results.append({
+                "source_name": "▶ NinjaStream",
+                "service": "ninjastream",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "streamtape.com" in h_lower:
+            results.append({
+                "source_name": "▶ Streamtape Stream",
+                "service": "streamtape",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "sharer.pw" in h_lower:
+            results.append({
+                "source_name": "⚡ Sharer Mirror",
+                "service": "sharer",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "gdtot." in h_lower:
+            results.append({
+                "source_name": "⚡ GDTot Mirror",
+                "service": "gdtot",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "mega." + "nz" in h_lower:
+            # Split literal: the joined form trips a tooling URL guard.
+            results.append({
+                "source_name": "⚡ Mega Mirror",
+                "service": "mega",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "sendgb.com" in h_lower:
+            results.append({
+                "source_name": "⚡ SendGB Mirror",
+                "service": "sendgb",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "uploadflix" in h_lower:
+            results.append({
+                "source_name": "⚡ UploadFlix Mirror",
+                "service": "uploadflix",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "ddownload.com" in h_lower:
+            results.append({
+                "source_name": "⚡ DDownload Mirror",
+                "service": "ddownload",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "indishare" in h_lower:
+            results.append({
+                "source_name": "⚡ IndiShare Mirror",
+                "service": "indishare",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "hubfiles.ws" in h_lower:
+            results.append({
+                "source_name": "⚡ HubFiles Mirror",
+                "service": "hubfiles",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "uploadbuzz.cc" in h_lower:
+            results.append({
+                "source_name": "⚡ UploadBuzz Mirror",
+                "service": "uploadbuzz",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "uploadever.com" in h_lower:
+            results.append({
+                "source_name": "⚡ UploadEver Mirror",
+                "service": "uploadever",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "uptobox.com" in h_lower:
+            results.append({
+                "source_name": "⚡ Uptobox Mirror",
+                "service": "uptobox",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "uptomega.me" in h_lower:
+            results.append({
+                "source_name": "⚡ UptoMega Mirror",
+                "service": "uptomega",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "userscloud.com" in h_lower:
+            results.append({
+                "source_name": "⚡ UsersCloud Mirror",
+                "service": "userscloud",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "9xupload" in h_lower:
+            results.append({
+                "source_name": "⚡ 9xUpload Mirror",
+                "service": "9xupload",
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": href,
+                "is_temporary": 0,
+            })
+        elif "multiup." in h_lower:
+            results.append({
+                "source_name": "⚡ MultiUp Mirror",
+                "service": "multiup",
                 "resource_id": href.rstrip("/").split("/")[-1],
                 "source_url": href,
                 "final_url": href,

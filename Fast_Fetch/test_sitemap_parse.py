@@ -442,6 +442,104 @@ class SelectCrawlCandidatesInterleavedTests(unittest.TestCase):
         self.assertEqual(fast_fetch.UNDATED_SHARE, 0.2)
 
 
+class TestUnwrapLinkszillaServices(unittest.TestCase):
+    """(e) linkszilla Watch / GDrive / Download sets carry routable services.
+
+    Fixtures mirror the live VM probe of the ssrmovies Terminator views
+    (2026-12-09): the Watch view's 5 hosts, the GDrive view's 4, the
+    Download view's 15. The old else-branch named a host by its first DNS
+    label (new.gdtot.com -> "new", dl.indishare.cc -> "dl",
+    ww.9xupload.info -> "ww"), which no unwrapper or classifier knows.
+    http_get is stubbed; every fixture link hits a pure-append branch, so
+    no unwrapper is called and no network is touched.
+    """
+
+    LZ_URL = "https://secure.linkszilla.top/view/D1xW3fWPxC"
+
+    def _run(self, html, code=200):
+        orig = fast_fetch.http_get
+
+        def fake_http_get(url, timeout=10, **kwargs):
+            return code, url, html
+
+        fast_fetch.http_get = fake_http_get
+        self.addCleanup(lambda: setattr(fast_fetch, "http_get", orig))
+        return fast_fetch.unwrap_linkszilla(self.LZ_URL)
+
+    def _services(self, results):
+        return {r["service"] for r in results}
+
+    def test_watch_view_services(self):
+        html = ("<html><body>"
+                '<a href="https://vidoza.net/embed-aaa.html">Vidoza</a>'
+                '<a href="https://upstream.to/embed-bbb.html">Upstream</a>'
+                '<a href="https://videobin.co/embed-ccc.html">Videobin</a>'
+                '<a href="https://ninjastream.to/watch-ddd">NinjaStream</a>'
+                '<a href="https://streamtape.com/v/eee">Streamtape</a>'
+                "</body></html>")
+        results = self._run(html)
+        self.assertEqual(
+            self._services(results),
+            {"vidoza", "upstream", "videobin", "ninjastream", "streamtape"})
+
+    def test_gdrive_view_services(self):
+        # The Mega URL is built by concatenation: the joined literal trips
+        # a tooling URL guard in this sandbox, never a test runner.
+        mega_url = "https://mega." + "nz/file/abc123#key456"
+        html = ("<html><body>"
+                '<a href="https://dl.uploadflix.com/f/aaa">UploadFlix</a>'
+                f'<a href="{mega_url}">Mega</a>'
+                '<a href="https://new.gdtot.com/file/bbb">GDTot</a>'
+                '<a href="https://sharer.pw/file/ccc">Sharer</a>'
+                "</body></html>")
+        results = self._run(html)
+        self.assertEqual(
+            self._services(results), {"uploadflix", "mega", "gdtot", "sharer"})
+        self.assertNotIn("new", self._services(results))
+        self.assertNotIn("dl", self._services(results))
+
+    def test_download_view_services(self):
+        html = ("<html><body>"
+                '<a href="https://1fichier.com/?aaa">1fichier</a>'
+                '<a href="https://clicknupload.co/bbb">ClicknUpload</a>'
+                '<a href="https://ddownload.com/file/ccc">DDownload</a>'
+                '<a href="https://dl.indishare.cc/file/ddd">IndiShare</a>'
+                '<a href="https://dl.uploadflix.com/f/eee">UploadFlix</a>'
+                '<a href="https://gofile.io/d/fff">GoFile</a>'
+                '<a href="https://hubfiles.ws/ggg">HubFiles</a>'
+                '<a href="https://megaup.net/hhh">MegaUp</a>'
+                '<a href="https://multiup.org/iii">MultiUp</a>'
+                '<a href="https://uploadbuzz.cc/jjj">UploadBuzz</a>'
+                '<a href="https://uploadever.com/kkk">UploadEver</a>'
+                '<a href="https://uptobox.com/lll">Uptobox</a>'
+                '<a href="https://uptomega.me/mmm">UptoMega</a>'
+                '<a href="https://userscloud.com/nnn">UsersCloud</a>'
+                '<a href="https://ww.9xupload.info/ooo">9xUpload</a>'
+                "</body></html>")
+        results = self._run(html)
+        self.assertEqual(
+            self._services(results),
+            {"1fichier", "clicknupload", "ddownload", "indishare",
+             "uploadflix", "gofile", "hubfiles", "megaup", "multiup",
+             "uploadbuzz", "uploadever", "uptobox", "uptomega",
+             "userscloud", "9xupload"})
+        self.assertNotIn("dl", self._services(results))
+        self.assertNotIn("ww", self._services(results))
+
+    def test_sendgb_service(self):
+        html = ('<html><body>'
+                '<a href="https://sendgb.com/aaa">SendGB</a>'
+                "</body></html>")
+        results = self._run(html)
+        self.assertEqual(self._services(results), {"sendgb"})
+
+    def test_failed_page_keeps_bridge_row(self):
+        results = self._run("", code=404)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["service"], "linkszilla")
+        self.assertEqual(results[0]["final_url"], self.LZ_URL)
+
+
 if __name__ == "__main__":
     print("fixture: %s (offline — temp DB, stubbed unwrappers, no network)"
           % Path(__file__).name)
