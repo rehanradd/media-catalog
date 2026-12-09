@@ -390,5 +390,53 @@ class TestLinksddrWiring(unittest.TestCase):
         self.assertEqual(len(results), 3)
 
 
+class TestOldSignatureSubclassCompatibility(unittest.TestCase):
+    """A client subclass written against the pre-gate signature (no
+    ``post_title`` parameter) must keep working — and the gate must still
+    run on its output. This is the test_db08_projection_gaps.py doubles'
+    shape: ``unwrap_linkskeep(self, lk_url)`` with one argument."""
+
+    def test_linkskeep_old_signature_still_gated(self):
+        class _OldClient:
+            def unwrap_linkskeep(self, lk_url):
+                return [
+                    _mirror("https://megaup.net/x/Drishyam.2024.1080p.mkv"),
+                    _mirror("https://megaup.net/x/Wrong.Title.2024.720p.mkv"),
+                    _mirror("https://gofile.io/d/v7tgsM6k", service="gofile"),
+                ]
+
+        kept = import_bolly4u._unwrap_linkskeep(
+            _OldClient(), "https://new2.linkskeep.lat/view/X",
+            "Drishyam")
+        self.assertEqual(
+            [m["source_url"] for m in kept],
+            ["https://megaup.net/x/Drishyam.2024.1080p.mkv",
+             "https://gofile.io/d/v7tgsM6k"])
+
+    def test_linksddr_old_signature_still_gated(self):
+        class _OldClient:
+            def unwrap_linksddr(self, bridge_url):
+                return [
+                    _mirror("https://megaup.net/x/Blackwater.2007.1080p.mkv"),
+                    _mirror("https://megaup.net/x/Other.Film.2024.720p.mkv"),
+                ]
+
+        kept = import_9xmovies._unwrap_linksddr(
+            _OldClient(), "https://linksddr.com/view/X", "Blackwater")
+        self.assertEqual(
+            [m["source_url"] for m in kept],
+            ["https://megaup.net/x/Blackwater.2007.1080p.mkv"])
+
+    def test_unrelated_type_error_is_not_swallowed(self):
+        class _BrokenClient:
+            def unwrap_linkskeep(self, lk_url, post_title=None):
+                raise TypeError("boom inside the unwrap")
+
+        with self.assertRaises(TypeError):
+            import_bolly4u._unwrap_linkskeep(
+                _BrokenClient(), "https://new2.linkskeep.lat/view/X",
+                "Drishyam")
+
+
 if __name__ == "__main__":
     unittest.main()

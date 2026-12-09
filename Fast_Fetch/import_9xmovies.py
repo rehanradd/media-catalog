@@ -100,6 +100,25 @@ def _load_protector_filename_filter():
         return None
 
 
+def _unwrap_linksddr(client, bridge_url: str, post_title: str | None) -> list[dict]:
+    """Unwrap a linksddr bridge with the post title when the client's
+    signature accepts it. A client subclass written against the pre-gate
+    signature rejects the keyword: it gets the bare call instead, and the
+    gate is applied here to its output, so the check runs either way and
+    no subclass breaks. Any other TypeError is re-raised, not swallowed."""
+    try:
+        return client.unwrap_linksddr(bridge_url, post_title=post_title)
+    except TypeError as exc:
+        if "post_title" not in str(exc):
+            raise
+        sources = client.unwrap_linksddr(bridge_url)
+        if post_title:
+            _filter = _load_protector_filename_filter()
+            if _filter is not None:
+                sources = _filter(post_title, sources)
+        return sources
+
+
 class NineXMoviesClient:
     """HTTP client with cookie management and bridge unwrapping capabilities."""
 
@@ -958,7 +977,7 @@ def scrape_post_item(
             sources = []
 
             if bridge_url and unwrap_bridges:
-                sources = client.unwrap_linksddr(bridge_url, post_title=clean_title)
+                sources = _unwrap_linksddr(client, bridge_url, clean_title)
 
             # Zero Data Loss: Preserve gateway mirror if unwrap yields 0 or unwrap is disabled
             if not sources and bridge_url:
