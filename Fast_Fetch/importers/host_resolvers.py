@@ -519,7 +519,7 @@ JS_STRING_ESCAPE_RE = re.compile(r"\\([\\'])")
 MD_FIELD_RE = re.compile(r'MDCore\.(\w+)\s*=\s*"([^"]*)"')
 MD_ARRAY_RE = re.compile(r"MDCore\.(\w+)\s*=\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])")
 SIGNED_QUERY_KEYS = frozenset({"s", "t", "sig", "signature", "token", "auth_key", "_t",
-                               "e", "expires", "exp"})
+                               "e", "expires", "exp", "st"})
 
 # pkembed publishes the file as `<source>` tags inside a fluidPlayer() call.
 PK_SOURCE_TAG_RE = re.compile(r"<source\b[^>]*>", re.I)
@@ -595,6 +595,8 @@ SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
 SERVICE_LPLAYGO = "lplaygo"
 SERVICE_NEXUS = "nexus"
+
+SERVICE_MOVIEZZWAPHD = "moviezzwaphd"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -7136,6 +7138,140 @@ def unwrap_argon(embed_url: str, fetch=None, verify: bool = True,
         result["notes"].append(probe["reason"])
     return result
 
+# moviezzwaphd.xyz — MoviezWap direct MP4 (signed, expiring)
+# ---------------------------------------------------------------------------
+
+#: The per-quality hop on a MoviezWap post page: /dwload.php?file=<id>.
+MOVIEZZWAP_DWLOAD_RE = re.compile(
+    r"""href=["'](/dwload\.php\?file=[0-9]+)["']""", re.I)
+#: The second hop on a dwload page: /download.php?file=<id>.
+MOVIEZZWAP_DOWNLOAD_HREF_RE = re.compile(
+    r"""href=["'](/download\.php\?file=[0-9]+)["']""", re.I)
+#: The direct file href on a download.php page: a moviezzwaphd host, an
+#: .mp4 path that carries literal spaces (the category folder is e.g.
+#: "Telugu (2026) Movies"), signed ?st=<token>&e=<epoch>.
+MOVIEZZWAPHD_MP4_RE = re.compile(
+    r"""href=["'](https?://[A-Za-z0-9.-]*moviezzwaphd\.[A-Za-z0-9.-]+/[^"'<>]+?\.mp4\?[^"'<>]*)["']""",
+    re.I)
+#: Quality label carried in the file name: ...-320p-HQ.mp4, ...-480p-HQ.mp4.
+MOVIEZZWAPHD_QUALITY_RE = re.compile(r"""-(\d{3,4}p)[-.]""", re.I)
+
+
+def _moviezzwap_file_id(url: str) -> str:
+    """The file=<id> of a dwload/download URL, or "" when it has none."""
+    try:
+        ids = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(url or "").query).get("file") or []
+    except Exception:
+        return ""
+    return ids[0] if ids and ids[0].isdigit() else ""
+
+
+def is_moviezzwaphd_url(url: str) -> bool:
+    """True for a MoviezWap hop URL or a direct moviezzwaphd .mp4 URL.
+
+    The site domain rotates (moviezwap.tours served the traced chain;
+    the file host answered a bare-UA probe with a 301 to moviezwap.yachts),
+    so the match is on the family name + the hop path shape, never on one
+    literal domain. The file host's subdomain rotates per file too
+    (10g1, 10g4 seen for two qualities of one title), so it is matched
+    the same way and read off the page at resolve time.
+    """
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+    except Exception:
+        return False
+    host = (parts.hostname or "").lower()
+    path = parts.path or ""
+    if "moviezzwaphd" in host:
+        return path.lower().endswith(".mp4")
+    if "moviezwap" not in host:
+        return False
+    return path in ("/dwload.php", "/download.php") and bool(
+        _moviezzwap_file_id(url))
+
+
+def _moviezzwaphd_quote(url: str) -> str:
+    """Percent-encode a moviezzwaphd file URL's path (it carries literal spaces).
+
+    The query is already encoded by the host and is left untouched, so the
+    signature is never double-encoded.
+    """
+    parts = urllib.parse.urlsplit(url or "")
+    path = urllib.parse.quote(parts.path or "", safe="/%")
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
+def unwrap_moviezzwaphd(url: str, fetch=None, verify: bool = True,
+                        referer: str | None = None) -> dict:
+    """
+    MoviezWap link -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Modern Missamma
+    2026 post, file ids 85224/85225): the post page carries one
+    /dwload.php?file=<id> per quality; GET it (200) and read the
+    /download.php?file=<id> link; GET that (200) and read the direct
+    .mp4 href on a moviezzwaphd host, signed ?st=<token>&e=<epoch>
+    (e is an absolute epoch, ~19 h out at mint). The subdomain rotates
+    per file and is read off the page, never stored. The file answers
+    Range bytes=0-511 with 206 video/mp4 (ftypisom) — but only with a
+    full browser UA: the short "Mozilla/5.0" UA answers 301 to the site
+    root, so the probe goes through the module's default fetch, whose
+    USER_AGENT is a full Chrome string. The signed URL is a result,
+    never stored durably; the resolver re-resolves on every press.
+    A direct moviezzwaphd .mp4 URL skips the page hops and probes directly.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_MOVIEZZWAPHD, url)
+    _withheld_referrer(result, referer)
+    if not is_moviezzwaphd_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a moviezwap hop or moviezzwaphd file URL")
+        return result
+    entry = result["embed_url"]
+    parts = urllib.parse.urlsplit(entry)
+    host = (parts.hostname or "").lower()
+    if "moviezzwaphd" in host:
+        link = _moviezzwaphd_quote(entry)
+    else:
+        if parts.path == "/dwload.php":
+            status, body, _headers, _final = fetch(entry)
+            if status != 200:
+                result["status"] = ("dead" if status in (404, 410)
+                                    else "blocked" if status in (401, 403, 429)
+                                    else "unknown")
+                result["notes"].append(f"dwload page HTTP {status}")
+                return result
+            hop = MOVIEZZWAP_DOWNLOAD_HREF_RE.search(_page_text(body))
+            if not hop:
+                result["status"] = "unknown"
+                result["notes"].append("dwload page carries no download link")
+                return result
+            entry = urllib.parse.urljoin(entry, hop.group(1))
+        status, body, _headers, _final = fetch(entry)
+        if status != 200:
+            result["status"] = ("dead" if status in (404, 410)
+                                else "blocked" if status in (401, 403, 429)
+                                else "unknown")
+            result["notes"].append(f"download page HTTP {status}")
+            return result
+        hrefs = MOVIEZZWAPHD_MP4_RE.findall(_page_text(body))
+        if not hrefs:
+            result["status"] = "unknown"
+            result["notes"].append("download page carries no direct file link")
+            return result
+        link = _moviezzwaphd_quote(hrefs[0])
+    result["final_url"] = link
+    filename = urllib.parse.unquote(
+        urllib.parse.urlsplit(link).path.rstrip("/").split("/")[-1] or "")
+    quality = MOVIEZZWAPHD_QUALITY_RE.search(filename)
+    result["quality"] = quality.group(1) if quality else ""
+    result["sources"] = [{"url": link, "mime": "", "label": filename}]
+    _expires_at, result["expires_in"] = expiry_from_url(link)
+    result["signed_params"] = sorted(signature_params(link))
+    return _finish_media(result, fetch, verify)
+
 
 # ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
@@ -8441,6 +8577,8 @@ SERVICE_RESOLVERS = (
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_LPLAYGO, is_lplaygo_url, unwrap_lplaygo),
     (SERVICE_NEXUS, is_nexus_embed, unwrap_nexus),
+
+    (SERVICE_MOVIEZZWAPHD, is_moviezzwaphd_url, unwrap_moviezzwaphd),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -8478,6 +8616,8 @@ RESOLVER_BY_SERVICE = {
     SERVICE_FILESDL: unwrap_filesdl,
     SERVICE_LPLAYGO: unwrap_lplaygo,
     SERVICE_NEXUS: unwrap_nexus,
+
+    SERVICE_MOVIEZZWAPHD: unwrap_moviezzwaphd,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

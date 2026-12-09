@@ -3205,6 +3205,164 @@ class TestUnwrapNexus(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# moviezzwaphd.xyz (2026-12-09, get-everything §2B item 13 / §6B item 20):
+# MoviezWap direct MP4 — post -> dwload.php -> download.php -> signed .mp4.
+#
+# Fixtures follow the live Modern Missamma (2026) trace (file ids
+# 85224/85225, 320p/480p) with an invented st token and a dynamic expiry
+# (~19 h out, as minted live); no real token, no real file.
+# ---------------------------------------------------------------------------
+
+MZW_EXP = int(time.time()) + 19 * 3600
+MZW_DWLOAD = "https://www.moviezwap.tours/dwload.php?file=85224"
+MZW_DOWNLOAD = "https://www.moviezwap.tours/download.php?file=85224"
+MZW_MP4_RAW = ("https://10g1.moviezzwaphd.xyz/Telugu (2026) Movies/"
+               "Modern-Missamma-(2026)-Telugu-ORG/"
+               "Modern-Missamma-(2026)-Telugu-ORG-HDRip-320p-HQ.mp4"
+               f"?st=FAKETOKEN0123456789abcdef&e={MZW_EXP}")
+MZW_MP4 = ("https://10g1.moviezzwaphd.xyz/Telugu%20%282026%29%20Movies/"
+           "Modern-Missamma-%282026%29-Telugu-ORG/"
+           "Modern-Missamma-%282026%29-Telugu-ORG-HDRip-320p-HQ.mp4"
+           f"?st=FAKETOKEN0123456789abcdef&e={MZW_EXP}")
+MZW_FILENAME = "Modern-Missamma-(2026)-Telugu-ORG-HDRip-320p-HQ.mp4"
+MZW_DWLOAD_HTML = (
+    '<html><body><a href="/download.php?file=85224">'
+    '<b>Click to Go to Download Page</b></a></body></html>')
+MZW_DOWNLOAD_HTML = (
+    "<html><body><div class='cat'>Download Servers Below</div>"
+    f"<a href='{MZW_MP4_RAW}'>{MZW_FILENAME}</a></body></html>")
+
+
+class TestMoviezzwaphdRecognition(unittest.TestCase):
+    def test_hop_urls_and_direct_file_recognised(self):
+        self.assertTrue(hr.is_moviezzwaphd_url(MZW_DWLOAD))
+        self.assertTrue(hr.is_moviezzwaphd_url(MZW_DOWNLOAD))
+        self.assertTrue(hr.is_moviezzwaphd_url(MZW_MP4))
+        self.assertTrue(hr.is_moviezzwaphd_url(MZW_MP4_RAW))
+
+    def test_post_pages_and_other_hosts_refused(self):
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://www.moviezwap.tours/movie/Modern-Missamma-(2026)-Telugu-ORG.html"))
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://www.moviezwap.tours/category/Telugu-(2026)-Movies.html"))
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://www.moviezwap.tours/dwload.php"))
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://www.moviezwap.tours/dwload.php?file=abc"))
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://10g1.moviezzwaphd.xyz/Telugu%20Movies/index.html"))
+        self.assertFalse(hr.is_moviezzwaphd_url(
+            "https://example.com/dwload.php?file=85224"))
+
+
+class TestUnwrapMoviezzwaphd(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "dwload.php?file=85224": (200, MZW_DWLOAD_HTML,
+                                      {"content-type": "text/html"}),
+            "download.php?file=85224": (200, MZW_DOWNLOAD_HTML,
+                                        {"content-type": "text/html"}),
+            "moviezzwaphd.xyz": (
+                206, b"\x00\x00\x00\x20ftypisom",
+                {"content-type": "video/mp4",
+                 "content-range": "bytes 0-511/324009984"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_active_from_the_dwload_link(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "moviezzwaphd")
+        self.assertEqual(verdict["final_url"], MZW_MP4)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["quality"], "320p")
+        self.assertEqual(verdict["sources"][0]["label"], MZW_FILENAME)
+        self.assertEqual(verdict["size_bytes"], 324009984)
+        self.assertEqual(verdict["signed_params"], ["e", "st"])
+        self.assertAlmostEqual(verdict["expires_in"], MZW_EXP - int(time.time()),
+                               delta=5)
+
+    def test_the_path_spaces_are_percent_encoded_in_the_final_url(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch)
+        self.assertNotIn(" ", verdict["final_url"])
+        self.assertIn("%20", verdict["final_url"])
+        self.assertIn("%282026%29", verdict["final_url"])
+
+    def test_a_download_link_skips_the_dwload_hop(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_moviezzwaphd(MZW_DOWNLOAD, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], MZW_MP4)
+        self.assertFalse(any("dwload.php" in u for u, _h, _m in fetch.calls))
+
+    def test_a_direct_file_url_probes_without_any_page_fetch(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_moviezzwaphd(MZW_MP4, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], MZW_MP4)
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_page_failure_shapes(self):
+        for page_key, note in (
+                ("dwload.php?file=85224", "dwload page HTTP"),
+                ("download.php?file=85224", "download page HTTP")):
+            for status, expected in ((404, "dead"), (410, "dead"),
+                                     (403, "blocked"), (429, "blocked"),
+                                     (500, "unknown")):
+                fetch = self.scripted(**{page_key: (status, b"", {})})
+                verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch)
+                self.assertEqual(verdict["status"], expected, status)
+                self.assertIn(f"{note} {status}", json.dumps(verdict["notes"]))
+
+    def test_a_dwload_page_with_no_download_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "dwload.php?file=85224": (200, "<html><body>no link</body></html>", {})})
+        verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no download link", json.dumps(verdict["notes"]))
+
+    def test_a_download_page_with_no_file_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "download.php?file=85224": (200, "<html><body>no file</body></html>", {})})
+        verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no direct file link", json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_the_href(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_moviezzwaphd(MZW_DWLOAD, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], MZW_MP4)
+        self.assertEqual(len(fetch.calls), 2)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_default_user_agent_stays_a_full_browser_string(self):
+        # Measured 2026-12-09: the short "Mozilla/5.0" UA answers 301 to
+        # the site root while the full Chrome UA answers 206, so the
+        # probe relies on the transport default — pin it here.
+        self.assertTrue(hr.USER_AGENT.startswith("Mozilla/5.0 ("))
+        self.assertIn("Chrome/", hr.USER_AGENT)
+
+    def test_a_non_moviezwap_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_moviezzwaphd("https://example.com/dwload.php?file=1",
+                                         fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a moviezwap hop", json.dumps(verdict["notes"]))
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("moviezzwaphd"),
+                         hr.unwrap_moviezzwaphd)
+        self.assertTrue(any(
+            pred(MZW_DWLOAD) and fn is hr.unwrap_moviezzwaphd
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a
