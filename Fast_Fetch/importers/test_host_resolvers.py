@@ -1266,6 +1266,130 @@ class TestVidboltUnpack(unittest.TestCase):
             self.assertEqual(kw["timeout"], hr.VIDBOLT_FETCH_TIMEOUT_SECONDS)
             self.assertEqual(kw["transport_retries"], hr.VIDBOLT_FETCH_RETRIES)
 
+    def test_resolve_uses_the_proven_shape(self):
+        # Netcap rollout §7: /api/resolve?type=movie&id=<tmdb>&hevc=0 with
+        # the PLAYER URL as Referer (the homepage Referer 404s the player
+        # route; the resolve call needs the player page as its referer).
+        api_resp = json.dumps({
+            "stream": {
+                "server": "orion",
+                "sources": [
+                    {"url": "https://cdn.example.com/stream.m3u8", "kind": "hls", "quality": "1080p"}
+                ]
+            }
+        }).encode("utf-8")
+        fetch = scripted_fetch({
+            "api/resolve": (200, api_resp, {"content-type": "application/json"}),
+            "stream.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3", {"content-type": "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_vidbolt("https://vidbolt.xyz/movie/550", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        api_call = fetch.calls[0]
+        self.assertIn("type=movie&id=550&hevc=0", api_call[0])
+        self.assertEqual(api_call[1].get("Referer"), "https://vidbolt.xyz/movie/550")
+        self.assertIn("vidbolt server orion", json.dumps(verdict["notes"]))
+
+    def test_tv_resolve_shape(self):
+        api_resp = json.dumps({
+            "stream": {
+                "server": "orion",
+                "sources": [
+                    {"url": "https://cdn.example.com/stream.m3u8", "kind": "hls", "quality": "1080p"}
+                ]
+            }
+        }).encode("utf-8")
+        fetch = scripted_fetch({
+            "api/resolve": (200, api_resp, {"content-type": "application/json"}),
+            "stream.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3", {"content-type": "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_vidbolt("https://vidbolt.xyz/tv/194718/2/5", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        api_call = fetch.calls[0]
+        self.assertIn("type=tv&id=194718&season=2&episode=5&hevc=0", api_call[0])
+        self.assertEqual(api_call[1].get("Referer"), "https://vidbolt.xyz/tv/194718/2/5")
+
+    def test_resolve_403_is_blocked(self):
+        # The live answer from the Mumbai VM (re-probed 2026-12-09): the
+        # Cloudflare block, not a dead title.
+        fetch = scripted_fetch({
+            "api/resolve": (403, b"", {"content-type": "text/html"}),
+        })
+        verdict = hr.unwrap_vidbolt("https://vidbolt.xyz/movie/550", fetch=fetch)
+        self.assertEqual(verdict["status"], "blocked")
+        self.assertIn("vidbolt api HTTP 403", json.dumps(verdict["notes"]))
+
+
+class TestVidboltInlineMaster(unittest.TestCase):
+    MASTER = (
+        "#EXTM3U\n#EXT-X-VERSION:3\n"
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",'
+        'URI="https://cdn.example.com/subs/en.vtt"\n'
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Arabic",LANGUAGE="ar",'
+        'URI="https://cdn.example.com/subs/ar.vtt"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,NAME="1080p Full HD",AUDIO="aac",SUBTITLES="subs"\n'
+        "https://cdn.example.com/media/abc123/index-1080p.m3u8\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,NAME="720p HD",AUDIO="aac",SUBTITLES="subs"\n'
+        "https://cdn.example.com/media/abc123/index-720p.m3u8\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480,NAME="480p SD",AUDIO="aac",SUBTITLES="subs"\n'
+        "/media/abc123/index-480p.m3u8\n")
+
+    def test_master_parses_variants_and_subtitles(self):
+        parsed = hr.vidbolt_parse_master(
+            self.MASTER, "https://cdn.example.com/media/abc123/index.m3u8")
+        self.assertEqual(
+            [(v["label"], v["bandwidth"], v["resolution"]) for v in parsed["variants"]],
+            [("1080p Full HD", 5000000, "1920x1080"),
+             ("720p HD", 2000000, "1280x720"),
+             ("480p SD", 800000, "854x480")])
+        # The relative variant URL resolves against the source URL.
+        self.assertEqual(parsed["variants"][2]["url"],
+                         "https://cdn.example.com/media/abc123/index-480p.m3u8")
+        self.assertEqual(parsed["subtitles"], [
+            {"language": "English", "url": "https://cdn.example.com/subs/en.vtt"},
+            {"language": "Arabic", "url": "https://cdn.example.com/subs/ar.vtt"}])
+
+    def test_empty_master_parses_to_nothing(self):
+        self.assertEqual(hr.vidbolt_parse_master(""), {"variants": [], "subtitles": []})
+        self.assertEqual(hr.vidbolt_parse_master("#EXTM3U\n"),
+                         {"variants": [], "subtitles": []})
+
+    def test_unwrap_carries_the_inline_master(self):
+        api_resp = json.dumps({
+            "stream": {
+                "server": "orion",
+                "sources": [{
+                    "url": "https://cdn.example.com/media/abc123/index.m3u8",
+                    "kind": "hls", "quality": "1080p", "master": self.MASTER,
+                }],
+                "freshUntil": int(time.time()) + 3600,
+            }
+        }).encode("utf-8")
+        fetch = scripted_fetch({
+            "api/resolve": (200, api_resp, {"content-type": "application/json"}),
+            "index.m3u8": (200, b"#EXTM3U\n#EXT-X-VERSION:3", {"content-type": "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_vidbolt("https://vidbolt.xyz/movie/550", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        # final_url stays the master handle; the variants ride along.
+        self.assertEqual(verdict["final_url"],
+                         "https://cdn.example.com/media/abc123/index.m3u8")
+        self.assertEqual(len(verdict["variants"]), 3)
+        self.assertEqual(verdict["variants"][0]["label"], "1080p Full HD")
+        self.assertEqual(len(verdict["subtitles"]), 2)
+        self.assertEqual(verdict["subtitles"][0]["language"], "English")
+        self.assertAlmostEqual(verdict["expires_in"], 3600, delta=5)
+
+    def test_fresh_until_shapes(self):
+        now = int(time.time())
+        self.assertAlmostEqual(
+            hr._vidbolt_fresh_seconds({"freshUntil": now + 600}), 600, delta=5)
+        self.assertAlmostEqual(
+            hr._vidbolt_fresh_seconds({"freshUntil": (now + 600) * 1000}), 600, delta=5)
+        self.assertAlmostEqual(
+            hr._vidbolt_fresh_seconds({"freshUntil": str(now + 600)}), 600, delta=5)
+        self.assertIsNone(hr._vidbolt_fresh_seconds({"freshUntil": "soon"}))
+        self.assertIsNone(hr._vidbolt_fresh_seconds({}))
+
 
 class TestVibuxerUnpack(unittest.TestCase):
     def test_full_chain_active(self):

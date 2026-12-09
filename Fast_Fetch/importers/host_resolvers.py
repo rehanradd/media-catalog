@@ -2964,13 +2964,104 @@ def unwrap_vibuxer(embed_url: str, fetch=None, verify: bool = True,
     return _finish_media(result, fetch, verify)
 
 
+#: One variant line of an inline HLS master playlist: the
+#: `#EXT-X-STREAM-INF:` attributes, then the variant URL on the next line.
+VIDBOLT_MASTER_STREAM_RE = re.compile(
+    r"""#EXT-X-STREAM-INF:([^\n]*)\n([^\s#][^\n]*)""")
+#: One subtitle rendition line of an inline HLS master playlist.
+VIDBOLT_MASTER_SUB_RE = re.compile(
+    r"""#EXT-X-MEDIA:TYPE=SUBTITLES,([^\n]*)""")
+
+
+def vidbolt_parse_master(master: str, base_url: str = "") -> dict:
+    """``{"variants": [...], "subtitles": [...]}`` from an inline HLS master.
+
+    The resolve response embeds the whole master playlist (variants +
+    subtitle renditions) in ``stream.sources[0].master``, so the client
+    never fetches the ``.m3u8`` first. Variant URLs are resolved against
+    ``base_url`` (the source URL) when relative. A master that parses to
+    nothing yields empty lists, never an exception.
+    """
+    variants: list[dict] = []
+    subtitles: list[dict] = []
+    text = master if isinstance(master, str) else ""
+    for match in VIDBOLT_MASTER_STREAM_RE.finditer(text):
+        attrs, url = match.group(1), match.group(2).strip()
+        bandwidth = re.search(r"BANDWIDTH=(\d+)", attrs)
+        resolution = re.search(r"RESOLUTION=(\d+x\d+)", attrs)
+        name = re.search(r"""NAME="([^"]*)\"""", attrs)
+        height = ""
+        if resolution:
+            height = resolution.group(1).split("x")[-1]
+        label = (name.group(1) if name else "") or (
+            f"{height}p" if height else "HLS")
+        variants.append({
+            "url": urllib.parse.urljoin(base_url, url),
+            "mime": "application/vnd.apple.mpegurl",
+            "label": label,
+            "bandwidth": int(bandwidth.group(1)) if bandwidth else 0,
+            "resolution": resolution.group(1) if resolution else "",
+        })
+    for match in VIDBOLT_MASTER_SUB_RE.finditer(text):
+        attrs = match.group(1)
+        name = re.search(r"""NAME="([^"]*)\"""", attrs)
+        uri = re.search(r"""URI="([^"]*)\"""", attrs)
+        if uri:
+            subtitles.append({
+                "language": name.group(1) if name else "",
+                "url": urllib.parse.urljoin(base_url, uri.group(1)),
+            })
+    return {"variants": variants, "subtitles": subtitles}
+
+
+def _vidbolt_fresh_seconds(stream: dict) -> int | None:
+    """Seconds until ``freshUntil``, or None when it is absent/unparseable.
+
+    Accepts an epoch (seconds or milliseconds), a digit string, or an
+    ISO-8601 timestamp; anything else is None, never an exception.
+    """
+    raw = (stream or {}).get("freshUntil", (stream or {}).get("fresh_until"))
+    if raw is None or raw == "":
+        return None
+    try:
+        if isinstance(raw, (int, float)):
+            epoch = float(raw)
+        elif str(raw).strip().isdigit():
+            epoch = float(str(raw).strip())
+        else:
+            epoch = datetime.fromisoformat(
+                str(raw).strip().replace("Z", "+00:00")).timestamp()
+        if epoch > 1e12:
+            epoch /= 1000.0
+        return max(0, int(epoch - time.time()))
+    except Exception:
+        return None
+
+
 def unwrap_vidbolt(url: str, fetch=None, verify: bool = True,
                    referer: str | None = None) -> dict:
     """
     Embed or movie/tv URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
 
-    Vidbolt resolves streams via JSON API: /api/resolve?type=<movie|tv>&id=<tmdb_id>[&season=S&episode=E].
-    The API returns HLS sources and subtitles.
+    Vidbolt resolves streams via JSON API (netcap rollout §7, proven live
+    from Frankfurt; BLOCKED from the Mumbai VM — the homepage and the
+    resolve endpoint both answer Cloudflare 403 "Attention Required!"
+    there, re-probed 2026-12-09 for ids 1007757 and 1582770 with the
+    player Referer and with a fuller Chrome header set alike):
+
+        GET /api/resolve?type=<movie|tv>&id=<tmdb_id>&hevc=0[&season=S&episode=E]
+        Referer: https://vidbolt.xyz/movie/<tmdb_id>   (the player URL)
+
+    The player route itself 404s on direct navigation but 200s in an
+    iframe — the site was never dead, just Referer-gated. The response
+    is ``{stream: {server: "orion", sources: [{kind: "hls", quality:
+    "1080p", url: "https://img.rousav.tech/media/<id>/index.m3u8?
+    api_key=<present>", master: <inline #EXTM3U>}], thumbnails,
+    resolvedAt, freshUntil}}``: the inline master carries 3 variants
+    (1080p 5 Mbps, 720p 2 Mbps, 480p 800k) + 12+ subtitle languages, so
+    the client never fetches the ``.m3u8`` first. The master URL stays
+    ``final_url`` (the player needs the master, not one variant); the
+    parsed variants and subtitles ride along in the verdict.
     """
     fetch = fetch or http_request
     # Capped fetch for this chain only (see VIDBOLT_FETCH_* above): the
@@ -2992,15 +3083,19 @@ def unwrap_vidbolt(url: str, fetch=None, verify: bool = True,
 
     tmdb_id = parsed["tmdb_id"]
     content_type = parsed["type"]
-    api_path = f"/api/resolve?type={content_type}&id={tmdb_id}"
     if content_type == "tv":
         season = parsed["season"] or "1"
         episode = parsed["episode"] or "1"
-        api_path += f"&season={season}&episode={episode}"
+        player_url = f"https://vidbolt.xyz/tv/{tmdb_id}/{season}/{episode}"
+        api_path = (f"/api/resolve?type=tv&id={tmdb_id}"
+                    f"&season={season}&episode={episode}&hevc=0")
+    else:
+        player_url = f"https://vidbolt.xyz/movie/{tmdb_id}"
+        api_path = f"/api/resolve?type=movie&id={tmdb_id}&hevc=0"
 
     api_url = f"https://vidbolt.xyz{api_path}"
     result["bridge_url"] = api_url
-    status, body, headers, final_url = fetch(api_url, headers={"Referer": "https://vidbolt.xyz/"})
+    status, body, headers, final_url = fetch(api_url, headers={"Referer": player_url})
     if status != 200:
         result["status"] = ("dead" if status in (404, 410)
                             else "blocked" if status in (401, 403, 429) else "unknown")
@@ -3043,9 +3138,27 @@ def unwrap_vidbolt(url: str, fetch=None, verify: bool = True,
     result["final_url"] = renditions[0]["url"]
     result["sources"] = renditions
     result["quality"] = renditions[0]["label"]
+    server = str(stream.get("server") or "")
+    if server:
+        result["notes"].append(f"vidbolt server {server}")
+    # The inline master (variants + subtitle languages) rides in the
+    # first source that carries one; without it the verdict keeps the
+    # master URL alone, which is still the playable handle.
+    for s in raw_sources:
+        if isinstance(s, dict) and s.get("master"):
+            parsed_master = vidbolt_parse_master(str(s["master"]), renditions[0]["url"])
+            if parsed_master["variants"]:
+                result["variants"] = parsed_master["variants"]
+            if parsed_master["subtitles"]:
+                result["subtitles"] = parsed_master["subtitles"]
+            break
 
-    _expires_at, measured_exp = duration_expiry_from_url(result["final_url"])
-    result["expires_in"] = measured_exp if measured_exp is not None else VIDBOLT_DEFAULT_EXPIRY_SECONDS
+    fresh = _vidbolt_fresh_seconds(stream)
+    if fresh is not None:
+        result["expires_in"] = fresh
+    else:
+        _expires_at, measured_exp = duration_expiry_from_url(result["final_url"])
+        result["expires_in"] = measured_exp if measured_exp is not None else VIDBOLT_DEFAULT_EXPIRY_SECONDS
     result["signed_params"] = sorted(signature_params(result["final_url"]))
     return _finish_media(result, fetch, verify)
 

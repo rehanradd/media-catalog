@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 417 session files (414 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 418 session files (415 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** VidBolt resolve resolver — `checkpoints/20261209-vidbolt-resolve-resolver.md`.
 - **2026-12-09:** Nexus resolver: PoW challenge → /api/extract → hex URLs — `checkpoints/20261209-nexus-resolver.md`.
 - **2026-12-09:** EarnVids + StreamHG: one VidHide packed-table decoder serves both hosts — `checkpoints/20261209-earnvid-streamhg-urlset-decode.md`.
 - **2026-12-09:** hdhed POST search client — `checkpoints/20261209-hdhed-post-search.md`.
