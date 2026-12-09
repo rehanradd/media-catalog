@@ -121,7 +121,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.mediarouter.app.MediaRouteButton
 import coil3.ImageLoader
@@ -162,6 +161,8 @@ import com.raddstream.app.player.QualityOption
 import com.raddstream.app.ui.navigation.DeepLinks
 import com.raddstream.app.ui.theme.PressHaptics
 import com.raddstream.app.ui.theme.RaddMotion
+import com.raddstream.app.ui.theme.RaddSuccess
+import com.raddstream.app.ui.theme.brandSp
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 import com.raddstream.app.ui.components.isWhiteLogoArt
@@ -2861,7 +2862,7 @@ private fun PrimaryActions(
                     Text(
                         text = playLabel,
                         // MM top-10 #4: 15sp/800 — the corrected Play label.
-                        fontSize = 15.sp,
+                        fontSize = brandSp(15),
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -3421,7 +3422,7 @@ private fun DetailQualityRowView(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .background(Color(0xFF00E676), CircleShape)
+                        .background(RaddSuccess, CircleShape)
                         .clearAndSetSemantics { },
                 )
                 Spacer(Modifier.width(12.dp))

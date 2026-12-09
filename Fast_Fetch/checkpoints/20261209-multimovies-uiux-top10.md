@@ -148,3 +148,19 @@ on `paparazzi-*` branches):
 
 - Android CI (workflow 398476977) dispatched on the exact tip; run ID + conclusion
   in the parent report. Backend CI not dispatched (no Fast_Fetch code touched).
+
+## CI fix rounds (same branch, after the first push)
+
+- Round 1 — Android CI run 48206698810 FAILED `:app:compileDebugKotlin` (4 errors):
+  `internal data class RememberedPrint` exposed by `PreferredPrintStore`'s public
+  helpers. Fix (commit 88636a66): `RememberedPrint` is now public. Backend CI run
+  48206683705 on the same push was SUCCESS.
+- Round 2 — Android CI run 48208648481 FAILED `:app:testDebugUnitTest` (4 of 3,938):
+  `BrandDriftTest` (raw `Color(0xFF00E676)` in DetailScreen; raw `10.sp` / `15.sp`
+  in PosterCard / DetailScreen), `HomeSpacingTokenTest` (raw `5.dp` / `7.dp, 3.dp`
+  in the rating pill), `VipRemoteConfigTest` (default interval now 3, not 8).
+  Fixes: live dot uses the `RaddSuccess` token; sizes use `brandSp(10)` /
+  `brandSp(15)`; the pill's reference badge geometry (5dp radius, 7x3dp padding)
+  is marked `// token-exempt:` with reason, the mechanism the test itself
+  sanctions; the defaults test now expects 3. Ratchet scans re-run locally over
+  the touched files: 0 `Color(0x` and 0 raw `.sp` remain.

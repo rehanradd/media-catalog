@@ -71,6 +71,7 @@ import com.raddstream.app.ui.theme.RaddMotion
 import com.raddstream.app.ui.theme.RaddSignalGold
 import com.raddstream.app.ui.theme.RaddTokens
 import com.raddstream.app.ui.theme.RaddStreamTheme
+import com.raddstream.app.ui.theme.brandSp
 import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.rememberArtworkAccent
 
@@ -575,16 +576,16 @@ fun PosterCard(
                             .padding(RaddTokens.Space.Xs)
                             .background(
                                 Color.Black.copy(alpha = 0.55f),
-                                RoundedCornerShape(5.dp),
+                                RoundedCornerShape(5.dp), // token-exempt: reference badge geometry (5dp pill radius), not app spacing
                             )
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp) // token-exempt: reference badge geometry (7x3dp badge padding), not app spacing
                             .clearAndSetSemantics { },
                     ) {
                         Text(
                             text = "★ $rating",
                             color = RaddSignalGold,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
+                            fontSize = brandSp(10),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                         )

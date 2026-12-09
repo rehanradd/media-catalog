@@ -517,8 +517,10 @@ class VipRemoteConfigTest {
         // operator publishes autoplay — a rotating banner made Watch Now a
         // moving target and pushed the first content row out of reach.
         assertFalse(config.theme.heroAutoplay)
-        // Samsung RTL (v1.1.2, Issue 3): the shipped default interval is 8 s.
-        assertEquals(8, config.theme.heroIntervalS)
+        // MM top-10 #8 (Dec 2026): the shipped default interval is 3 s —
+        // the reference site's auto-rotate. The operator can still publish
+        // any value; this is only what a body with no theme decodes to.
+        assertEquals(3, config.theme.heroIntervalS)
         assertEquals(6, config.theme.heroMax)
     }
 
