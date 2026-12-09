@@ -559,6 +559,12 @@ The four oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
 verbatim while rebasing the imostatic not-dead session onto the VidBolt tip,
 to bring the index back under its 12,000-byte budget.
 
+---
+
+The four oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the fastilinks resolver session, to bring the index
+back under its 12,000-byte budget.
+
 - **2026-12-09:** world4ufree llms.txt enumeration — `checkpoints/20261209-world4ufree-llms-enumeration.md`.
 - **2026-12-09:** fastxmp4 720p Dark Feathers exclude — `checkpoints/20261209-fastxmp4-dark-feathers-exclude.md`.
 - **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.

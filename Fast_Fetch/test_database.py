@@ -2752,6 +2752,10 @@ class DatabaseSaveTests(unittest.TestCase):
         SERVICE_ANIMAHD = "animahd-player"
         SERVICE_GOFILE = "gofile"
         SERVICE_FILEPRESS = "filepress"
+        SERVICE_FASTILINKS = "fastilinks"
+        # 2026-12-09: the dispatch reads this before the streamtape /
+        # vidhide / voe branches, so a missing attribute aborts the whole
+        # dispatch (same rule as is_animahd_player above).
         SERVICE_STREAMTAPE = "streamtape"
         SERVICE_STREAM = "stream"
         SERVICE_STREAMWISH = "streamwish"

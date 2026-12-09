@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Fastilinks bridge resolver (repo-learnings item 4) — standalone `host_resolvers.unwrap_fastilinks` + serve-time dispatch branch; live proof from the VM (2 + 5 mirrors); Backend CI 48328871041 SUCCESS — `checkpoints/20261209-fastilinks-resolver.md`.
 - **2026-12-09:** mdrive.sbs mdisk bridge resolver — `checkpoints/20261209-mdrive-mdisk-bridge.md`.
 - **2026-12-09:** Joya9tv unprobed hosts (gdxfiles + multicloudlinks /view/ resolvers; fpgo pending) — `checkpoints/20261209-joya9tv-unprobed-hosts.md`.
 - **2026-12-09:** theneozen file-index API — `checkpoints/20261209-theneozen-file-index-api.md`.
