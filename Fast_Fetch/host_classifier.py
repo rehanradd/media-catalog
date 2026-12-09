@@ -297,6 +297,14 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     "vegadrive": (CATEGORY_BRIDGE, "vegadrive"),
     "hubcloud": (CATEGORY_BRIDGE, "hubcloud"),
     "hubcloud_10g": (CATEGORY_BRIDGE, "hubcloud"),
+    # filmyzilla (repo-learnings item 3, 2026-12-09): the stored URL is
+    # the site's own /server/ page — a bridge whose /verified/ hop
+    # resolves to a rotating Workers file. The Workers host itself is
+    # NOT in _HOST_TABLE: workers.dev is shared by unrelated hosts
+    # (photolinx, animahd, hubcloud 10Gbps), so it can never name a
+    # backend; the label fallback is the only honest classification
+    # for these rows.
+    "filmyzilla": (CATEGORY_BRIDGE, "filmyzilla"),
     # Legacy rows the multimovies importer stamped before the hubcloud
     # service normalisation (trace §1.2.30): hubcloud.ist mirrors read
     # as "hubcloud-ist" from the hostname. Same backend as "hubcloud".
