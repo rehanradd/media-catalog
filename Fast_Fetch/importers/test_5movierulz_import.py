@@ -225,7 +225,7 @@ class TestUrlHandling(unittest.TestCase):
         got = mr.normalize_url(f"{BASE}/amor\u00e9-2026.html")
         self.assertIn("%C3%A9", got)
         self.assertEqual(mr.urllib.parse.urlsplit(got).hostname,
-                         "www.5movierulz.green")
+                         "www.5movierulz.hospital")
 
 
 class TestTitleAndProvenance(unittest.TestCase):
@@ -362,6 +362,11 @@ class TestParsePage(unittest.TestCase):
         self.assertEqual(len(services), 7)  # 6 cards + Streamvin; vcdnlare deduped
         self.assertIn("streamvin", services)
         self.assertIn("streamlare", services)
+        # Trace §1.2.32: every stream host on the live post surfaces as its
+        # own service — magnets are the download rows, these are the watch rows.
+        self.assertIn("uperbox", services)
+        self.assertIn("streamwish", services)
+        self.assertIn("filelions", services)
         self.assertEqual(services.count("easysyncr"), 2)
         self.assertTrue(all(s["status"] == "unknown" for s in watch["sources"]))
         temp = {s["service"]: s["is_temporary"] for s in watch["sources"]}

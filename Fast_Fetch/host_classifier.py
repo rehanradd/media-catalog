@@ -175,6 +175,18 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     ("vixsrc", CATEGORY_HLS_EMBED, "vixsrc"),
     ("vidhide", CATEGORY_HLS_EMBED, "vidhide"),
     ("autoembed", CATEGORY_HLS_EMBED, "autoembed"),
+    # 5movierulz stream hosts (trace §1.2.32, lane-J, 2026-12-09): the
+    # post HTML carries the hrefs directly (no click). Each marker is the
+    # single registered domain proven live; the bare-label treatment is
+    # NOT used — no TLD rotation is proven for any of them. The backend
+    # is the service label the 5movierulz importer already stamps
+    # (PROVIDER_BY_HOST), so a classified row and an imported row agree.
+    ("vcdnlare.com", CATEGORY_HLS_EMBED, "streamlare"),
+    ("uperbox.cx", CATEGORY_HLS_EMBED, "uperbox"),
+    ("easysyncr.me", CATEGORY_HLS_EMBED, "easysyncr"),
+    ("minochinos.com", CATEGORY_HLS_EMBED, "filelions"),
+    ("streamvin.com", CATEGORY_HLS_EMBED, "streamvin"),
+    ("hglink.to", CATEGORY_HLS_EMBED, "streamwish"),
 
     # --- Category C: bridges (need unwrapping) ---
     # Every family here is documented multi-TLD (host-power-weakness.md:
@@ -279,6 +291,17 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     "mixdrop": (CATEGORY_HLS_EMBED, "mixdrop"),
     "doodstream": (CATEGORY_HLS_EMBED, "dood"),
     "vidmoly": (CATEGORY_HLS_EMBED, "vidmoly"),
+    # 5movierulz stream labels (trace §1.2.32): the label-only fallback
+    # for when a stored URL carries no recognised host. The embed step
+    # itself is a browser click for streamlare (CF-challenged headlessly)
+    # and unproven for the rest — classification is routing, not a play
+    # promise; streamwish already routes via unwrap_streamwish.
+    "streamlare": (CATEGORY_HLS_EMBED, "streamlare"),
+    "uperbox": (CATEGORY_HLS_EMBED, "uperbox"),
+    "easysyncr": (CATEGORY_HLS_EMBED, "easysyncr"),
+    "filelions": (CATEGORY_HLS_EMBED, "filelions"),
+    "streamvin": (CATEGORY_HLS_EMBED, "streamvin"),
+    "streamwish": (CATEGORY_HLS_EMBED, "streamwish"),
 }
 
 # ---------------------------------------------------------------------------

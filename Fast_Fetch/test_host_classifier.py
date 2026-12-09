@@ -202,6 +202,37 @@ class TestCategoryB(unittest.TestCase):
                 self.assertEqual(c.category, hc.CATEGORY_HLS_EMBED)
                 self.assertEqual(c.backend, backend)
 
+    def test_5movierulz_stream_hosts(self):
+        # Trace §1.2.32 / lane-J (2026-12-09): the stream-button hrefs sit
+        # in the post DOM (no click). Each host classifies Category B
+        # under the backend the 5movierulz importer stamps, so a classified
+        # row and an imported row agree on the dedup key.
+        for url, backend in (
+            ("https://ww7.vcdnlare.com/v/ADexglUCIwnKREi?sid=9481&t=hls",
+             "streamlare"),
+            ("https://www.uperbox.cx/wGYT2hIz", "uperbox"),
+            ("https://www.easysyncr.me/BjouwLqX", "easysyncr"),
+            ("https://minochinos.com/f/aaezcy3dxp82", "filelions"),
+            ("https://streamvin.com/video/3a15c7d0", "streamvin"),
+            ("https://hglink.to/dqyazgvajunf", "streamwish"),
+        ):
+            with self.subTest(url=url):
+                c = hc.classify(url)
+                self.assertEqual(c.category, hc.CATEGORY_HLS_EMBED)
+                self.assertEqual(c.backend, backend)
+                self.assertEqual(c.source, "host")
+
+    def test_5movierulz_service_labels_fall_back_without_a_host(self):
+        # Label-only fallback: the service the importer stamps still
+        # classifies when the URL carries no recognised host.
+        for label in ("streamlare", "uperbox", "easysyncr", "filelions",
+                      "streamvin", "streamwish"):
+            with self.subTest(label=label):
+                c = hc.classify("", label)
+                self.assertEqual(c.category, hc.CATEGORY_HLS_EMBED)
+                self.assertEqual(c.backend, label)
+                self.assertEqual(c.source, "label")
+
 
 class TestCategoryC(unittest.TestCase):
     """Category C — bridges needing unwrapping."""

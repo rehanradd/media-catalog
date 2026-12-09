@@ -191,3 +191,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** HubCDN l.php routes + club/wiki inventoryidea chain — `checkpoints/20261209-hubcdn-lphp-routes.md`.
 - **2026-12-09:** moviesdl gap — bfdl.link relative /go/ tokens — `checkpoints/20261209-moviesdl-gap.md`.
 - **2026-12-09:** Server half — mid-play / mid-download re-mint — `checkpoints/20261209-server-remint-redirector.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the 5movierulz magnets + stream hrefs session (stacked onto vidmoly tip e5764eda), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Megacartoons direct-MP4 resolver — `checkpoints/20261209-megacartoons-mp4-resolver.md`.
+- **2026-12-09:** Dramadog resolver — `checkpoints/20261209-dramadog-resolver.md`.
+- **2026-12-09:** KissKH resolver + subtitle ingest — `checkpoints/20261209-kisskh-resolver-subs.md`.

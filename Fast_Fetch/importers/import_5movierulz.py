@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-import_5movierulz.py — isolated staging importer for https://www.5movierulz.green
+import_5movierulz.py — isolated staging importer for https://www.5movierulz.hospital
 
 Writes ONLY to /home/ubuntu/radd-stream-data/5movierulz.db. Never touches the
 production catalog; merge with Fast_Fetch/merge_catalogs.py after operator review.
@@ -58,7 +58,9 @@ from pathlib import Path
 # Configuration
 # ---------------------------------------------------------------------------
 
-BASE_URL = "https://www.5movierulz.green"
+# The domain rotates; .hospital is current as of the 2026-12-09 trace
+# (lane-J: .green 301s to .hospital). Re-verify on each crawl.
+BASE_URL = "https://www.5movierulz.hospital"
 # Documented for parity with the other importers; this origin answers 404 for it.
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/5movierulz.db")
