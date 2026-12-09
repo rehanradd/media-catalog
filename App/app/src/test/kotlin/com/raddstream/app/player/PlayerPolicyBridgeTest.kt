@@ -167,6 +167,28 @@ class PlayerPolicyBridgeTest {
     }
 
     @Test
+    fun `a single rung ladder is still auto on, a manual choice is not`() {
+        // G5 (9 Dec 2026): isEnabled is false for one rung either way — it
+        // gates movement, not ownership. The start swap reads isAuto: a
+        // one-rung Auto ladder must still swap the bundle onto its rung,
+        // while a tapped rung must never take the swap path.
+        val oneRung = AutoQualityDirector()
+        oneRung.configure(listOf(LadderRung("1080p", "h-1080")), "1080p", auto = true)
+        assertTrue(oneRung.isAuto())
+        assertEquals("1080p", oneRung.currentBand)
+
+        val manual = AutoQualityDirector()
+        manual.configure(listOf(LadderRung("1080p", "h-1080")), "1080p", auto = false)
+        assertFalse(manual.isAuto())
+        assertEquals("1080p", manual.currentBand)
+
+        val moving = AutoQualityDirector()
+        moving.configure(fiveRungs, "720p", auto = true)
+        assertTrue(moving.isAuto())
+        assertTrue(moving.isEnabled())
+    }
+
+    @Test
     fun `configure drops rungs that have no handle of ours`() {
         val director = AutoQualityDirector()
         director.configure(

@@ -275,6 +275,17 @@ class AutoQualityDirector(
     /** Disabled unless Auto is on and the ladder can actually move (two rungs minimum). */
     fun isEnabled(): Boolean = auto && rungs.size >= 2
 
+    /**
+     * G5 (9 Dec 2026): whether Auto owns the choice, independent of rung
+     * count. A single-rung ladder can never move, so [isEnabled] is false
+     * there — but the start still belongs to Auto, and the service's start
+     * swap (PlaybackService.autoStartBundle) must still run on it: a
+     * one-rung staged ladder (a gated 720p) must not leave the bundle
+     * playing its server-best 1080p rendition unmodified. A manual choice
+     * is false here, so a tapped rung never takes the swap path.
+     */
+    fun isAuto(): Boolean = auto
+
     /** Feed one measured transfer. Returns false when the sample was refused or unused. */
     fun push(bytes: Long, elapsedMs: Long): Boolean = isEnabled() && switcher.push(bytes, elapsedMs)
 

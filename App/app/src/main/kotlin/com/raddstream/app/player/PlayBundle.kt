@@ -151,6 +151,31 @@ data class PlaybackInfo(
 }
 
 /**
+ * G5 (9 Dec 2026): the ladder a bundle carries on its own — one rung per
+ * distinct print resolution, best rank first — for a play with no staged
+ * ladder (a deep link, or a bundle the detail screen never staged). The
+ * director arms on this so Auto still owns the start instead of the
+ * bundle's first rendition (the server's best, often 1080p) playing
+ * unmodified. A rendition with no resolution band or no handle of ours
+ * names no rung. Pure: no player, no network, JVM-testable.
+ */
+internal fun bundleLadderRungs(bundle: PlaybackBundle): List<LadderRung> =
+    bundle.renditions.mapNotNull { rendition ->
+        val band = rendition.print.resolution?.trim()?.lowercase()
+            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val streamId = rendition.playback.streamId?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        LadderRung(
+            band = band,
+            streamId = streamId,
+            backupHandles = rendition.playback.backupStreamIds,
+            label = rendition.playback.label,
+            sizeBytes = rendition.print.sizeBytes.takeIf { it > 0L },
+            isHls = rendition.playback.isHls(),
+        )
+    }.distinctBy { it.band }
+
+/**
  * The same redirector addressed by a different handle.
  *
  * A silent failover must not widen what the app is allowed to play, so this only

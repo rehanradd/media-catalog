@@ -69,9 +69,12 @@ class PlayerDefaultsTest {
     }
 
     @Test
-    fun `no staged band falls back to the default, then the first rung`() {
+    fun `no staged band falls back to the default, then the cheapest rung`() {
         assertEquals("720p" to false, resolveStartBand(null, true, "720p", rungs))
-        assertEquals("1080p" to true, resolveStartBand(null, true, "auto", rungs))
+        // G5 (9 Dec 2026): the last resort is the cheapest rung, not the
+        // server's best-first order — a phone must not start at 1080p just
+        // because the server listed it first.
+        assertEquals("480p" to true, resolveStartBand(null, true, "auto", rungs))
     }
 
     // ── 480p default start (owner order 07:01 PKT 16 Nov) ───────────────────
@@ -105,9 +108,11 @@ class PlayerDefaultsTest {
     }
 
     @Test
-    fun `no saved default and no 480p rung falls back to the first rung`() {
+    fun `no saved default and no 480p rung falls back to the cheapest rung`() {
+        // G5 (9 Dec 2026): was "1080p" — the server's best-first order.
+        // The last resort starts light and lets Auto climb on evidence.
         assertEquals(
-            "1080p" to true,
+            "720p" to true,
             resolveStartBand(null, true, "auto", listOf("1080p", "720p"), defaultBandSet = false),
         )
     }
@@ -227,6 +232,95 @@ class PlayerDefaultsTest {
         assertEquals("3.0 Mbps", playingVideoVariantLabel(null, 3_000_000))
         assertEquals(null, playingVideoVariantLabel(null, null))
         assertEquals(null, playingVideoVariantLabel(-1, 0))
+    }
+
+    // ── G5 (9 Dec 2026): resolveStartBand is authoritative ────────────
+    // The auto default wins over the staged band when Auto is on; the
+    // staged band wins only when the staging says it was an explicit tap.
+
+    @Test
+    fun `auto on plus phone plus staged 1080p starts at 720p`() {
+        // The Play-button path: the winner's print is 1080p, the staging
+        // is not Auto and not an explicit tap — the auto default wins.
+        val decision = resolveStartBandDetailed(
+            stagedStartBand = "1080p",
+            stagedAuto = false,
+            defaultBand = "auto",
+            rungBands = rungs,
+            defaultBandSet = false,
+            autoDefaultBand = "720p",
+            stagedExplicit = false,
+        )
+        assertEquals(StartBandDecision("720p", true, StartBandSource.AUTO_DEFAULT), decision)
+    }
+
+    @Test
+    fun `auto on plus a single rung ladder starts at the auto default`() {
+        // One rung only: the auto default clamped to it is that rung, and
+        // Auto stays on — the server-best rung is not a second opinion.
+        val decision = resolveStartBandDetailed(
+            stagedStartBand = "1080p",
+            stagedAuto = true,
+            defaultBand = "auto",
+            rungBands = listOf("1080p"),
+            defaultBandSet = false,
+            autoDefaultBand = "1080p",
+            stagedExplicit = false,
+        )
+        assertEquals(StartBandDecision("1080p", true, StartBandSource.AUTO_DEFAULT), decision)
+    }
+
+    @Test
+    fun `a viewer tap still wins over the auto default`() {
+        // Same staged band and auto default as the Play-button case above
+        // — the ONLY difference is the tap, and the tap decides.
+        val decision = resolveStartBandDetailed(
+            stagedStartBand = "1080p",
+            stagedAuto = false,
+            defaultBand = "auto",
+            rungBands = rungs,
+            defaultBandSet = false,
+            autoDefaultBand = "720p",
+            stagedExplicit = true,
+        )
+        assertEquals(StartBandDecision("1080p", false, StartBandSource.TAPPED_RUNG), decision)
+    }
+
+    @Test
+    fun `a settings default wins over a non explicit staged band`() {
+        // The staged band is the winner's print, not a viewer choice; the
+        // standing default in Settings is one, so it outranks the stage.
+        val decision = resolveStartBandDetailed(
+            stagedStartBand = "1080p",
+            stagedAuto = false,
+            defaultBand = "720p",
+            rungBands = rungs,
+            defaultBandSet = true,
+            autoDefaultBand = "720p",
+            stagedExplicit = false,
+        )
+        assertEquals(StartBandDecision("720p", false, StartBandSource.SETTINGS_DEFAULT), decision)
+    }
+
+    @Test
+    fun `the source names the path that chose the start rung`() {
+        assertEquals(
+            StartBandSource.SETTINGS_DEFAULT,
+            resolveStartBandDetailed("1080p", true, "720p", rungs).source,
+        )
+        assertEquals(
+            StartBandSource.STAGED_BAND,
+            resolveStartBandDetailed("720p", true, "auto", rungs).source,
+        )
+        assertEquals(
+            StartBandSource.FALLBACK_480P,
+            resolveStartBandDetailed(null, true, "auto", rungs, defaultBandSet = false).source,
+        )
+        assertEquals(
+            StartBandSource.CHEAPEST_RUNG,
+            resolveStartBandDetailed(null, true, "auto", listOf("1080p", "720p")).source,
+        )
+    }
     }
 
     // ── Session 153: the player waits out the slow resolve ───────────────

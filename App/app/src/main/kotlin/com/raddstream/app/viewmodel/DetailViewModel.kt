@@ -4610,7 +4610,16 @@ class DetailViewModel @Inject constructor(
      * hand-picked band is a decision, and a decision outranks any throughput estimate: the
      * director then reports the rung and never moves it.
      */
-    private fun stageAutoLadder(option: QualityOption, ladder: LadderForScope = _uiState.value.ladder) {
+    private fun stageAutoLadder(
+        option: QualityOption,
+        ladder: LadderForScope = _uiState.value.ladder,
+        // G5 (9 Dec 2026): null means "a tap chose this rung" — an explicit
+        // start exactly when the tapped row is not the Auto row. The
+        // Play-button path stages the WINNER's print band, not a tap, so it
+        // passes false: the staged band must not outrank the auto default
+        // in the player just because the winner happens to be 1080p.
+        explicitStart: Boolean? = null,
+    ) {
         val auto = isAutoRung(ladder, option)
         val rungs = ladder.options
             .filter { it.playsHere && it.streamId.isNotBlank() && it.band.isNotBlank() }
@@ -4639,7 +4648,10 @@ class DetailViewModel @Inject constructor(
             // Frame-audit P2 (29 Nov 2026): a hand-picked band is an explicit
             // decision — the player must honour it, not silently cap it to
             // 480p under Data Saver. Only Auto's own pick may be capped.
-            explicitStart = !auto,
+            // G5 (9 Dec 2026): the caller says when the start is NOT a tap
+            // (the Play-button winner path passes false); null keeps the
+            // tap-path rule, explicit exactly when the row is not Auto.
+            explicitStart = explicitStart ?: !auto,
         )
     }
 
@@ -4941,7 +4953,13 @@ class DetailViewModel @Inject constructor(
         } else {
             _uiState.value.ladder
         }
-        rungForBand(scopeLadder, print.resolution.wire)?.let { stageAutoLadder(it, scopeLadder) }
+        // G5 (9 Dec 2026): the winner's band is the print the server
+        // ranked first, not a rung the viewer tapped — stage it as a
+        // non-explicit start, so the player's auto default (phone 720p)
+        // outranks it when Auto is on instead of starting at 1080p.
+        rungForBand(scopeLadder, print.resolution.wire)?.let {
+            stageAutoLadder(it, scopeLadder, explicitStart = false)
+        }
         playLink(link, external, print.season, print.episodeFrom)
         return true
     }

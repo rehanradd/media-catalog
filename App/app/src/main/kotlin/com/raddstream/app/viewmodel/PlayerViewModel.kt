@@ -98,6 +98,7 @@ import com.raddstream.app.player.mergePostPlayPreviews
 import com.raddstream.app.player.manualVideoConstraint
 import com.raddstream.app.player.maxVideoSizeForBand
 import com.raddstream.app.player.resolveStartBand
+import com.raddstream.app.player.resolveStartBandDetailed
 import com.raddstream.app.player.shouldAutoAdvance
 import com.raddstream.app.player.showInPlaybackNext
 import com.raddstream.app.player.subtitle.OverlayCue
@@ -1646,7 +1647,7 @@ class PlayerViewModel @Inject constructor(
      * width for the tablet bucket (the sw600dp cutoff, not the width the
      * screen happens to be showing now) and the estimated downstream
      * bandwidth for slowness (unknown is not slow). The viewer's own
-     * default, when set, outranks this inside [resolveStartBand]; this only
+     * default, when set, outranks this inside [resolveStartBandDetailed]; this only
      * names the default Auto starts from.
      */
     private fun autoDefaultBandFor(rungBands: List<String>): String? {
@@ -1679,15 +1680,23 @@ class PlayerViewModel @Inject constructor(
         // outranks Auto's pick, and a band missing from this ladder is ignored. The
         // auto default (8 Dec 2026) replaces the flat 480p start when the viewer
         // never picked a default: phone 720p, tablet 1080p, slow link 480p — the
-        // viewer's own default, when set, still wins inside resolveStartBand.
-        val (startBand, auto) = resolveStartBand(
+        // viewer's own default, when set, still wins inside resolveStartBandDetailed.
+        // G5 (9 Dec 2026): the detailed resolver names which path chose the
+        // start rung, and the staged band only wins when the staging says
+        // it was an explicit tap — a Play-button winner's 1080p no longer
+        // outranks the auto default. The log line below is the one the
+        // next Revyl-style report reads to name the path that fired.
+        val autoDefault = autoDefaultBandFor(rungs.map { it.band })
+        val decision = resolveStartBandDetailed(
             stagedStartBand = staged.startBand,
             stagedAuto = staged.auto,
             defaultBand = defaultQualityBand,
             rungBands = rungs.map { it.band },
             defaultBandSet = defaultQualitySet,
-            autoDefaultBand = autoDefaultBandFor(rungs.map { it.band }),
+            autoDefaultBand = autoDefault,
+            stagedExplicit = staged.explicitStart,
         )
+        val (startBand, auto) = decision.band to decision.auto
         // Data Saver caps the start on mobile data — 480p when the ladder has it —
         // and the auto pointer with it, so Auto cannot quietly start above the cap.
         // The rungs themselves are untouched: the viewer can still switch up.
@@ -1703,6 +1712,14 @@ class PlayerViewModel @Inject constructor(
         val cappedAutoBand = staged.autoBand
             ?.takeIf { band -> rungs.any { it.band == band } }
             ?.let { DataSaver.capBand(it, rungs.map { it.band }, dataSaver, onWifi) }
+        // G5 (9 Dec 2026): one line per arm, naming the path that chose the
+        // start rung — the next Revyl-style report reads this, not the rung.
+        Log.d(
+            "PlayerViewModel",
+            "auto-start: $cappedStartBand auto=$auto source=${decision.source.label} " +
+                "staged=${staged.startBand} autoDefault=$autoDefault" +
+                if (cappedStartBand != startBand) " (Data Saver capped from $startBand)" else "",
+        )
         val plan = staged.copy(
             rungs = rungs,
             startBand = cappedStartBand,
@@ -1775,6 +1792,9 @@ class PlayerViewModel @Inject constructor(
         // stale pin from the previous title is cleared.
         manualVideoBand = null
         applyVideoSizeConstraint(null)
+        // G5 (9 Dec 2026): the local file is its own start rung — one line,
+        // same shape as the staged path, so the report can name it too.
+        Log.d("PlayerViewModel", "auto-start: $band auto=true source=local file")
         _ui.update {
             it.copy(
                 qualityRungs = plan.rungs,

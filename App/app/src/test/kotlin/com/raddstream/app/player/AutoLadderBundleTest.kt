@@ -98,6 +98,81 @@ class AutoLadderBundleTest {
         assertTrue(bundle.renditions.single().playback.playUrl!!.contains("id=h-720"))
     }
 
+    // ── G5 (9 Dec 2026): the ladder a bundle carries on its own ────────
+    // A deep link or an un-staged bundle has no staged ladder, so the
+    // director arms on the rungs the bundle itself names.
+
+    @Test
+    fun `a bundle round trips to its own ladder, best rank first`() {
+        val bundle = PlaybackBundle.forAutoLadder(
+            "Doraemon",
+            listOf(
+                rung("1080p", "h-1080", backups = listOf("b-1")),
+                rung("720p", "h-720", backups = listOf("b-2", "b-3")),
+                rung("480p", "h-480"),
+            ),
+            ::playUrlFor,
+        )
+        assertEquals(
+            listOf(
+                LadderRung("1080p", "h-1080", backupHandles = listOf("b-1"), label = "1080p label", isHls = false),
+                LadderRung("720p", "h-720", backupHandles = listOf("b-2", "b-3"), label = "720p label", isHls = false),
+                LadderRung("480p", "h-480", backupHandles = emptyList(), label = "480p label", isHls = false),
+            ),
+            bundleLadderRungs(bundle),
+        )
+    }
+
+    @Test
+    fun `duplicate bands collapse to the best ranked handle`() {
+        val bundle = PlaybackBundle.forAutoLadder(
+            "Doraemon",
+            listOf(
+                rung("1080p", "h-1080-best"),
+                rung("720p", "h-720"),
+                rung("1080p", "h-1080-second"),
+            ),
+            ::playUrlFor,
+        )
+        assertEquals(
+            listOf("1080p" to "h-1080-best", "720p" to "h-720"),
+            bundleLadderRungs(bundle).map { it.band to it.streamId },
+        )
+    }
+
+    @Test
+    fun `renditions with no band or no handle name no rung`() {
+        val bundle = PlaybackBundle(
+            renditions = listOf(
+                PlaybackRendition(
+                    rank = 1,
+                    print = PrintInfo(resolution = "1080p"),
+                    playback = PlaybackInfo(playUrl = playUrlFor("h-1080"), streamId = "h-1080"),
+                ),
+                PlaybackRendition(
+                    rank = 2,
+                    print = PrintInfo(resolution = null),
+                    playback = PlaybackInfo(playUrl = playUrlFor("h-noband"), streamId = "h-noband"),
+                ),
+                PlaybackRendition(
+                    rank = 3,
+                    print = PrintInfo(resolution = "720p"),
+                    playback = PlaybackInfo(playUrl = playUrlFor("h-nohandle"), streamId = ""),
+                ),
+                PlaybackRendition(
+                    rank = 4,
+                    print = PrintInfo(resolution = "720p"),
+                    playback = PlaybackInfo(playUrl = playUrlFor("h-720"), streamId = "h-720"),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf("1080p" to "h-1080", "720p" to "h-720"),
+            bundleLadderRungs(bundle).map { it.band to it.streamId },
+        )
+        assertEquals(emptyList<LadderRung>(), bundleLadderRungs(PlaybackBundle()))
+    }
+
     @Test
     fun `a stalled first rung advances the machine to the next rung`() {
         // The per-rung stall timer fires the same start failure the

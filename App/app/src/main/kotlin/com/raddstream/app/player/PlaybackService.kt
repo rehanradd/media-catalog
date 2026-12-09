@@ -881,13 +881,21 @@ class PlaybackService : MediaSessionService() {
      * director-only change would be overwritten by the top rung the bundle
      * still points at. (Session 126 start-low was the same shape, arming on the
      * cheapest rung; the auto default supersedes the arming, the swap is unchanged.)
+     *
+     * G5 (9 Dec 2026): the gate is Auto owning the start ([isAuto]), not the
+     * ladder being movable ([isEnabled]). A single-rung ladder can never
+     * move, but its one rung is still Auto's choice — a gated 720p ladder
+     * must swap the bundle off its server-best 1080p rendition onto it.
+     * A manual choice still never swaps: Auto off means the viewer picked
+     * the rung, and the bundle already points at it.
      */
     private fun autoStartBundle(bundle: PlaybackBundle, index: Int): PlaybackBundle? {
         val director = store.autoQuality
-        if (!director.isEnabled()) return null
+        if (!director.isAuto()) return null
         val active = bundle.renditions.getOrNull(index) ?: return null
         val lowest = director.currentBand ?: return null
-        if (lowest == bandOfRendition(active)) return null
+        val fromBand = bandOfRendition(active)
+        if (lowest == fromBand) return null
         val rung = director.rungFor(lowest) ?: return null
         if (rung.streamId == active.playback.streamId) return null
         val newUrl = streamUrlForHandle(active.playback.playUrl, rung.streamId) ?: return null
@@ -913,6 +921,12 @@ class PlaybackService : MediaSessionService() {
                     "auto opened on $lowest",
                 ),
             ),
+        )
+        // G5 (9 Dec 2026): one line naming the swap — the next Revyl-style
+        // report reads this to confirm the auto default actually fired.
+        Log.d(
+            "PlaybackService",
+            "auto-start: opened on $lowest instead of $fromBand (auto default)",
         )
         return updated
     }
@@ -1339,14 +1353,58 @@ class PlaybackService : MediaSessionService() {
      * Arm the shared director for one playback. Called on every load, so a deep-linked
      * title (no ladder staged) gets an unarmed director instead of inheriting the previous
      * title's rung list — Auto then has nowhere to move and says nothing.
+     *
+     * G5 (9 Dec 2026): "unarmed" no longer means "plays the server's best
+     * rung unmodified". A deep link or an un-staged bundle has no staged
+     * ladder, so the director arms on the ladder the bundle itself
+     * carries ([bundleLadderRungs]) and the device/network-aware auto
+     * default for it (phone 720p, tablet 1080p, slow link 480p) — the
+     * same default the ViewModel arms on when staging exists. A staged
+     * plan still wins exactly as before; this only fills the gap where
+     * there was no plan at all. The Data Saver cap is not applied here:
+     * the service cannot read that setting (no DI — see
+     * [ConnectivityProbe]), so a deep-linked play on mobile data starts
+     * at the auto default, not the capped 480p; the staged path still
+     * caps. A local file keeps its own path (its play URL is not our
+     * redirector, so the start swap below refuses it).
      */
     private fun armAutoQuality(bundle: PlaybackBundle, index: Int) {
         val plan = store.peekAutoLadder(bundle.renditions.getOrNull(index)?.playback?.streamId)
-        val rungs = plan?.rungs.orEmpty()
-        val startBand = plan?.startBand
+        val rungs = plan?.rungs.orEmpty().ifEmpty { bundleLadderRungs(bundle) }
+        val startBand = plan?.startBand ?: bundleAutoDefaultBand(rungs.map { it.band })
             ?: bundle.renditions.getOrNull(index)?.print?.resolution?.trim()?.lowercase()
-        store.autoQuality.configure(rungs, startBand, plan?.auto == true)
+        val auto = plan?.auto ?: rungs.isNotEmpty()
+        store.autoQuality.configure(rungs, startBand, auto)
         store.setAutoBand(if (store.autoQuality.isEnabled()) store.autoQuality.currentBand else null)
+        if (plan == null && rungs.isNotEmpty()) {
+            Log.d(
+                "PlaybackService",
+                "auto-start: ${store.autoQuality.currentBand} auto=true source=bundle ladder " +
+                    "(no staged plan, ${rungs.size} rungs)",
+            )
+        }
+    }
+
+    /**
+     * The device/network-aware auto default for these rungs, or null when
+     * there are none. The same policy the ViewModel arms on
+     * ([AutoDefaultQuality]) — phone 720p, tablet 1080p, slow link 480p —
+     * fitted to this ladder, so a tablet starts at the highest rung at or
+     * below 1080p and a ladder with only 1080p starts there (the only rung
+     * it has). The reads are the platform's own, through the same static
+     * doors the service already uses for the network class.
+     */
+    private fun bundleAutoDefaultBand(rungBands: List<String>): String? {
+        if (rungBands.isEmpty()) return null
+        val smallestWidthDp = applicationContext.resources.configuration.smallestScreenWidthDp
+        val downstreamKbps = ConnectivityProbe.downstreamBandwidthKbps(applicationContext)
+        return AutoDefaultQuality.clampToLadder(
+            AutoDefaultQuality.autoDefaultBand(
+                isTablet = AutoDefaultQuality.isTablet(smallestWidthDp),
+                isSlowNetwork = AutoDefaultQuality.isSlowNetwork(downstreamKbps),
+            ),
+            rungBands,
+        )
     }
 
     /**
