@@ -6,6 +6,10 @@ Key Features:
   1. Dedicated staging SQLite database: katmoviehd.db (strictly isolated from production fast_fetch.db).
   2. Full Catalog Synchronization:
      - Directly queries SvelteKit data API: https://new.katmoviehd.top/__data.json?page={n}
+       (the SvelteKit host — the registry base katmoviehd.mom 404s __data.json).
+     - Fallback: WordPress REST API on the registry base:
+       https://katmoviehd.mom/wp-json/wp/v2/posts?per_page=100&page={n}
+       (probed live 200 on 2026-12-09; used only when the SvelteKit sync finds 0).
      - Custom high-speed devalue chunk deserializer to ingest ~51,250+ titles across 4,271 pages.
   3. Rich Metadata Extraction:
      - Pre-populated TMDB/Amazon high-res posters, original dates, and genre categories.
@@ -14,12 +18,21 @@ Key Features:
   4. Episode & Release Parsing:
      - Distinguishes movie release links from TV series episode-by-episode blocks (e.g. Episode 01, Episode 02...).
      - Extracts resolution tiers (4K 2160p, 1080p 10bit, 720p HEVC, 720p, 480p).
+     - The current site serves its download buttons ONLY in the rendered post
+       page's download library (`fe-dl-lib`): `/go/<slug>/` vidxone gateway
+       links, quality + size in the variant title (e.g. "1080p 10bit 5.1
+       [2.31GB]"). Neither the SvelteKit chunk nor WP-JSON content.rendered
+       carries them — the detail extractor reads the library from the page.
   5. Hidden API Stream Resolution:
      - Direct REST lookup via https://api.dandndn.one/api/v1/file/{file_id} with JWT authorization.
      - Extracts exact file size in bytes, original clean file name, and all mirror IDs.
      - Unwraps HubCloud mirrors to 10Gbps Cloudflare R2 direct streams (r2.cloudflarestorage.com),
        Fast Server 10G direct streams, and PixelDrain CDN.
      - Captures GDFlix, KatDrive, FastDL, Send.cm, and 1Fichier mirrors.
+     - `/go/` vidxone gateway links are stored verbatim (service vidxone,
+       is_temporary 0). The final file behind the gateway needs a vidxone
+       session (15-min) + a browser for the select/FindEdition steps, so
+       harvest never mints a session or pretends the gateway is the file.
   6. Resumable via sitemap_cache table in staging SQLite database.
   7. 100% Python Standard Library. Zero external pip packages.
 
@@ -61,6 +74,17 @@ from config import staging_db_path
 from domain_resolver import get_active_base_url, resolve_if_dead
 
 DEFAULT_BASE_URL = "https://new.katmoviehd.top"
+#: The SvelteKit data API lives on the SvelteKit host, NOT on the registry base:
+#: https://katmoviehd.mom/sinners-2025-hindi/__data.json 404s, while the same
+#: path on new.katmoviehd.top answers 200 (probed live 2026-12-09). Enumeration
+#: AND the detail chunk must use this host.
+SVELTEKIT_API_BASE = "https://new.katmoviehd.top"
+#: WordPress REST API on the registry base (probed live 200 on 2026-12-09):
+#: /wp-json/wp/v2/posts?per_page=100&page=N. Fallback enumeration when the
+#: SvelteKit sync finds 0 titles. Post bodies carry no download links — only
+#: images, a vidxone.com/ homepage link and IMDb — so it enumerates, it does
+#: not resolve.
+WPJSON_POSTS_PER_PAGE = 100
 SITE_NAME = "katmoviehd"
 KMHD_API_BASE = "https://api.dandndn.one/api/v1"
 KMHD_JWT_TOKEN = (
@@ -1042,6 +1066,83 @@ def _title_survives(clean: str, year: int | None) -> bool:
     return True
 
 
+_KMHD_SIZE_RE = re.compile(r"""(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)""", re.I)
+
+#: Size unit multipliers (decimal, as the site labels them: 647MB, 2.31GB).
+_KMHD_SIZE_MULT = {"KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
+
+
+def _parse_kmhd_size_bytes(text: str | None) -> int | None:
+    """Parses a site size label ("647MB", "2.31GB") into bytes; None when absent."""
+    if not text:
+        return None
+    m = _KMHD_SIZE_RE.search(str(text))
+    if not m:
+        return None
+    try:
+        return int(float(m.group(1)) * _KMHD_SIZE_MULT[m.group(2).upper()])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+#: One variant of the rendered post page's download library:
+#: <div class="fe-dl-lib__variant">…<span class="fe-dl-lib__variant-title">480p [647MB]</span>
+#: …<a class="fe-dl-lib__btn" href="https://katmoviehd.mom/go/kmhd-279196-480p-links-647mb/">Download</a>
+_KMHD_DL_VARIANT_RE = re.compile(
+    r"""<div[^>]*class="[^"]*fe-dl-lib__variant[^"]*"[^>]*>.*?
+        <span[^>]*class="[^"]*fe-dl-lib__variant-title[^"]*"[^>]*>(?P<title>[^<]+)</span>.*?
+        <a[^>]*href="(?P<href>https?://[^"]+/go/[^"]*)"[^>]*>(?P<btn>[^<]*)</a>""",
+    re.I | re.S | re.X,
+)
+
+#: Quality token inside a variant title ("480p [647MB]", "1080p 10bit 5.1 [2.31GB]").
+_KMHD_VARIANT_QUALITY_RE = re.compile(r"""(2160p|1080p|720p|480p|4K)""", re.I)
+
+#: Episode token inside a variant/group title ("Episode 01", "Ep 3").
+_KMHD_VARIANT_EPISODE_RE = re.compile(r"""(?:episode|ep)\s*(\d{1,3})""", re.I)
+
+
+def parse_katmoviehd_download_library(page_html: str | None, default_season: int | None = None) -> list[dict]:
+    """Reads the rendered post page's download library (`fe-dl-lib`).
+
+    The current site serves its download buttons ONLY here: one variant per
+    quality with a `/go/<slug>/` vidxone gateway anchor, quality + size in
+    the variant title. Neither the SvelteKit detail chunk nor WP-JSON
+    `content.rendered` carries these links (probed live 2026-12-09: the
+    Sinners chunk has 0 `/go/` anchors; the page has 6). Returns release
+    dicts in the same shape `parse_katmoviehd_releases` returns, with
+    source_type ``vidxone`` and the gateway stored verbatim — the final file
+    behind it needs a vidxone session + a browser, so harvest never mints
+    one. An empty list means the library is absent (old page, or the
+    template moved); callers fall back to parsing the post content.
+    """
+    if not page_html:
+        return []
+    releases: list[dict] = []
+    for m in _KMHD_DL_VARIANT_RE.finditer(page_html):
+        href = (m.group("href") or "").strip()
+        title = html.unescape(m.group("title") or "").strip()
+        if not href or "/go/" not in href:
+            continue
+        file_id = href.rstrip("/").rsplit("/", 1)[-1]
+        qm = _KMHD_VARIANT_QUALITY_RE.search(title)
+        quality = qm.group(1) if qm else "HD"
+        ep_m = _KMHD_VARIANT_EPISODE_RE.search(title)
+        label = title if title else ("Watch Online" if "watch" in (m.group("btn") or "").lower() else "Download")
+        releases.append({
+            "label": label,
+            "episode_number": int(ep_m.group(1)) if ep_m else None,
+            "season_number": default_season,
+            "quality": quality,
+            "resolution": quality if quality.upper() != "4K" else "2160p",
+            "file_id": file_id,
+            "source_type": "vidxone",
+            "bridge_url": href,
+            "size_bytes": _parse_kmhd_size_bytes(title),
+        })
+    return releases
+
+
 def parse_katmoviehd_releases(content_html: str, default_season: int | None = None) -> list[dict]:
     """Parses releases from KatMovieHD post HTML, distinguishing series episodes from movie links."""
     releases = []
@@ -1253,6 +1354,25 @@ def resolve_file_sources(
     """Resolves file ID into direct mirror sources based on source type."""
     sources = []
     size_bytes = None
+
+    # vidxone gateway: a /go/<slug>/ link from the post page's download
+    # library. The gateway is stored verbatim (service vidxone,
+    # is_temporary 0) — the final file behind it needs a vidxone session
+    # (15-min) and a browser for the server-select / FindEdition steps, so
+    # harvest never mints a session or pretends the gateway is the file.
+    # (2026-12-09, B4 rank 10: the Sinners page's 6 download buttons are
+    # ALL /go/ gateways; no per-quality file URL exists in the page.)
+    if source_type == "vidxone":
+        sources.append({
+            "source_name": "▶ Vidxone Gateway",
+            "service": "vidxone",
+            "resource_id": file_id,
+            "source_url": bridge_url,
+            "final_url": bridge_url,
+            "is_temporary": 0,
+            "quality": "HD",
+        })
+        return None, sources
 
     if source_type == "bbupload":
         # BBUpload AJAX direct stream resolver
@@ -1541,10 +1661,12 @@ def extract_post_data_katmoviehd_detailed(
     poster_url = cached_item.get("thumbnail_image") if cached_item else None
     genres_list = cached_item.get("categories", []) if cached_item else []
 
-    # Fetch post detail chunk. Session 106: derive the origin from the post
-    # URL itself, not the pinned DEFAULT_BASE_URL — the host rotates.
-    _split = urllib.parse.urlsplit(post_url)
-    detail_url = f"{_split.scheme}://{_split.netloc}/{slug}/__data.json"
+    # Fetch post detail chunk from the SVELTEKIT HOST, not the post URL's
+    # host: the registry base (katmoviehd.mom) 404s {slug}/__data.json, while
+    # new.katmoviehd.top answers 200 (probed live 2026-12-09, B4 rank 10).
+    # Session 106 derived the origin from the post URL; that breaks on the
+    # current split-host layout, so the chunk is pinned to the SvelteKit host.
+    detail_url = f"{SVELTEKIT_API_BASE}/{slug}/__data.json"
     code, resp_headers, resp_text = client.get_text(detail_url, timeout=timeout)
     if code != 200:
         return None, cause_from_http_code(code, resp_text)
@@ -1587,6 +1709,17 @@ def extract_post_data_katmoviehd_detailed(
     # from the title/slug only, so parsing before the full identity is consistent.
     season_hint, _ = _extract_season(html.unescape(raw_title or str(slug or "")), str(slug or "").lower())
     parsed_releases = parse_katmoviehd_releases(post_content, default_season=season_hint)
+    # The current site's download buttons live ONLY in the rendered post page's
+    # download library (fe-dl-lib) — /go/<slug>/ vidxone gateways, quality +
+    # size in the variant title. Neither the chunk nor WP-JSON content carries
+    # them (Sinners chunk: 0 /go/ anchors; page: 6). The page is fetched on
+    # the post URL's own host (it answers 200 there); the library wins when
+    # present, the content parse stays as the fallback for older pages.
+    page_code, _ph, page_html = client.get_text(post_url, timeout=timeout)
+    if page_code == 200 and page_html and not looks_blocked(page_html):
+        lib_releases = parse_katmoviehd_download_library(page_html, default_season=season_hint)
+        if lib_releases:
+            parsed_releases = lib_releases
     if not parsed_releases:
         # The page is readable and says nothing we can file as a release: that is
         # our parser being behind the layout, not upstream deleting anything.
@@ -1599,7 +1732,7 @@ def extract_post_data_katmoviehd_detailed(
         imdb_id = imdb_m.group(1)
 
     rating = None
-    rat_m = re.search(r"IMDb\s*Rating\s*[:\-–]?\s*([0-9\.]+)\s*/\s*10", post_content, re.I)
+    rat_m = re.search(r"IMDb\s*Rating\s*[:\-–]?\s*-?\s*([0-9\.]+)\s*/\s*10", post_content, re.I)
     if rat_m:
         try:
             rating = float(rat_m.group(1))
@@ -1679,6 +1812,10 @@ def extract_post_data_katmoviehd_detailed(
             resolve_direct=resolve_direct,
             timeout=timeout,
         )
+        # The vidxone gateway carries no API lookup, so its size comes from
+        # the download-library variant title the parser already measured.
+        if size_bytes is None:
+            size_bytes = r.get("size_bytes")
 
         releases_data.append({
             "label": r["label"],
@@ -1853,11 +1990,14 @@ def sync_sveltekit_api_to_db(db_path: Path, max_pages: int | None = None) -> int
     """Syncs the entire KatMovieHD catalog via SvelteKit __data.json pagination into sitemap_cache."""
     init_staging_db(db_path)
     client = KatMovieHDClient(request_interval=0.2)
-    # Session 106: the catalog origin comes from the registry, not the
-    # pinned DEFAULT_BASE_URL constant.
+    # The catalog origin for PERMALINKS comes from the registry (Session 106),
+    # but __data.json is fetched from the SVELTEKIT HOST: the registry base
+    # (katmoviehd.mom) 404s it, while new.katmoviehd.top answers 200
+    # (probed live 2026-12-09, B4 rank 10). The two hosts are NOT the same.
     base_url = get_active_base_url(SITE_NAME, DEFAULT_BASE_URL).rstrip("/")
+    api_url = SVELTEKIT_API_BASE.rstrip("/")
 
-    print(f"[*] Starting KatMovieHD catalog sync from {base_url}/__data.json...", flush=True)
+    print(f"[*] Starting KatMovieHD catalog sync from {api_url}/__data.json...", flush=True)
     page = 1
     total_synced = 0
     empty_pages_streak = 0
@@ -1867,7 +2007,7 @@ def sync_sveltekit_api_to_db(db_path: Path, max_pages: int | None = None) -> int
             print(f"[*] Reached requested max_pages limit ({max_pages}). Stopping sync.", flush=True)
             break
 
-        query_url = f"{base_url}/__data.json?page={page}"
+        query_url = f"{api_url}/__data.json?page={page}"
         t0 = time.time()
         code, _, resp_text = client.get_text(query_url, timeout=15)
         dt = time.time() - t0
@@ -1930,6 +2070,135 @@ def sync_sveltekit_api_to_db(db_path: Path, max_pages: int | None = None) -> int
 
     print(f"\n[✓] KatMovieHD catalog sync finished: {total_synced:,} titles stored in {db_path.name}\n", flush=True)
     return total_synced
+
+
+def normalize_wp_post(post: dict) -> dict | None:
+    """Normalizes one WP-JSON post into the cached-item shape the detail extractor reads.
+
+    WP-JSON gives ``title.rendered`` (HTML-escaped), ``slug``, ``date`` and
+    numeric category ids; the SvelteKit shape gives ``post_title``,
+    ``thumbnail_image`` (a URL string) and category name tokens. Category ids
+    carry no names without ``_embed``, so they are stored as an empty list and
+    identity falls back to slug/title — the same fallback the chunk path uses
+    when a post has no categories.
+    """
+    if not isinstance(post, dict):
+        return None
+    slug = (post.get("slug") or "").strip()
+    if not slug:
+        return None
+    title = post.get("title") or {}
+    raw_title = html.unescape(str(title.get("rendered") or "")).strip()
+    if not raw_title:
+        return None
+    return {
+        "slug": slug,
+        "post_title": raw_title,
+        "thumbnail_image": None,
+        "categories": [],
+        "created": post.get("date"),
+        "content_rendered": (post.get("content") or {}).get("rendered"),
+    }
+
+
+def sync_wpjson_api_to_db(db_path: Path, max_pages: int | None = None) -> int:
+    """Fallback enumeration via the WordPress REST API on the registry base.
+
+    ``GET /wp-json/wp/v2/posts?per_page=100&page=N`` (probed live 200 on
+    2026-12-09). Used only when the SvelteKit sync finds 0 titles. WP bodies
+    carry no download links, so this enumerates — the detail extractor still
+    reads the chunk + the rendered post page for the links.
+    """
+    init_staging_db(db_path)
+    client = KatMovieHDClient(request_interval=0.2)
+    base_url = get_active_base_url(SITE_NAME, DEFAULT_BASE_URL).rstrip("/")
+
+    print(f"[*] Starting KatMovieHD WP-JSON sync from {base_url}/wp-json/wp/v2/posts ...", flush=True)
+    page = 1
+    total_synced = 0
+    empty_pages_streak = 0
+
+    while not STOP_REQUESTED:
+        if max_pages and page > max_pages:
+            print(f"[*] Reached requested max_pages limit ({max_pages}). Stopping sync.", flush=True)
+            break
+        query_url = (
+            f"{base_url}/wp-json/wp/v2/posts"
+            f"?per_page={WPJSON_POSTS_PER_PAGE}&page={page}&_fields=slug,title,content,date,categories"
+        )
+        t0 = time.time()
+        code, _, resp_text = client.get_text(query_url, timeout=15)
+        dt = time.time() - t0
+        if code != 200 or not resp_text:
+            empty_pages_streak += 1
+            if empty_pages_streak >= 5:
+                print(f"[*] 5 consecutive empty/failed pages reached at page {page}. WP-JSON sync complete.", flush=True)
+                break
+            page += 1
+            continue
+        try:
+            posts = json.loads(resp_text)
+        except (TypeError, ValueError):
+            posts = None
+        if not isinstance(posts, list) or not posts:
+            empty_pages_streak += 1
+            if empty_pages_streak >= 5:
+                print(f"[*] 5 consecutive empty pages reached at page {page}. WP-JSON sync complete.", flush=True)
+                break
+            page += 1
+            continue
+        empty_pages_streak = 0
+        records = []
+        for post in posts:
+            item = normalize_wp_post(post)
+            if not item:
+                continue
+            slug = item["slug"]
+            records.append((
+                f"{base_url}/{slug}",
+                item.get("created"),
+                slug,
+                0,
+                "katmoviehd",
+                json.dumps(item),
+            ))
+        if records:
+            with sqlite3.connect(str(db_path), timeout=SQLITE_BUSY_TIMEOUT) as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, site, raw_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(loc) DO UPDATE SET
+                        lastmod = excluded.lastmod,
+                        raw_json = excluded.raw_json;
+                    """,
+                    records,
+                )
+                conn.commit()
+            total_synced += len(records)
+        print(
+            f"  [Page {page:4d}] Synced {len(records):2d} titles in {dt:.2f}s "
+            f"({total_synced:,} total catalog items)",
+            flush=True,
+        )
+        page += 1
+
+    print(f"\n[✓] KatMovieHD WP-JSON sync finished: {total_synced:,} titles stored in {db_path.name}\n", flush=True)
+    return total_synced
+
+
+def sync_catalog_to_db(db_path: Path, max_pages: int | None = None) -> int:
+    """Enumerates the catalog: SvelteKit first, WP-JSON when it finds nothing.
+
+    The SvelteKit host is the primary route (12 items/page-1, probed live);
+    the WP-JSON route is the fallback for a day the SvelteKit API 404s or
+    empties. Returns the total titles stored by whichever route ran.
+    """
+    total = sync_sveltekit_api_to_db(db_path, max_pages=max_pages)
+    if total == 0:
+        print("[!] KatMovieHD: SvelteKit sync found 0 posts; falling back to WP-JSON enumeration.", flush=True)
+        total = sync_wpjson_api_to_db(db_path, max_pages=max_pages)
+    return total
 
 
 def failure_breakdown(db_path: Path) -> list:
@@ -2226,7 +2495,9 @@ def main():
     signal.signal(signal.SIGTERM, _sigint_handler)
 
     parser = argparse.ArgumentParser(description="KatMovieHD Staging Importer & Crawler")
-    parser.add_argument("--sync-api", action="store_true", help="Sync titles from SvelteKit __data.json")
+    parser.add_argument("--sync-api", action="store_true", help="Sync titles: SvelteKit __data.json first, WP-JSON fallback")
+    parser.add_argument("--sync-sveltekit", action="store_true", help="Sync titles from SvelteKit __data.json only")
+    parser.add_argument("--sync-wpjson", action="store_true", help="Sync titles from WP-JSON /wp/v2/posts only")
     parser.add_argument("--max-pages", type=int, default=None, help="Max catalog pages to sync")
     parser.add_argument("--status", action="store_true", help="Print staging DB statistics")
     parser.add_argument("--workers", type=int, default=5, help="Crawler concurrent threads")
@@ -2242,13 +2513,21 @@ def main():
         return
 
     if args.sync_api:
-        count = sync_sveltekit_api_to_db(args.db_path, max_pages=args.max_pages)
+        count = sync_catalog_to_db(args.db_path, max_pages=args.max_pages)
         if count == 0:
             # Empty sync: retry once on the chain's verdict, and only then.
             new_base = resolve_if_dead(SITE_NAME)
             if new_base:
                 print(f"[!] KatMovieHD: sync found 0 posts and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
-                sync_sveltekit_api_to_db(args.db_path, max_pages=args.max_pages)
+                sync_catalog_to_db(args.db_path, max_pages=args.max_pages)
+        return
+
+    if args.sync_sveltekit:
+        sync_sveltekit_api_to_db(args.db_path, max_pages=args.max_pages)
+        return
+
+    if args.sync_wpjson:
+        sync_wpjson_api_to_db(args.db_path, max_pages=args.max_pages)
         return
 
     run_crawler(
