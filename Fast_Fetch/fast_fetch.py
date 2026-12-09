@@ -4378,6 +4378,22 @@ def unwrap_fastdl(fastdl_url: str) -> tuple[str, str, int]:
     """
     Navigates FastDL embed page -> direct Google CDN download link.
     Returns: (final_url, resource_id, is_temporary)
+
+    Shapes (both live, Lane B retry §1.3, 2026-12-09, xprimehub bridges):
+    ``/embed.php?download=<token>`` (new) and ``/embed?download=<token>``
+    (old) both answer a small HTML page carrying
+    ``var reurl = "https://fastdl.beer/dl.php?link=<googleusercontent URL>"``.
+    An embed variant that drops the ``var reurl`` wrapper and carries the
+    Google Drive URL bare falls through to the bare-URL scan below (the
+    same pattern ``unwrap_gdflix`` already uses).
+
+    The minted googleusercontent URL is SHORT-LIVED (~minutes after mint)
+    and is returned with ``is_temporary=1`` so it is re-minted at play
+    time, never stored. NEVER fetch it with ``http_get``: the host
+    ignores the Range header and answers 200 with the whole file (Lane B
+    retry §9 — one probe pulled 961 MB into memory). Verification of a
+    minted URL goes through ``current_hosts.probe_media`` only, which
+    Ranges bytes 0-511 and caps the read at 512 KiB.
     """
     # Extract canonical resource ID
     m = re.search(r"download=([A-Za-z0-9_-]+)", fastdl_url)
@@ -4398,6 +4414,14 @@ def unwrap_fastdl(fastdl_url: str) -> tuple[str, str, int]:
             direct_url = urllib.parse.unquote(direct_part)
             return direct_url, res_id, 1
         return raw_reurl, res_id, 1
+
+    # Bare Google Drive URL, no `var reurl` wrapper: the embed page
+    # itself carries the file address (xprimehub embed variant).
+    gu_m = re.search(
+        r"""https?://video-downloads\.googleusercontent\.com/[^\s"'<>\\]+""",
+        html)
+    if gu_m:
+        return html_module.unescape(gu_m.group(0)), res_id, 1
 
     return fastdl_url, res_id, 0
 

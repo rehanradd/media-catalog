@@ -2158,6 +2158,60 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertEqual(getter.call_args.kwargs.get("timeout"), 5)
         self.assertEqual(getter.call_args.kwargs.get("max_retries"), 0)
 
+    def test_unwrap_fastdl_reurl_dlphp_link_returns_temporary_google_url(self):
+        """The live xprimehub embed shape (Lane B retry §1.3, 2026-12-09):
+        ``var reurl = "https://fastdl.beer/dl.php?link=<googleusercontent>"``
+        resolves to the Google Drive URL, temporary (re-mint at play time,
+        never store). The embed page is the ONLY fetch — the minted URL
+        itself is never fetched (it ignores Range and answers 200 with
+        the whole file; Lane B retry §9)."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "ADGPM2testTOKEN123")
+        page = ('<html><head><title>redirecting ...</title></head><body>'
+                '<script>\n'
+                'var reurl = "https://fastdl.beer/dl.php?link=' + gu + '";\n'
+                '</script></body></html>')
+        getter = Mock(return_value=(200, "https://fastdl.beer/embed.php?download=abc", page))
+        with patch.object(fast_fetch, "http_get", getter):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed.php?download=abc")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "abc")
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(getter.call_count, 1, getter.call_args_list)
+        self.assertNotIn("googleusercontent", getter.call_args.args[0])
+
+    def test_unwrap_fastdl_old_embed_form_resolves_the_same_way(self):
+        """The old ``/embed?download=`` form (no ``.php``, 2024 bridges)
+        carries the same ``var reurl`` shape and resolves identically."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "ADGPM2oldTOKEN456")
+        page = ('var reurl = "https://fastdl.beer/dl.php?link=' + gu + '";')
+        getter = Mock(return_value=(200, "https://fastdl.beer/embed?download=old1", page))
+        with patch.object(fast_fetch, "http_get", getter):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed?download=old1")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "old1")
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(getter.call_count, 1, getter.call_args_list)
+
+    def test_unwrap_fastdl_bare_googleusercontent_fallback(self):
+        """An embed variant with no ``var reurl`` wrapper that carries the
+        Google Drive URL bare still resolves — temporary, one embed fetch
+        only, the minted URL itself never fetched."""
+        gu = ("https://video-downloads.googleusercontent.com/"
+              "ADGPM2bareTOKEN789")
+        page = ('<html><body><a href="' + gu + '">Download</a></body></html>')
+        getter = Mock(return_value=(200, "https://fastdl.beer/embed.php?download=bare", page))
+        with patch.object(fast_fetch, "http_get", getter):
+            direct, res_id, is_temp = fast_fetch.unwrap_fastdl(
+                "https://fastdl.beer/embed.php?download=bare")
+        self.assertEqual(direct, gu)
+        self.assertEqual(res_id, "bare")
+        self.assertEqual(is_temp, 1)
+        self.assertEqual(getter.call_count, 1, getter.call_args_list)
+
     def test_unwrap_vcloud_dead_page_uses_short_single_fetches(self):
         """Both V-Cloud hops (landing page, token URL) cost one 5 s
         fetch each, not 15 s x 3 attempts."""
