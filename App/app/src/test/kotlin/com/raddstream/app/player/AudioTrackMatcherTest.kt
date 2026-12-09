@@ -405,4 +405,46 @@ class AudioTrackMatcherTest {
         assertNull(AudioTrackMatcher.displayAudioName(null, "MoviezGuru.vip"))
         assertEquals("English", AudioTrackMatcher.displayAudioName(null, "English"))
     }
+
+    // ── D4: preferred text language for Media3 (9 Dec 2026) ────────────────────
+    // The stored subtitle spelling ("English", "hin", "hi-IN") must reach the
+    // controller as the BCP-47 tag setPreferredTextLanguage wants, and the
+    // non-language spellings the store can hold must never become a tag.
+
+    @Test
+    fun `preferredTextLanguageTag folds every stored spelling to two letters`() {
+        assertEquals("en", AudioTrackMatcher.preferredTextLanguageTag("English"))
+        assertEquals("hi", AudioTrackMatcher.preferredTextLanguageTag("Hindi"))
+        assertEquals("ur", AudioTrackMatcher.preferredTextLanguageTag("Urdu"))
+        assertEquals("ta", AudioTrackMatcher.preferredTextLanguageTag("Tamil"))
+        assertEquals("ja", AudioTrackMatcher.preferredTextLanguageTag("Japanese"))
+        assertEquals("hi", AudioTrackMatcher.preferredTextLanguageTag("hi"))
+        assertEquals("hi", AudioTrackMatcher.preferredTextLanguageTag("hin"))
+        assertEquals("en", AudioTrackMatcher.preferredTextLanguageTag("eng"))
+        assertEquals("en", AudioTrackMatcher.preferredTextLanguageTag("en-US"))
+        assertEquals("hi", AudioTrackMatcher.preferredTextLanguageTag("Hi-IN"))
+        assertEquals("en", AudioTrackMatcher.preferredTextLanguageTag(" English "))
+    }
+
+    @Test
+    fun `preferredTextLanguageTag is null for every non-language spelling`() {
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag(null))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("   "))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("Off"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("off"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("OFF"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("Player default"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("player default"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("und"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("Klingon"))
+    }
+
+    @Test
+    fun `preferredTextLanguageTag passes a well-formed code outside the catalog through`() {
+        // A language the catalog never tabled is still a real language when
+        // it arrives as a 2/3-letter code; only a name nobody knows is refused.
+        assertEquals("de", AudioTrackMatcher.preferredTextLanguageTag("de"))
+        assertEquals("por", AudioTrackMatcher.preferredTextLanguageTag("por"))
+        assertNull(AudioTrackMatcher.preferredTextLanguageTag("German"))
+    }
 }

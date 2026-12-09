@@ -133,6 +133,35 @@ object AudioTrackMatcher {
     fun displayName(tag: String?): String? = canonicalLanguageCode(tag)?.let { CODE_TO_NAME[it] }
 
     /**
+     * D4 (player universality): the BCP-47 tag Media3 wants for the preferred text
+     * language, from the same stored spelling the subtitle policy reads — a display
+     * name ("English"), a 2- or 3-letter tag ("en", "hin"), or a tagged form
+     * ("hi-IN"). A known catalog language comes back in its 2-letter form, which is
+     * what Media3 compares track tags against; a well-formed 2/3-letter code for a
+     * language outside the catalog table passes through untouched, because it is
+     * already a valid primary subtag.
+     *
+     * Null means "no language to prefer", and it covers the three non-language
+     * spellings the store can hold: never-set (null/blank), the literal "Off", and
+     * the literal "Player default" — the last two are viewer choices, and neither
+     * may leak into the controller as a language tag ("Off" would canonicalise to
+     * "off", a 3-letter string that matches nothing). An unknown name ("Klingon")
+     * is also null rather than a guessed tag, and "und" is a missing value, not a
+     * language. The caller writes the null through as well, so a preference that
+     * moves to Off clears a tag an earlier preference wrote.
+     */
+    fun preferredTextLanguageTag(preferred: String?): String? {
+        val text = preferred?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.equals("Off", ignoreCase = true)) return null
+        if (text.equals("Player default", ignoreCase = true)) return null
+        val code = canonicalLanguageCode(text) ?: return null
+        if (code == "off" || code == "und") return null
+        if (CODE_TO_NAME.containsKey(code)) return THREE_TO_TWO[code] ?: code
+        if (code.length in 2..3 && code.all { it in 'a'..'z' }) return code
+        return null
+    }
+
+    /**
      * A language tag a screen may PRINT, trimmed — null when there is nothing
      * worth printing. A muxer that never recorded a language writes "und"
      * (Media3's undetermined code), and the catalog writes "Unknown" / "N/A"
@@ -303,6 +332,9 @@ object AudioTrackMatcher {
         "rus" to "Russian", "ukr" to "Ukrainian", "por" to "Portuguese",
         "deu" to "German", "ara" to "Arabic", "tur" to "Turkish",
     )
+
+    /** The 2-letter form of each known language, for the BCP-47 tag Media3 wants. */
+    private val THREE_TO_TWO = TWO_TO_THREE.entries.associate { it.value to it.key }
 
     private val NAME_TO_CODE = CODE_TO_NAME.entries.associate { it.value.lowercase() to it.key }
 }

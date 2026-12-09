@@ -3396,8 +3396,24 @@ class PlayerViewModel @Inject constructor(
      * off": it disables the text renderer, which also quietens a native external file.
      */
     private fun applyPreferredSubtitleTrack() {
-        if (controller == null) return
+        val c = controller ?: return
         val state = _ui.value
+        // D4 (player universality): the stored subtitle language never reached Media3 —
+        // no setPreferredTextLanguage anywhere — so native tracks started on the
+        // device-locale default until the policy below corrected them after the tracks
+        // reported. The same stored spelling the policy reads is converted to a BCP-47
+        // tag and written into the controller here, before the empty-tracks return, so
+        // the preference is in force for the next item too, not only for a file that
+        // happens to carry text tracks. The write is change-gated: rebuilding the
+        // parameters re-runs selection, so an unchanged tag must not be rewritten on
+        // every tracks report. A null tag (Off / Player default / never set) clears a
+        // tag an earlier preference wrote.
+        val textLanguage = AudioTrackMatcher.preferredTextLanguageTag(state.preferredSubtitleLanguage)
+        if (c.trackSelectionParameters.preferredTextLanguage != textLanguage) {
+            c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+                .setPreferredTextLanguage(textLanguage)
+                .build()
+        }
         // Before the gate: a file with no text tracks has nothing to pick and nothing to
         // silence, and it must not spend the pair a file that has tracks will need.
         if (state.subtitleTracks.isEmpty()) return
