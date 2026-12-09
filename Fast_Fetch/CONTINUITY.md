@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 370 session files (367 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 371 session files (368 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.
 - **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.
 - **2026-12-09:** Preferred subtitle language reaches Media3 (D4) — `checkpoints/20261209-preferred-subtitle-language-media3.md`.
 - **2026-12-09:** filesdl resolver (Pixeldrain-preferred mirror unwrap) — `checkpoints/20261209-filesdl-resolver.md`.

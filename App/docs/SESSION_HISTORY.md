@@ -5211,3 +5211,21 @@ Tests (new `player/InManifestVariantTest.kt`, 12 tests, pure JUnit + Media3 `Tra
 Not built: A1 manual rung pinning (parallel lane), C1 bare pairs, A-21/A-22 device proof. No Fast_Fetch changes. No live systems touched.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip. Not merged by this lane — merging is the parent's gate call.
+## G5: auto-start authoritative — resolveStartBand / autoStartBundle (9 Dec 2026, ~07:15 PKT)
+
+**Agent:** app fix G5 (item 6 of 8, after the current 7 app items)
+**Branch:** fix/auto-start-authoritative (base main dbc8a899)
+**Status:** ✅ COMPLETE — pushed, Android CI SUCCESS on the tip; parent merges.
+
+**What was wrong:** three paths could land Auto-start on 1080p despite the 720p phone policy — the staged best rung won when stagedAuto was false (which a Play-button staging also carries), the last resort was rungBands.first() (server order, best first), and an unarmed Auto (deep link / single-rung ladder) left the bundle's first rendition playing unmodified.
+
+**Built:**
+- `resolveStartBandDetailed` + `StartBandSource`: precedence is now explicit tap → Settings default → auto default → staged band → 480p fallback → cheapest rung. The staged band wins only when the staging says it was an explicit tap.
+- Detail Play-button winner path stages its print band as non-explicit, so it no longer outranks the auto default.
+- `armAutoQuality` builds the ladder from the bundle's own renditions + the device/network-aware auto default when no ladder was staged; `autoStartBundle` swaps whenever Auto owns the start (new `AutoQualityDirector.isAuto()`), including single-rung ladders. A manual choice still never swaps.
+- One `Log.d` line per play start names the path that chose the start rung (`auto-start: … source=…`) — the next Revyl-style report reads this, not the rung.
+- Tests: Auto on + phone + staged 1080p → 720p; single-rung ladder → auto default; viewer tap still wins; cheapest-rung fallback replaces the old first-rung expectations (2 tests updated deliberately).
+
+**Verification:** Android CI run 48212945384 on tip d049f8ba: SUCCESS. No local Gradle (owner order) — CI is the gate. Main verified firsthand (ls-remote) before push: still dbc8a899, no rebase needed.
+
+**Not built:** C1 bare pairs (parked latent), A-21/A-22 device proof, A1/A2/B1/B2/A-17/A-19/A-20/A-23/G9 (other lanes). Device proof of the 720p start is still owed under the live-test gate. Known limit: the service-side fallback does not apply the Data Saver cap (service cannot read the setting); the staged path still caps.
