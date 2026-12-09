@@ -156,6 +156,29 @@ def media(site, url, *, title=None, clean_title="Example Film", year=2024,
     }
 
 
+def _cleanup_temp_dir(temp_dir, attempts=5, delay=0.2):
+    """Retry TemporaryDirectory.cleanup past a mid-rmtree daemon.
+
+    A server daemon thread can still hold a file inside the temp dir
+    when tearDown runs, so shutil.rmtree fails with "Directory not
+    empty" (Errno 39). The dir is empty a moment later; retrying a few
+    times with a short sleep outlasts the daemon instead of failing
+    the test on cleanup. Same pattern as the argon lane's retry for
+    the other tearDown path (2026-12-09): the race recurred on this
+    shared tearDown (runs 48291479216 + 48298447753, both PublicEdgeHttpTests
+    via line 1738 -> line 206), so the retry lives here, where every
+    FixtureMixin subclass benefits.
+    """
+    for attempt in range(attempts):
+        try:
+            temp_dir.cleanup()
+            return
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
 class FixtureMixin(unittest.TestCase):
     """A temp ledger with three attributed posts (one adult), projected into v2 too."""
 
@@ -203,7 +226,7 @@ class FixtureMixin(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):
             p.stop()
-        self.temp_dir.cleanup()
+        _cleanup_temp_dir(self.temp_dir)
 
     # -- ledger readers (never the public surface) --------------------------- #
     def one(self, sql, params=()):
@@ -2845,6 +2868,30 @@ class MegaDescriptorProvenanceTests(unittest.TestCase):
             "decrypt_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         }
         redact.assert_clean(descriptor)
+
+
+class TempDirCleanupRetryTests(unittest.TestCase):
+    """The tearDown retry: a transient OSError is retried, a permanent one raises."""
+
+    def test_transient_directory_not_empty_is_retried(self):
+        calls = {"n": 0}
+
+        class FlakyDir:
+            def cleanup(self):
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    raise OSError(39, "Directory not empty")
+
+        _cleanup_temp_dir(FlakyDir(), attempts=5, delay=0)
+        self.assertEqual(calls["n"], 3)
+
+    def test_permanent_failure_still_raises_after_attempts(self):
+        class StuckDir:
+            def cleanup(self):
+                raise OSError(39, "Directory not empty")
+
+        with self.assertRaises(OSError):
+            _cleanup_temp_dir(StuckDir(), attempts=3, delay=0)
 
 
 if __name__ == "__main__":
