@@ -8200,6 +8200,35 @@ def _display_runtime_minutes(value: str | None) -> int | None:
     return total or None
 
 
+# The trailer is a YouTube id printed in the page HTML (trace §1.2.30 /
+# lane-F, 2026-12-09: Friends Sex and Games wu8fg04W3VA, How to Rob a
+# Bank SNDUEuZAYTU, Geek Girl KdZBcsIWhbY). It is a free trailer source
+# and a trailer record only — it never becomes a play link; it goes
+# into raw_meta and nowhere else.
+YOUTUBE_ID_RE = re.compile(
+    r"""(?:youtube\.com/(?:watch\?[^"'\s]*?v=|embed/|v/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})""",
+    re.I)
+
+
+def extract_trailer_id(page_html: str) -> str | None:
+    """The first YouTube video id named on the page, or None."""
+    if not page_html:
+        return None
+    match = YOUTUBE_ID_RE.search(page_html)
+    return match.group(1) if match else None
+
+
+def _multimovies_raw_meta(page_quality: str | None, page_html: str) -> dict:
+    """The raw_meta dict for a MultiMovies record: the spec-box Quality
+    plus, when the page names one, the YouTube trailer id (a trailer
+    record only, never a play link)."""
+    meta = {"quality": page_quality} if page_quality else {}
+    trailer_id = extract_trailer_id(page_html)
+    if trailer_id:
+        meta["trailer"] = {"youtube_id": trailer_id}
+    return meta
+
+
 def extract_post_data_multimovies(
     post_url: str,
     html: str,
@@ -8532,6 +8561,7 @@ def extract_post_data_multimovies(
                 ep_count = sum(1 for r in releases if r.get("episode"))
                 print(f"    [MultiMovies] Episode crawl complete: {ep_count} episode streams found")
 
+    raw_meta_dict = _multimovies_raw_meta(page_quality, html)
     return {
         "url": post_url,
         "slug": slug,
@@ -8553,7 +8583,7 @@ def extract_post_data_multimovies(
         # rendered on the page (the audit's "not saved" gap); views have
         # no per-title source — the discover feed is shuffled per call
         # and search carries no views — so views stay unpopulated.
-        "raw_meta": json.dumps({"quality": page_quality}) if page_quality else None,
+        "raw_meta": json.dumps(raw_meta_dict) if raw_meta_dict else None,
         "is_18_plus": is_18_plus,
         "is_animated": 0,
         "source_site": "multimovies",

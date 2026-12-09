@@ -203,3 +203,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Megacartoons direct-MP4 resolver — `checkpoints/20261209-megacartoons-mp4-resolver.md`.
 - **2026-12-09:** Dramadog resolver — `checkpoints/20261209-dramadog-resolver.md`.
 - **2026-12-09:** KissKH resolver + subtitle ingest — `checkpoints/20261209-kisskh-resolver-subs.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the multimovies hubcloud.ist /download/ mirrors + trailers session (stacked onto rogmovies tip 6fa26304), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Protector CSRF unlocks (mobilejsr.me + linkskeep) — `checkpoints/20261209-protector-csrf-unlocks.md`.
+- **2026-12-09:** Archive.org resolver — `checkpoints/20261209-archive-org-resolver.md`.
+- **2026-12-09:** Animahd sec_route + gdrive_tracks — `checkpoints/20261209-animahd-sec-route.md`.

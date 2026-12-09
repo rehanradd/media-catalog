@@ -262,6 +262,10 @@ _SERVICE_TABLE: Dict[str, Tuple[str, str]] = {
     "vegadrive": (CATEGORY_BRIDGE, "vegadrive"),
     "hubcloud": (CATEGORY_BRIDGE, "hubcloud"),
     "hubcloud_10g": (CATEGORY_BRIDGE, "hubcloud"),
+    # Legacy rows the multimovies importer stamped before the hubcloud
+    # service normalisation (trace §1.2.30): hubcloud.ist mirrors read
+    # as "hubcloud-ist" from the hostname. Same backend as "hubcloud".
+    "hubcloud-ist": (CATEGORY_BRIDGE, "hubcloud"),
     "hubcdn": (CATEGORY_BRIDGE, "hubcdn"),
     "fastdl": (CATEGORY_DIRECT_FILE, "fastdl"),
     "fastdl-beer": (CATEGORY_DIRECT_FILE, "fastdl"),

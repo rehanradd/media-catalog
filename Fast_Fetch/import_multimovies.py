@@ -313,9 +313,20 @@ def parse_download_mirrors(
         label = re.sub(r"\s+", " ", node.text()).strip()
         label = html.unescape(label or node.attrs.get("title", "") or parsed.hostname)
         quality = _quality_for_node(node)
+        # HubCloud mirrors rotate TLDs (hubcloud.ist on the live
+        # /download/ pages, trace §1.2.30) — the unwrapper routes on
+        # the canonical service "hubcloud", so every hubcloud.<tld>
+        # collapses to it. A "hubcloud-ist" row would never route
+        # (fast_fetch dispatches "hubcloud" / "hubcloud_10g" only).
+        host = parsed.hostname.lower()
+        if host == "hubcloud" or host.startswith("hubcloud.") \
+                or ".hubcloud." in host:
+            service = "hubcloud"
+        else:
+            service = re.sub(r"[^a-z0-9]+", "-", host).strip("-")
         source = {
             "source_name": label[:240],
-            "service": re.sub(r"[^a-z0-9]+", "-", parsed.hostname.lower()).strip("-"),
+            "service": service,
             "resource_id": _safe_resource_id(href),
             "source_url": href,
             "final_url": href,

@@ -74,6 +74,65 @@ class MultiMoviesImportTests(unittest.TestCase):
             ],
         )
 
+    def test_download_page_discovery_finds_episode_and_season_zip_shapes(self):
+        # Trace §1.2.30: series episode pages link
+        # /download/<slug>?s=<s>&e=<e> and /download/<slug>?s=<s>&zip=1.
+        page = """
+        <a href="/download/friends-sex-and-games?s=1&e=1">Download S01E01</a>
+        <a href="/download/friends-sex-and-games?s=1&zip=1">Season Zip</a>
+        <a href="https://ads.example/out">Ad</a>
+        """
+        self.assertEqual(
+            import_multimovies.download_page_urls(
+                "https://m1.multimovies.courses/series/friends-sex-and-games/season/1/episode/1",
+                page,
+                "m1.multimovies.courses",
+            ),
+            [
+                "https://m1.multimovies.courses/download/friends-sex-and-games?s=1&e=1",
+                "https://m1.multimovies.courses/download/friends-sex-and-games?s=1&zip=1",
+            ],
+        )
+
+    def test_hubcloud_mirrors_normalise_to_the_hubcloud_service(self):
+        # Trace §1.2.30: the /download/ episode page lists 5x HubCloud
+        # (Direct) at hubcloud.ist/drive/<id>. The service must be the
+        # canonical "hubcloud" the unwrapper routes on — not
+        # "hubcloud-ist", which no dispatch branch names.
+        page = """
+        <div class="quality-group"><h3>480p</h3>
+          <a class="dl-mirror-btn" href="https://hubcloud.ist/drive/ABC123">HubCloud (Direct)</a>
+          <a class="dl-mirror-btn" href="https://hubcloud.ist/drive/DEF456">HubCloud (Direct)</a>
+          <a class="dl-mirror-btn" href="https://fastdl.beer/dl?id=abc">GDFlix</a>
+        </div>
+        """
+        releases = import_multimovies.parse_download_mirrors(
+            page,
+            "https://m1.multimovies.courses/download/friends-sex-and-games?s=1&e=1",
+            "m1.multimovies.courses",
+            {"clean_title": "Friends Sex and Games", "year": 2024, "language": "Hindi"},
+            season=1, episode=1,
+        )
+        self.assertEqual(len(releases), 1)
+        services = [s["service"] for s in releases[0]["sources"]]
+        self.assertEqual(services.count("hubcloud"), 2)
+        self.assertNotIn("hubcloud-ist", services)
+        self.assertEqual(releases[0]["episode"], "E01")
+
+    def test_empty_download_page_is_no_link_not_a_fabricated_one(self):
+        # Trace §1.2.30: movie /download/ pages are currently EMPTY
+        # ("No download mirrors found") — honour that: no releases.
+        page = """
+        <div class="download-page"><p>No download mirrors found</p></div>
+        """
+        releases = import_multimovies.parse_download_mirrors(
+            page,
+            "https://m1.multimovies.courses/download/how-to-rob-a-bank",
+            "m1.multimovies.courses",
+            {"clean_title": "How to Rob a Bank", "year": 2024, "language": "Hindi"},
+        )
+        self.assertEqual(releases, [])
+
     def test_download_mirrors_are_grouped_by_quality_and_typed(self):
         page = """
         <div class="quality-group"><h3>1080p</h3>
@@ -334,6 +393,37 @@ class MultiMoviesFieldPopulationTests(unittest.TestCase):
             data["releases"][0]["release_title"],
             "Mystery Film Stream Server Cineverse")
         self.assertNotIn("()", data["releases"][0]["release_title"])
+
+    def test_youtube_trailer_id_is_a_trailer_record_not_a_play_link(self):
+        # Trace §1.2.30 / lane-F: the page HTML names the trailer as a
+        # plain YouTube link. It lands in raw_meta only — no release,
+        # no source row, nothing playable.
+        page = SAMPLE_MM_DETAIL_NO_YEAR_HTML.replace(
+            "</body>",
+            '<a href="https://www.youtube.com/watch?v=wu8fg04W3VA">Watch Trailer</a></body>')
+        data = self._extract(
+            page, "https://m1.multimovies.courses/movie/friends-sex-and-games")
+        self.assertEqual(
+            json.loads(data["raw_meta"]),
+            {"trailer": {"youtube_id": "wu8fg04W3VA"}})
+        self.assertNotIn("youtube", json.dumps(data["releases"]))
+
+    def test_trailer_id_shapes(self):
+        cases = (
+            ("https://www.youtube.com/watch?v=SNDUEuZAYTU", "SNDUEuZAYTU"),
+            ("https://youtu.be/KdZBcsIWhbY", "KdZBcsIWhbY"),
+            ("https://www.youtube.com/embed/wu8fg04W3VA", "wu8fg04W3VA"),
+            ("https://www.youtube.com/watch?x=1&v=wu8fg04W3VA&t=5s", "wu8fg04W3VA"),
+        )
+        for url, want in cases:
+            with self.subTest(url=url):
+                self.assertEqual(
+                    fast_fetch.extract_trailer_id(f'<a href="{url}">t</a>'), want)
+        self.assertIsNone(fast_fetch.extract_trailer_id("<html></html>"))
+        self.assertIsNone(fast_fetch.extract_trailer_id(""))
+        # A 10-char id is not a YouTube id — never half-match one.
+        self.assertIsNone(fast_fetch.extract_trailer_id(
+            '<a href="https://youtu.be/short1234">t</a>'))
 
     def test_duration_helpers(self):
         self.assertEqual(fast_fetch._iso8601_duration_minutes("PT2H26M"), 146)

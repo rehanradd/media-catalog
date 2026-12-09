@@ -271,6 +271,15 @@ class TestCategoryC(unittest.TestCase):
         c = hc.classify("https://direct-cloud.to/file/abc")
         self.assertEqual(c.category, hc.CATEGORY_BRIDGE)
 
+    def test_legacy_hubcloud_ist_label_routes_to_hubcloud(self):
+        # Trace §1.2.30: rows the multimovies importer stamped before
+        # the hubcloud service normalisation carry "hubcloud-ist".
+        # The label-only fallback must still route them to hubcloud.
+        c = hc.classify("", "hubcloud-ist")
+        self.assertEqual(c.category, hc.CATEGORY_BRIDGE)
+        self.assertEqual(c.backend, "hubcloud")
+        self.assertEqual(c.source, "label")
+
 
 class TestLabelsLie(unittest.TestCase):
     """Classify by link host, never by service label."""

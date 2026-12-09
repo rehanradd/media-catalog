@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 379 session files (376 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 380 session files (377 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** multimovies hubcloud.ist /download/ mirrors + trailers — `checkpoints/20261209-multimovies-hubcloud-downloads.md`.
 - **2026-12-09:** rogmovies nexdrive 8-server fan-out — `checkpoints/20261209-rogmovies-nexdrive-fanout.md`.
 - **2026-12-09:** 5movierulz magnets + stream hrefs — `checkpoints/20261209-5movierulz-magnets-streams.md`.
 - **2026-12-09:** Vidmoly via trembed — `checkpoints/20261209-vidmoly-trembed.md`.
@@ -83,9 +84,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.
 - **2026-12-09:** Preferred subtitle language reaches Media3 (D4) — `checkpoints/20261209-preferred-subtitle-language-media3.md`.
 - **2026-12-09:** filesdl resolver (Pixeldrain-preferred mirror unwrap) — `checkpoints/20261209-filesdl-resolver.md`.
-- **2026-12-09:** Protector CSRF unlocks (mobilejsr.me + linkskeep) — `checkpoints/20261209-protector-csrf-unlocks.md`.
-- **2026-12-09:** Archive.org resolver — `checkpoints/20261209-archive-org-resolver.md`.
-- **2026-12-09:** Animahd sec_route + gdrive_tracks — `checkpoints/20261209-animahd-sec-route.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.

@@ -2620,6 +2620,70 @@ class TestUnwrapFilesdl(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# hubcloud.ist (trace §1.2.30, 2026-12-09): the multimovies /download/
+# episode page lists HubCloud (Direct) mirrors at hubcloud.ist/drive/<id>.
+# Fixtures model that chain: drive page -> gamerxyt bridge -> FSL button
+# -> Range probe. The drive id and token are invented; the shapes are the
+# live ones (drive page <a id="download">, gamerxyt btn-class anchors
+# dispatched by id).
+# ---------------------------------------------------------------------------
+
+HUBCLOUD_DRIVE = "https://hubcloud.ist/drive/ABC123"
+HUBCLOUD_DRIVE_PAGE = """<html><body>
+<a id="download" href="https://gamerxyt.com/hubcloud.php?host=hubcloud&id=ABC123&token=TOKEN60CHARSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA">Download</a>
+</body></html>"""
+HUBCLOUD_GX_PAGE = """<html><body>
+<h2>Friends Sex and Games 480p</h2>
+<a class="btn" id="fsl" href="https://cdn.example.com/file.mp4">FSL</a>
+<a class="btn" href="https://t.me/join">Telegram</a>
+</body></html>"""
+
+
+class TestUnwrapHubcloud(unittest.TestCase):
+    def _fetch(self):
+        return scripted_fetch({
+            HUBCLOUD_DRIVE: (200, HUBCLOUD_DRIVE_PAGE, {}),
+            "gamerxyt.com/hubcloud.php": (200, HUBCLOUD_GX_PAGE, {}),
+            ".mp4": (206, b"\x00\x00\x00\x18ftypisom",
+                     {"content-type": "video/mp4",
+                      "content-range": "bytes 0-511/999"}),
+        })
+
+    def test_hubcloud_ist_drive_resolves_to_active(self):
+        verdict = hr.unwrap_hubcloud(HUBCLOUD_DRIVE, fetch=self._fetch())
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "hubcloud")
+        self.assertEqual(verdict["final_url"], "https://cdn.example.com/file.mp4")
+        self.assertEqual(verdict["size_bytes"], 999)
+        self.assertEqual(verdict["sources"][0]["kind"], "fsl")
+
+    def test_non_hubcloud_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_hubcloud("https://example.com/drive/ABC123",
+                                     fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(fetch.calls, [])
+
+    def test_drive_page_404_is_dead(self):
+        fetch = scripted_fetch({HUBCLOUD_DRIVE: (404, b"", {})})
+        verdict = hr.unwrap_hubcloud(HUBCLOUD_DRIVE, fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_drive_page_without_a_download_link_is_unknown(self):
+        fetch = scripted_fetch({HUBCLOUD_DRIVE: (200, "<html></html>", {})})
+        verdict = hr.unwrap_hubcloud(HUBCLOUD_DRIVE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no download link", json.dumps(verdict["notes"]))
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("hubcloud"),
+                         hr.unwrap_hubcloud)
+        self.assertTrue(any(
+            pred(HUBCLOUD_DRIVE) and fn is hr.unwrap_hubcloud
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a
