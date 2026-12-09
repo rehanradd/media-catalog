@@ -799,6 +799,52 @@ class TwoButtonDetailTest {
         assertEquals("Save the next episode or the whole season.", seriesHint)
     }
 
+    // Season-scope prepare (Dec 2026): the hint names what the tap can
+    // actually save. When the next episode itself verified, both rows
+    // are on offer; when only a later episode verified, the sheet
+    // offers the whole season alone.
+
+    @Test
+    fun `season fallback hint names only the whole season`() {
+        val ready = DownloadPrepareState.Ready(
+            listOf(VerifiedDownloadQuality("720p", "Show S01E03 720p.mkv", "tok720", 294_036_824L)),
+            verifiedEpisode = 1 to 3,
+            seasonVerified = true,
+        )
+        val (_, enabled, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = ready,
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = true,
+            nextEpisode = 1 to 2,
+        )
+        assertTrue(enabled)
+        assertEquals("Save the whole season.", hint)
+    }
+
+    @Test
+    fun `season hint keeps both rows when the next episode verified`() {
+        val ready = DownloadPrepareState.Ready(
+            listOf(VerifiedDownloadQuality("720p", "Show S01E02 720p.mkv", "tok720", 294_036_824L)),
+            verifiedEpisode = 1 to 2,
+            seasonVerified = true,
+        )
+        val (_, _, hint) = downloadButtonState(
+            downloadedUri = null,
+            kidsMode = false,
+            prepare = ready,
+            legacyLabel = "Download",
+            legacyEnabled = true,
+            legacyHint = null,
+            isSeriesLike = true,
+            nextEpisode = 1 to 2,
+        )
+        assertEquals("Save the next episode or the whole season.", hint)
+    }
+
     @Test
     fun `no verified quality disables the button with No download available`() {
         val (label, enabled, hint) = downloadButtonState(

@@ -338,7 +338,24 @@ const val DOWNLOAD_NONE_LABEL = "No download available"
 sealed interface DownloadPrepareState {
     data object NotStarted : DownloadPrepareState
     data object Loading : DownloadPrepareState
-    data class Ready(val qualities: List<VerifiedDownloadQuality>) : DownloadPrepareState
+    data class Ready(
+        val qualities: List<VerifiedDownloadQuality>,
+        /**
+         * Season-scope prepare (Dec 2026): the episode these qualities
+         * verify, for a series (season, episode). The next episode when
+         * it verified directly; a later episode when the season
+         * fallback found the verified copy there. Null for a movie,
+         * and for a verdict that predates the season scope.
+         */
+        val verifiedEpisode: Pair<Int, Int>? = null,
+        /**
+         * Season-scope prepare (Dec 2026): true when the current season
+         * has at least one verified episode — the next episode, or a
+         * fallback one. A series Ready always carries this; a movie
+         * never does.
+         */
+        val seasonVerified: Boolean = false,
+    ) : DownloadPrepareState
     data object None : DownloadPrepareState
 }
 
@@ -358,6 +375,8 @@ fun downloadButtonState(
     legacyEnabled: Boolean,
     legacyHint: String?,
     isSeriesLike: Boolean,
+    /** The next unwatched episode, for the season-scope hint below. Null for a movie. */
+    nextEpisode: Pair<Int, Int>? = null,
 ): Triple<String, Boolean, String?> {
     if (downloadedUri != null) return Triple(legacyLabel, legacyEnabled, legacyHint)
     if (kidsMode) return Triple(legacyLabel, false, "Downloads are off in Kids Mode.")
@@ -367,7 +386,19 @@ fun downloadButtonState(
         is DownloadPrepareState.Ready -> Triple(
             "Download",
             true,
-            if (isSeriesLike) "Save the next episode or the whole season." else null,
+            if (isSeriesLike) {
+                // Season-scope prepare: the hint names what the tap can
+                // actually save. When the next episode itself verified,
+                // both rows are on offer; when only a later episode
+                // verified, the sheet offers the whole season alone.
+                // A verdict with no episode (predating the season
+                // scope) keeps the old hint.
+                if (prepare.verifiedEpisode != null && prepare.verifiedEpisode != nextEpisode) {
+                    "Save the whole season."
+                } else {
+                    "Save the next episode or the whole season."
+                }
+            } else null,
         )
         DownloadPrepareState.None -> Triple(
             DOWNLOAD_NONE_LABEL,

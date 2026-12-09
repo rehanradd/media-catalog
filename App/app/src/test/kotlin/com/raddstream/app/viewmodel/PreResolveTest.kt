@@ -725,6 +725,103 @@ class PreResolveTest {
         assertNull(downloadPreparePrint(layout, nextEpisode = 1 to 2, premiumAccess = true, freeQualityCap = "720p"))
     }
 
+    // ── Season-scope prepare (Dec 2026) ─────────────────────────────────
+    //
+    // The Revyl finding: a series season showed "No verified copy" when
+    // the next episode had none, even though later episodes did. The
+    // fallback probes the season's other episodes in order until one
+    // verifies — it never names another episode's print for the next
+    // episode, never probes a packed-only episode, and never probes
+    // more than the cap.
+
+    private fun seasonWithEpisodes(vararg episodes: EpisodeGroup) = SeasonGroup(
+        number = 1,
+        episodes = episodes.toList(),
+        packedPrints = emptyList(),
+    )
+
+    private fun episode(number: Int, vararg prints: RankedPrint) = EpisodeGroup(
+        season = 1,
+        numberWithinSeason = number,
+        absoluteNumber = number,
+        title = "Episode $number",
+        prints = prints.toList(),
+    )
+
+    @Test
+    fun `season fallback probes later episodes in order skipping the next one`() {
+        val season = seasonWithEpisodes(
+            episode(1, episodePrint(11, "720p")),
+            episode(2, episodePrint(21, "720p")),
+            episode(3, episodePrint(31, "720p")),
+            episode(4, episodePrint(41, "720p")),
+        )
+        val probes = seasonFallbackPrints(season, nextEpisode = 1 to 2, premiumAccess = false, freeQualityCap = "720p")
+        assertEquals(listOf(1 to 1, 1 to 3, 1 to 4), probes.map { it.first })
+        assertEquals(listOf(11, 31, 41), probes.map { it.second.releaseId })
+    }
+
+    @Test
+    fun `season fallback skips packed-only episodes`() {
+        val packed = episodePrint(21, "720p").copy(coverage = CoverageType.SEASON_PACK)
+        val season = seasonWithEpisodes(
+            episode(1, episodePrint(11, "720p")),
+            episode(2, packed),
+            episode(3, episodePrint(31, "720p")),
+        )
+        val probes = seasonFallbackPrints(season, nextEpisode = 1 to 1, premiumAccess = false, freeQualityCap = "720p")
+        assertEquals(listOf(1 to 3), probes.map { it.first })
+        assertEquals(listOf(31), probes.map { it.second.releaseId })
+    }
+
+    @Test
+    fun `season fallback skips episodes with no keepable print`() {
+        val unkeepable = episodePrint(21, "720p").copy(links = emptyList())
+        val season = seasonWithEpisodes(
+            episode(1, episodePrint(11, "720p")),
+            episode(2, unkeepable),
+            episode(3, episodePrint(31, "720p")),
+        )
+        val probes = seasonFallbackPrints(season, nextEpisode = 1 to 1, premiumAccess = false, freeQualityCap = "720p")
+        assertEquals(listOf(1 to 3), probes.map { it.first })
+        assertEquals(listOf(31), probes.map { it.second.releaseId })
+    }
+
+    @Test
+    fun `season fallback caps the probe count`() {
+        val season = seasonWithEpisodes(
+            episode(1, episodePrint(11, "720p")),
+            episode(2, episodePrint(21, "720p")),
+            episode(3, episodePrint(31, "720p")),
+            episode(4, episodePrint(41, "720p")),
+            episode(5, episodePrint(51, "720p")),
+            episode(6, episodePrint(61, "720p")),
+        )
+        val probes = seasonFallbackPrints(
+            season, nextEpisode = 1 to 1, premiumAccess = false, freeQualityCap = "720p", maxProbes = 2,
+        )
+        assertEquals(listOf(1 to 2, 1 to 3), probes.map { it.first })
+    }
+
+    @Test
+    fun `season fallback follows the picked band`() {
+        val season = seasonWithEpisodes(
+            episode(1, episodePrint(11, "720p")),
+            episode(2, episodePrint(21, "480p"), episodePrint(22, "720p")),
+        )
+        val probes = seasonFallbackPrints(
+            season, nextEpisode = 1 to 1, premiumAccess = false, freeQualityCap = "720p", band = "720p",
+        )
+        assertEquals(listOf(1 to 2), probes.map { it.first })
+        assertEquals(listOf(22), probes.map { it.second.releaseId })
+    }
+
+    @Test
+    fun `season episode prepare print is null with no keepable print`() {
+        val unkeepable = episode(1, episodePrint(11, "720p").copy(links = emptyList()))
+        assertNull(seasonEpisodePreparePrint(unkeepable, premiumAccess = false, freeQualityCap = "720p"))
+    }
+
     // ── 6 Dec 2026: the prepare follows the picked band ──────────────────
     // The Revyl re-test picked 720p and Download still queued the 4K copy:
     // the prepare was computed once at load for the best print and never

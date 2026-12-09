@@ -1674,6 +1674,10 @@ class DetailViewModel @Inject constructor(
             legacyEnabled = legacyDownloadEnabled,
             legacyHint = legacyDownloadHint,
             isSeriesLike = layout?.isSeriesLike == true,
+            // Season-scope prepare: the hint names what the tap can
+            // actually save — the next episode, or the whole season
+            // alone when only a later episode verified.
+            nextEpisode = nextUnwatchedEpisode(layout, state.episodeProgress),
         )
 
         _uiState.update {
@@ -2273,8 +2277,12 @@ class DetailViewModel @Inject constructor(
      * verified list is somehow empty. The whole-season row is the one deliberate
      * exception: a season spans many releases, and a single-release
      * prepare cannot verify it, so it still downloads episode by
-     * episode through the existing keep routing (a follow-up to extend
-     * prepare to a season scope is owed, not smuggled in here).
+     * episode through the existing keep routing. Season-scope prepare
+     * (Dec 2026) now verifies the season: when the next episode has no
+     * verified copy but a later episode does, the verdict is Ready for
+     * the season, the sheet offers the whole season, and the
+     * next-episode row is withheld — a fallback episode's qualities
+     * must never be offered as the next episode's.
      */
     fun openDownloadSheet() {
         val state = _uiState.value
@@ -2333,7 +2341,11 @@ class DetailViewModel @Inject constructor(
             }
             // The next-episode row saves a VERIFIED quality: the ladder
             // it reads from is the prepare answer, not the episode's
-            // unverified ladder.
+            // unverified ladder. Season-scope prepare: the row is only
+            // offered when the next episode itself verified — a
+            // fallback episode's qualities must never be offered as
+            // the next episode's. (A verdict with no episode predates
+            // the season scope and keeps the old behaviour.)
             val ladder = verifiedLadder
             val plan = seasonKeepPlan(season, premiumAccess, freeQualityCap)
             // Review RISK-a: the next-episode row saves the viewer's
@@ -2341,13 +2353,17 @@ class DetailViewModel @Inject constructor(
             // the ladder's own recommendation — same rule as openSheet.
             val band = downloadRecommendedBand(ladder, _uiState.value.selectedBand, premiumAccess, freeQualityCap)
             val option = band?.let { ladder.optionFor(it) } ?: ladder.autoOption
-            val nextRow = option?.let {
-                SeriesDownloadRow(
-                    kind = SeriesDownloadKind.NEXT_EPISODE,
-                    label = "Next episode",
-                    detail = "S${next.first} E${next.second} · ${bandDisplayName(it.band)}" +
-                        (it.sizeBytes?.takeIf { bytes -> bytes > 0 }?.let { bytes -> " · ${QualityOption.formatBytes(bytes)}" } ?: ""),
-                )
+            val nextRow = if (ready.verifiedEpisode != null && ready.verifiedEpisode != next) {
+                null
+            } else {
+                option?.let {
+                    SeriesDownloadRow(
+                        kind = SeriesDownloadKind.NEXT_EPISODE,
+                        label = "Next episode",
+                        detail = "S${next.first} E${next.second} · ${bandDisplayName(it.band)}" +
+                            (it.sizeBytes?.takeIf { bytes -> bytes > 0 }?.let { bytes -> " · ${QualityOption.formatBytes(bytes)}" } ?: ""),
+                    )
+                }
             }
             val wholeRow = if (plan.items.isEmpty()) {
                 null
@@ -3991,7 +4007,11 @@ class DetailViewModel @Inject constructor(
      * after load can advance the next episode, so the prepare that fired
      * at load may cover an episode the button no longer saves —
      * [maybeReprepareDownload] re-fires when this no longer names the
-     * current target.
+     * current target. Season-scope prepare: this names the TARGET print
+     * (the next episode's), and the verdict may have been won by a
+     * fallback episode instead — the re-prepare check is about whether
+     * the target moved, not which episode verified, so a fallback
+     * verdict never re-fires spuriously.
      */
     private var downloadPreparedReleaseId: Int? = null
 
@@ -4354,6 +4374,16 @@ class DetailViewModel @Inject constructor(
      * a new title cancels the in-flight call; Kids Mode never fires one
      * (downloads are locked there, and the legacy rules already disable
      * the button). Play is untouched — this only ever gates Download.
+     *
+     * Season-scope prepare (Dec 2026): a series' prepare is the season's,
+     * not just the next episode's. When the next episode has no verified
+     * copy, the prepare probes the season's other episodes in order
+     * ([seasonFallbackPrints], at most [SEASON_PREPARE_MAX_PROBES] extra
+     * calls, inside the same 20 s ceiling) until one verifies — the
+     * season then reads Ready with that episode's qualities, and the
+     * sheet offers the whole season. When no episode verifies, the
+     * verdict is honestly None: a season with no verified copy still
+     * says "No verified copy to save right now."
      */
     private fun prepareDownloadForDetail() {
         downloadPrepareJob?.cancel()
@@ -4390,22 +4420,53 @@ class DetailViewModel @Inject constructor(
         _uiState.update { it.copy(downloadPrepare = DownloadPrepareState.Loading) }
         publishPrimaryActions()
         downloadPrepareJob = viewModelScope.launch {
-            val response = withTimeoutOrNull(DOWNLOAD_PREPARE_TIMEOUT_MS) {
-                catalogRepository.prepareDownload(
+            val verdict = withTimeoutOrNull(DOWNLOAD_PREPARE_TIMEOUT_MS) {
+                val first = catalogRepository.prepareDownload(
                     print.releaseId,
                     // Salaar (2026-11-12): a v2 detail's print id is a cat
                     // id, a v1 detail's a legacy id — the universe rides
                     // along here exactly as it does at Play-press time.
                     legacyReleaseId = workId < 0,
-                )
-            }
-            val qualities = response?.takeIf { it.ok }?.qualities.orEmpty()
-            _uiState.update {
-                it.copy(
-                    downloadPrepare = if (qualities.isEmpty()) DownloadPrepareState.None
-                    else DownloadPrepareState.Ready(qualities),
-                )
-            }
+                )?.takeIf { it.ok }?.qualities.orEmpty()
+                if (first.isNotEmpty()) {
+                    return@withTimeoutOrNull DownloadPrepareState.Ready(
+                        qualities = first,
+                        verifiedEpisode = state.nextEpisode,
+                        seasonVerified = layout.isSeriesLike,
+                    )
+                }
+                // Season-scope prepare: the next episode has no verified
+                // copy, so probe the season's other episodes in order
+                // until one verifies. The first hit ends the probe —
+                // the verdict is the season's, not a census of it.
+                val next = state.nextEpisode
+                if (layout.isSeriesLike && next != null) {
+                    val season = layout.seasons.firstOrNull { it.number == next.first }
+                    if (season != null) {
+                        for ((episode, probePrint) in seasonFallbackPrints(
+                            season,
+                            next,
+                            premiumAccess,
+                            freeQualityCap,
+                            band = state.selectedBand,
+                        )) {
+                            val qualities = catalogRepository.prepareDownload(
+                                probePrint.releaseId,
+                                legacyReleaseId = workId < 0,
+                            )?.takeIf { it.ok }?.qualities.orEmpty()
+                            if (qualities.isNotEmpty()) {
+                                return@withTimeoutOrNull DownloadPrepareState.Ready(
+                                    qualities = qualities,
+                                    verifiedEpisode = episode,
+                                    seasonVerified = true,
+                                )
+                            }
+                        }
+                    }
+                }
+                DownloadPrepareState.None
+            } ?: DownloadPrepareState.None
+            _uiState.update { it.copy(downloadPrepare = verdict) }
             publishPrimaryActions()
         }
     }
