@@ -75,6 +75,27 @@ split, DLE POST body shape + fail-closed, and a stubbed-client
 sync-search + sync-rss queue into a temp staging DB (4 rows, all
 scraped=0). `test_docs_invariants.py`: **22 tests OK**.
 
+## Backend CI — first run FAILED, fixed, re-dispatched
+
+- Run **48216591172** on tip `7ceabadf`: **failure**. The offline-suites job
+  failed with exactly 2 failures, both in `test_domain_resolver.py` (103
+  tests), both pinning the OLD base: `HdtvbRemap20261130Tests.
+  test_shipped_hdtvb_entry_points_at_hdri_pro` and `RegistryTests.
+  test_shipped_registry_is_v2_with_all_33_sites` asserted
+  `active_base_url == "https://hdri.pro"`. Real failure caused by this
+  branch's registry change — not a flake, not a shared failure (the 07:44
+  safety check's three other offline-suite failures are on other branches).
+  The local run had only covered `test_hdtvb_import.py` + docs invariants,
+  which is why it was missed: **a registry change must also run
+  `test_domain_resolver.py` locally.**
+- Fix (second commit on this branch): both pinned expectations updated to
+  `https://hdhed.com`; the remap test renamed to
+  `test_shipped_hdtvb_entry_points_at_hdhed_com`, hdri.pro's rotation now
+  asserted CLOSED (2026-12-01 → 2026-12-09) and hdhed.com OPEN from
+  2026-12-09. Local after the fix: `test_domain_resolver.py` **103 OK**,
+  `test_hdtvb_import.py` **21 OK**, `test_docs_invariants.py` **22 OK**.
+- Re-dispatched after the fix (run id recorded below).
+
 ## Session bookkeeping
 
 - Count claim updated 349→350 / 346→347 dated: +1 new session note.
