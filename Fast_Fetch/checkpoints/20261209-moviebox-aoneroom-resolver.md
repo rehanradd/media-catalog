@@ -78,5 +78,6 @@ download chain (same facts, no behaviour change).
 
 ## Push / CI
 
-- Branch: `fix/moviebox-aoneroom-resolver`. Backend CI workflow `398476976`.
-- (Fill in run ID + conclusion after dispatch.)
+- Branch: `fix/moviebox-aoneroom-resolver`, tip `c469474a`. Backend CI
+  workflow `398476976`, run `48199032913`, conclusion **success** on the
+  exact tip. Nothing merged — parent merges.
