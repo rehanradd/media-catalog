@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 415 session files (412 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 416 session files (413 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Fastilinks bridge resolver (repo-learnings item 4) — standalone `host_resolvers.unwrap_fastilinks` + serve-time dispatch branch; live proof from the VM (2 + 5 mirrors); Backend CI 48328871041 SUCCESS — `checkpoints/20261209-fastilinks-resolver.md`.
 - **2026-12-09:** hdhed POST search client — `checkpoints/20261209-hdhed-post-search.md`.
 - **2026-12-09:** Enumeration supplements: sitemap / llms.txt / RSS parsers — `checkpoints/20261209-enumeration-supplements.md`.
 - **2026-12-09:** Dramadog /px/ relay as manifest fetcher — `checkpoints/20261209-dramadog-px-relay.md`.
