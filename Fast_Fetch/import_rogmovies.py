@@ -401,6 +401,23 @@ def extract_post_data_rogmovies(
                         "final_url": href,
                         "playback_type": "download",
                     })
+                elif "1fichier.com" in href_l:
+                    # Trace §1.2.29 / lane-F (2026-12-09): the 8th nexdrive
+                    # server. The file id lives in the BARE query string
+                    # (https://1fichier.com/?edinqlp63jpb09kp7xgo — no
+                    # key, no path), so the last-path-segment rule the
+                    # generic branch uses yields "" here. No unwrap: the
+                    # link is the file page, served as-is for download.
+                    res_id = (href.split("?", 1)[1].split("&")[0]
+                              if "?" in href else "")
+                    sources.append({
+                        "source_name": "⚡ 1-Fichier",
+                        "service": "1fichier",
+                        "resource_id": res_id,
+                        "source_url": href,
+                        "final_url": href,
+                        "playback_type": "download",
+                    })
                 elif "gdtot" in href_l:
                     sources.append({
                         "source_name": "⚡ GDToT [G-Drive]",

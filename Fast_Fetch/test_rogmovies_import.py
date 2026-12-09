@@ -72,6 +72,7 @@ SAMPLE_NEXDRIVE_ROG_MOVIE_480P = """
             <a href="https://gofile.io/d/samplegofile01">https://gofile.io/d/samplegofile01</a>
             <a href="https://vikingfile.com/f/sampleviking01">https://vikingfile.com/f/sampleviking01</a>
             <a href="https://megaup.net/samplemegaup01/Maremma.mkv">https://megaup.net/samplemegaup01</a>
+            <a href="https://1fichier.com/?edinqlp63jpb09kp7xgo">&#x26a1; 1-Fichier</a>
             <a href="https://new26.gdtot.dad/file/samplegdtot01">G-Drive [Login]</a>
         </p>
     </div>
@@ -122,6 +123,33 @@ SAMPLE_NEXDRIVE_ROG_SERIES_BATCH = """
     </div>
 </body>
 </html>
+"""
+
+#: Trace §1.2.29 / lane-F (2026-12-09): Jo Bachay Hain Sang Samait Lo
+#: (2026) S01 — the series post carries three server-specific nexdrive
+#: links directly (genxfm…524289 G-Direct, …524288 V-Cloud, …524290
+#: Batch/Zip) and no per-episode list. Each nexdrive page holds that
+#: server's mirrors; the Batch/Zip page's title names the pack.
+NEXDRIVE_JO_GDIRECT = """
+<html><head><title>Jo Bachay Hain Sang Samait Lo (2026) S01 Hindi 480p [400MB] &#8211; Nexdrive.Beer</title></head>
+<body><p>
+<a href="https://fastdl.beer/embed.php?download=jo_gdirect">&#x26a1; G-Direct [Instant]</a>
+</p></body></html>
+"""
+
+NEXDRIVE_JO_VCLOUD = """
+<html><head><title>Jo Bachay Hain Sang Samait Lo (2026) S01 Hindi 480p [400MB] &#8211; Nexdrive.Beer</title></head>
+<body><p>
+<a href="https://vcloud.beer/jo_vcloud">&#x26a1; V-Cloud [Resumable]</a>
+</p></body></html>
+"""
+
+NEXDRIVE_JO_BATCHZIP = """
+<html><head><title>Jo Bachay Hain Sang Samait Lo (2026) S01 Hindi Complete Batch Zip 480p [2.5GB] &#8211; Nexdrive.Beer</title></head>
+<body><p>
+<a href="https://fastdl.beer/embed.php?download=jo_batch_fastdl">&#x26a1; G-Direct [Instant]</a>
+<a href="https://1fichier.com/?jo_batch_1fichier">&#x26a1; 1-Fichier</a>
+</p></body></html>
 """
 
 
@@ -229,7 +257,7 @@ class TestRogmoviesImport(unittest.TestCase):
         rel1 = data["releases"][0]
         self.assertIn("480p", rel1["quality"])
         self.assertEqual(rel1["source_site"], "rogmovies")
-        self.assertGreaterEqual(len(rel1["sources"]), 8)
+        self.assertGreaterEqual(len(rel1["sources"]), 9)
 
         # Check all mirrors are mapped
         services = {s["service"] for s in rel1["sources"]}
@@ -241,6 +269,15 @@ class TestRogmoviesImport(unittest.TestCase):
         self.assertIn("vikingfile", services)
         self.assertIn("megaup", services)
         self.assertIn("gdtot", services)
+        # Trace §1.2.29: 1fichier is the 8th nexdrive server — the
+        # explicit branch names it (the generic branch would call it
+        # "1fichier" by luck but leave playback_type "url" and an
+        # empty resource_id, because the id is the bare query string).
+        self.assertIn("1fichier", services)
+        onef = [s for s in rel1["sources"] if s["service"] == "1fichier"][0]
+        self.assertEqual(onef["source_name"], "⚡ 1-Fichier")
+        self.assertEqual(onef["playback_type"], "download")
+        self.assertEqual(onef["resource_id"], "edinqlp63jpb09kp7xgo")
 
     def test_extract_series_episodes_offline(self):
         """Test extracting individual TV series episodes with -:Episodes: X:- markup."""
@@ -293,6 +330,47 @@ class TestRogmoviesImport(unittest.TestCase):
         batch_rel = data["releases"][0]
         self.assertEqual(batch_rel["episode"], "Batch")
         self.assertEqual(len(batch_rel["sources"]), 3)
+
+    def test_extract_series_three_server_links_batch_zip_is_a_pack(self):
+        """Trace §1.2.29 / lane-F: Jo Bachay Hain Sang Samait Lo (2026)
+        S01 exposes three server-specific nexdrive links directly on
+        the post (G-Direct / V-Cloud / Batch-Zip) and no per-episode
+        list — season-batch only. Each nexdrive link is its own
+        release; the Batch/Zip one is the season pack (episode
+        "Batch"), not an episode."""
+        mock_client = MagicMock()
+        mock_client.get_text.side_effect = [
+            (200, "https://nexdrive.beer/genxfm784776524289/",
+             NEXDRIVE_JO_GDIRECT),
+            (200, "https://nexdrive.beer/genxfm784776524288/",
+             NEXDRIVE_JO_VCLOUD),
+            (200, "https://nexdrive.beer/genxfm784776524290/",
+             NEXDRIVE_JO_BATCHZIP),
+        ]
+        series_html = """
+        <title>Download Jo Bachay Hain Sang Samait Lo (2026) Season 1 Hindi Complete Watcho Originals Web Series 480p | 720p</title>
+        <a href="https://nexdrive.beer/genxfm784776524289/">G-Direct [Instant]</a>
+        <a href="https://nexdrive.beer/genxfm784776524288/">V-Cloud [Resumable]</a>
+        <a href="https://nexdrive.beer/genxfm784776524290/">Batch/Zip [2.5GB]</a>
+        """
+        post_url = "https://rogmovies.beauty/download-jo-bachay-hain-sang-samait-lo-2026-season-1/"
+        data = import_rogmovies.extract_post_data_rogmovies(
+            post_url=post_url,
+            page_html=series_html,
+            client=mock_client,
+            resolve_bridges=True,
+        )
+
+        self.assertIsNotNone(data)
+        self.assertEqual(len(data["releases"]), 3)
+        self.assertEqual(
+            [r["episode"] for r in data["releases"]],
+            [None, None, "Batch"])
+        batch_rel = data["releases"][2]
+        self.assertIn("Batch", batch_rel["release_title"])
+        batch_services = {s["service"] for s in batch_rel["sources"]}
+        self.assertIn("fastdl", batch_services)
+        self.assertIn("1fichier", batch_services)
 
     def test_save_post_record_staging_db(self):
         """Test saving media records to isolated rogmovies.db staging DB and sitemap_cache update."""
