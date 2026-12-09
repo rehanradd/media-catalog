@@ -15,11 +15,12 @@ import import_hdtvb
 
 
 class HDTVBImportTests(unittest.TestCase):
-    def test_default_base_url_is_hdri(self):
+    def test_default_base_url_is_hdhed(self):
         # The site moved hdtvb.net -> hdutv.com -> hdboss.in -> hdhubs4u.pro
-        # -> hdri.pro (hdhubs4u.pro 301s to hdri.pro, 2026-12-01):
+        # -> hdri.pro -> hdhed.com (2026-12-09; hdri.pro serves no sitemap,
+        # hdhed.com has the real 5,909-URL sitemap + POST search + RSS):
         # the fallback base must name the live host, not the dead one.
-        self.assertEqual(import_hdtvb.DEFAULT_BASE_URL, "https://hdri.pro")
+        self.assertEqual(import_hdtvb.DEFAULT_BASE_URL, "https://hdhed.com")
 
     def test_poster_joins_against_the_post_page_host(self):
         # A poster joined against a hardcoded dead host 404s at serve
@@ -342,6 +343,139 @@ class Session104HDTVBTests(unittest.TestCase):
         services = [s["service"] for r in data["releases"] for s in r["sources"]]
         self.assertIn("hubcloud", services)
         self.assertIn("gdflix", services)
+
+
+class HdhedSearchRssTests(unittest.TestCase):
+    """B4 (2026-12-09): hdhed.com POST search + RSS + plain l.php routes.
+
+    Fixtures are shaped on the live Frankfurt captures of the same day:
+    POST search for "toy" (22 figcaption results) and /rss.xml (10 items
+    with <item turbo="true">). No live network in these tests.
+    """
+
+    SEARCH_HTML = """
+    <html><body>
+    <figcaption>
+        <a href="https://hdhed.com/toy-story-5-2026-hindi-english-dual-audio-animated-movie-hd-esub.html" data-wpel-link="internal">
+            <p>Toy Story 5 (2026) (Hindi + English) Dual Audio Animated Movie HD ESub</p>
+        </a>
+    </figcaption>
+    <figcaption>
+        <a href="https://hdhed.com/toy-story-1995-hindi-english-dual-audio-animation-movie-bluray-hd-esub.html" data-wpel-link="internal">
+            <p>Toy Story (1995) (Hindi + English) Dual Audio Animation Movie BluRay HD ESub</p>
+        </a>
+    </figcaption>
+    <figcaption>
+        <a href="https://hdhed.com/toy-story-5-2026-hindi-english-dual-audio-animated-movie-hd-esub.html" data-wpel-link="internal">
+            <p>Toy Story 5 (2026) (Hindi + English) Dual Audio Animated Movie HD ESub</p>
+        </a>
+    </figcaption>
+    <figcaption>
+        <a href="https://hdhed.com/disclaimer.html" data-wpel-link="internal">
+            <p>Disclaimer</p>
+        </a>
+    </figcaption>
+    <figure>
+        <img src="/uploads/posts/covers/photo_toy.png">
+        <a href="https://hdhed.com/toy-story-5-2026-hindi-english-dual-audio-animated-movie-hd-esub.html">
+            <div class="thumb-hover"></div>
+        </a>
+    </figure>
+    </body></html>
+    """
+
+    RSS_XML = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+    <title>HDHub4u 2026</title>
+    <item turbo="true">
+    <title>How to Rob a Bank (2026) (Hindi + English) Dual Audio Hollywood Movie HD ESub</title>
+    <guid isPermaLink="true">https://hdhed.com/how-to-rob-a-bank-2026-hindi-english-dual-audio-hollywood-movie-hd-esub.html</guid>
+    <link>https://hdhed.com/how-to-rob-a-bank-2026-hindi-english-dual-audio-hollywood-movie-hd-esub.html</link>
+    <pubDate>Tue, 08 Dec 2026 17:10:05 +1200</pubDate>
+    </item><item turbo="true">
+    <title>Sahan (2026) Bollywood Hindi Movie HD ESub</title>
+    <link>https://hdhed.com/sahan-2026-bollywood-hindi-movie-hd-esub.html</link>
+    <pubDate>Tue, 08 Dec 2026 17:05:03 +1200</pubDate>
+    </item>
+    </channel></rss>"""
+
+    HUBCDN_HTML = """
+    <html><body>
+    <a href="/l.php?token=aaa&cf_route=1">Download [R2]</a>
+    <a href="/l.php?token=bbb&go_route=1">Go Route</a>
+    <a href="/l.php?token=ccc&tg_route=1">TG Route</a>
+    <a href="/l.php?token=ddd">Download File</a>
+    <a href="/l.php?token=eee">PixelDrain</a>
+    </body></html>
+    """
+
+    def test_parse_search_results_keeps_real_posts_dedupes_and_drops_static(self):
+        results = import_hdtvb.parse_hdhed_search_results(
+            self.SEARCH_HTML, "https://hdhed.com")
+        self.assertEqual(
+            [r["slug"] for r in results],
+            ["toy-story-5-2026-hindi-english-dual-audio-animated-movie-hd-esub",
+             "toy-story-1995-hindi-english-dual-audio-animation-movie-bluray-hd-esub"],
+        )
+        self.assertEqual(
+            results[0]["title"],
+            "Toy Story 5 (2026) (Hindi + English) Dual Audio Animated Movie HD ESub")
+
+    def test_parse_search_results_fails_closed_on_empty(self):
+        self.assertEqual(import_hdtvb.parse_hdhed_search_results("", "https://hdhed.com"), [])
+        self.assertEqual(
+            import_hdtvb.parse_hdhed_search_results("<html></html>", "https://hdhed.com"), [])
+
+    def test_parse_rss_reads_turbo_items(self):
+        items = import_hdtvb.parse_hdhed_rss(self.RSS_XML)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(
+            items[0]["url"],
+            "https://hdhed.com/how-to-rob-a-bank-2026-hindi-english-dual-audio-hollywood-movie-hd-esub.html")
+        self.assertEqual(items[0]["lastmod"], "Tue, 08 Dec 2026 17:10:05 +1200")
+        self.assertEqual(items[1]["title"], "Sahan (2026) Bollywood Hindi Movie HD ESub")
+
+    def test_extract_hubcdn_lphp_links_splits_routes(self):
+        found = import_hdtvb.extract_hubcdn_lphp_links(self.HUBCDN_HTML)
+        self.assertEqual(len(found["cf_route"]), 1)
+        self.assertEqual(len(found["go_route"]), 1)
+        self.assertEqual(len(found["tg_route"]), 1)
+        self.assertEqual(len(found["labeled"]), 1)
+        self.assertEqual(len(found["plain"]), 1)
+        self.assertIn("token=ddd", found["plain"][0])
+
+    def test_search_posts_the_dle_form_and_fails_closed(self):
+        client = MagicMock()
+        client.base_url = "https://hdhed.com"
+        client.post_text.return_value = (200, "https://hdhed.com/index.php", self.SEARCH_HTML)
+        results = import_hdtvb.search_hdhed(client, "toy")
+        self.assertEqual(len(results), 2)
+        body = client.post_text.call_args[0][1]
+        self.assertEqual(body, {"do": "search", "subaction": "search", "story": "toy"})
+        self.assertEqual(import_hdtvb.search_hdhed(client, "   "), [])
+        client.post_text.return_value = (500, "https://hdhed.com/index.php", "")
+        self.assertEqual(import_hdtvb.search_hdhed(client, "toy"), [])
+
+    def test_sync_search_and_rss_queue_into_sitemap_cache(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            temp_db = Path(tmp_dir) / "test_hdtvb_sync.db"
+            fast_fetch.DB_PATH = temp_db
+            fast_fetch.init_db()
+            client = MagicMock()
+            client.base_url = "https://hdhed.com"
+            client.post_text.return_value = (200, "https://hdhed.com/index.php", self.SEARCH_HTML)
+            count = import_hdtvb.sync_search_to_db(client, temp_db, "toy")
+            self.assertEqual(count, 2)
+            client.get_text.return_value = (200, "https://hdhed.com/rss.xml", self.RSS_XML)
+            count = import_hdtvb.sync_rss_to_db(client, temp_db)
+            self.assertEqual(count, 2)
+            with fast_fetch.get_db() as conn:
+                rows = conn.execute(
+                    "SELECT loc, scraped FROM sitemap_cache WHERE site = ? ORDER BY loc",
+                    (import_hdtvb.SITE_KEY,),
+                ).fetchall()
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(all(row["scraped"] == 0 for row in rows))
 
 
 if __name__ == "__main__":

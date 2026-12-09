@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """
-import_hdtvb.py — Dedicated staging importer and scraper for HDTVB (https://hdri.pro; moved from hdtvb.net / hdutv.com / hdboss.in / hdhubs4u.pro 2026-12-01).
+import_hdtvb.py — Dedicated staging importer and scraper for HDTVB (https://hdhed.com; moved from hdtvb.net / hdutv.com / hdboss.in / hdhubs4u.pro / hdri.pro 2026-12-09).
 The site republishes the HDHub4u catalog under its own domains, but its staging
 rows belong to the `hdtvb` site key — never to `hdhub4u`.
 
 Key Features:
   1. Dedicated staging database isolation: hdtvb.db (prevents SQLite locking contention).
-  2. Full sitemap synchronization (5,692+ movie and series titles in sitemap.xml).
-  3. Rich metadata extraction: Clean title, year, audio languages, resolution, size, poster.
-  4. Full quality tier mapping: 480p-HEVC, 720p-HEVC, 720p-HD, 1080p-HD, 1080p-WEB-DL, 2160p (4K UHD).
-  5. HubCDN gateway & Cloudflare R2 direct stream resolution (/l.php redirect).
-  6. Resumable via sitemap_cache (scraped status tracking).
-  7. 100% Python Standard Library. Zero external pip packages.
+  2. Full sitemap synchronization (5,909 movie and series titles in sitemap.xml on hdhed.com).
+  3. DLE POST search (`do=search&subaction=search&story=<q>`) + RSS (`/rss.xml`) enumeration.
+  4. Rich metadata extraction: Clean title, year, audio languages, resolution, size, poster.
+  5. Full quality tier mapping: 480p-HEVC, 720p-HEVC, 720p-HD, 1080p-HD, 1080p-WEB-DL, 2160p (4K UHD).
+  6. HubCDN gateway & Cloudflare R2 direct stream resolution (/l.php redirect).
+  7. Resumable via sitemap_cache (scraped status tracking).
+  8. 100% Python Standard Library. Zero external pip packages.
 
 Usage:
     python Fast_Fetch/import_hdtvb.py --sync-sitemap              # Sync all titles from sitemap.xml
+    python Fast_Fetch/import_hdtvb.py --sync-search "toy story"   # Sync titles from DLE POST search
+    python Fast_Fetch/import_hdtvb.py --sync-rss                  # Sync latest titles from /rss.xml
     python Fast_Fetch/import_hdtvb.py --limit 10                  # Scrape 10 pending titles
     python Fast_Fetch/import_hdtvb.py --resolve-direct --limit 5  # Scrape with direct R2 stream resolution
     python Fast_Fetch/import_hdtvb.py --status                    # Show current database counts
@@ -52,7 +55,11 @@ from domain_resolver import get_active_base_url, resolve_if_dead
 # the hdhub4u importer, which made every hdtvb post claim to be a hdhub4u page.
 SITE_KEY = "hdtvb"
 
-DEFAULT_BASE_URL = "https://hdri.pro"
+# 2026-12-09 (B4): the live site is hdhed.com (DLE). hdri.pro serves no
+# sitemap at any standard path — the importer yielded ~0 there — while
+# hdhed.com has the real robots.txt, a 5,909-URL sitemap, a working POST
+# search and RSS (all re-probed live from Frankfurt 2026-12-09).
+DEFAULT_BASE_URL = "https://hdhed.com"
 SITE_NAME = "hdtvb"
 DEFAULT_DB_PATH = staging_db_path("hdtvb")
 STATUS_FILE = BASE_DIR / "hdtvb_status.json"
@@ -83,7 +90,7 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class HDTVBClient:
-    """HTTP Client with rate limiting and retry handling for hdri.pro and hubcdn.io."""
+    """HTTP Client with rate limiting and retry handling for hdhed.com and hubcdn.io."""
 
     def __init__(self, base_url: str | None = None, request_interval: float = 0.3, retries: int = 3):
         # Session 106: the registry is the source of truth for the
@@ -136,6 +143,35 @@ class HDTVBClient:
                 time.sleep(1.0)
         return 0, url, ""
 
+    def post_text(self, url: str, body: dict, referer: str | None = None) -> tuple[int, str, str]:
+        """POSTs a form body; returns (status, final_url, text). DLE search only."""
+        headers = {
+            "User-Agent": fast_fetch.USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        if referer:
+            headers["Referer"] = referer
+        elif url.startswith(self.base_url):
+            headers["Referer"] = self.base_url + "/"
+        data = urllib.parse.urlencode(body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        for attempt in range(self.retries):
+            self._wait()
+            try:
+                with urllib.request.urlopen(req, timeout=15, context=self.ssl_ctx) as resp:
+                    return resp.status, resp.geturl(), resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as e:
+                if attempt == self.retries - 1:
+                    return e.code, url, ""
+                time.sleep(1.0)
+            except Exception:
+                if attempt == self.retries - 1:
+                    return 0, url, ""
+                time.sleep(1.0)
+        return 0, url, ""
+
     def resolve_hubcdn_direct(self, cloud_url: str) -> dict[str, str]:
         """Resolves hubcdn.io/cloud/ URL into direct Cloudflare R2 link and alternative mirrors."""
         res: dict[str, str] = {"cloud_url": cloud_url}
@@ -176,7 +212,75 @@ class HDTVBClient:
             elif "gdflix" in lbl_clean:
                 res["gdflix"] = abs_l_url
 
+        # 3. Plain l.php + go_route/tg_route links. The trace proved every
+        # button on the page shares ONE l.php URL and the host is picked
+        # server-side by token, so following the first UNLABELLED plain
+        # l.php link is the file route: its 302 Location is the real file.
+        # Label-matched links are never followed here (their host is named).
+        # go_route / tg_route links are kept as gateways, never dropped.
+        for rel_link, label in all_l_links:
+            abs_l_url = urllib.parse.urljoin("https://hubcdn.io", html.unescape(rel_link))
+            params = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(rel_link)).query)
+            if "go_route" in params:
+                res.setdefault("go_route", abs_l_url)
+                continue
+            if "tg_route" in params:
+                res.setdefault("tg_route", abs_l_url)
+                continue
+            if "cf_route" in params:
+                continue
+            lbl_clean = re.sub(r'<[^>]+>', '', label).strip().lower()
+            if any(k in lbl_clean for k in ("pixeldrain", "gofile", "hubcloud", "gdflix")):
+                continue
+            if "direct_lphp" in res or "plain_lphp" in res:
+                continue
+            req = urllib.request.Request(abs_l_url, headers={
+                "User-Agent": fast_fetch.USER_AGENT,
+                "Referer": cloud_url,
+            })
+            try:
+                self._wait()
+                self.redirect_opener.open(req, timeout=12)
+                res["plain_lphp"] = abs_l_url
+            except urllib.error.HTTPError as e:
+                if e.code in (301, 302, 303, 307, 308):
+                    r2_loc = e.headers.get("Location")
+                    if r2_loc:
+                        res["direct_lphp"] = r2_loc
+            except Exception:
+                pass
+
         return res
+
+
+def extract_hubcdn_lphp_links(page_html: str) -> dict[str, list[str]]:
+    """Splits a HubCDN cloud page's /l.php links by route (pure, offline).
+
+    ``cf_route`` is the R2 route, ``go_route``/``tg_route`` the named
+    redirector routes, ``labeled`` the mirror links whose button names a
+    host, ``plain`` the unlabelled links — the file route, followed by
+    :meth:`HDTVBClient.resolve_hubcdn_direct`.
+    """
+    found: dict[str, list[str]] = {
+        "cf_route": [], "plain": [], "go_route": [], "tg_route": [], "labeled": [],
+    }
+    for rel_link, label in re.findall(
+        r'href=["\'](/l\.php\?[^"\']+)["\'][^>]*>(.*?)</a>', page_html, re.S
+    ):
+        abs_url = urllib.parse.urljoin("https://hubcdn.io", html.unescape(rel_link))
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(rel_link)).query)
+        lbl_clean = re.sub(r'<[^>]+>', '', label).strip().lower()
+        if "cf_route" in params:
+            found["cf_route"].append(abs_url)
+        elif "go_route" in params:
+            found["go_route"].append(abs_url)
+        elif "tg_route" in params:
+            found["tg_route"].append(abs_url)
+        elif any(k in lbl_clean for k in ("pixeldrain", "gofile", "hubcloud", "gdflix")):
+            found["labeled"].append(abs_url)
+        else:
+            found["plain"].append(abs_url)
+    return found
 
 
 def parse_sitemap_urls(xml_text: str) -> list[str]:
@@ -188,25 +292,75 @@ def parse_sitemap_urls(xml_text: str) -> list[str]:
     return list(dict.fromkeys(post_urls))
 
 
-def sync_sitemap_to_db(client: HDTVBClient, db_path: Path) -> int:
-    """Fetches hdri.pro/sitemap.xml and populates sitemap_cache table in staging DB."""
-    fast_fetch.DB_PATH = db_path
-    fast_fetch.init_db()
+#: Static DLE pages that surface in search results but are not titles.
+HDHED_SEARCH_STATIC_SLUGS = frozenset({
+    "disclaimer", "how-to-download", "join-our-group", "request-a-movie",
+    "rules", "dmca", "statistics",
+})
 
-    sitemap_url = f"{client.base_url}/sitemap.xml"
-    print(f"[*] Fetching sitemap from {sitemap_url}...", flush=True)
-    status, _, xml_text = client.get_text(sitemap_url)
-    if status != 200 or not xml_text:
-        raise RuntimeError(f"Failed to fetch sitemap: HTTP {status}")
 
-    post_urls = parse_sitemap_urls(xml_text)
-    print(f"[*] Discovered {len(post_urls):,} post URLs in sitemap.", flush=True)
+def parse_hdhed_search_results(html_text: str, base_url: str) -> list[dict]:
+    """Parses DLE POST-search result cards into [{url, title, slug}].
 
+    Each result is a ``<figcaption><a href=...><p>Title</p></a></figcaption>``;
+    the figure's poster anchor carries no text and is skipped by the
+    figcaption shape itself. Static pages and off-site links are dropped;
+    duplicates collapse in first-seen order. Shaped on the live
+    hdhed.com capture for query "toy" (22 real results, 2026-12-09).
+    """
+    results: list[dict] = []
+    seen: set[str] = set()
+    for href, inner in re.findall(
+        r'<figcaption[^>]*>\s*<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>\s*</figcaption>',
+        html_text, re.S | re.I,
+    ):
+        url = urllib.parse.urljoin(base_url.rstrip("/") + "/", html.unescape(href.strip()))
+        if not url.lower().endswith(".html"):
+            continue
+        slug = url.rstrip("/").split("/")[-1].replace(".html", "")
+        if slug in HDHED_SEARCH_STATIC_SLUGS or slug in seen:
+            continue
+        title = re.sub(r'<[^>]+>', '', inner).strip()
+        title = html.unescape(re.sub(r'\s+', ' ', title))
+        if not title:
+            continue
+        seen.add(slug)
+        results.append({"url": url, "title": title, "slug": slug})
+    return results
+
+
+def parse_hdhed_rss(xml_text: str) -> list[dict]:
+    """Parses hdhed.com /rss.xml items into [{url, title, lastmod}].
+
+    Items carry ``<item turbo="true">`` (not a bare ``<item>``), a
+    ``<link>`` and a ``<pubDate>``. Empty descriptions are normal.
+    """
+    results: list[dict] = []
+    for item in re.findall(r'<item\b[^>]*>(.*?)</item>', xml_text, re.S | re.I):
+        link_m = re.search(r'<link>(.*?)</link>', item, re.S | re.I)
+        if not link_m:
+            continue
+        url = html.unescape(link_m.group(1).strip())
+        if not url.lower().endswith(".html"):
+            continue
+        title_m = re.search(r'<title>(.*?)</title>', item, re.S | re.I)
+        title = html.unescape(re.sub(r'\s+', ' ', title_m.group(1)).strip()) if title_m else ""
+        pub_m = re.search(r'<pubDate>(.*?)</pubDate>', item, re.S | re.I)
+        results.append({
+            "url": url,
+            "title": title,
+            "slug": url.rstrip("/").split("/")[-1].replace(".html", ""),
+            "lastmod": pub_m.group(1).strip() if pub_m else None,
+        })
+    return list({r["url"]: r for r in results}.values())
+
+
+def _store_discovered_urls(db_path: Path, urls: list[str]) -> int:
+    """Upserts post URLs into sitemap_cache as unscraped hdtvb rows."""
     records = [
         (url, None, url.rstrip("/").split("/")[-1].replace(".html", ""), 0, SITE_KEY)
-        for url in post_urls
+        for url in urls
     ]
-
     with fast_fetch._DB_WRITE_LOCK:
         with fast_fetch.get_db() as conn:
             for start in range(0, len(records), 2000):
@@ -221,9 +375,64 @@ def sync_sitemap_to_db(client: HDTVBClient, db_path: Path) -> int:
                     """,
                     chunk,
                 )
-
-    print(f"[✓] Successfully populated {len(records):,} URLs into sitemap_cache in {db_path.name}\n", flush=True)
     return len(records)
+
+
+def search_hdhed(client: HDTVBClient, query: str, limit: int = 50) -> list[dict]:
+    """DLE POST search: POST /index.php, fails closed on blank/empty/non-200."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    status, _, html_text = client.post_text(
+        f"{client.base_url}/index.php",
+        {"do": "search", "subaction": "search", "story": query},
+    )
+    if status != 200 or not html_text:
+        return []
+    return parse_hdhed_search_results(html_text, client.base_url)[:max(0, limit)]
+
+
+def sync_search_to_db(client: HDTVBClient, db_path: Path, query: str) -> int:
+    """Searches hdhed.com for a query and queues the result URLs."""
+    fast_fetch.DB_PATH = db_path
+    fast_fetch.init_db()
+    results = search_hdhed(client, query)
+    print(f"[*] Search {query!r} returned {len(results)} titles.", flush=True)
+    count = _store_discovered_urls(db_path, [r["url"] for r in results])
+    print(f"[✓] Queued {count} URLs into sitemap_cache in {db_path.name}\n", flush=True)
+    return count
+
+
+def sync_rss_to_db(client: HDTVBClient, db_path: Path) -> int:
+    """Fetches hdhed.com/rss.xml and queues the latest post URLs."""
+    fast_fetch.DB_PATH = db_path
+    fast_fetch.init_db()
+    status, _, xml_text = client.get_text(f"{client.base_url}/rss.xml")
+    if status != 200 or not xml_text:
+        raise RuntimeError(f"Failed to fetch RSS: HTTP {status}")
+    items = parse_hdhed_rss(xml_text)
+    print(f"[*] Discovered {len(items)} post URLs in RSS.", flush=True)
+    count = _store_discovered_urls(db_path, [it["url"] for it in items])
+    print(f"[✓] Queued {count} URLs into sitemap_cache in {db_path.name}\n", flush=True)
+    return count
+
+
+def sync_sitemap_to_db(client: HDTVBClient, db_path: Path) -> int:
+    """Fetches hdhed.com/sitemap.xml and populates sitemap_cache table in staging DB."""
+    fast_fetch.DB_PATH = db_path
+    fast_fetch.init_db()
+
+    sitemap_url = f"{client.base_url}/sitemap.xml"
+    print(f"[*] Fetching sitemap from {sitemap_url}...", flush=True)
+    status, _, xml_text = client.get_text(sitemap_url)
+    if status != 200 or not xml_text:
+        raise RuntimeError(f"Failed to fetch sitemap: HTTP {status}")
+
+    post_urls = parse_sitemap_urls(xml_text)
+    print(f"[*] Discovered {len(post_urls):,} post URLs in sitemap.", flush=True)
+    count = _store_discovered_urls(db_path, post_urls)
+    print(f"[✓] Successfully populated {count:,} URLs into sitemap_cache in {db_path.name}\n", flush=True)
+    return count
 
 
 #: Real genres only (field population, 2026-11-23). The info-genre span
@@ -271,7 +480,7 @@ def extract_post_data_hdtvb(
     client: HDTVBClient | None = None,
     resolve_direct: bool = False,
 ) -> dict | None:
-    """Parses full media metadata, releases, and sources from an hdri.pro post page."""
+    """Parses full media metadata, releases, and sources from an hdhed.com post page."""
     slug = post_url.rstrip("/").split("/")[-1].replace(".html", "")
 
     # 1. Title extraction
@@ -314,7 +523,7 @@ def extract_post_data_hdtvb(
         if src_m:
             # Join against the post page itself, not a hardcoded host:
             # the site moved hdtvb.net -> hdutv.com -> hdboss.in -> hdhubs4u.pro -> hdri.pro
-            # (via the hdhubs.in 301 hop, 2026-11-30; hdhubs4u.pro 301s to hdri.pro, 2026-12-01), and a
+            # -> hdhed.com (2026-12-09; hdri.pro serves no sitemap), and a
             # poster joined against a dead host 404s at serve time.
             poster_url = urllib.parse.urljoin(post_url, src_m.group(1))
 
@@ -413,6 +622,38 @@ def extract_post_data_hdtvb(
                     "final_url": hub_data["gdflix"],
                     "playback_type": "download",
                 })
+            if hub_data.get("direct_lphp"):
+                sources.append({
+                    "source_name": f"⚡ HubCDN Direct l.php [{quality}]",
+                    "service": "hubcdn",
+                    "source_url": cloud_url,
+                    "final_url": hub_data["direct_lphp"],
+                    "playback_type": "direct",
+                })
+            if hub_data.get("plain_lphp"):
+                sources.append({
+                    "source_name": f"HubCDN l.php Gateway [{quality}]",
+                    "service": "hubcdn",
+                    "source_url": hub_data["plain_lphp"],
+                    "final_url": hub_data["plain_lphp"],
+                    "playback_type": "url",
+                })
+            if hub_data.get("go_route"):
+                sources.append({
+                    "source_name": f"HubCDN Go Route [{quality}]",
+                    "service": "hubcdn",
+                    "source_url": hub_data["go_route"],
+                    "final_url": hub_data["go_route"],
+                    "playback_type": "url",
+                })
+            if hub_data.get("tg_route"):
+                sources.append({
+                    "source_name": f"HubCDN TG Route [{quality}]",
+                    "service": "hubcdn",
+                    "source_url": hub_data["tg_route"],
+                    "final_url": hub_data["tg_route"],
+                    "playback_type": "url",
+                })
 
         # Always include the HubCDN Gateway source
         sources.append({
@@ -487,7 +728,7 @@ def run_hdtvb_scraper(
     delay: float = 0.3,
     resolve_direct: bool = False,
 ):
-    """Main worker pool orchestrator for scraping hdri.pro titles into staging DB."""
+    """Main worker pool orchestrator for scraping hdhed.com titles into staging DB."""
     fast_fetch.DB_PATH = db_path
     fast_fetch.init_db()
 
@@ -516,7 +757,7 @@ def run_hdtvb_scraper(
 
     total_tasks = len(pending_urls)
     print(f"\n{'='*70}")
-    print(f"🚀 HDTVB (hdri.pro) Staging Ingestion Pipeline")
+    print(f"🚀 HDTVB (hdhed.com) Staging Ingestion Pipeline")
     print(f"   Database       : {db_path.name}")
     print(f"   Pending Titles : {total_tasks:,}")
     print(f"   Workers        : {workers} | Delay: {delay}s | Direct R2: {resolve_direct}")
@@ -629,10 +870,12 @@ def get_status_summary(db_path: Path):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="HDTVB (hdri.pro) Staging Importer")
+    parser = argparse.ArgumentParser(description="HDTVB (hdhed.com) Staging Importer")
     parser.add_argument("--base-url", default=None, help="Base origin URL (default: registry live domain)")
     parser.add_argument("--db-path", default=str(DEFAULT_DB_PATH), help="Target SQLite staging database")
     parser.add_argument("--sync-sitemap", action="store_true", help="Download and sync sitemap.xml to database")
+    parser.add_argument("--sync-search", default=None, metavar="QUERY", help="POST-search hdhed.com for QUERY and queue the result URLs")
+    parser.add_argument("--sync-rss", action="store_true", help="Download and sync /rss.xml to database")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of titles to scrape")
     parser.add_argument("--workers", type=int, default=5, help="Worker threads (default: 5)")
     parser.add_argument("--delay", type=float, default=0.3, help="Delay between requests per worker (s)")
@@ -653,6 +896,14 @@ def main():
     # live domain (the client's None default resolves it the same way).
     base_url = args.base_url or get_active_base_url(SITE_NAME, DEFAULT_BASE_URL)
     client = HDTVBClient(base_url, request_interval=args.delay)
+
+    if args.sync_search:
+        sync_search_to_db(client, db_path, args.sync_search)
+        return
+
+    if args.sync_rss:
+        sync_rss_to_db(client, db_path)
+        return
 
     if args.sync_sitemap:
         count = sync_sitemap_to_db(client, db_path)
