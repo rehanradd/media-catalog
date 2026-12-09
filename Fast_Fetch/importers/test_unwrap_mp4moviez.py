@@ -276,5 +276,46 @@ class ResolveTests(unittest.TestCase):
             self.assertEqual(um.unwrap_mp4moviez(bad), [])
 
 
+class DeadFileTests(unittest.TestCase):
+    """Re-verify 2026-12-09, Lane A §3: Dark Feathers 720p (id 41356)
+    is GONE — 404 on 4 fresh mints across dl1/dl7/dl8. The exclusion
+    is one (id, quality) pair, checked before any network, so the same
+    title's live qualities and every other file still resolve."""
+
+    DEAD_PATH = "/dl.php?id=41356&q=720&title=Dark-Feathers-(2025)-Hindi-Dubbed"
+
+    def setUp(self):
+        ChainHandler.requests_seen = []
+
+    def test_excluded_file_returns_empty_without_any_request(self):
+        base = SERVERS["chain"][1]
+        self.assertEqual(um.unwrap_mp4moviez(base + self.DEAD_PATH), [])
+        self.assertIsNone(um.resolve_mp4moviez_dl(base + self.DEAD_PATH))
+        self.assertEqual(ChainHandler.requests_seen, [])
+
+    def test_same_id_other_qualities_still_resolve(self):
+        base = SERVERS["chain"][1]
+        for q in ("480", "240", "360"):
+            path = f"/dl.php?id=41356&q={q}&title=Dark-Feathers-(2025)-Hindi-Dubbed"
+            with self.subTest(q=q):
+                rows = um.unwrap_mp4moviez(base + path)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["resource_id"], "41356")
+
+    def test_same_quality_other_ids_still_resolve(self):
+        base = SERVERS["chain"][1]
+        rows = um.unwrap_mp4moviez(
+            base + "/dl.php?id=60928&q=720&title=Tomorrow-When-the-War-Began-(2010)-Hindi-Dubbed")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["resource_id"], "60928")
+
+    def test_is_dead_file_matches_the_pair_only(self):
+        self.assertTrue(um.is_dead_file({"id": "41356", "quality": "720"}))
+        self.assertFalse(um.is_dead_file({"id": "41356", "quality": "480"}))
+        self.assertFalse(um.is_dead_file({"id": "41357", "quality": "720"}))
+        self.assertFalse(um.is_dead_file(None))
+        self.assertFalse(um.is_dead_file({"id": "41356"}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,9 +43,10 @@ Three facts shape this module, each measured, not assumed:
    404s on fastxmp4. So the unwrapper MUST follow the site's redirects and
    must never construct the fastxmp4 URL itself.
 2. The fastxmp4 URL carries signed query params (``e``, ``st``) minted by the
-   site's 302. Their expiry was not measured, so the resolved link is banked
-   as temporary (``is_temporary = 1``) — resolve at play time, do not serve a
-   stored one past its unknown lifetime.
+   site's 302. Their expiry was measured 2026-12-09 (re-verify Lane A §3):
+   ``e`` = mint + 86,400 s — exactly 24 h — so the resolved link is banked
+   as temporary (``is_temporary = 1``): resolve at play time, never serve a
+   stored one past a day.
 3. The stored host is one 301 behind the live host (2026-11-23:
    ``.computer`` -> ``mp4moviez11.com``; 2026-12-09: ``.deal`` ->
    ``mp4moviez11.mobi``). Domain rotation is handled by following the 301,
@@ -95,6 +96,22 @@ _USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 DL_ID_RE = re.compile(r"[?&]id=(?P<id>\d+)")
 DL_QUALITY_RE = re.compile(r"[?&]q=(?P<q>\d+)")
+
+#: Files proven deleted on the file host — the mint still answers but
+#: every fresh mint 404s on fastxmp4, so the resolver must never serve
+#: them. ``(id, quality)`` pairs, keyed exactly as ``parse_dl_url``
+#: returns them; a pair excludes one quality only, never the title.
+#: Dark Feathers, 720p (id 41356): 404 on 4 fresh mints across dl1/dl7/dl8,
+#: 2026-12-09 (re-verify Lane A §3); the file was 535,058,426 B in the
+#: trace and is now gone. 480p/240p/360p of the same title are live.
+DEAD_FILES = frozenset({("41356", "720")})
+
+
+def is_dead_file(parsed: dict | None) -> bool:
+    """True when the ``(id, quality)`` pair is a proven-deleted file."""
+    if not parsed:
+        return False
+    return (parsed.get("id"), parsed.get("quality")) in DEAD_FILES
 
 
 def parse_dl_url(url: str | None) -> dict | None:
@@ -151,6 +168,8 @@ def resolve_mp4moviez_dl(dl_url: str, timeout: float = 15.0) -> dict | None:
     parsed = parse_dl_url(dl_url)
     if parsed is None:
         return None
+    if is_dead_file(parsed):
+        return None
     headers = {"User-Agent": _USER_AGENT,
                "Referer": f"https://{parsed['host']}/",
                "Accept": "video/*,*/*;q=0.8"}
@@ -178,13 +197,18 @@ def unwrap_mp4moviez(dl_url: str, timeout: float = 15.0) -> list[dict]:
     Returns a one-element list in the ``unwrap_mobilejsr`` shape
     (``source_name`` / ``service`` / ``resource_id`` / ``source_url`` /
     ``final_url`` / ``is_temporary``), or ``[]`` when the link is dead,
-    mistitled, non-media, or unreachable. ``service`` is the byte host
-    (``fastxmp4``); ``is_temporary`` is 1 because the fastxmp4 URL carries
-    server-minted signed params (``e``, ``st``) of unmeasured expiry — the
-    dispatch layer should resolve at play time, not bank and serve stale.
+    mistitled, non-media, or unreachable — or when the ``(id, quality)``
+    pair is in ``DEAD_FILES`` (proven deleted on fastxmp4: the guard runs
+    before any network, so an excluded file costs zero requests).
+    ``service`` is the byte host (``fastxmp4``); ``is_temporary`` is 1
+    because the fastxmp4 URL carries server-minted signed params (``e``,
+    ``st``) of 24 h expiry (measured 2026-12-09) — the dispatch layer
+    should resolve at play time, not bank and serve stale.
     """
     parsed = parse_dl_url(dl_url)
     if parsed is None:
+        return []
+    if is_dead_file(parsed):
         return []
     resolved = resolve_mp4moviez_dl(dl_url, timeout=timeout)
     if resolved is None:
