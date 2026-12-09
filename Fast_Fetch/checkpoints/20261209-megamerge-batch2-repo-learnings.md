@@ -1,0 +1,10 @@
+# Mega-merge batch 2 — repo-learnings (12 branches) into one branch
+
+- Date: 2026-12-09. Branch: `fix/megamerge-repo-learnings` (worktree `~/workspace/megamerge2-wt`).
+- Base: main `0f00387e` (branch 60 movieshub merged; piece A still merging 61-62).
+- User order 20:46 PKT 9 Dec: combine all changes, run Backend CI ONCE per batch, merge ONCE.
+- Merged in order, each `--no-ff` with its own commit: 1 cm7 R2 (e5e082cf), 2 filmyzilla Workers /verified/ (71c1290c), 3 fastilinks promoted (383df015), 4 Transfer.it (ba8888a5), 5 Voe decode (d1ced244), 6 Streamtape &stream=1 (cbd6a520), 7 MixDrop /f/->/e/ (34a180f0), 8 mobilejsr registry + Voe anchor (03cb9447), 9 protector filename-match (1273af58), 10 VegaDrive rework (657120d6), 11 megaup (70187bd5, code-DONE live UNPROVEN), 12 filemoon fallback (186b6441, code-DONE live UNPROVEN).
+- Conflicts resolved (all "keep both" adjacent additions): SERVICE_* constants (nexus/filmyzilla/fastilinks/transferit/megaup), resolver tuple + RESOLVER_BY_SERVICE entries, backend-ci.yml test steps (fastilinks/transferit/vegadrive/megaup), `import html` + `import html as html_lib` (fastilinks code uses bare `html.unescape`; existing code uses `html_lib.unescape`). One hard conflict: transferit vs megaup resolver blocks are structurally similar, so git interleaved them — reconstructed by splicing the full transferit function (HEAD) then the full megaup function (branch), each with its own probe-result tail; both verified defined once and registered (SERVICE_MEGAUP tuple + dict, SERVICE_TRANSFERIT tuple + dict).
+- NOT built here: cm7 ingest gap (`import_bolly4u` drops cm7.online/download/* links — separate item); vidhide (no branch); doodstream (STOPPED, do not re-dispatch).
+- CONTINUITY: kept main's rotation; session files reapplied; count recounted firsthand once (424 files, 421 dated + 3 undated, incl. this note). Only fastilinks of the 12 had a session file; the other 11 did not.
+- Waits for mega-merge batch 1 to finish before final rebase + ONE Backend CI run + ONE merge. Do NOT merge while batch 1 is merging.
