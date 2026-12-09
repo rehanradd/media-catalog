@@ -124,6 +124,58 @@ def _locs(xml_text: str) -> list[str]:
     ]
 
 
+def _sitemap_entries(xml_text: str) -> list[tuple[str, str | None]]:
+    """(loc, lastmod) pairs from one sitemap document.
+
+    Each ``<url>`` (or ``<sitemap>`` in an index) block contributes its
+    ``<loc>`` plus its ``<lastmod>`` when present (None when the file
+    carries none — the live index lists no lastmod at all, while the
+    title/episode files carry a ``YYYY-MM-DD`` per URL). Namespace
+    prefixes and entities are handled the same way as :func:`_locs`.
+    """
+    entries: list[tuple[str, str | None]] = []
+    block_re = re.compile(
+        r"<(?:[A-Za-z0-9_-]+:)?(?:url|sitemap)\b[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?(?:url|sitemap)>",
+        re.IGNORECASE | re.DOTALL,
+    )
+    field_re = re.compile(
+        r"<(?:[A-Za-z0-9_-]+:)?(loc|lastmod)\b[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?(?:loc|lastmod)>",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for block in block_re.finditer(xml_text or ""):
+        fields: dict[str, str] = {}
+        for field in field_re.finditer(block.group(1)):
+            key = field.group(1).lower()
+            value = html.unescape(field.group(2)).strip()
+            if value and key not in fields:
+                fields[key] = value
+        loc = fields.get("loc")
+        if loc:
+            entries.append((loc, fields.get("lastmod")))
+    return entries
+
+
+def select_changed_entries(
+    cached_lastmods: dict[str, str | None],
+    entries: list[tuple[str, str | None]],
+) -> list[tuple[str, str | None]]:
+    """Entries that are new or newer than the cached lastmod — pure.
+
+    An unseen loc is always changed (a new title/episode). A seen loc is
+    changed only when both lastmods exist and the sitemap's is strictly
+    newer (ISO dates/datetimes compare lexicographically). An entry with
+    no lastmod can never prove a change, so a seen one is skipped.
+    """
+    changed: list[tuple[str, str | None]] = []
+    for loc, lastmod in entries:
+        cached = cached_lastmods.get(loc)
+        if loc not in cached_lastmods:
+            changed.append((loc, lastmod))
+        elif lastmod and cached and lastmod > cached:
+            changed.append((loc, lastmod))
+    return changed
+
+
 def _unique(values: list[str]) -> list[str]:
     return list(dict.fromkeys(values))
 
@@ -485,7 +537,14 @@ class SiteClient:
         self.robot_parser = parser
 
 
-def fetch_sitemap_inventory(client: SiteClient) -> tuple[list[str], list[str]]:
+def fetch_sitemap_entries(client: SiteClient) -> tuple[list[tuple[str, str | None]], list[tuple[str, str | None]]]:
+    """Title + episode sitemap entries as (url, lastmod) pairs.
+
+    Same discovery as :func:`fetch_sitemap_inventory`, but the per-URL
+    ``<lastmod>`` survives (the checkup §3.1 full pull: 10,721 titles +
+    63,913 episodes, lastmod fresh). ``sitemap-pages.xml`` is not a
+    title/episode map and is skipped, as before.
+    """
     status, _, index_xml = client.get_text(client.base_url + "/sitemap.xml")
     if status != 200:
         raise FetchError(f"MultiMovies sitemap index returned HTTP {status}.")
@@ -493,8 +552,8 @@ def fetch_sitemap_inventory(client: SiteClient) -> tuple[list[str], list[str]]:
     if not child_maps:
         raise FetchError("MultiMovies sitemap index contained no child sitemaps.")
 
-    title_urls: list[str] = []
-    episode_urls: list[str] = []
+    title_entries: list[tuple[str, str | None]] = []
+    episode_entries: list[tuple[str, str | None]] = []
     title_maps = 0
     episode_maps = 0
     for child in child_maps:
@@ -506,30 +565,68 @@ def fetch_sitemap_inventory(client: SiteClient) -> tuple[list[str], list[str]]:
         code, _, xml_text = client.get_text(map_url)
         if code != 200:
             raise FetchError(f"{path} returned HTTP {code}.")
-        urls = [_canonical_site_url(client.base_url, loc) for loc in _locs(xml_text)]
+        entries = [
+            (_canonical_site_url(client.base_url, loc), lastmod)
+            for loc, lastmod in _sitemap_entries(xml_text)
+        ]
         if kind == "title":
             title_maps += 1
-            title_urls.extend(url for url in urls if _is_title_url(url))
+            title_entries.extend(
+                entry for entry in entries if _is_title_url(entry[0]))
         else:
             episode_maps += 1
-            episode_urls.extend(url for url in urls if series_root_for_episode(url))
+            episode_entries.extend(
+                entry for entry in entries if series_root_for_episode(entry[0]))
 
-    title_urls = _unique(title_urls)
-    episode_urls = _unique(episode_urls)
-    if title_maps == 0 or not title_urls:
+    title_entries = list(dict.fromkeys(title_entries))
+    episode_entries = list(dict.fromkeys(episode_entries))
+    if title_maps == 0 or not title_entries:
         raise FetchError("No MultiMovies title sitemap pages were discovered.")
     if episode_maps == 0:
         print("Warning: no episode sitemaps were listed; importing title pages only.", flush=True)
     print(
-        f"Sitemaps: {title_maps} title maps / {len(title_urls)} title pages; "
-        f"{episode_maps} episode maps / {len(episode_urls)} episode pages.",
+        f"Sitemaps: {title_maps} title maps / {len(title_entries)} title pages; "
+        f"{episode_maps} episode maps / {len(episode_entries)} episode pages.",
         flush=True,
     )
-    return title_urls, episode_urls
+    return title_entries, episode_entries
+
+
+def fetch_sitemap_inventory(client: SiteClient) -> tuple[list[str], list[str]]:
+    """Title + episode URLs from the sitemaps (lastmod stripped).
+
+    Back-compat wrapper over :func:`fetch_sitemap_entries`; callers that
+    need the lastmod (incremental pulls) use that function directly.
+    """
+    title_entries, episode_entries = fetch_sitemap_entries(client)
+    return ([url for url, _ in title_entries],
+            [url for url, _ in episode_entries])
+
+
+def discover_sitemap_entries(client: SiteClient) -> tuple[
+        list[tuple[str, str | None]], list[tuple[str, str | None]],
+        dict[str, list[str]]]:
+    """Title/episode entries from sitemaps, episodes grouped by series root."""
+    title_entries, episode_entries = fetch_sitemap_entries(client)
+    episodes_by_root: dict[str, list[str]] = {}
+    for episode_url, _lastmod in episode_entries:
+        info = series_root_for_episode(episode_url)
+        if info:
+            episodes_by_root.setdefault(info[0], []).append(episode_url)
+    for root, urls in episodes_by_root.items():
+        urls.sort(key=lambda url: (
+            series_root_for_episode(url)[1],
+            series_root_for_episode(url)[2],
+        ))
+    return title_entries, episode_entries, episodes_by_root
 
 
 def discover_sitemaps(client: SiteClient) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    """Discover title and episode URLs from sitemaps, grouped by series root."""
+    """Discover title and episode URLs from sitemaps, grouped by series root.
+
+    Back-compat wrapper over :func:`fetch_sitemap_inventory` (the URL-only
+    path); callers that need the lastmod use :func:`discover_sitemap_entries`.
+    """
     title_urls, episode_urls = fetch_sitemap_inventory(client)
     episodes_by_root: dict[str, list[str]] = {}
     for episode_url in episode_urls:
@@ -544,6 +641,36 @@ def discover_sitemaps(client: SiteClient) -> tuple[list[str], list[str], dict[st
     return title_urls, episode_urls, episodes_by_root
 
 
+def changed_roots(
+    client: SiteClient,
+    cached_lastmods: dict[str, str | None] | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Roots whose sitemap entry is new or newer than the cache.
+
+    Returns (changed_roots, changed_title_urls, changed_episode_urls).
+    A changed episode pulls in its series root (the root page carries the
+    episode list), so the import reprocesses the whole series, not one
+    episode URL. ``cached_lastmods`` defaults to the live
+    :func:`_cache_lastmods` read; tests inject it.
+    """
+    if cached_lastmods is None:
+        cached_lastmods = _cache_lastmods()
+    title_entries, episode_entries, _episodes_by_root = discover_sitemap_entries(client)
+    changed_titles = [url for url, _ in select_changed_entries(
+        cached_lastmods, title_entries)]
+    changed_episodes = [url for url, _ in select_changed_entries(
+        cached_lastmods, episode_entries)]
+    roots = _unique(changed_titles + [
+        series_root_for_episode(url)[0] for url in changed_episodes
+    ])
+    print(
+        f"Incremental: {len(changed_titles)} changed titles + "
+        f"{len(changed_episodes)} changed episodes -> {len(roots)} roots.",
+        flush=True,
+    )
+    return roots, changed_titles, changed_episodes
+
+
 def _source_record(url: str, page_html: str) -> tuple[str, str, str]:
     title = _page_title(page_html, _path_slug(url))
     info = series_root_for_episode(url)
@@ -554,10 +681,24 @@ def _source_record(url: str, page_html: str) -> tuple[str, str, str]:
     return url, title, slug
 
 
-def _cache_urls(urls: list[str]):
+def _cache_urls(urls: list[str] | list[tuple[str, str | None]]):
+    """Cache sitemap URLs with their lastmod (entries) or without (plain URLs).
+
+    Accepts ``[(url, lastmod)]`` entries — the incremental-pull path — or
+    plain ``[url]`` strings (the old callers: ``scrape_multimovies_full``
+    and the non-incremental import). A known lastmod overwrites the
+    cached one; an unknown one (None) keeps whatever the cache holds, so
+    a plain-URL call never wipes a recorded lastmod.
+    """
+    normalized: list[tuple[str, str | None]] = []
+    for item in _unique(urls):
+        if isinstance(item, tuple):
+            normalized.append((item[0], item[1] if len(item) > 1 else None))
+        else:
+            normalized.append((item, None))
     records = [
-        (url, None, _path_slug(url), "multimovies")
-        for url in _unique(urls)
+        (url, lastmod, _path_slug(url), "multimovies")
+        for url, lastmod in normalized
     ]
     with fast_fetch._DB_WRITE_LOCK:
         with fast_fetch.get_db() as conn:
@@ -574,6 +715,17 @@ def _cache_urls(urls: list[str]):
                     """,
                     chunk,
                 )
+
+
+def _cache_lastmods() -> dict[str, str | None]:
+    """Cached sitemap lastmod per loc (None where the row never had one)."""
+    with fast_fetch.get_db() as conn:
+        return {
+            row["loc"]: row["lastmod"]
+            for row in conn.execute(
+                "SELECT loc, lastmod FROM sitemap_cache WHERE site = 'multimovies'"
+            )
+        }
 
 
 def _cache_status() -> dict[str, int]:
@@ -809,8 +961,8 @@ def run_import(args: argparse.Namespace) -> int:
     base_url = args.base_url or get_active_base_url(SITE_NAME, DEFAULT_BASE_URL)
     client = SiteClient(base_url, args.request_interval)
     client.load_robots()
-    title_urls, episode_urls, episodes_by_root = discover_sitemaps(client)
-    if not title_urls and not episode_urls:
+    title_entries, episode_entries, episodes_by_root = discover_sitemap_entries(client)
+    if not title_entries and not episode_entries:
         # Empty discovery: the cached domain may have moved — run the chain
         # once and retry discovery on the verified base, and only then.
         new_base = resolve_site(SITE_NAME)
@@ -818,8 +970,10 @@ def run_import(args: argparse.Namespace) -> int:
             print(f"[!] MultiMovies: sitemap discovery found 0 titles and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
             client = SiteClient(new_base, args.request_interval)
             client.load_robots()
-            title_urls, episode_urls, episodes_by_root = discover_sitemaps(client)
+            title_entries, episode_entries, episodes_by_root = discover_sitemap_entries(client)
 
+    title_urls = [url for url, _ in title_entries]
+    episode_urls = [url for url, _ in episode_entries]
     roots = _unique(title_urls + list(episodes_by_root))
     if args.only_root:
         requested = [_canonical_site_url(client.base_url, url) for url in args.only_root]
@@ -837,8 +991,28 @@ def run_import(args: argparse.Namespace) -> int:
         fast_fetch.DB_PATH = Path(db_target)
         fast_fetch.init_db()
         print(f"Targeting dedicated database: {fast_fetch.DB_PATH}", flush=True)
-        _cache_urls(all_urls)
+        # Lastmod-driven incremental pull: read the cached lastmods BEFORE
+        # recording the fresh ones, then restrict the roots to entries
+        # that are new or newer (a changed episode pulls in its series
+        # root). --only-root is explicit and wins over --incremental.
+        cached_lastmods = (
+            _cache_lastmods() if getattr(args, "incremental", False) else {}
+        )
+        _cache_urls(title_entries + episode_entries)
         status = _cache_status()
+        if getattr(args, "incremental", False) and not args.only_root:
+            changed_titles = [url for url, _ in select_changed_entries(
+                cached_lastmods, title_entries)]
+            changed_episodes = [url for url, _ in select_changed_entries(
+                cached_lastmods, episode_entries)]
+            roots = _unique(changed_titles + [
+                series_root_for_episode(url)[0] for url in changed_episodes
+            ])
+            print(
+                f"Incremental: {len(changed_titles)} changed titles + "
+                f"{len(changed_episodes)} changed episodes -> {len(roots)} roots.",
+                flush=True,
+            )
     else:
         status = {}
 
@@ -933,6 +1107,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--dry-run", action="store_true", help="Fetch and parse without writing to SQLite.")
     parser.add_argument("--refresh", action="store_true", help="Reprocess URLs already marked complete.")
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Lastmod-driven incremental pull: process only sitemap entries "
+             "that are new or newer than the cached lastmod (a changed "
+             "episode pulls in its series root). Needs the cache database, "
+             "so it cannot be combined with --dry-run.",
+    )
     parser.add_argument("--limit-roots", type=int, default=None, help="Limit the number of movie/series roots.")
     parser.add_argument(
         "--limit-episodes",
@@ -955,6 +1137,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.limit_episodes is not None and not args.dry_run:
         parser.error("--limit-episodes is allowed only with --dry-run.")
+    if args.incremental and args.dry_run:
+        parser.error("--incremental needs the cache database and cannot be combined with --dry-run.")
     if args.progress_every < 1:
         parser.error("--progress-every must be at least 1.")
     return args

@@ -932,5 +932,161 @@ class MultiMoviesDiscoverApiTests(unittest.TestCase):
         self.assertEqual(items[0]["kind"], "Series")
         self.assertEqual(items[0]["audio"], "")
 
+SITEMAP_INDEX_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>https://m1.multimovies.bar/sitemap-pages.xml</loc></sitemap>
+<sitemap><loc>https://m1.multimovies.bar/sitemap-titles-1.xml</loc></sitemap>
+<sitemap><loc>https://m1.multimovies.bar/sitemap-titles-2.xml</loc></sitemap>
+<sitemap><loc>https://m1.multimovies.bar/sitemap-episodes-1.xml</loc></sitemap>
+</sitemapindex>"""
+
+SITEMAP_TITLES_1_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://m1.multimovies.bar/movie/pathaan-5</loc><lastmod>2024-09-23</lastmod></url>
+<url><loc>https://m1.multimovies.bar/movie/elio-91792</loc><lastmod>2026-12-08</lastmod></url>
+</urlset>"""
+
+SITEMAP_TITLES_2_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://m1.multimovies.bar/series/dark-926</loc><lastmod>2026-12-07</lastmod></url>
+</urlset>"""
+
+SITEMAP_EPISODES_1_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://m1.multimovies.bar/series/dark-926/season/1/episode/1</loc><lastmod>2026-12-08</lastmod></url>
+<url><loc>https://m1.multimovies.bar/series/dark-926/season/1/episode/2</loc><lastmod>2026-12-01</lastmod></url>
+</urlset>"""
+
+class _StubSitemapClient:
+    """Offline stand-in for import_multimovies.SiteClient (sitemaps only)."""
+
+    def __init__(self, pages):
+        self.base_url = "https://m1.multimovies.bar"
+        self._pages = pages
+
+    def get_text(self, url, check_robots=True):
+        return (200, url, self._pages[url])
+
+
+def _stub_sitemap_pages():
+    base = "https://m1.multimovies.bar"
+    return {
+        f"{base}/sitemap.xml": SITEMAP_INDEX_XML,
+        f"{base}/sitemap-pages.xml": "<urlset></urlset>",
+        f"{base}/sitemap-titles-1.xml": SITEMAP_TITLES_1_XML,
+        f"{base}/sitemap-titles-2.xml": SITEMAP_TITLES_2_XML,
+        f"{base}/sitemap-episodes-1.xml": SITEMAP_EPISODES_1_XML,
+    }
+
+
+class MultiMoviesSitemapIncrementalTests(unittest.TestCase):
+    def test_sitemap_entries_parse_loc_lastmod_namespaces_and_entities(self):
+        xml = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+          <url><loc>https://m1.multimovies.bar/movie/a?x=1&amp;y=2</loc>
+          <lastmod>2026-12-08</lastmod></url>
+          <url><sitemap:loc xmlns:sitemap="http://example">https://m1.multimovies.bar/movie/b</sitemap:loc></url>
+        </urlset>"""
+        self.assertEqual(
+            import_multimovies._sitemap_entries(xml),
+            [("https://m1.multimovies.bar/movie/a?x=1&y=2", "2026-12-08"),
+             ("https://m1.multimovies.bar/movie/b", None)],
+        )
+
+    def test_fetch_sitemap_entries_returns_pairs_and_skips_pages_map(self):
+        client = _StubSitemapClient(_stub_sitemap_pages())
+        titles, episodes = import_multimovies.fetch_sitemap_entries(client)
+        self.assertEqual(titles, [
+            ("https://m1.multimovies.bar/movie/pathaan-5", "2024-09-23"),
+            ("https://m1.multimovies.bar/movie/elio-91792", "2026-12-08"),
+            ("https://m1.multimovies.bar/series/dark-926", "2026-12-07"),
+        ])
+        self.assertEqual(episodes, [
+            ("https://m1.multimovies.bar/series/dark-926/season/1/episode/1",
+             "2026-12-08"),
+            ("https://m1.multimovies.bar/series/dark-926/season/1/episode/2",
+             "2026-12-01"),
+        ])
+
+    def test_fetch_sitemap_inventory_still_returns_plain_urls(self):
+        client = _StubSitemapClient(_stub_sitemap_pages())
+        titles, episodes = import_multimovies.fetch_sitemap_inventory(client)
+        self.assertEqual(len(titles), 3)
+        self.assertEqual(len(episodes), 2)
+        self.assertTrue(all(isinstance(url, str) for url in titles + episodes))
+
+    def test_select_changed_entries_new_newer_and_stale(self):
+        cached = {
+            "https://m1.multimovies.bar/movie/old": "2026-12-01",
+            "https://m1.multimovies.bar/movie/same": "2026-12-08",
+            "https://m1.multimovies.bar/movie/nomod": None,
+        }
+        entries = [
+            ("https://m1.multimovies.bar/movie/new", "2026-12-08"),
+            ("https://m1.multimovies.bar/movie/old", "2026-12-08"),
+            ("https://m1.multimovies.bar/movie/same", "2026-12-08"),
+            ("https://m1.multimovies.bar/movie/nomod", "2026-12-08"),
+            ("https://m1.multimovies.bar/movie/nomod2", None),
+        ]
+        self.assertEqual(
+            import_multimovies.select_changed_entries(cached, entries),
+            [("https://m1.multimovies.bar/movie/new", "2026-12-08"),
+             ("https://m1.multimovies.bar/movie/old", "2026-12-08"),
+             ("https://m1.multimovies.bar/movie/nomod2", None)],
+        )
+
+    def test_cache_urls_stores_lastmod_and_plain_urls_keep_it(self):
+        original_db_path = fast_fetch.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                fast_fetch.DB_PATH = Path(temp_dir) / "test.db"
+                fast_fetch.init_db()
+                import_multimovies._cache_urls([
+                    ("https://m1.multimovies.bar/movie/elio-91792", "2026-12-08"),
+                    "https://m1.multimovies.bar/movie/pathaan-5",
+                ])
+                self.assertEqual(
+                    import_multimovies._cache_lastmods(),
+                    {"https://m1.multimovies.bar/movie/elio-91792": "2026-12-08",
+                     "https://m1.multimovies.bar/movie/pathaan-5": None},
+                )
+                # A later plain-URL cache must not wipe a recorded lastmod.
+                import_multimovies._cache_urls(
+                    ["https://m1.multimovies.bar/movie/elio-91792"])
+                self.assertEqual(
+                    import_multimovies._cache_lastmods()[
+                        "https://m1.multimovies.bar/movie/elio-91792"],
+                    "2026-12-08",
+                )
+        finally:
+            fast_fetch.DB_PATH = original_db_path
+
+    def test_changed_roots_only_new_and_newer_with_episode_roots(self):
+        client = _StubSitemapClient(_stub_sitemap_pages())
+        cached = {
+            "https://m1.multimovies.bar/movie/pathaan-5": "2024-09-23",
+            "https://m1.multimovies.bar/movie/elio-91792": "2026-12-01",
+            "https://m1.multimovies.bar/series/dark-926": "2026-12-07",
+            "https://m1.multimovies.bar/series/dark-926/season/1/episode/1": "2026-12-01",
+            "https://m1.multimovies.bar/series/dark-926/season/1/episode/2": "2026-12-01",
+        }
+        roots, titles, episodes = import_multimovies.changed_roots(
+            client, cached)
+        self.assertEqual(titles,
+                         ["https://m1.multimovies.bar/movie/elio-91792"])
+        self.assertEqual(episodes, [
+            "https://m1.multimovies.bar/series/dark-926/season/1/episode/1"])
+        # The changed episode pulls in its series root.
+        self.assertEqual(roots, [
+            "https://m1.multimovies.bar/movie/elio-91792",
+            "https://m1.multimovies.bar/series/dark-926",
+        ])
+
+    def test_incremental_and_dry_run_conflict(self):
+        with self.assertRaises(SystemExit):
+            import_multimovies.parse_args(["--incremental", "--dry-run"])
+        args = import_multimovies.parse_args(["--incremental"])
+        self.assertTrue(args.incremental)
+        self.assertFalse(args.dry_run)
+
 if __name__ == "__main__":
     unittest.main()
