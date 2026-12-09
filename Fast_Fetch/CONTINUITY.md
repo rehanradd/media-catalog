@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 388 session files (385 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 389 session files (386 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,12 +71,11 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** GD mirror / insertunit HLS — `checkpoints/20261209-gd-mirror-insertunit-hls.md`.
 - **2026-12-09:** Multimovies watchConfig parse — `checkpoints/20261209-multimovies-watchconfig-parse.md`.
 - **2026-12-09:** vsembed resolver — `checkpoints/20261209-vsembed-resolver.md` (double-verify corrections in the same log: ~1.6 s timing, per-title server parse with vsembed-first fallback in `unwrap_cineverse`).
 - **2026-12-09:** fzsdl.xyz → R2 + fffast → Google Drive resolvers (filmyzilla) — `checkpoints/20261209-fzsdl-r2-resolver.md`.
-- **2026-12-09:** mfdl.store → Pixeldrain resolver (moviesflix) — `checkpoints/20261209-mfdl-pixeldrain-resolver.md`.
-- **2026-12-09:** pmfiles + VidCloud resolvers (pagalmovies) — `checkpoints/20261209-pmfiles-vidcloud-resolvers.md`.
-- **2026-12-09:** ToonWorld4All harvest — `checkpoints/20261209-toonworld4all-harvest.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.

@@ -3714,6 +3714,7 @@ class TestDispatcher(unittest.TestCase):
             "filmu": hr.unwrap_filmu,
             "cineverse": hr.unwrap_cineverse,
             "vidout": hr.unwrap_vidout,
+            "insertunit": hr.unwrap_insertunit,
             "doodstream": hr.unwrap_doodstream,
             "vsembed": hr.unwrap_vsembed,
         }
@@ -5273,6 +5274,186 @@ class TestUnwrapVsembed(unittest.TestCase):
     def test_not_a_vsembed_url_is_unknown(self):
         fetch = scripted_fetch({})
         verdict = hr.unwrap_vsembed("https://example.com/zl1it", fetch=fetch)
+# ---------------------------------------------------------------------------
+# insertunit: embed page -> interkh.com HLS master (Multimovies §2.3.2)
+#
+# Fixtures preserve the SHAPE of the live answers measured 2026-12-09 from
+# the VM (embed page 17,077 B; master 4,422 B: 2 video variants 1258x680
+# @1.47 Mbps + 666x360 @651 kbps, audio rus0 DEFAULT + ukr1 + ukr2, x-bc
+# failover mirrors) with placeholder hosts/params — the signed params are
+# re-minted per load and never appear in the repo. The English-audio
+# master is synthetic (Sinners shape per the double-verify: eng8 among
+# 9 tracks, different rungs): the resolver must read languages + rungs
+# from the manifest per title, never assume them.
+# ---------------------------------------------------------------------------
+
+def _insertunit_embed_page(epoch):
+    return (
+        "<html><head><title>InsertUnit</title></head><body>"
+        "<script>var player = {file: \"https://primary.interkh.com/"
+        "11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/master.m3u8"
+        "?fckz2=PLACEHOLDER&ha=PLACEHOLDER&t=%d\"};</script>"
+        "</body></html>" % epoch
+    )
+
+
+INSERTUNIT_MASTER = """#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://primary.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a1.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="ukr1",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://primary.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a2.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="ukr2",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://primary.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a3.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a1.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="ukr1",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a2.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="ukr2",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-a3.m3u8?t=PLACEHOLDER"
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1469585,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1258x680,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://primary.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v1.m3u8?t=PLACEHOLDER
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1469585,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1258x680,AUDIO="failover-audio-0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v1.m3u8?t=PLACEHOLDER
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=651196,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=666x360,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://primary.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v2.m3u8?t=PLACEHOLDER
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=651196,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=666x360,AUDIO="failover-audio-0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://x-bc.interkh.com/11_16_26/11/16/13/PTF3YEA7/VZTRP5DR.mp4/index-v2.m3u8?t=PLACEHOLDER
+"""
+
+# Synthetic Sinners-shape master (double-verify): English audio present
+# (eng8) with different rungs — 1280x720 top, not 1258x680.
+INSERTUNIT_MASTER_EN = """#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ru",URI="https://primary.interkh.com/x/index-a1.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="ukr1",DEFAULT=NO,AUTOSELECT=NO,LANGUAGE="uk",URI="https://primary.interkh.com/x/index-a2.m3u8?t=PLACEHOLDER"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="eng8",DEFAULT=NO,AUTOSELECT=YES,LANGUAGE="en",URI="https://primary.interkh.com/x/index-a8.m3u8?t=PLACEHOLDER"
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=733000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1280x720,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://primary.interkh.com/x/index-v1.m3u8?t=PLACEHOLDER
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=322000,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=640x360,AUDIO="audio0",FRAME-RATE=24.000,VIDEO-RANGE=SDR
+https://primary.interkh.com/x/index-v2.m3u8?t=PLACEHOLDER
+"""
+
+INSERTUNIT_VARIANT_680 = """#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXTINF:6.0,
+seg_680_000.ts
+#EXTINF:6.0,
+seg_680_001.ts
+"""
+
+INSERTUNIT_SEGMENT = b"\x47" + b"\x00" * 187 + b"\x47" + b"\x00" * 187
+
+
+class TestInsertunitRecognition(unittest.TestCase):
+    def test_movie_embed_parses(self):
+        parsed = hr.insertunit_parse_url(
+            "https://api.insertunit.ws/embed/imdb/tt35866986")
+        self.assertEqual(parsed, {"imdb_id": "tt35866986"})
+        self.assertTrue(hr.is_insertunit_embed(
+            "https://api.insertunit.ws/embed/imdb/tt35866986"))
+
+    def test_rejections(self):
+        for url in (
+            "https://api.insertunit.ws/embed/imdb/123",
+            "https://api.insertunit.ws/embed/tmdb/1437511",
+            "https://api.insertunit.ws/watch/tt35866986",
+            "https://insertunit.ws/embed/imdb/tt35866986",
+            "https://example.com/embed/imdb/tt35866986",
+            "",
+            None,
+        ):
+            self.assertFalse(hr.is_insertunit_embed(url), url)
+
+
+class TestUnwrapInsertunit(unittest.TestCase):
+    _URL = "https://api.insertunit.ws/embed/imdb/tt35866986"
+
+    def _fetch(self, master=INSERTUNIT_MASTER, epoch=None):
+        if epoch is None:
+            epoch = int(time.time()) + 10 * 24 * 3600
+        return scripted_fetch({
+            "embed/imdb/tt35866986": (200, _insertunit_embed_page(epoch),
+                                      {"content-type": "text/html"}),
+            "master.m3u8": (200, master,
+                            {"content-type": "application/vnd.apple.mpegurl"}),
+            "index-v1.m3u8": (200, INSERTUNIT_VARIANT_680,
+                              {"content-type": "application/vnd.apple.mpegurl"}),
+            "seg_680_000": (206, INSERTUNIT_SEGMENT,
+                            {"content-type": "video/mp2t"}),
+        }), epoch
+
+    def test_active_680p_with_audio_languages(self):
+        fetch, epoch = self._fetch()
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "insertunit")
+        self.assertEqual(verdict["quality"], "680p")
+        self.assertEqual(verdict["audio_languages"], ["ru", "uk"])
+        self.assertIn("audio: ru, uk (default ru)", verdict["notes"])
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["expires_at"], epoch)
+        self.assertLess(abs(verdict["expires_in"] - 10 * 24 * 3600), 120)
+        self.assertIn("master.m3u8", verdict["final_url"])
+        self.assertNotIn("x-bc.interkh.com", verdict["final_url"])
+
+    def test_english_audio_master_reads_its_own_languages(self):
+        # Double-verify correction: English audio exists on some titles
+        # (Sinners: eng8 among 9 tracks) — the languages and the top rung
+        # must come from this title's manifest, never from the sampled one.
+        fetch, _epoch = self._fetch(master=INSERTUNIT_MASTER_EN)
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["quality"], "720p")
+        self.assertEqual(verdict["audio_languages"], ["ru", "uk", "en"])
+
+    def test_verify_false_returns_unverified_with_master(self):
+        fetch, epoch = self._fetch()
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertIn("master.m3u8", verdict["final_url"])
+        self.assertEqual(verdict["expires_at"], epoch)
+
+    def test_failover_listed_first_still_prefers_primary(self):
+        epoch = int(time.time()) + 10 * 24 * 3600
+        page = (
+            "<html><body><script>var a = \"https://x-bc.interkh.com/x/"
+            "master.m3u8?t=%d\"; var b = \"https://primary.interkh.com/x/"
+            "master.m3u8?t=%d\";</script></body></html>" % (epoch, epoch)
+        )
+        fetch = scripted_fetch({
+            "embed/imdb/tt35866986": (200, page,
+                                      {"content-type": "text/html"}),
+            "master.m3u8": (200, INSERTUNIT_MASTER,
+                            {"content-type": "application/vnd.apple.mpegurl"}),
+            "index-v1.m3u8": (200, INSERTUNIT_VARIANT_680,
+                              {"content-type": "application/vnd.apple.mpegurl"}),
+            "seg_680_000": (206, INSERTUNIT_SEGMENT,
+                            {"content-type": "video/mp2t"}),
+        })
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertIn("primary.interkh.com", verdict["final_url"])
+
+    def test_embed_404_is_dead(self):
+        fetch = scripted_fetch({
+            "embed/imdb/tt35866986": (404, b"not found",
+                                      {"content-type": "text/plain"}),
+        })
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+
+    def test_embed_without_master_is_unknown(self):
+        fetch = scripted_fetch({
+            "embed/imdb/tt35866986": (200, "<html><body>no player here</body></html>",
+                                      {"content-type": "text/html"}),
+        })
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_master_not_a_playlist_is_unknown(self):
+        fetch, _epoch = self._fetch(master="<html>not a playlist</html>")
+        verdict = hr.unwrap_insertunit(self._URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_non_insertunit_url_is_unknown_with_zero_fetches(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_insertunit("https://example.com/x", fetch=fetch)
         self.assertEqual(verdict["status"], "unknown")
         self.assertEqual(fetch.calls, [])
 

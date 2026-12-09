@@ -275,3 +275,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** xprimehub fastdl → GDrive resolver — `checkpoints/20261209-xprimehub-fastdl-gdrive.md`.
 - **2026-12-09:** xprimehub nexdrive bridge resolver — `checkpoints/20261209-xprimehub-nexdrive-bridge.md`.
 - **2026-12-09:** multimovies hubcloud.ist /download/ mirrors + trailers — `checkpoints/20261209-multimovies-hubcloud-downloads.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the GD mirror / insertunit HLS session (stacked onto watchconfig tip 8d038829), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** mfdl.store → Pixeldrain resolver (moviesflix) — `checkpoints/20261209-mfdl-pixeldrain-resolver.md`.
+- **2026-12-09:** pmfiles + VidCloud resolvers (pagalmovies) — `checkpoints/20261209-pmfiles-vidcloud-resolvers.md`.
+- **2026-12-09:** ToonWorld4All harvest — `checkpoints/20261209-toonworld4all-harvest.md`.

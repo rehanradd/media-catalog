@@ -581,6 +581,7 @@ SERVICE_IQSMART = "iqsmart"
 SERVICE_FILMU = "filmu"
 SERVICE_CINEVERSE = "cineverse"
 SERVICE_VIDOUT = "vidout"
+SERVICE_INSERTUNIT = "insertunit"
 SERVICE_DOODSTREAM = "doodstream"
 SERVICE_ARYZAP_VOD = "aryzap-vod"
 SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
@@ -6403,6 +6404,218 @@ def _is_fmp4_segment(body) -> bool:
     return size in (0, 1) or 8 <= size <= 16_000_000
 
 
+def _hls_audio_languages(master_body: str) -> tuple[list[str], str | None]:
+    """(audio languages, default language) from an HLS master playlist.
+
+    Reads the ``#EXT-X-MEDIA:TYPE=AUDIO`` lines: ``LANGUAGE="…"`` is the
+    track, ``DEFAULT=YES`` marks the default. The ranker needs this —
+    a master whose only audio is Russian sits below one with English.
+    """
+    languages: list[str] = []
+    default: str | None = None
+    for line in (master_body or "").splitlines():
+        line = line.strip()
+        if not line.startswith("#EXT-X-MEDIA:") or "TYPE=AUDIO" not in line:
+            continue
+        match = re.search(r'LANGUAGE="([^"]+)"', line)
+        if not match:
+            continue
+        language = match.group(1)
+        if language not in languages:
+            languages.append(language)
+        if default is None and "DEFAULT=YES" in line:
+            default = language
+    return languages, default
+
+
+def _verify_hls(result: dict, fetch, master_url: str, referer: str,
+                req_headers: dict | None = None) -> dict:
+    """Master playlist -> tallest variant -> first segment probe.
+
+    The shared verify step for the HLS resolvers (Vidara, insertunit —
+    same shape as unwrap_vidout's inline steps 3–4, factored out so
+    the two do not drift). The master is fetched whole (these
+    playlists are a few KB; a Range cut once truncated Vidara's 1080p
+    line off the end of its 1,283 B master). Sets `quality` from the
+    tallest variant, `audio_languages` (+ a note naming the default)
+    from the master's audio groups, and `status` "active" only when a
+    segment of the tallest variant answers 200/206 as real media.
+    `req_headers` (extra headers, when a host needs them) rides on
+    every hop.
+    """
+    headers = dict(req_headers or {})
+    if referer and "Referer" not in headers:
+        headers["Referer"] = referer
+    status, body, resp_headers, _final = fetch(
+        master_url, headers=headers, method="GET")
+    if status not in (200, 206):
+        result["status"] = ("unknown" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"master playlist HTTP {status}")
+        return result
+    master_body = _page_text(body)
+    if not master_body.startswith("#EXTM3U"):
+        result["status"] = "unknown"
+        result["notes"].append("master answer is not a playlist")
+        return result
+    result["http_status"] = status
+    result["content_type"] = (resp_headers.get("content-type") or "").split(";")[0].strip().lower()
+    result["size_bytes"] = len(body) if isinstance(body, bytes) else None
+    languages, default_language = _hls_audio_languages(master_body)
+    if languages:
+        result["audio_languages"] = languages
+        result["notes"].append(
+            "audio: " + ", ".join(languages)
+            + (f" (default {default_language})" if default_language else ""))
+    variants = _m3u8_variants(master_body, master_url)
+    if not variants:
+        status, body, _headers, _final = fetch(
+            master_url, headers=headers, method="GET")
+        if status == 200 and _page_text(body).startswith("#EXTM3U"):
+            variants = _m3u8_variants(_page_text(body), master_url)
+    if not variants:
+        result["status"] = "unknown"
+        result["notes"].append("master playlist names no variant")
+        return result
+    height, variant_url = max(variants, key=lambda item: item[0])
+    if height > 0:
+        result["quality"] = f"{height}p"
+    status, body, _headers, _final = fetch(
+        variant_url, headers=headers, method="GET")
+    if status != 200:
+        result["status"] = ("unknown" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"variant playlist HTTP {status}")
+        return result
+    segment_url = _first_media_segment(_page_text(body), variant_url)
+    if not segment_url:
+        result["status"] = "unknown"
+        result["notes"].append("variant playlist names no segment")
+        return result
+    status, body, seg_headers, _final = fetch(
+        segment_url,
+        headers={**headers, "Range": f"bytes=0-{RANGE_PROBE_BYTES - 1}"},
+        method="GET")
+    content_type = (seg_headers.get("content-type") or "").split(";")[0].strip().lower()
+    if status in (200, 206) and (_ts_segment_ok(body, content_type)
+                                 or _is_fmp4_segment(body)):
+        result["status"] = "active"
+        return result
+    result["status"] = ("unknown" if status in (404, 410)
+                        else "blocked" if status in (401, 403, 429)
+                        else "unknown")
+    result["notes"].append(
+        f"segment probe HTTP {status} {content_type or 'no content-type'}")
+    return result
+
+
+def _insertunit_expiry_from_url(url: str) -> tuple[int | None, int | None]:
+    """(expires_at, seconds-from-now) from the master's `t=` query epoch.
+
+    Verified live 2026-12-09: `t` is the expiry epoch, ~10 days out
+    (fresh probes 36 min apart carried `t` values 2,169 s apart — the
+    window is re-minted per load, not fixed to the title).
+    """
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url or "").query)
+    raw = (query.get("t") or [""])[0]
+    if not re.fullmatch(r"\d{9,11}", raw or ""):
+        return None, None
+    expires_at = int(raw)
+    return expires_at, expires_at - int(time.time())
+
+
+def insertunit_parse_url(url: str) -> dict | None:
+    """api.insertunit.ws/embed/imdb/<tt> -> {"imdb_id": ...} or None.
+
+    Movie form only: the TV form is unverified, so no season/episode
+    shape is invented here.
+    """
+    if not isinstance(url, str):
+        return None
+    match = re.match(
+        r"https?://(?:www\.)?api\.insertunit\.ws/embed/imdb/(tt\d{7,8})/?$",
+        (url or "").strip())
+    if not match:
+        return None
+    return {"imdb_id": match.group(1)}
+
+
+def is_insertunit_embed(url: str) -> bool:
+    """Whether `url` is an insertunit embed page."""
+    return insertunit_parse_url(url) is not None
+
+
+def unwrap_insertunit(url: str, fetch=None, verify: bool = True,
+                      referer: str | None = None) -> dict:
+    """
+    insertunit embed URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09, Multimovies §2.3.2, title
+    ``tt35866986``): ``GET https://api.insertunit.ws/embed/imdb/<tt>``
+    answers 200 HTML carrying the HLS master URL on ``*.interkh.com``
+    straight in the page (fresh signed params every load; ``t=`` expiry
+    ~10 days) → master → tallest variant → first segment probe via the
+    shared `_verify_hls`. No auth. The failover CDN ``x-bc.interkh.com``
+    mirrors every variant inside the master; when the page lists both
+    hosts, the primary (non-``x-bc``) master URL is preferred.
+
+    Audio tracks and variant rungs are per-title — read the manifest
+    per title, never assumed. The sampled title carried Russian-default
+    + Ukrainian audio and 2 variants (1258x680 @1.47 Mbps, 666x360
+    @651 kbps); Sinners carries English (eng8) among 9 tracks with
+    different rungs. `audio_languages` is surfaced on the verdict so
+    the ranker can place a master with no English audio below
+    vsembed/Vidara. The master is re-signed per load: cache the IMDb id,
+    never the master URL. Movie form only.
+    """
+    fetch = fetch or http_request
+    clean_url = (url or "").strip()
+    result = _new_result(SERVICE_INSERTUNIT, clean_url)
+    _withheld_referrer(result, referer)
+    parsed = insertunit_parse_url(clean_url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("not an insertunit URL")
+        return result
+
+    embed_url = f"https://api.insertunit.ws/embed/imdb/{parsed['imdb_id']}"
+    status, body, _headers, _final = fetch(embed_url)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"insertunit embed HTTP {status}")
+        return result
+    page = _page_text(body)
+    candidates = re.findall(
+        r"""https?://[A-Za-z0-9.-]*\.?interkh\.com/[^"'<> \s]+?master\.m3u8[^"'<> \s]*""",
+        page)
+    if not candidates:
+        result["status"] = "unknown"
+        result["notes"].append(
+            "insertunit embed page carries no master playlist URL")
+        return result
+    master_url = next(
+        (c.replace("&amp;", "&") for c in candidates
+         if "x-bc.interkh.com" not in c),
+        candidates[0].replace("&amp;", "&"))
+    result["final_url"] = master_url
+    result["is_temporary"] = True
+    expires_at, expires_in = _insertunit_expiry_from_url(master_url)
+    if expires_at is not None:
+        result["expires_at"] = expires_at
+        result["expires_in"] = expires_in
+    result["notes"].append(
+        "insertunit master is re-signed per load; cache the IMDb id, "
+        "never the master URL")
+    if verify is False:
+        result["status"] = "unverified"
+        return result
+    return _verify_hls(result, fetch, master_url, referer=embed_url)
+
+
 def unwrap_1xplayer(url: str, fetch=None, verify: bool = True) -> dict:
     """
     1xplayer play URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
@@ -7273,6 +7486,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
+    (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
 
@@ -7316,6 +7530,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_VSEMBED: unwrap_vsembed,
     SERVICE_DOODSTREAM: unwrap_doodstream,
     SERVICE_VIDOUT: unwrap_vidout,
+    SERVICE_INSERTUNIT: unwrap_insertunit,
     # Phase 5 (2026-11-29): direct-media identity rows — the stored URL
     # is the media, so both labels share the identity unwrapper. NOT in
     # SERVICE_RESOLVERS (shape routing): a bare direct URL must stay
