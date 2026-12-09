@@ -135,7 +135,7 @@ internal fun bestPlayablePrintOf(
  * on: a print's links are re-ranked every load, so the release is the
  * stable identity and any of its playable links may serve it.
  */
-internal data class RememberedPrint(
+data class RememberedPrint(
     val releaseId: Int,
     val streamId: String,
     val band: String,
