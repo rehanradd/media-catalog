@@ -594,6 +594,7 @@ SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
 SERVICE_LPLAYGO = "lplaygo"
+SERVICE_MEGAUP = "megaup"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -6047,6 +6048,156 @@ def unwrap_mediafire(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# megaup.net — file page -> download.megaup.net token link -> real file
+# ---------------------------------------------------------------------------
+
+#: A megaup file page: ``megaup.net/<id>`` with an optional ``/<filename>``
+#: tail. The id is the site's own short code (hex or mixed case); the
+#: filename tail, when present, is the uploaded file's name.
+MEGAUP_PAGE_RE = re.compile(
+    r"""^https?://(?:www\.)?megaup\.net/[A-Za-z0-9_-]+(?:/[^?#]*)?$""", re.I)
+
+#: The download link the file page already carries in its static HTML:
+#: ``https://download.megaup.net/?url=<token>``. The token is minted
+#: server-side per page load (a fresh load mints a fresh token), so the
+#: link is a result of this call, never stored durably. The token is one
+#: opaque query value — base64-looking, a few hundred chars — so the
+#: match runs to the next quote, ampersand or whitespace, never to a
+#: fixed length.
+MEGAUP_DOWNLOAD_RE = re.compile(
+    r"""https://download\.megaup\.net/\?url=[^"'&\s<>]+""")
+
+#: The site's own dead-file wording on a 200 page: "File Not Found — The
+#: file you are trying to download is no longer available!"
+MEGAUP_NOT_FOUND_RE = re.compile(r"File Not Found|no longer available", re.I)
+
+#: Page-fetch headers for megaup (the shape MediaFire needed: a bare
+#: browser UA answers 403 on the file page, the fuller browser set
+#: answers 200 with the download link in the HTML).
+MEGAUP_PAGE_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/120.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/avif,image/webp,*/*;q=0.8"),
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "identity",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+
+def is_megaup_url(url: str) -> bool:
+    """True for a ``megaup.net/<id>`` file page URL."""
+    return bool(MEGAUP_PAGE_RE.match((url or "").strip()))
+
+
+def unwrap_megaup(url: str, fetch=None, verify: bool = True,
+                  referer: str | None = None) -> dict:
+    """
+    megaup.net file page -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (measured live 2026-11-21/22 from the hatch egress, and
+    re-confirmed in the 2026-12-09 host re-crack report §10): GET the
+    file page with browser-like headers — a bare UA answers 403 — and
+    read the download link the page already carries in its static HTML,
+    ``https://download.megaup.net/?url=<token>``. No JS runs, no click
+    is needed: the 2-second countdown only reveals in the browser what
+    the HTML already holds, and the token is minted server-side per
+    page load, so the link is re-unwrapped on every press, never
+    stored. Following the token link answers 302 to the real file (or
+    the file itself); one Range probe of that is the gate evidence. A
+    file page that answers 404, lands on error.html, or says the file
+    is no longer available is dead. A 403 on the token link is blocked,
+    not dead: the endpoint is fingerprint-gated and refuses plain
+    server fetches while the same link works in a real browser — the
+    token link is still returned as final_url for a client-side fetch.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_MEGAUP, url)
+    _withheld_referrer(result, referer)
+    if not is_megaup_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a megaup file page URL")
+        return result
+    status, body, _headers, final_url = fetch(
+        result["embed_url"], headers=dict(MEGAUP_PAGE_HEADERS))
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"file page HTTP {status}")
+        return result
+    if (final_url or "").rstrip("/").endswith("error.html"):
+        result["status"] = "dead"
+        result["notes"].append("megaup landed on its error page: file removed")
+        return result
+    page = _page_text(body)
+    if MEGAUP_NOT_FOUND_RE.search(page):
+        result["status"] = "dead"
+        result["notes"].append("megaup says the file is no longer available")
+        return result
+    match = MEGAUP_DOWNLOAD_RE.search(page)
+    if not match:
+        result["status"] = "unknown"
+        result["notes"].append("file page carries no download link")
+        return result
+    link = match.group(0)
+    result["final_url"] = link
+    segments = [seg for seg in
+                urllib.parse.urlsplit(result["embed_url"]).path.split("/")
+                if seg]
+    filename = urllib.parse.unquote(segments[-1]) if len(segments) > 1 else ""
+    result["sources"] = [{"url": link, "mime": "", "label": filename}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    hop_status, _hop_body, hop_headers, _hop_final = fetch(
+        link, headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT,
+                       "Referer": result["embed_url"]}, follow=False)
+    if hop_status in (301, 302, 303, 307, 308):
+        loc = {str(k).lower(): v for k, v in (hop_headers or {}).items()}.get(
+            "location", "")
+        if not isinstance(loc, str) or not loc.strip():
+            result["status"] = "unknown"
+            result["notes"].append("download link answered 302 with no Location")
+            return result
+        final = urllib.parse.urljoin(link, loc.strip())
+    elif hop_status in (200, 206):
+        final = link
+    elif hop_status in (401, 403, 429):
+        # The endpoint is fingerprint-gated: it refuses the server's
+        # fetch while the same link works in a real browser, so the
+        # token link stays the answer for a client-side fetch.
+        result["status"] = "blocked"
+        result["notes"].append(
+            f"download endpoint HTTP {hop_status}: refused the server fetch; "
+            "token link returned for client-side use")
+        return result
+    elif hop_status in (404, 410):
+        result["status"] = "dead"
+        result["notes"].append(f"download link HTTP {hop_status}")
+        return result
+    else:
+        result["status"] = "unknown"
+        result["notes"].append(f"download link HTTP {hop_status}")
+        return result
+    result["final_url"] = final
+    result["sources"] = [{"url": final, "mime": "", "label": filename}]
+    probe = probe_range(final, fetch=fetch, req_headers={"Referer": link})
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # bfdl.link — Bollyflix bridge: download page -> /go/ tokens -> moviesdl file
 # ---------------------------------------------------------------------------
 
@@ -7738,6 +7889,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_PHOTOLINX, is_photolinx_url, unwrap_photolinx),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
+    (SERVICE_MEGAUP, is_megaup_url, unwrap_megaup),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
@@ -7774,6 +7926,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_PHOTOLINX: unwrap_photolinx,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
+    SERVICE_MEGAUP: unwrap_megaup,
     SERVICE_BFDL: unwrap_bfdl,
     SERVICE_ARGON: unwrap_argon,
     SERVICE_FILESDL: unwrap_filesdl,

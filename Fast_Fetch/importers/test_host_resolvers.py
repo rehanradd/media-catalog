@@ -3717,6 +3717,7 @@ class TestDispatcher(unittest.TestCase):
             "insertunit": hr.unwrap_insertunit,
             "doodstream": hr.unwrap_doodstream,
             "vsembed": hr.unwrap_vsembed,
+            "megaup": hr.unwrap_megaup,
         }
         for service, fn in expected.items():
             self.assertIs(hr.resolver_for_service(service), fn, service)
