@@ -3726,6 +3726,285 @@ class TestUnwrapModlist(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# gdxfiles.com + multicloudlinks.com /view/ (2026-12-09, get-everything
+# §2B items 10-11 / §6B item 21): Joya9tv mirror-list hosts, one link each
+# traced live from the VM (Bagheera 2024 1080p). Fixtures follow the live
+# shapes with invented tokens/hashes/signatures and dynamic expiries;
+# no real token, no real file.
+# ---------------------------------------------------------------------------
+
+GDX_HASH = "0123456789abcdef0123456789abcdef"
+GDX_FILE = "https://gdxfiles.com/file/5vaqxgro6pfr"
+GDX_R2 = ("https://gdxfiles.com/file/r2/5vaqxgro6pfr?hash=" + GDX_HASH)
+GDX_DL = ("https://gdxfiles.com/file/r2/5vaqxgro6pfr/download?hash=" + GDX_HASH)
+GDX_EPOCH = int(time.time())
+GDX_DATE = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(GDX_EPOCH))
+GDX_FINAL = ("https://EXAMPLE1234567890abcdef.r2.cloudflarestorage.com/"
+             "gdxfiles/2026/"
+             "Joya9tv1.Com-Bagheera-%282024%29-Dual-Audio-Netflix-WEB-DL-"
+             "H264-AAC-1080p.mkv"
+             "?X-Amz-Date=" + GDX_DATE + "&X-Amz-Expires=86400"
+             "&X-Amz-Signature=0123456789abcdef0123456789abcdef"
+             "0123456789abcdef0123456789abcdef")
+GDX_FILENAME = ("Joya9tv1.Com-Bagheera-(2024)-Dual-Audio-Netflix-WEB-DL-"
+                "H264-AAC-1080p.mkv")
+GDX_FILE_HTML = (
+    "<html><head><title>Joya9tv1.Com-Bagheera (2024) Dual Audio Netflix "
+    "WEB-DL H264 AAC 1080p.mkv | GDxFiles.Com</title></head><body>"
+    f"<a href='{GDX_R2}'>Direct Download [Super Fast]</a>"
+    f"<a href='https://gdxfiles.com/file/gofile/5vaqxgro6pfr?hash={GDX_HASH}'>"
+    "GoFile DL [Fast]</a>"
+    f"<a href='https://gdxfiles.com/file/pixeldrain/5vaqxgro6pfr?hash={GDX_HASH}'>"
+    "PixelDrain DL [20MB/s]</a></body></html>")
+GDX_R2_HTML = (
+    "<html><body>"
+    f"<a href='{GDX_DL}'>Direct Download [Super Fast]</a>"
+    "<a href='https://gdxfiles.com/file/5vaqxgro6pfr'>Back to File Page</a>"
+    "</body></html>")
+
+MCL_EXP = int(time.time()) + 5 * 3600
+MCL_VIEW = "https://new3.multicloudlinks.com/view/v956jl"
+MCL_TURBO = ("https://dr1.multidownload.cyou/d/ace92063"
+             f"?exp={MCL_EXP}&token=FAKETOKEN0123456789&eid=FAKEEID0123456789")
+MCL_FINAL = MCL_TURBO + "&action=download"
+MCL_PAGE_HTML = (
+    "<html><head><title>Download Links - MultiCloud</title></head><body>"
+    "<a href='https://new3.multicloudlinks.com/watch/v956jl'>Watch Online</a>"
+    "<a href='https://reqinstant.multicloudlinks.com/?eid=FAKEEID0123456789"
+    f"&exp={MCL_EXP}&token=FAKETOKEN0123456789'>Instant Download (10 Gbps)</a>"
+    "<a href='" + MCL_TURBO.replace("&", "&amp;") + "'>Turbo Download (R2)</a>"
+    "<a href='https://gdbazar.com/file/XTrJyXj4cpyIaCjmDZTp'>GDbazar Mirror</a>"
+    "<a href='https://viking.multicloudlinks.com/?vid=8e0Gb5ApmEoYgrWDna6qMUFX'>"
+    "VikingFile Mirror</a>"
+    "<a href='https://pixeldra.multicloudlinks.com/?pid=AyfrNxTdbECio98GcghjUKFY'>"
+    "Pixeldrain Mirror</a>"
+    "<a href='https://filebee.live/file/0123456789abcdef01234567'>"
+    "FilePress Mirror</a></body></html>")
+
+
+class TestGdxfilesRecognition(unittest.TestCase):
+    def test_file_page_recognised(self):
+        self.assertTrue(hr.is_gdxfiles_file(GDX_FILE))
+        self.assertTrue(hr.is_gdxfiles_file(GDX_FILE + "/"))
+        self.assertFalse(hr.is_gdxfiles_file(GDX_R2))
+        self.assertFalse(hr.is_gdxfiles_file(
+            "https://gdxfiles.com/file/5vaqxgro6pfr/watch?hash=" + GDX_HASH))
+        self.assertFalse(hr.is_gdxfiles_file("https://example.com/file/abc123"))
+
+    def test_quality_reads_off_a_space_or_dash_separator(self):
+        # The live file name carries " 1080p.mkv" (space), not "-1080p.".
+        self.assertEqual(hr.GDXFILES_QUALITY_RE.search(
+            "Joya9tv1.Com-Bagheera (2024) Dual Audio 1080p.mkv").group(1),
+            "1080p")
+        self.assertEqual(hr.GDXFILES_QUALITY_RE.search(
+            "Bagheera-2024-720p.mkv").group(1), "720p")
+
+
+class TestUnwrapGdxfiles(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "gdxfiles.com/file/5vaqxgro6pfr": (200, GDX_FILE_HTML,
+                                               {"content-type": "text/html"}),
+            "file/r2/5vaqxgro6pfr?hash=": (200, GDX_R2_HTML,
+                                           {"content-type": "text/html"}),
+            "file/r2/5vaqxgro6pfr/download?hash=": (
+                302, b"", {"location": GDX_FINAL}),
+            "r2.cloudflarestorage.com": (
+                206, b"\x1a\x45\xdf\xa3" + b"\x00" * 508,
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/5791284010"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_active_from_the_file_page(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "gdxfiles")
+        self.assertEqual(verdict["final_url"], GDX_FINAL)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertEqual(verdict["sources"][0]["label"], GDX_FILENAME)
+        self.assertEqual(verdict["size_bytes"], 5791284010)
+        # R2 SigV4 names are not in SIGNED_QUERY_KEYS, same as hubcloud:
+        # the expiry is read, the param names are not reported.
+        self.assertEqual(verdict["signed_params"], [])
+        self.assertAlmostEqual(verdict["expires_in"],
+                               GDX_EPOCH + 86400 - int(time.time()), delta=5)
+
+    def test_page_failure_shapes(self):
+        for page_key, note in (
+                ("gdxfiles.com/file/5vaqxgro6pfr", "file page HTTP"),
+                ("file/r2/5vaqxgro6pfr?hash=", "direct-download page HTTP")):
+            for status, expected in ((404, "dead"), (410, "dead"),
+                                     (403, "blocked"), (429, "blocked"),
+                                     (500, "unknown")):
+                fetch = self.scripted(**{page_key: (status, b"", {})})
+                verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch)
+                self.assertEqual(verdict["status"], expected, status)
+                self.assertIn(f"{note} {status}", json.dumps(verdict["notes"]))
+
+    def test_a_file_page_with_no_direct_download_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "gdxfiles.com/file/5vaqxgro6pfr": (
+                200, "<html><body>no links</body></html>", {})})
+        verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no direct-download link", json.dumps(verdict["notes"]))
+
+    def test_an_r2_page_with_no_download_link_is_unknown(self):
+        fetch = self.scripted(**{
+            "file/r2/5vaqxgro6pfr?hash=": (
+                200, "<html><body>no link</body></html>", {})})
+        verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no download link", json.dumps(verdict["notes"]))
+
+    def test_a_download_link_that_does_not_redirect_is_unknown(self):
+        fetch = self.scripted(**{
+            "file/r2/5vaqxgro6pfr/download?hash=": (404, b"", {})})
+        verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("did not redirect", json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_the_redirect_chain(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_gdxfiles(GDX_FILE, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], GDX_FINAL)
+        # File page + r2 page + download 302 + landing 206 confirm;
+        # no probe call after that.
+        self.assertEqual(len(fetch.calls), 4)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_a_non_gdxfiles_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_gdxfiles("https://example.com/file/abc123", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a gdxfiles file page URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("gdxfiles"), hr.unwrap_gdxfiles)
+        self.assertTrue(any(
+            pred(GDX_FILE) and fn is hr.unwrap_gdxfiles
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+class TestMulticloudlinksRecognition(unittest.TestCase):
+    def test_view_page_recognised(self):
+        self.assertTrue(hr.is_multicloudlinks_view(MCL_VIEW))
+        self.assertTrue(hr.is_multicloudlinks_view(
+            "https://new2.multicloudlinks.com/view/dbjnqs"))
+        self.assertTrue(hr.is_multicloudlinks_view(
+            "https://multicloudlinks.com/view/abc123"))
+
+    def test_player_page_and_other_hosts_refused(self):
+        # The /player.php/?v= shape belongs to fast_fetch's resolver,
+        # not this one — it must not route here.
+        self.assertFalse(hr.is_multicloudlinks_view(
+            "https://new.multicloudlinks.com/player.php/?v=jfanw1"))
+        self.assertFalse(hr.is_multicloudlinks_view(
+            "https://new3.multicloudlinks.com/watch/v956jl"))
+        self.assertFalse(hr.is_multicloudlinks_view(
+            "https://example.com/view/v956jl"))
+
+
+class TestUnwrapMulticloudlinksView(unittest.TestCase):
+    def scripted(self, **over):
+        # Order matters: the final URL also contains the turbo URL's
+        # substring, so the action=download key must match first, or
+        # the follow loop re-reads the 302 forever.
+        script = {
+            "action=download": (
+                206, b"\x1a\x45\xdf\xa3" + b"\x00" * 508,
+                {"content-type": "video/matroska",
+                 "content-range": "bytes 0-511/5791284010"}),
+            "multicloudlinks.com/view/v956jl": (200, MCL_PAGE_HTML,
+                                                {"content-type": "text/html"}),
+            "multidownload.cyou/d/ace92063": (
+                302, b"", {"location": MCL_FINAL}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_active_from_the_view_page(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "multicloudlinks")
+        self.assertEqual(verdict["final_url"], MCL_FINAL)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(verdict["size_bytes"], 5791284010)
+        self.assertEqual(verdict["signed_params"], ["exp", "token"])
+        self.assertAlmostEqual(verdict["expires_in"], MCL_EXP - int(time.time()),
+                               delta=5)
+
+    def test_the_html_escaped_ampersands_are_unescaped(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch)
+        self.assertNotIn("amp;", verdict["final_url"])
+        self.assertIn("exp=", verdict["final_url"])
+        self.assertIn("token=", verdict["final_url"])
+
+    def test_a_page_with_no_turbo_link_names_the_mirrors(self):
+        page = MCL_PAGE_HTML.replace("multidownload.cyou", "example.invalid")
+        fetch = self.scripted(**{
+            "multicloudlinks.com/view/v956jl": (200, page,
+                                                {"content-type": "text/html"})})
+        verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        notes = json.dumps(verdict["notes"])
+        self.assertIn("no turbo download link", notes)
+        for name in ("filepress", "pixeldrain", "vikingfile", "gdbazar"):
+            self.assertIn(name, notes)
+
+    def test_a_turbo_link_that_does_not_redirect_is_unknown(self):
+        fetch = self.scripted(**{
+            "multidownload.cyou/d/ace92063": (404, b"", {})})
+        verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("did not redirect", json.dumps(verdict["notes"]))
+
+    def test_mirror_list_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(**{
+                "multicloudlinks.com/view/v956jl": (status, b"", {})})
+            verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"mirror-list page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_the_redirect_chain(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_multicloudlinks_view(MCL_VIEW, fetch=fetch,
+                                                 verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], MCL_FINAL)
+        # Mirror-list page + turbo 302 + landing 206 confirm; no probe.
+        self.assertEqual(len(fetch.calls), 3)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_a_non_view_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_multicloudlinks_view(
+            "https://new.multicloudlinks.com/player.php/?v=jfanw1", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a multicloudlinks /view/ URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("multicloudlinks"),
+                         hr.unwrap_multicloudlinks_view)
+        self.assertTrue(any(
+            pred(MCL_VIEW) and fn is hr.unwrap_multicloudlinks_view
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #
 # Fixtures follow the census shapes — an aryzap-vod HLS master and a
