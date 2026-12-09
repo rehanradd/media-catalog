@@ -1487,6 +1487,7 @@ internal fun LiveTvRail(
             items = railChannels,
             key = { channel -> channel.id },
             itemWidthDp = LIVE_TV_RAIL_CARD_WIDTH_DP,
+            edgeFade = true,
         ) { channel ->
             LiveTvChannelCard(
                 channel = channel,
@@ -1634,6 +1635,7 @@ internal fun MyListStrip(
                 items = savedPosts,
                 key = { post -> post.id },
                 itemWidthDp = CardGeometry.RAIL_CARD_WIDTH_DP,
+                edgeFade = true,
             ) { post ->
                 // H11: the progress of the real Continue Watching row for
                 // this title, if one exists — the "S1:E3 · 20 min left"
@@ -2290,7 +2292,9 @@ private fun HomeRailSection(
         section.loading && section.items.isEmpty() -> {
             Column {
                 SectionHeader(title = section.title, modifier = Modifier.padding(horizontal = RaddTokens.Space.Gutter))
-                PosterRailSkeleton()
+                // 2027 Home fix: the skeleton carries the gold rating
+                // pill, like the posterOnly tiles that replace it.
+                PosterRailSkeleton(showRatingPill = true)
                 // The loaded rail ends with this 8dp spacer — without it the
                 // page grows 8dp at this rail when its rows arrive.
                 Spacer(Modifier.height(RaddTokens.Space.Sm))
@@ -2344,6 +2348,7 @@ private fun HomeRailSection(
                     items = section.items,
                     key = { post -> post.id },
                     itemWidthDp = itemWidthDp,
+                    edgeFade = true,
                 ) { post ->
                     PosterCard(
                         post = post,
