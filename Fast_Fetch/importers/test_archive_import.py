@@ -683,6 +683,147 @@ class CliTests(unittest.TestCase):
         self.assertEqual(arc.parse_args(["stats"]).command, "stats")
 
 
+def madness_payload(**meta_over):
+    meta = {"title": "Sex Madness", "year": 1938, "licenseurl": PD_OLD,
+            "creator": "Dwain Esper", "language": "English",
+            "subject": ["feature films", "drama"]}
+    meta.update(meta_over)
+    return {"metadata": meta,
+            "files": [{"name": "sex_madness.mp4", "format": "MPEG4",
+                       "size": "900000000"},
+                      {"name": "sex_madness_512kb.mp4",
+                       "format": "512Kb MPEG4", "size": "300000000"},
+                      {"name": "__ia_thumb.jpg", "format": "Thumbnail",
+                       "size": "12345"}]}
+
+
+class TestIdentifierFromUrl(unittest.TestCase):
+    def test_bare_id_and_every_url_shape(self):
+        self.assertEqual(arc.identifier_from_url("sex_madness"),
+                         "sex_madness")
+        self.assertEqual(
+            arc.identifier_from_url(
+                "https://archive.org/details/sex_madness"), "sex_madness")
+        self.assertEqual(
+            arc.identifier_from_url(
+                "https://archive.org/metadata/sex_madness"), "sex_madness")
+        self.assertEqual(
+            arc.identifier_from_url(
+                "https://archive.org/download/sex_madness/sex_madness.mp4"),
+            "sex_madness")
+
+    def test_off_site_and_empty_are_refused(self):
+        self.assertEqual(
+            arc.identifier_from_url("https://example.com/sex_madness"), "")
+        self.assertEqual(arc.identifier_from_url(""), "")
+        self.assertEqual(arc.identifier_from_url("not an id!!"), "")
+
+
+class TestUnwrapArchive(unittest.TestCase):
+    def _json_get(self, payload, calls=None):
+        def fetch(url):
+            if calls is not None:
+                calls.append(url)
+            return payload
+        return fetch
+
+    def test_best_mp4_unverified_without_probe(self):
+        out = arc.unwrap_archive("sex_madness",
+                                 json_get=self._json_get(madness_payload()))
+        self.assertEqual(out["status"], "unverified")
+        self.assertEqual(
+            out["final_url"],
+            "https://archive.org/download/sex_madness/sex_madness.mp4")
+        self.assertEqual(out["license_kind"], "publicdomain")
+        self.assertEqual(out["files"],
+                         ["sex_madness.mp4", "sex_madness_512kb.mp4"])
+        self.assertEqual(out["needs_review"], "sex")
+
+    def test_details_url_input_and_probe_active(self):
+        out = arc.unwrap_archive(
+            "https://archive.org/details/sex_madness",
+            json_get=self._json_get(madness_payload()),
+            range_probe=range_ok)
+        self.assertEqual(out["status"], "active")
+        self.assertEqual(out["identifier"], "sex_madness")
+        self.assertEqual(out["title"], "Sex Madness")
+
+    def test_best_file_refused_falls_back_to_the_next_candidate(self):
+        def probe(url):
+            if "sex_madness_512kb.mp4" in url:
+                return {"ok": True, "status": 206,
+                        "content_type": "video/mp4"}
+            return {"ok": False, "status": 404, "content_type": ""}
+
+        out = arc.unwrap_archive(
+            "sex_madness", json_get=self._json_get(madness_payload()),
+            range_probe=probe)
+        self.assertEqual(out["status"], "active")
+        self.assertEqual(
+            out["final_url"],
+            "https://archive.org/download/sex_madness/"
+            "sex_madness_512kb.mp4")
+        self.assertIn("sex_madness.mp4: probe HTTP 404",
+                      json.dumps(out["notes"]))
+
+    def test_all_probes_refused_is_dead_not_served(self):
+        out = arc.unwrap_archive(
+            "sex_madness", json_get=self._json_get(madness_payload()),
+            range_probe=range_fail)
+        self.assertEqual(out["status"], "dead")
+        self.assertIsNone(out["final_url"])
+
+    def test_license_gate_blocks_before_any_probe(self):
+        calls = []
+        payload = madness_payload(licenseurl=CC_BY_NC)
+        out = arc.unwrap_archive(
+            "sex_madness", json_get=self._json_get(payload),
+            range_probe=lambda url: calls.append(url) or range_ok(url))
+        self.assertEqual(out["status"], "blocked")
+        self.assertIn("license_not_allowed", json.dumps(out["notes"]))
+        self.assertEqual(calls, [])
+
+    def test_dark_item_is_blocked(self):
+        out = arc.unwrap_archive(
+            "sex_madness",
+            json_get=self._json_get(madness_payload(is_dark=True)),
+            range_probe=range_ok)
+        self.assertEqual(out["status"], "blocked")
+        self.assertIsNone(out["final_url"])
+
+    def test_empty_metadata_document_is_dead(self):
+        out = arc.unwrap_archive("no_such_item",
+                                 json_get=self._json_get({}),
+                                 range_probe=range_ok)
+        self.assertEqual(out["status"], "dead")
+
+    def test_no_mp4_is_unknown(self):
+        payload = madness_payload()
+        payload["files"] = [{"name": "sex_madness.mp3", "size": "10"}]
+        out = arc.unwrap_archive("sex_madness",
+                                 json_get=self._json_get(payload),
+                                 range_probe=range_ok)
+        self.assertEqual(out["status"], "unknown")
+        self.assertIsNone(out["final_url"])
+
+    def test_off_site_url_refused_without_a_request(self):
+        calls = []
+        out = arc.unwrap_archive("https://example.com/sex_madness",
+                                 json_get=self._json_get(madness_payload(),
+                                                         calls))
+        self.assertEqual(out["status"], "unknown")
+        self.assertEqual(calls, [])
+
+    def test_metadata_fetch_failure_is_unknown(self):
+        def boom(url):
+            raise ValueError("no network in tests")
+
+        out = arc.unwrap_archive("sex_madness", json_get=boom,
+                                 range_probe=range_ok)
+        self.assertEqual(out["status"], "unknown")
+        self.assertIsNone(out["final_url"])
+
+
 if __name__ == "__main__":
     print("fixture: %s (offline — no network, no catalog)" % Path(__file__).name)
     unittest.main(verbosity=2)

@@ -588,6 +588,126 @@ def build_record(identifier: str, metadata: dict, files: list,
     return record, ""
 
 
+_IDENTIFIER_FROM_URL_RE = re.compile(
+    r"""archive\.org/(?:details|metadata|download)/([A-Za-z0-9_.\-]+)""",
+    re.I)
+
+
+def identifier_from_url(value: str) -> str:
+    """An Archive identifier out of a bare id or any of its URLs, or "".
+
+    Accepts `sex_madness`, `https://archive.org/details/sex_madness`,
+    `…/metadata/sex_madness`, `…/download/sex_madness/sex_madness.mp4`.
+    Anything else — another host, an empty string — is refused, so a
+    mistyped caller cannot make this resolver fetch an unrelated site.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    match = _IDENTIFIER_FROM_URL_RE.search(text)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+", text) and "://" not in text:
+        return text
+    return ""
+
+
+def unwrap_archive(identifier_or_url: str, json_get=None,
+                   range_probe=None) -> dict:
+    """Identifier or details URL -> {status, final_url, license, files, notes}.
+
+    `archive.org/metadata/<id>` -> the best `.mp4` from `_mp4_files` ->
+    `archive.org/download/<id>/<file>` (direct, resumable, no token, no
+    expiry). The play-time resolver deliberately skips ffprobe — that is
+    a harvest-time gate in `build_record`, not something a player waits
+    on. The license gate is the same HARD gate as the harvester:
+    `classify_license` must allow, and a dark item is refused, before
+    any URL is probed or returned. Candidates are tried best-first and
+    the first one whose Range probe answers 206 + video/* wins; a
+    candidate the probe refuses is skipped, never served. Without a
+    probe the best candidate is returned `unverified`.
+    """
+    notes: list[str] = []
+    identifier = identifier_from_url(identifier_or_url)
+    if not identifier:
+        return {"site": SITE, "identifier": None, "title": None,
+                "license": None, "license_kind": None, "files": [],
+                "final_url": None, "status": "unknown",
+                "notes": ["not an archive.org identifier or details URL"]}
+    json_get = json_get or http_get_json
+    try:
+        payload = json_get(METADATA_URL.format(identifier=identifier))
+    except Exception as exc:  # noqa: BLE001 - a fetch failure is a verdict
+        notes.append(f"metadata fetch failed: {exc}")
+        return {"site": SITE, "identifier": identifier, "title": None,
+                "license": None, "license_kind": None, "files": [],
+                "final_url": None, "status": "unknown", "notes": notes}
+    metadata = (payload or {}).get("metadata") or {}
+    files = (payload or {}).get("files") or []
+    if (payload or {}).get("is_dark") or metadata.get("is_dark"):
+        notes.append("item is dark (withdrawn)")
+        return {"site": SITE, "identifier": identifier, "title": None,
+                "license": None, "license_kind": None, "files": [],
+                "final_url": None, "status": "blocked",
+                "notes": notes}
+    if not metadata and not files:
+        notes.append("metadata document is empty — no such item?")
+        return {"site": SITE, "identifier": identifier, "title": None,
+                "license": None, "license_kind": None, "files": [],
+                "final_url": None, "status": "dead", "notes": notes}
+    verdict, kind, _share_alike = classify_license(
+        metadata.get("licenseurl"))
+    licenseurl = metadata.get("licenseurl")
+    if isinstance(licenseurl, (list, tuple)):
+        licenseurl = licenseurl[0] if licenseurl else None
+    if verdict != "allow":
+        notes.append("license_not_allowed: the item's license is not on "
+                     "the public-domain allowlist")
+        return {"site": SITE, "identifier": identifier, "title": None,
+                "license": licenseurl, "license_kind": kind, "files": [],
+                "final_url": None, "status": "blocked", "notes": notes}
+    raw_title = metadata.get("title") or identifier
+    if isinstance(raw_title, (list, tuple)):
+        raw_title = raw_title[0] if raw_title else identifier
+    title = _clean_title(raw_title)
+    candidates = _mp4_files(files)
+    if not candidates:
+        notes.append("item lists no playable .mp4")
+        return {"site": SITE, "identifier": identifier, "title": title,
+                "license": licenseurl, "license_kind": kind, "files": [],
+                "final_url": None, "status": "unknown", "notes": notes}
+    flag_token = needs_review(title, identifier)
+    if flag_token:
+        notes.append(f"needs manual review (matched {flag_token!r})")
+    for cand in candidates:
+        url = DOWNLOAD_URL.format(
+            identifier=identifier,
+            filename=urllib.parse.quote(cand["name"]))
+        if range_probe is None:
+            return {"site": SITE, "identifier": identifier, "title": title,
+                    "license": licenseurl, "license_kind": kind,
+                    "files": [c["name"] for c in candidates],
+                    "final_url": url, "status": "unverified",
+                    "needs_review": flag_token, "notes": notes}
+        try:
+            probed = range_probe(url)
+        except Exception:
+            probed = {"ok": False, "status": 0, "content_type": ""}
+        if (probed or {}).get("ok"):
+            return {"site": SITE, "identifier": identifier, "title": title,
+                    "license": licenseurl, "license_kind": kind,
+                    "files": [c["name"] for c in candidates],
+                    "final_url": url, "status": "active",
+                    "needs_review": flag_token, "notes": notes}
+        notes.append(f"{cand['name']}: probe HTTP "
+                     f"{(probed or {}).get('status')}")
+    return {"site": SITE, "identifier": identifier, "title": title,
+            "license": licenseurl, "license_kind": kind,
+            "files": [c["name"] for c in candidates],
+            "final_url": None, "status": "dead",
+            "needs_review": flag_token, "notes": notes}
+
+
 # ---------------------------------------------------------------------------
 # Feed walk + harvest
 # ---------------------------------------------------------------------------
