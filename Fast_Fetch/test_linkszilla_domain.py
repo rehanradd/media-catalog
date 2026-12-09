@@ -84,45 +84,66 @@ class LinkszillaDomainTests(unittest.TestCase):
         self.assertEqual(results[0]["final_url"], BARE_VIEW)
 
     def test_ssrmovies_button_requires_secure_host(self):
-        secure_html = (
-            '<html><head><title>How to Rob a Bank (2026)</title></head><body>'
-            '<a href="https://secure.linkszilla.top/view/79-GqRg1A6">'
-            "Watch &amp; Download in 1080p - 2.8GB</a></body></html>"
-        )
-        data = fast_fetch.extract_post_data_ssrmovies(
-            "https://site6.ssrmovies.page/how-to-rob-a-bank-2026/",
-            secure_html, verbose=False,
-        )
-        secure_urls = [
-            s["final_url"]
-            for r in data["releases"]
-            for s in r["sources"]
-        ]
-        self.assertIn(SECURE_VIEW, secure_urls)
-        self.assertTrue(any(
-            s["service"] == "linkszilla"
-            for r in data["releases"]
-            for s in r["sources"]
-        ))
+        # The unwrapper is stubbed to echo its input: what is tested
+        # here is the BUTTON regex (secure host required), not the live
+        # bridge — an unmocked unwrap would hit the network and resolve
+        # the view into its mirrors (that is exactly how this test
+        # failed on CI run 48206364408: the secure URL resolved live
+        # and no longer appeared verbatim in the sources).
+        def fake_unwrap(url):
+            return [{
+                "source_name": "LinksZilla Bridge",
+                "service": "linkszilla",
+                "resource_id": url.rstrip("/").split("/")[-1],
+                "source_url": url,
+                "final_url": url,
+                "is_temporary": 0,
+            }]
 
-        bare_html = secure_html.replace(
-            "secure.linkszilla.top", "linkszilla.top"
-        )
-        data = fast_fetch.extract_post_data_ssrmovies(
-            "https://site6.ssrmovies.page/how-to-rob-a-bank-2026/",
-            bare_html, verbose=False,
-        )
-        bare_urls = [
-            s["final_url"]
-            for r in data["releases"]
-            for s in r["sources"]
-        ]
-        self.assertNotIn(BARE_VIEW, bare_urls)
-        self.assertFalse(any(
-            "linkszilla" in s["final_url"]
-            for r in data["releases"]
-            for s in r["sources"]
-        ))
+        orig = fast_fetch.unwrap_linkszilla
+        fast_fetch.unwrap_linkszilla = fake_unwrap
+        try:
+            secure_html = (
+                '<html><head><title>How to Rob a Bank (2026)</title></head><body>'
+                '<a href="https://secure.linkszilla.top/view/79-GqRg1A6">'
+                "Watch &amp; Download in 1080p - 2.8GB</a></body></html>"
+            )
+            data = fast_fetch.extract_post_data_ssrmovies(
+                "https://site6.ssrmovies.page/how-to-rob-a-bank-2026/",
+                secure_html, verbose=False,
+            )
+            secure_urls = [
+                s["final_url"]
+                for r in data["releases"]
+                for s in r["sources"]
+            ]
+            self.assertIn(SECURE_VIEW, secure_urls)
+            self.assertTrue(any(
+                s["service"] == "linkszilla"
+                for r in data["releases"]
+                for s in r["sources"]
+            ))
+
+            bare_html = secure_html.replace(
+                "secure.linkszilla.top", "linkszilla.top"
+            )
+            data = fast_fetch.extract_post_data_ssrmovies(
+                "https://site6.ssrmovies.page/how-to-rob-a-bank-2026/",
+                bare_html, verbose=False,
+            )
+            bare_urls = [
+                s["final_url"]
+                for r in data["releases"]
+                for s in r["sources"]
+            ]
+            self.assertNotIn(BARE_VIEW, bare_urls)
+            self.assertFalse(any(
+                "linkszilla" in s["final_url"]
+                for r in data["releases"]
+                for s in r["sources"]
+            ))
+        finally:
+            fast_fetch.unwrap_linkszilla = orig
 
 
 if __name__ == "__main__":

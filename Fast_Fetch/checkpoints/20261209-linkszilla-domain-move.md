@@ -46,6 +46,21 @@ Date: 2026-12-09 (06:50 PKT) · Branch: `fix/linkszilla-domain-move` · Base: ma
 - `test_site_scout.py`: 32 tests OK (30 + 2 new).
 - `test_docs_invariants.py`: OK (after the session-log bookkeeping below).
 
+## CI fix (first run failed, then fixed)
+
+- Backend CI run 48206364408 FAILED on `test_linkszilla_domain.py`:
+  `test_ssrmovies_button_requires_secure_host` — the ssrmovies extractor
+  unwraps the linkszilla button LIVE, and on the hosted runner the
+  unwrap succeeded, resolving the secure view URL into its real mirrors,
+  so the URL no longer appeared verbatim in the sources. (Locally the
+  same test passed only because HATCH egress cannot reach the bridge —
+  an accidental pass, not a real one.) Fix: the test now stubs
+  `fast_fetch.unwrap_linkszilla` to echo its input, so it tests the
+  button regex — the thing it claims to test — with no network. The
+  failed run's log contains short-lived presigned mirror URLs minted by
+  that live unwrap; they expire within hours and are not stored anywhere
+  in the repo.
+
 ## Notes for the merger
 
 - No stored domain value changed: the registry, the unwrapper, and the
