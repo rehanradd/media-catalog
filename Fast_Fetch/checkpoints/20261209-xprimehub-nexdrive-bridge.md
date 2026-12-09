@@ -79,5 +79,6 @@ failure); no live network in tests, no unbounded reads anywhere.
 
 ## Push / CI
 
-- Commit: TBD. Pushed: TBD. Backend CI run: TBD.
+- Commit: `dfdeee18`. Pushed to `origin/fix/xprimehub-nexdrive-bridge`.
+- Backend CI run 48198913296 (workflow_dispatch): **success**.
 - Do NOT merge — parent merges.
