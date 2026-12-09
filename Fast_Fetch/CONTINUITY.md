@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Dramadog /search as CF-free search/enumeration — `checkpoints/20261209-dramadog-search-client.md`.
 - **2026-12-09:** hindianimeszone haz-accounts batch lookup — `checkpoints/20261209-haz-accounts-batch-lookup.md`.
 - **2026-12-09:** moviezguru WP-JSON harvester — `checkpoints/20261209-moviezguru-wpjson-harvester.md`.
 - **2026-12-09:** Bollyflix3 download route → bfdl ?v=0 / ?v=1 — `checkpoints/20261209-bollyflix3-download-bfdl.md`.

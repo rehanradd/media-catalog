@@ -687,5 +687,96 @@ class TestExportAndSync(unittest.TestCase):
         self.assertEqual(totals["api_resolved"], 0)
 
 
+# Live 2026-12-09: GET /search?q=test → 200; each result is
+# <a href="/drama/<slug>"> holding a poster <div> and an
+# <h3 class="card-title">Title</h3>. 12 unique slugs on the live page;
+# the fixture keeps 3 + 1 duplicate + non-drama links.
+SEARCH_HTML = """<!DOCTYPE html><html><head>
+<title>&#8220;test&#8221; &mdash; Search | DramaDog</title>
+</head><body>
+<nav><a href="/">Home</a><a href="/new">New</a><a href="/tropes">Tropes</a></nav>
+<div class="results">
+<a href="/drama/the-ten-million-dollar-test">
+    <div class="poster"><img src="/c/32510.webp" alt="The Ten-Million-Dollar Test" loading="lazy" decoding="async" width="300" height="400" data-fallback></div>
+    <h3 class="card-title">The Ten-Million-Dollar Test</h3>
+  </a>
+<a href="/drama/he-demanded-a-dna-test-while-i-was-pregnant-with-his-baby">
+    <div class="poster"><img src="/c/33147.webp" alt="He Demanded a DNA Test While I Was Pregnant With His Baby" loading="lazy" decoding="async" width="300" height="400" data-fallback></div>
+    <h3 class="card-title">He Demanded a DNA Test While I Was Pregnant With His Baby</h3>
+  </a>
+<a href="/drama/blind-love-test">
+    <div class="poster"><img src="/c/99999.webp" alt="Blind Love Test" loading="lazy"></div>
+    <h3 class="card-title">Blind Love Test</h3>
+  </a>
+<a href="/drama/blind-love-test">
+    <div class="poster"><img src="/c/99999.webp" alt="Blind Love Test" loading="lazy"></div>
+    <h3 class="card-title">Blind Love Test</h3>
+  </a>
+<a href="/platform/goodshort">GoodShort</a>
+</div>
+</body></html>"""
+
+
+class TestSearchClient(unittest.TestCase):
+    def test_parse_search_results_yields_slugs_titles_urls(self):
+        results = dd.parse_search_results(SEARCH_HTML)
+        self.assertEqual([r["slug"] for r in results], [
+            "the-ten-million-dollar-test",
+            "he-demanded-a-dna-test-while-i-was-pregnant-with-his-baby",
+            "blind-love-test",
+        ])
+        self.assertEqual(results[0]["title"], "The Ten-Million-Dollar Test")
+        self.assertEqual(
+            results[1]["title"],
+            "He Demanded a DNA Test While I Was Pregnant With His Baby")
+        self.assertEqual(
+            results[0]["url"],
+            "https://dramadog.app/drama/the-ten-million-dollar-test")
+
+    def test_parse_search_results_dedupes_and_ignores_non_drama_links(self):
+        results = dd.parse_search_results(SEARCH_HTML)
+        # The blind-love-test card appears twice; /platform/ is not a drama.
+        self.assertEqual(len(results), 3)
+        self.assertEqual(len({r["slug"] for r in results}), 3)
+
+    def test_parse_search_results_title_falls_back_to_slug(self):
+        html = ('<a href="/drama/no-title-card"></a>'
+                '<a href="/drama/plain-text-card">Just Some Words</a>')
+        results = dd.parse_search_results(html)
+        self.assertEqual(results[0]["title"], "no-title-card")
+        self.assertEqual(results[1]["title"], "Just Some Words")
+
+    def test_parse_search_results_empty_html_is_empty(self):
+        self.assertEqual(dd.parse_search_results(""), [])
+        self.assertEqual(dd.parse_search_results("<html></html>"), [])
+
+    def test_search_dramas_builds_encoded_url_and_limits(self):
+        seen = []
+
+        def fake_fetch(url):
+            seen.append(url)
+            return (200, SEARCH_HTML)
+
+        results = dd.search_dramas("dna test", fetch=fake_fetch, limit=2)
+        self.assertEqual(seen, ["https://dramadog.app/search?q=dna+test"])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["slug"], "the-ten-million-dollar-test")
+
+    def test_search_dramas_default_limit_covers_live_page(self):
+        # Live 2026-12-09: 12 unique slugs for q=test; the default
+        # limit of 10 covers the top ~10 the report promises.
+        results = dd.search_dramas(
+            "test", fetch=lambda url: (200, SEARCH_HTML))
+        self.assertEqual(len(results), 3)
+
+    def test_search_dramas_fails_closed(self):
+        for fetch in (lambda url: (404, ""),
+                      lambda url: (200, ""),
+                      lambda url: (403, "blocked")):
+            self.assertEqual(dd.search_dramas("test", fetch=fetch), [])
+        self.assertEqual(dd.search_dramas("   "), [])
+        self.assertEqual(dd.search_dramas(""), [])
+
+
 if __name__ == "__main__":
     unittest.main()

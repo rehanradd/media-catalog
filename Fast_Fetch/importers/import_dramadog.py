@@ -58,6 +58,12 @@ episodes free, no sign-up. Measured live 2026-11-10 from the Oracle VM:
     and the default plain-urllib path is documented as CF-gated.
     ``unwrap_dramadog`` therefore reports a 403 as `blocked` with a
     note naming the seam, rather than as a dead title.
+  * Title search has a CF-free path (robots re-check 2026-12-09 §2
+    F7): ``GET /search?q=<term>`` passes Cloudflare with a plain
+    browser-UA curl (live 2026-12-09: ``/search?q=test`` → 200, 12
+    unique ``/drama/<slug>`` hits), while ``/api/eps`` needs a
+    CF-passing fetcher. ``search_dramas`` + ``parse_search_results``
+    implement it; top ~10 per query, pagination untested.
 
 One post per series (media_type "series"), one release per episode
 (season 1, episode N), one source per release: source_url is the drama
@@ -397,6 +403,56 @@ def fetch_episode_urls(base_url: str, drama_id: str, fetch=None) -> list:
     except Exception:
         return []
     return prefer_api_mirror(data)
+
+
+SEARCH_LINK_RE = re.compile(
+    r"""<a[^>]+href=["'](/drama/[A-Za-z0-9_-]+/?)["'][^>]*>(.*?)</a>""",
+    re.I | re.S)
+SEARCH_TITLE_RE = re.compile(r"""<h3[^>]*>(.*?)</h3>""", re.I | re.S)
+
+
+def parse_search_results(html: str, base_url: str = DEFAULT_BASE_URL) -> list:
+    """Drama hits off a ``/search?q=`` page: [{slug, title, url}].
+
+    Each result is ``<a href="/drama/<slug>">`` holding a poster and
+    ``<h3 class="card-title">Title</h3>`` (live shape 2026-12-09).
+    Duplicates collapse in first-seen order; a missing title falls
+    back to the slug. Non-drama links are ignored.
+    """
+    out = []
+    seen = set()
+    for href, inner in SEARCH_LINK_RE.findall(html or ""):
+        slug = href.strip("/").split("/")[1]
+        if slug in seen:
+            continue
+        seen.add(slug)
+        title_m = SEARCH_TITLE_RE.search(inner)
+        raw = title_m.group(1) if title_m else inner
+        title = _clean_title(re.sub(r"""<[^>]+>""", " ", raw)) or slug
+        out.append({"slug": slug, "title": title,
+                    "url": base_url.rstrip("/") + "/drama/" + slug})
+    return out
+
+
+def search_dramas(query: str, base_url: str = DEFAULT_BASE_URL, fetch=None,
+                  limit: int = 10) -> list:
+    """Title search via ``GET <base>/search?q=<query>`` — the CF-free
+    search path (robots re-check 2026-12-09 §2 F7). Unlike ``/api/eps``
+    (CF-403 for curl, Obscura required), the search page passes
+    Cloudflare with a plain browser-UA curl: live 2026-12-09,
+    ``/search?q=test`` → 200 with 12 unique /drama/ slugs. Returns up
+    to ``limit`` hits (top ~10 per query live; pagination untested).
+    Fails closed: a blank query, a non-200, or an empty body returns [].
+    """
+    if not (query or "").strip():
+        return []
+    fetch = fetch or (lambda url: http_get(url, timeout=PAGE_TIMEOUT)[0:2])
+    url = "%s/search?q=%s" % (base_url.rstrip("/"),
+                              urllib.parse.quote_plus(query.strip()))
+    status, body = fetch(url)
+    if status != 200 or not body:
+        return []
+    return parse_search_results(body, base_url)[:max(0, limit)]
 
 
 def episode_url(platform: str, stream_id: str, episode: int) -> str:
