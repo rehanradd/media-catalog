@@ -938,9 +938,11 @@ class PlaybackService : MediaSessionService() {
         val exo = player ?: return
         rendition ?: return
         if (rendition.playback.isExpired(System.currentTimeMillis())) {
-            // Never play a rotted URL silently — §5: re-request instead. An expired
-            // handle is not a failure to retry: the machine hands off as EXPIRED_LINK
-            // (NAV-4) so the card names the expired link, not a dead print.
+            // Never play a rotted URL silently — §5: re-request instead.
+            // 9 Dec 2026 (re-mint, G2): the machine re-presses the SAME
+            // handle first (the redirector mints fresh per request) and
+            // only hands off as EXPIRED_LINK (NAV-4) once the re-mints are
+            // spent, so the card names the expired link, not a dead print.
             failover?.let { machine ->
                 val decision = machine.onFailure("link expired before load", isExpiry = true)
                 applyDecision(bundle, decision, preservePositionMs = lastKnownPositionMs)
@@ -1154,6 +1156,19 @@ class PlaybackService : MediaSessionService() {
                 pendingResumeMs = preservePositionMs.takeIf { it > 0 }
                 // The failed load's timers are moot — the load already
                 // errored — and must not double-fire during the wait.
+                disarmStartWatchdog()
+                scheduleHop(decision.backoffMs) { loadRendition(bundle, decision.index) }
+            }
+            is FailoverDecision.ReMint -> {
+                // 9 Dec 2026 (re-mint, G2): the mint expired — re-press the
+                // SAME rendition at the same position after the backoff, so
+                // the redirector mints a fresh upstream URL for the handle.
+                // Same mechanics as RetrySame (the load is the same address,
+                // the position is preserved, the watchdog is disarmed for the
+                // wait); the cap lives in the machine, which hands off as
+                // EXPIRED_LINK once the re-mints are spent.
+                store.appendFailover(listOf(decision.record))
+                pendingResumeMs = preservePositionMs.takeIf { it > 0 }
                 disarmStartWatchdog()
                 scheduleHop(decision.backoffMs) { loadRendition(bundle, decision.index) }
             }
@@ -1706,6 +1721,17 @@ class PlaybackService : MediaSessionService() {
             // redirector) is not a blip — the failover machine must hop,
             // never retry the same address.
             val deadHandle = isDeadHandleError(error)
+            // 9 Dec 2026 (re-mint, G2): a 403/410 on a handle that already
+            // played is an expired mint, not a dead handle — the mint's
+            // window closed under playback, and the machine re-presses the
+            // SAME handle for a fresh mint. A 403/410 before the first
+            // frame stays a dead handle (hop, above): it never played, so
+            // there is no mint to have expired. A kept copy cannot expire —
+            // its bytes are already on this device — so it never re-mints.
+            // 404 is not expiry: "no playable source for that handle" is
+            // dead, whenever it answers.
+            val expiredMidPlay = !beforeFirstFrame && isExpiredHandleError(error) &&
+                !lastLoadedWasLocalCopy
             // Batch C (2026-11-14, 429-storm audit): a 429 from our own
             // redirector means the per-IP play bucket is full — the machine
             // must pause, never hop or retry into the same refused bucket.
@@ -1745,6 +1771,7 @@ class PlaybackService : MediaSessionService() {
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
             val decision = machine.onFailure(
                 rawSummary,
+                isExpiry = expiredMidPlay,
                 isGateRefusal = gateRefusal,
                 beforeFirstFrame = beforeFirstFrame,
                 isDeadHandle = deadHandle,

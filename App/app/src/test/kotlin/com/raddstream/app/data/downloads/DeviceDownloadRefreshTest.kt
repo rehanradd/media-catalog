@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -136,7 +137,10 @@ class DeviceDownloadRefreshTest {
     }
 
     @Test
-    fun `resume on link_expired re-resolves and restarts from zero`() = runBlocking {
+    fun `resume on link_expired re-resolves and resumes from the stored offset when the file is the same`() = runBlocking {
+        // 9 Dec 2026 (re-mint, G2): the fresh resolve names the same file
+        // (same byte count), so the stored bytes are kept and the download
+        // Range-resumes from them instead of restarting from zero.
         val id = seed("handle-1")
         repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
         val callsBefore = provider.resolveCalls
@@ -147,13 +151,94 @@ class DeviceDownloadRefreshTest {
         val entry = repo.entity(id)!!
         assertEquals(DeviceDownloadState.QUEUED, entry.state)
         assertEquals("https://catalog.example/api/v1/download?id=handle-1", entry.url)
-        assertEquals(0L, entry.bytesDownloaded)
+        assertEquals(450_000_000L, entry.bytesDownloaded)
         assertNull(entry.errorKind)
         assertEquals(callsBefore + 1, provider.resolveCalls)
         // The service was asked to start the re-queued download.
         val started = shadowOf(app).nextStartedService
         assertEquals("com.raddstream.app.downloads.START", started?.action)
         assertEquals(id, started?.getStringExtra("download_id"))
+    }
+
+    @Test
+    fun `resume on link_expired restarts from zero when the fresh resolve names a different file`() = runBlocking {
+        // 9 Dec 2026 (re-mint, G2): a different byte count is a different
+        // file — resuming at the old offset into it would corrupt it — so
+        // the offset is dropped and the download restarts from zero.
+        val id = seed("handle-1")
+        repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        provider.resolveAnswer = goodMeta("handle-1").copy(fileSizeBytes = 900_000_000L)
+        drainStartedServices()
+
+        repo.requestResume(id)
+
+        val entry = repo.entity(id)!!
+        assertEquals(DeviceDownloadState.QUEUED, entry.state)
+        assertEquals("https://catalog.example/api/v1/download?id=handle-1", entry.url)
+        assertEquals(0L, entry.bytesDownloaded)
+        assertEquals(900_000_000L, entry.bytesTotal)
+        assertNull(entry.errorKind)
+    }
+
+    @Test
+    fun `reMintSameHandle swaps the URL under the stored bytes when the file is the same`() = runBlocking {
+        // 9 Dec 2026 (re-mint, G2): the in-flight re-mint — same handle,
+        // same file — re-points the row at the fresh URL without touching
+        // the offset, the state, or the attempt count, so the service's
+        // next Range request continues from the bytes already on disk.
+        val id = seed("handle-1")
+        repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        val callsBefore = provider.resolveCalls
+
+        assertTrue(repo.reMintSameHandle(id))
+
+        val entry = repo.entity(id)!!
+        assertEquals("https://catalog.example/api/v1/download?id=handle-1", entry.url)
+        assertEquals(450_000_000L, entry.bytesDownloaded)
+        assertEquals(DeviceDownloadState.FAILED, entry.state)
+        assertEquals(1, entry.attempts)
+        assertEquals(callsBefore + 1, provider.resolveCalls)
+    }
+
+    @Test
+    fun `reMintSameHandle refuses a different file and leaves the row untouched`() = runBlocking {
+        val id = seed("handle-1")
+        repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        provider.resolveAnswer = goodMeta("handle-1").copy(fileSizeBytes = 900_000_000L)
+        val urlBefore = repo.entity(id)!!.url
+
+        assertFalse(repo.reMintSameHandle(id))
+
+        val entry = repo.entity(id)!!
+        assertEquals(urlBefore, entry.url)
+        assertEquals(450_000_000L, entry.bytesDownloaded)
+        assertEquals(DeviceDownloadState.FAILED, entry.state)
+    }
+
+    @Test
+    fun `reMintSameHandle refuses a row with no bytes worth saving`() = runBlocking {
+        val id = seed("handle-1")
+        repo.markFailed(id, 0L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        val callsBefore = provider.resolveCalls
+
+        assertFalse(repo.reMintSameHandle(id))
+
+        assertEquals(callsBefore, provider.resolveCalls)
+        assertEquals(0L, repo.entity(id)!!.bytesDownloaded)
+    }
+
+    @Test
+    fun `reMintSameHandle refuses a failed resolve and leaves the row untouched`() = runBlocking {
+        val id = seed("handle-1")
+        repo.markFailed(id, 450_000_000L, 1_000_000_000L, "HTTP 404", errorKind = "link_expired")
+        provider.resolveAnswer = StreamResponse(success = false)
+        val urlBefore = repo.entity(id)!!.url
+
+        assertFalse(repo.reMintSameHandle(id))
+
+        val entry = repo.entity(id)!!
+        assertEquals(urlBefore, entry.url)
+        assertEquals(450_000_000L, entry.bytesDownloaded)
     }
 
     @Test

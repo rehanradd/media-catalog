@@ -42,29 +42,52 @@ class SilentFailoverTest {
     )
 
     @Test
-    fun `an expired handle hands off at once, never retries or hops`() {
-        // NAV-4 (Session 126): a rotted handle will not heal on a second try, and a
-        // silent hop onto a runner-up of the same rotted handle is the same failure
-        // wearing a different address — so the machine hands off as EXPIRED_LINK
-        // immediately, with its retry budget untouched.
+    fun `an expired handle re-mints the same handle first, never hops`() {
+        // 9 Dec 2026 (re-mint, G2): a rotted handle is not a dead one — the
+        // redirector mints a fresh upstream URL per request, so the machine
+        // re-presses the SAME handle at the same position instead of hopping
+        // onto a runner-up of the same rotted handle (the same failure
+        // wearing a different address) or handing off at once. The retry
+        // budget is untouched: a re-mint is not a retry.
         val subject = machine(
             rung(1, "h-a", backups = listOf("b-a1", "b-a2")),
             rung(2, "h-b"),
         )
         assertEquals(0, subject.selectInitial())
         val decision = subject.onFailure("link expired before load", isExpiry = true)
+        decision as FailoverDecision.ReMint
+        assertEquals(0, decision.index)
+    }
+
+    @Test
+    fun `an expired handle hands off as expired once the re-mints are spent`() {
+        // 9 Dec 2026 (re-mint, G2): three re-mints per rendition per session
+        // (MAX_REMINT_ATTEMPTS); the fourth expiry is the handle, not the
+        // clock, and hands off as EXPIRED_LINK — the honest "this link is
+        // dead" card survives for a genuinely dead handle.
+        val subject = machine(
+            rung(1, "h-a", backups = listOf("b-a1", "b-a2")),
+            rung(2, "h-b"),
+        )
+        assertEquals(0, subject.selectInitial())
+        repeat(FailoverStateMachine.MAX_REMINT_ATTEMPTS) {
+            val decision = subject.onFailure("link expired before load", isExpiry = true)
+            assertTrue(decision is FailoverDecision.ReMint)
+        }
+        val decision = subject.onFailure("link expired before load", isExpiry = true)
         decision as FailoverDecision.Handoff
         assertEquals(HandoffWhy.EXPIRED_LINK, decision.why)
     }
 
     @Test
-    fun `an expiry hands off as expired even after the retry budget is spent`() {
+    fun `an expiry re-mints even after the retry budget is spent`() {
         val subject = machine(rung(1, "h-a"), rung(2, "h-b"))
         assertEquals(0, subject.selectInitial())
         assertTrue(subject.onFailure("HTTP 403") is FailoverDecision.RetrySame)
+        // The re-mint budget is separate from retry_same: spending the one
+        // same-rendition retry does not spend a re-mint.
         val decision = subject.onFailure("link expired before load", isExpiry = true)
-        decision as FailoverDecision.Handoff
-        assertEquals(HandoffWhy.EXPIRED_LINK, decision.why)
+        assertTrue(decision is FailoverDecision.ReMint)
     }
 
     @Test

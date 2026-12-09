@@ -2,6 +2,8 @@ package com.raddstream.app.data.downloads
 
 import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -120,5 +122,38 @@ class DownloadNotificationTextTest {
                 DownloadHttpException(500).apply { initCause(IOException("No space left on device")) },
             ),
         )
+    }
+
+    // 9 Dec 2026 (re-mint, G2): which failures may be an expired mint worth
+    // one re-resolve of the same handle — and which must never re-press.
+
+    @Test
+    fun expiredMintStatusesAreReMintable() {
+        assertTrue(DownloadService.isReMintableFailure(DownloadHttpException(403)))
+        assertTrue(DownloadService.isReMintableFailure(DownloadHttpException(404)))
+        assertTrue(DownloadService.isReMintableFailure(DownloadHttpException(410)))
+    }
+
+    @Test
+    fun midBodyDropIsReMintable() {
+        assertTrue(DownloadService.isReMintableFailure(IOException("socket closed")))
+        assertTrue(DownloadService.isReMintableFailure(IOException("read timed out")))
+    }
+
+    @Test
+    fun rateLimitAndServerErrorsAreNotReMintable() {
+        assertFalse(DownloadService.isReMintableFailure(DownloadHttpException(429)))
+        assertFalse(DownloadService.isReMintableFailure(DownloadHttpException(500)))
+        assertFalse(DownloadService.isReMintableFailure(DownloadHttpException(502)))
+    }
+
+    @Test
+    fun aFullDiskIsNotReMintable() {
+        assertFalse(DownloadService.isReMintableFailure(IOException("No space left on device")))
+    }
+
+    @Test
+    fun nonIoFailuresAreNotReMintable() {
+        assertFalse(DownloadService.isReMintableFailure(IllegalStateException("bug")))
     }
 }

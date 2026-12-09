@@ -698,9 +698,11 @@ class DeviceDownloadsRepository @Inject constructor(
      * the handle first — re-GETting the same redirector URL can only 404
      * again unless the server's bank is refreshed. One user tap = at most
      * one `resolveStream` call; no automatic retry loop, no retry on
-     * 429/403. A re-resolved retry restarts from zero by default: the fresh
-     * resolve may name a different file than the dead one, and resuming at
-     * the old byte offset into a different file corrupts it.
+     * 429/403. 9 Dec 2026 (re-mint, G2): a re-resolved retry of the SAME
+     * handle resumes from the stored byte offset when the fresh descriptor
+     * names the same file (same byte count) — it restarts from zero only
+     * when the fresh resolve names a different file, because resuming at
+     * the old offset into a different file corrupts it.
      *
      * 3 Dec 2026 (Doraemon): a transport stall (`transfer_failed`) is
      * the COPY's failure, not the link's — re-trying the same URL burns
@@ -734,7 +736,15 @@ class DeviceDownloadsRepository @Inject constructor(
             return DeviceResumeOutcome.Exhausted
         }
         if (current.errorKind == DeviceDownloadErrorKind.LINK_EXPIRED) {
-            return if (reResolveAndRequeue(id, current.handle, current.backupHandles, current.band)) {
+            // 9 Dec 2026 (re-mint, G2): the same handle, re-resolved — when
+            // the fresh descriptor names the same file, the stored bytes
+            // are kept and the download Range-resumes from them instead of
+            // restarting from zero. A different file still restarts.
+            val started = reResolveAndRequeue(
+                id, current.handle, current.backupHandles, current.band,
+                keepOffsetWhenSameFile = true,
+            )
+            return if (started) {
                 DeviceResumeOutcome.Started
             } else {
                 DeviceResumeOutcome.ResolveFailed
@@ -756,6 +766,75 @@ class DeviceDownloadsRepository @Inject constructor(
     }
 
     /**
+     * Build the download URL a fresh resolve names for [handle]: the
+     * redirector address for the handle, or the decrypting-proxy URL for a
+     * Mega AES-CTR copy (detected via the fresh resolve metadata, never by
+     * sniffing the URL string). Null when no URL can be built — the base
+     * URL is unknown, or the proxy could not start — so the caller leaves
+     * the row exactly as it was.
+     */
+    private suspend fun freshDownloadUrl(handle: String, meta: StreamResponse): String? {
+        if (meta.decrypt?.lowercase() == "aes-ctr") {
+            // Mega AES-CTR entries take the proxy branch: their URL is a
+            // loopback proxy URL, not the redirector.
+            return MegaProxyHolder.start(meta)
+        }
+        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return null
+        return withVipPass(
+            downloadRedirectUrl(baseUrl, handle),
+            syncAccountRepository.currentVipPass(),
+        )
+    }
+
+    /**
+     * 9 Dec 2026 (re-mint, G2): does the fresh descriptor name the SAME
+     * file the row already holds bytes of? The proof is the byte count:
+     * the fresh `fileSizeBytes` equals the row's stored `bytesTotal`
+     * (both known), on the same handle the row was enqueued for, with a
+     * substitution the band check already accepted. A different size is a
+     * different file — resuming at the old offset into it would corrupt
+     * it — so only an exact match keeps the offset. Size is the only
+     * identity the client has (the server serves no hash); same handle +
+     * same band + same size is the strongest same-file proof available.
+     */
+    private fun isSameFileAsRow(meta: StreamResponse, row: DeviceDownloadEntity): Boolean {
+        val freshSize = meta.fileSizeBytes?.takeIf { it > 0 } ?: return false
+        return row.bytesTotal > 0 && freshSize == row.bytesTotal
+    }
+
+    /**
+     * Re-mint the row's own handle in place, for a download whose signed
+     * URL expired mid-transfer: re-resolve the SAME handle and re-point
+     * the row at the fresh URL — without touching the stored byte offset,
+     * the state, or the attempt count — so the service's next Range
+     * request continues from the bytes already on disk. The caller is the
+     * service itself, already driving this id, so this never starts the
+     * service and never re-queues: it only swaps the URL under a running
+     * download. False when there is nothing worth saving (no bytes yet),
+     * when the resolve fails, when the fresh descriptor substitutes a
+     * different quality, or when it names a different file (different
+     * size) — the caller then keeps the existing failure, which restarts
+     * from zero on the next manual resume as before.
+     */
+    internal suspend fun reMintSameHandle(id: String): Boolean = withContext(Dispatchers.IO) {
+        val current = load().firstOrNull { it.id == id } ?: return@withContext false
+        if (current.bytesDownloaded <= 0L) return@withContext false
+        val meta = runCatching { apiProvider.current().resolveStream(current.handle, "0") }.getOrNull()
+        if (meta == null || !meta.success || meta.streamId == null) return@withContext false
+        if (!meta.substitutionAcceptableFor(current.handle, current.band)) return@withContext false
+        if (!isSameFileAsRow(meta, current)) return@withContext false
+        val downloadUrl = freshDownloadUrl(current.handle, meta) ?: return@withContext false
+        update(id) {
+            it.copy(
+                url = downloadUrl,
+                error = null,
+                errorKind = null,
+            )
+        }
+        true
+    }
+
+    /**
      * Re-resolve one handle and re-queue the row against the fresh URL,
      * restarting from zero. Shared by the expired-link retry (the same
      * handle) and the transport-stall failover (the next stored copy).
@@ -772,13 +851,24 @@ class DeviceDownloadsRepository @Inject constructor(
      * quality still plays. [band] is the row's stored band; null (an old
      * row) keeps the strict rule, because the band it was enqueued for
      * is unknown.
+     *
+     * 9 Dec 2026 (re-mint, G2): [keepOffsetWhenSameFile] is true only on
+     * the expired-link retry, for the SAME handle: when the fresh
+     * descriptor names the same file (see [isSameFileAsRow]) the stored
+     * byte offset is kept and the re-queued download Range-resumes from
+     * it instead of restarting from zero. A different file, a backup
+     * handle, or a transport stall still restarts from zero exactly as
+     * before — the fresh resolve may name a different file there, and a
+     * resume at the old offset into it would corrupt it.
      */
     private suspend fun reResolveAndRequeue(
         id: String,
         handle: String,
         remainingBackups: List<String>,
         band: String? = null,
+        keepOffsetWhenSameFile: Boolean = false,
     ): Boolean {
+        val current = load().firstOrNull { it.id == id }
         val meta = runCatching { apiProvider.current().resolveStream(handle, "0") }.getOrNull()
         if (meta == null || !meta.success || meta.streamId == null) {
             return false
@@ -791,22 +881,18 @@ class DeviceDownloadsRepository @Inject constructor(
         if (!meta.substitutionAcceptableFor(handle, band)) {
             return false
         }
-        val baseUrl = runCatching { apiProvider.currentBaseUrl() }.getOrNull() ?: return false
-        val downloadUrl = if (meta.decrypt?.lowercase() == "aes-ctr") {
-            // Mega AES-CTR entries take the proxy branch: their URL is a
-            // loopback proxy URL, not the redirector. Detect via the
-            // fresh resolve metadata, never by sniffing the URL string.
-            MegaProxyHolder.start(meta) ?: return false
-        } else {
-            withVipPass(
-                downloadRedirectUrl(baseUrl, handle),
-                syncAccountRepository.currentVipPass(),
-            )
+        val downloadUrl = freshDownloadUrl(handle, meta) ?: return false
+        // Restart from zero, unless this is the same-handle expiry retry
+        // and the fresh resolve names the same file: then the offset is
+        // kept and the download resumes from it. resetResume also clears
+        // the segment journal, whose ranges describe bytes of a download
+        // that no longer exists — skipped only when the file is provably
+        // the same, so the journal's ranges still describe it.
+        val keepOffset = keepOffsetWhenSameFile && current != null &&
+            handle == current.handle && isSameFileAsRow(meta, current)
+        if (!keepOffset) {
+            resetResume(id)
         }
-        // Restart from zero: the fresh resolve may name a different
-        // file, and resetResume also clears the segment journal, whose
-        // ranges describe bytes of a download that no longer exists.
-        resetResume(id)
         update(id) {
             it.copy(
                 url = downloadUrl,

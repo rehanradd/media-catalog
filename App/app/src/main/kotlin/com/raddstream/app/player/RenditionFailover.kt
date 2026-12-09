@@ -57,6 +57,31 @@ internal fun isDeadHandleError(error: PlaybackException): Boolean {
     return false
 }
 
+/**
+ * 9 Dec 2026 (re-mint, G2): did this player error come from a handle whose
+ * signed mint expired — a 403 or 410 — rather than from a handle that never
+ * existed? The set is [isDeadHandleError]'s minus 404: a 404 says "no playable
+ * source for that handle", a mint that was never there; a 403/410 on a handle
+ * that already played says the mint's window closed under playback. The caller
+ * pairs this with "after the first frame" so a 403/410 that never played stays
+ * a dead handle (hop), while one that played becomes a re-mint candidate.
+ * Same two signals Media3 carries the status in (see [isGateRefusalError]).
+ */
+internal fun isExpiredHandleError(error: PlaybackException): Boolean {
+    if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+        (error.message?.contains("Response code: 403") == true ||
+            error.message?.contains("Response code: 410") == true)
+    ) return true
+    var cause: Throwable? = error.cause
+    while (cause != null) {
+        if (cause is HttpDataSource.InvalidResponseCodeException &&
+            (cause.responseCode == 403 || cause.responseCode == 410)
+        ) return true
+        cause = cause.cause
+    }
+    return false
+}
+
 /** The HTTP status our own redirector answers when the per-IP play bucket is full. */
 const val RATE_LIMITED_HTTP_STATUS: Int = 429
 
@@ -149,6 +174,18 @@ enum class HandoffWhy {
 sealed class FailoverDecision {
     /** Keep the same rendition, prepare again after [backoffMs] (policy.retry_same). */
     data class RetrySame(val index: Int, val backoffMs: Long, val record: FailoverRecord) : FailoverDecision()
+
+    /**
+     * 9 Dec 2026 (re-mint, G2): re-press the SAME rendition after [backoffMs] —
+     * the same handle on our own redirector, which mints a fresh upstream URL
+     * per request — and resume from the saved position. Mechanically a reload
+     * of the same rendition, like [RetrySame], but semantically different: a
+     * retry re-presses a load that failed, a re-mint re-presses a mint that
+     * expired. Capped at [FailoverStateMachine.MAX_REMINT_ATTEMPTS] per
+     * rendition per play session, with doubling backoff, so a dead handle
+     * cannot spin forever; past the cap the machine hands off as EXPIRED_LINK.
+     */
+    data class ReMint(val index: Int, val backoffMs: Long, val record: FailoverRecord) : FailoverDecision()
 
     /**
      * MX idea #1 (2026-11-18): a decode failure is a decoder problem, not a dead copy.
@@ -317,7 +354,7 @@ private val JSON_ERROR_BODY = Regex("""[a-z][a-z0-9_]*""")
  * the only way it learns a link died mid-play is the app telling it. The report fires when the
  * machine ABANDONS the rendition — [FailoverDecision.Advance], [FailoverDecision.AdvanceBackup]
  * or [FailoverDecision.Handoff] — because the abandoned copy really did die, whether or not the
- * hop that follows succeeds. It does NOT fire on [FailoverDecision.RetrySame] or the two decoder
+ * hop that follows succeeds. It does NOT fire on [FailoverDecision.RetrySame], [FailoverDecision.ReMint] or the two decoder
  * retries: the rendition gets another chance there, and reporting it dead would be false.
  *
  * The class names the failure for the server, which decides what strikes: only `dead_handle` —
@@ -360,10 +397,21 @@ class FailoverStateMachine(
          * fourth doubling of the 800 ms policy backoff.
          */
         const val MAX_HOP_BACKOFF_MS: Long = 6_400L
+
+        /**
+         * 9 Dec 2026 (re-mint, G2): how many times one rendition may be
+         * re-minted in one play session before the machine admits the handle
+         * is genuinely dead and hands off as EXPIRED_LINK. Three re-mints
+         * cover a mint that expires mid-movie and a slow re-resolve; a fourth
+         * failure is the handle, not the clock.
+         */
+        const val MAX_REMINT_ATTEMPTS: Int = 3
     }
 
     private val attemptsByIndex = HashMap<Int, Int>()
     private val backupsUsedByIndex = HashMap<Int, Int>()
+    /** 9 Dec 2026 (re-mint, G2): re-mints spent per rendition in this session. */
+    private val reMintAttemptsByIndex = HashMap<Int, Int>()
     /** Renditions whose one software-decoder retry is already spent (MX idea #1). */
     private val softwareRetryUsedByIndex = HashSet<Int>()
     /** Renditions whose one other-decoder-mode retry is already spent (MX idea #3). */
@@ -414,6 +462,16 @@ class FailoverStateMachine(
         return minOf(policy.backoffMs * multiplier, MAX_HOP_BACKOFF_MS)
     }
 
+    /**
+     * 9 Dec 2026 (re-mint, G2): the wait before re-mint attempt [usedSoFar]
+     * (1-based) — the policy backoff, doubling per attempt, capped like a
+     * hop so a re-mint never waits past the start watchdog.
+     */
+    private fun nextReMintBackoffMs(usedSoFar: Int): Long {
+        val multiplier = 1L shl minOf(usedSoFar - 1, 4)
+        return minOf(policy.backoffMs * multiplier, MAX_HOP_BACKOFF_MS)
+    }
+
     /** Index chosen at bundle load time, or null when no candidate is directly playable. */
     var activeIndex: Int = -1
         private set
@@ -461,11 +519,14 @@ class FailoverStateMachine(
     /**
      * Call when the active rendition fails with [errorSummary]. Returns the mandated next step.
      *
-     * [isExpiry] marks a failure the machine must not retry: a rotted handle will not heal
-     * on a second try, and a silent hop onto a runner-up of the same rotted handle is the
-     * same failure wearing a different address. An expiry goes straight to the handoff with
-     * [HandoffWhy.EXPIRED_LINK], so the card can say the link expired instead of the
-     * generic "nothing playable".
+     * [isExpiry] marks a failure of a mint whose window closed — the pre-load
+     * check, or a 403/410 on a handle that already played. 9 Dec 2026 (re-mint,
+     * G2): this is NOT a dead handle, and it must not hop to a runner-up of the
+     * same rotted handle (the same failure wearing a different address) — the
+     * machine re-presses the SAME handle (the redirector mints fresh per
+     * request) up to [MAX_REMINT_ATTEMPTS] times per rendition per session, and
+     * only then hands off with [HandoffWhy.EXPIRED_LINK], so the card can say
+     * the link expired instead of the generic "nothing playable".
      *
      * [isGateRefusal] marks a 402 from our own redirector: the quality gate refused this
      * rung, and every copy of the rung shares the refusal (the gate is per print band,
@@ -562,6 +623,29 @@ class FailoverStateMachine(
         val current = renditions.getOrNull(index)
             ?: return FailoverDecision.Handoff(HandoffWhy.NO_CANDIDATE_LEFT, displaySummary, null)
         if (isExpiry) {
+            // 9 Dec 2026 (re-mint, G2): an expired mint is not a dead
+            // handle — the redirector mints a fresh upstream URL per
+            // request, so re-pressing the SAME handle heals it. The
+            // machine re-mints (same rendition, same position) up to
+            // MAX_REMINT_ATTEMPTS per rendition per session, with
+            // doubling backoff; only when those are spent does it hand
+            // off as EXPIRED_LINK, keeping the honest "this link is dead"
+            // card for a handle that is genuinely dead. The pre-load
+            // check and a mid-play 403/410 both arrive here.
+            val usedSoFar = (reMintAttemptsByIndex[index] ?: 0) + 1
+            reMintAttemptsByIndex[index] = usedSoFar
+            if (usedSoFar <= MAX_REMINT_ATTEMPTS) {
+                val reMintRecord = FailoverRecord(
+                    current.rank, current.releaseId, current.displayLabel(),
+                    displaySummary, "re-minted the same handle (attempt $usedSoFar of $MAX_REMINT_ATTEMPTS)",
+                )
+                _log.add(reMintRecord)
+                return FailoverDecision.ReMint(
+                    index,
+                    nextReMintBackoffMs(usedSoFar),
+                    reMintRecord,
+                )
+            }
             val record = FailoverRecord(current.rank, current.releaseId, current.displayLabel(), displaySummary, "expired")
             _log.add(record)
             return FailoverDecision.Handoff(HandoffWhy.EXPIRED_LINK, displaySummary, record)

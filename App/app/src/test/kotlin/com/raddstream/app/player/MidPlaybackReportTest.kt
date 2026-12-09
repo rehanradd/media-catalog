@@ -162,6 +162,15 @@ class MidPlaybackReportTest {
     fun `the machine's expired-link handoff classifies as nothing`() {
         val subject = machine(rung(1, "h-a"), rung(2, "h-b"))
         assertEquals(0, subject.selectInitial())
+        // 9 Dec 2026 (re-mint, G2): an expiry re-mints first — the handoff
+        // only arrives once the re-mints are spent — and neither the
+        // re-mints nor the handoff report anything: the token rotted, not
+        // the source, and reporting it dead would strike a live copy.
+        repeat(FailoverStateMachine.MAX_REMINT_ATTEMPTS) {
+            val reMint = subject.onFailure("link expired before load", isExpiry = true)
+            assertTrue(reMint is FailoverDecision.ReMint)
+            assertNull(midPlaybackReportClass(reMint, isDeadHandle = true))
+        }
         val decision = subject.onFailure("link expired before load", isExpiry = true)
         decision as FailoverDecision.Handoff
         assertEquals(HandoffWhy.EXPIRED_LINK, decision.why)

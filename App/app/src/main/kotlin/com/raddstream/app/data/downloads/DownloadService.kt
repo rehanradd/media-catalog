@@ -804,7 +804,14 @@ class DownloadService : Service() {
         runCatching { segmentTempFile(id).delete() }
     }
 
-    private suspend fun downloadSingle(id: String, entry: DeviceDownloadEntity): Unit = withContext(Dispatchers.IO) {
+    private suspend fun downloadSingle(
+        id: String,
+        entry: DeviceDownloadEntity,
+        // 9 Dec 2026 (re-mint, G2): true once this invocation already spent
+        // its one mid-transfer re-mint — a re-minted fetch that fails again
+        // fails honestly instead of re-resolving in a loop.
+        reMintTried: Boolean = false,
+    ): Unit = withContext(Dispatchers.IO) {
         var downloaded = entry.bytesDownloaded.coerceAtLeast(0L)
         var total = entry.bytesTotal
         var target: OutputTarget? = null
@@ -1008,6 +1015,25 @@ class DownloadService : Service() {
                 return@withContext
             }
             if (now != null && now.state != DeviceDownloadState.PAUSED) {
+                // 9 Dec 2026 (re-mint, G2): the transfer outlived its signed
+                // URL — re-resolve the SAME handle once and continue from
+                // the stored byte offset instead of failing and restarting
+                // from zero. The re-mint only swaps the URL under the
+                // bytes already on disk (same file, proven by byte count);
+                // the recursive call then Range-resumes from the offset,
+                // and a re-resolved URL that still answers non-206 to the
+                // Range restarts from zero there, as the last resort.
+                // One re-mint per invocation: a second expiry failure falls
+                // through to the honest failure below.
+                if (!reMintTried && downloaded > 0 && isReMintableFailure(failure) &&
+                    repo.reMintSameHandle(id)
+                ) {
+                    val fresh = repo.entity(id)
+                    if (fresh != null) {
+                        downloadSingle(id, fresh, reMintTried = true)
+                        return@withContext
+                    }
+                }
                 // The real exception, not the default sentence: a disk-full
                 // failure and a network failure must not store the same words.
                 // The message stays the stored diagnostic; the row paints the
@@ -1378,6 +1404,26 @@ class DownloadService : Service() {
                 else -> DeviceDownloadErrorKind.TRANSFER_FAILED
             }
             else -> DeviceDownloadErrorKind.TRANSFER_FAILED
+        }
+
+        /**
+         * 9 Dec 2026 (re-mint, G2): may this failure be an expired mint
+         * worth one re-resolve of the same handle? A 403/404/410 from the
+         * first fetch is the signed URL dying (a host answers an expired
+         * presigned URL with 403; the redirector answers a dead handle
+         * with 404/410), and a mid-body [IOException] is the open
+         * connection dying under a transfer that outlived its mint. A 429
+         * is NOT re-mintable — the bucket is full, re-pressing is the
+         * hammering the rate limit exists to stop — and neither is a
+         * 5xx the first fetch already retried three times, nor a
+         * non-IO failure (save errors, bugs). Pure, so a unit test pins it.
+         */
+        internal fun isReMintableFailure(failure: Throwable): Boolean = when (failure) {
+            is DownloadHttpException -> failure.code == 403 || failure.code == 404 || failure.code == 410
+            // A full disk is an IOException too, but no re-resolve can fix
+            // it — the save would fail again on the same bytes.
+            is IOException -> !isNoSpaceLeftOnDevice(failure)
+            else -> false
         }
 
         /**
