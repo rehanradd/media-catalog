@@ -112,6 +112,7 @@
     <string name="player_giveup_expired">This version is no longer available</string>
     <string name="player_giveup_gate_refused">This quality needs VIP</string>
     <string name="player_giveup_rate_limited">The server asked us to slow down</string>
+    <string name="player_giveup_stalled">Playback stalled</string>
     <string name="player_home">Home</string>
     <string name="player_up_next">Up next</string>
     <string name="player_autoplay_play_now">Play now</string>

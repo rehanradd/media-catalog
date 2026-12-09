@@ -185,6 +185,18 @@ class PlaybackService : MediaSessionService() {
     private var firstFrameSeen: Boolean = false
 
     /**
+     * The mid-play stall watchdog (9 Dec 2026, AirFlix §3 parity): thirty
+     * seconds with no playhead advance after the first frame, and the
+     * source is failed over through the same machine a player error uses.
+     * The start watchdog above watches only the start and is disarmed by
+     * the first frame; this one watches only after it. Fed by the
+     * 2 s ticker ([evaluateMidPlayStall]), reset on every load, and reset
+     * for the session on every new title — so a stall chain never crosses
+     * titles and a hop onto a copy that stalls at once stays one chain.
+     */
+    private val midPlayWatchdog = MidPlayStallWatchdog()
+
+    /**
      * PL-16 (7 Dec 2026): which title [lastKnownPositionMs] belongs to
      * (target + title, the same scope key the VM uses). A load of the
      * same title keeps the preserved position; a new title resets it —
@@ -739,6 +751,9 @@ class PlaybackService : MediaSessionService() {
         titleHint = request.title
         store.clearGaveUp()
         store.resetFailoverLog()
+        // A new title is a new stall session: the consecutive-watchdog
+        // count must not carry over from the title before it.
+        midPlayWatchdog.resetSession()
         val machine = FailoverStateMachine(bundle.renditions, bundle.failurePolicy)
         failover = machine
         val start = machine.selectInitial()
@@ -935,6 +950,10 @@ class PlaybackService : MediaSessionService() {
         // A new load starts buffering again: until its first frame lands,
         // that buffering is the start, not a stall.
         firstFrameSeen = false
+        // The mid-play stall clock restarts with the load; the consecutive
+        // count survives, so a hop onto a copy that stalls at once stays
+        // one chain toward the three-failover cap.
+        midPlayWatchdog.resetProgress()
         val exo = player ?: return
         rendition ?: return
         if (rendition.playback.isExpired(System.currentTimeMillis())) {
@@ -1345,6 +1364,9 @@ class PlaybackService : MediaSessionService() {
             while (true) {
                 delay(AUTO_QUALITY_TICK_MS)
                 evaluateAutoQuality()
+                // The mid-play stall watchdog rides the same 2 s tick: a
+                // thirty-second threshold does not need a faster clock.
+                evaluateMidPlayStall()
             }
         }
     }
@@ -1467,6 +1489,96 @@ class PlaybackService : MediaSessionService() {
         val target = director.targetBand() ?: return
         if (target == from) return
         switchRungTo(bundle, index, active, target, from)
+    }
+
+    /**
+     * The mid-play stall watchdog (9 Dec 2026, AirFlix §3 parity): after
+     * the first frame, thirty seconds with no playhead advance while the
+     * player is playing or buffering, and the source is failed over
+     * through the same machine a player error uses — a silent hop to a
+     * backup, then the next rank — at the preserved position. It never
+     * fires during the start (the start watchdog owns that), during a
+     * user pause ([playWhenReady] is false), during a seek (the playhead
+     * jump restarts the clock, and the watchdog's own grace covers a seek
+     * still in flight), while casting (the local playhead says nothing
+     * about the remote load), or while a hop is already waiting out its
+     * backoff. Three consecutive watchdog failovers with no progress
+     * between them hand off as [HandoffWhy.STALLED] instead of a fourth
+     * hop — the give-up card says playback stalled, plainly.
+     *
+     * The check rides the 2 s auto-quality ticker, not its own job: a
+     * thirty-second threshold does not need a faster clock, and one ticker
+     * is one fewer coroutine to leak. It runs whether or not Auto is
+     * enabled — a stall is not an Auto decision.
+     */
+    private fun evaluateMidPlayStall() {
+        // MX #9 — while casting the receiver fetches the bytes, so the
+        // local playhead says nothing about the remote load.
+        if (store.castIsCasting.value) return
+        // Before the first frame the start watchdog owns the wait, and a
+        // hop already waiting out its backoff owns the next load.
+        if (!firstFrameSeen) return
+        if (pendingHopJob?.isActive == true) return
+        val exo = player ?: return
+        // A paused player is the viewer waiting, not a stall. IDLE and
+        // ENDED are not playback at all.
+        if (!exo.playWhenReady) return
+        if (exo.playbackState != Player.STATE_READY && exo.playbackState != Player.STATE_BUFFERING) return
+        val bundle = store.bundle.value ?: return
+        val machine = failover ?: return
+        val nowMs = SystemClock.elapsedRealtime()
+        val positionMs = runCatching { exo.currentPosition }.getOrDefault(lastKnownPositionMs)
+        lastKnownPositionMs = maxOf(lastKnownPositionMs, positionMs)
+        midPlayWatchdog.noteProgress(positionMs, nowMs)
+        if (!midPlayWatchdog.isStalled(nowMs)) return
+        // The clock restarts now, so the ticks between here and the hop's
+        // load — up to 6.4 s of backoff — cannot fire a second failover
+        // for the same stall.
+        midPlayWatchdog.resetProgress()
+        val active = store.activeRendition()
+        val stallSummary = "No playback progress for ${MidPlayStallWatchdog.STALL_TIMEOUT_MS / 1_000} seconds"
+        if (!midPlayWatchdog.noteWatchdogFailover()) {
+            // Three consecutive watchdog failovers with no progress
+            // between them: stop hopping and hand the viewer the choice.
+            val record = active?.let {
+                FailoverRecord(
+                    it.rank, it.releaseId, it.displayLabel(),
+                    stallSummary, "stalled on every copy tried",
+                )
+            }
+            val handoff = FailoverDecision.Handoff(
+                HandoffWhy.STALLED,
+                "Playback stalled — no progress for ${MidPlayStallWatchdog.STALL_TIMEOUT_MS / 1_000} s on every copy tried",
+                record,
+            )
+            reportMidPlaybackStall(handoff, stallSummary)
+            applyDecision(bundle, handoff, preservePositionMs = lastKnownPositionMs)
+            return
+        }
+        val decision = machine.onFailure(
+            stallSummary,
+            beforeFirstFrame = false,
+            isLocalCopyAttempt = lastLoadedWasLocalCopy,
+            isStall = true,
+        )
+        reportMidPlaybackStall(decision, stallSummary)
+        applyDecision(bundle, decision, preservePositionMs = lastKnownPositionMs)
+    }
+
+    /**
+     * H4 R7, same rule as the player-error path: a rendition abandoned
+     * AFTER the first frame died mid-play, and this record is the only way
+     * the server learns the link is dead — it can never see a segment
+     * fetch. A stall is unclassified, so it reports as "network": the
+     * transport, never a strike.
+     */
+    private fun reportMidPlaybackStall(decision: FailoverDecision, summary: String) {
+        val reportClass = midPlaybackReportClass(decision) ?: return
+        store.activeRendition()?.playback?.streamId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { handle ->
+                store.recordMidPlaybackFailure(handle, reportClass, summary)
+            }
     }
 
     /**
@@ -1628,6 +1740,9 @@ class PlaybackService : MediaSessionService() {
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
                 lastKnownPositionMs = newPosition.positionMs
+                // The mid-play stall watchdog: a seek in flight is not a
+                // stall, and the landing restarts its clock.
+                midPlayWatchdog.noteSeek(SystemClock.elapsedRealtime())
             }
         }
 

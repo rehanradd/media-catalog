@@ -169,6 +169,15 @@ enum class HandoffWhy {
      * automatic re-press (Media3's exception carries no Retry-After to honour).
      */
     RATE_LIMITED,
+    /**
+     * Mid-play stall watchdog (9 Dec 2026): the playhead made no progress
+     * for thirty seconds on every copy the watchdog tried — three
+     * consecutive watchdog failovers with no advance between them — so the
+     * session stops hopping and hands the viewer the choice. The give-up
+     * card must say playback stalled, not the generic "nothing playable",
+     * because the fix is a different copy or a retry, not another print.
+     */
+    STALLED,
 }
 
 sealed class FailoverDecision {
@@ -590,6 +599,19 @@ class FailoverStateMachine(
      * retry_same budget: a decoder retry and a network retry are
      * different kinds of second chance.
      *
+     * [isStall] marks a mid-play stall (9 Dec 2026, AirFlix §3 parity):
+     * the playhead made no progress for thirty seconds after the first
+     * frame, with no player error. A stalled source will not heal by
+     * re-pressing it — the same address that just sat still for thirty
+     * seconds — so the retry_same budget is skipped exactly as it is for
+     * a dead handle, and the machine hops straight to a backup handle /
+     * the next rank. The one exception stays, as for a dead handle: a
+     * stalled kept copy retries "the same rendition", which loads the live
+     * link the copy stood in for ([isLocalCopyAttempt]). The cap on
+     * consecutive stall hops lives with the watchdog
+     * ([MidPlayStallWatchdog]), not here: by the time this flag is set,
+     * the cap has already been checked.
+     *
      * [currentDecoderMode] is the video decoder the player is built with
      * (MX idea #3, 2026-11-19). Once the #1 audio retry is spent — or when
      * it was never available (no FFmpeg AAR) — a decode failure retries the
@@ -612,6 +634,7 @@ class FailoverStateMachine(
         isLocalCopyAttempt: Boolean = false,
         isDecodingFailed: Boolean = false,
         isSoftwareDecoderAvailable: Boolean = false,
+        isStall: Boolean = false,
         currentDecoderMode: DecoderMode = DecoderMode.HARDWARE,
     ): FailoverDecision {
         // Session 121 (P-6): the summary may be a raw ExoPlayer code; the machine is the
@@ -728,11 +751,14 @@ class FailoverStateMachine(
             // for a dead handle (see [isDeadHandle] above): a 404 means
             // "no playable source for that handle", and re-pressing the
             // same address can only re-pay the resolve and trip the
-            // server's rate bucket. Except when the failed attempt was the
-            // loopback copy, not the rendition's own address (see
-            // [isLocalCopyAttempt] above): then the retry loads the live
-            // link, not the failed copy.
-            (!beforeFirstFrame || isLocalCopyAttempt) && !isDeadHandle && usedSoFar <= policy.retrySame -> {
+            // server's rate bucket. And never for a mid-play stall (see
+            // [isStall] above): the address just sat still for thirty
+            // seconds, and a second press buys another thirty. Except when
+            // the failed attempt was the loopback copy, not the rendition's
+            // own address (see [isLocalCopyAttempt] above): then the retry
+            // loads the live link, not the failed copy.
+            (!beforeFirstFrame || isLocalCopyAttempt) && !isDeadHandle &&
+                (!isStall || isLocalCopyAttempt) && usedSoFar <= policy.retrySame -> {
                 _log.add(record.copy(action = "retried (same rank)"))
                 FailoverDecision.RetrySame(
                     index,

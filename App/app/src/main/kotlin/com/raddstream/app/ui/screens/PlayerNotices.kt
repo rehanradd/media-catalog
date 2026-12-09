@@ -343,6 +343,10 @@ internal fun GiveUpCard(
                     // Batch C (2026-11-14, 429-storm audit): the per-IP play
                     // bucket is full — the server asked the app to wait.
                     HandoffWhy.RATE_LIMITED -> stringResource(R.string.player_giveup_rate_limited)
+                    // Mid-play stall watchdog (9 Dec 2026): the playhead
+                    // made no progress for thirty seconds on every copy
+                    // tried — say so plainly, not "nothing playable".
+                    HandoffWhy.STALLED -> stringResource(R.string.player_giveup_stalled)
                 },
                 color = Color.White,
             )
