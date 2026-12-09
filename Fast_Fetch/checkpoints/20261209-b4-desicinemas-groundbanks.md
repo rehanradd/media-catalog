@@ -42,6 +42,10 @@ test proving the trailer lands in `raw_meta`.
 
 Local: `test_desicinemas.py` **23 OK**, `test_docs_invariants.py` **22 OK**.
 
+## Backend CI
+
+Push-triggered run **48220584321** on tip `29fbd477`: **success**.
+
 ## Live verification (Frankfurt, new code over a main clone, Dalimb)
 
 `scrape_post_item` on the live URL: success True; title "Dalimb (HD)";
