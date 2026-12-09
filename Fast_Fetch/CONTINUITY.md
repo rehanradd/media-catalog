@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 413 session files (410 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 414 session files (411 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Enumeration supplements: sitemap / llms.txt / RSS parsers — `checkpoints/20261209-enumeration-supplements.md`.
 - **2026-12-09:** Dramadog /px/ relay as manifest fetcher — `checkpoints/20261209-dramadog-px-relay.md`.
 - **2026-12-09:** Dramadog API clients: suggest / eps / geo / e — `checkpoints/20261209-dramadog-apis.md`.
 - **2026-12-09:** MultiMovies metadata backfill fetcher + parser — `checkpoints/20261209-multimovies-metadata-backfill.md`.
@@ -86,8 +87,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
 - **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.
 - **2026-12-09 — rotated out:** the two oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
-- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
-- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)

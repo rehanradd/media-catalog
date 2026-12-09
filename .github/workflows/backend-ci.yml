@@ -1529,6 +1529,8 @@ jobs:
         run: python3 -S Fast_Fetch/importers/test_desiserials_import.py
       - name: 🧪 importers/test_dramacool_import.py
         run: python3 -S Fast_Fetch/importers/test_dramacool_import.py
+      - name: 🧪 importers/test_enumeration_import.py
+        run: python3 -S Fast_Fetch/importers/test_enumeration_import.py
       - name: 🧪 importers/test_filmiyin_import.py
         run: python3 -S Fast_Fetch/importers/test_filmiyin_import.py
       - name: 🧪 importers/test_filmyhit_import.py
