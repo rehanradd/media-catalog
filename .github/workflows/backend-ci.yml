@@ -1348,6 +1348,12 @@ jobs:
       # fixtures with fake tokens via the _fetch seam, no network.
       - name: 🧪 test_modpro_archives.py
         run: python3 -S Fast_Fetch/test_modpro_archives.py
+      # URLFlix protector (get-everything §2B item 4, 2026-12-09):
+      # /gets/<code> 302s to /views/<id>, whose #text-url div lists the
+      # protected links in plain HTML (8 on both live samples). Offline
+      # — live-shaped fixtures with fake codes via the _fetch seam.
+      - name: 🧪 test_urlflix_unwrap.py
+        run: python3 -S Fast_Fetch/test_urlflix_unwrap.py
       # kmhd bridge wiring (2026-11-23): resolve_live_source routes
       # links.kmhd.me/file/<id> rows through fetch_kmhd_bridge, with the
       # hubcloud mirror re-resolved via verified hr.unwrap_hubcloud.

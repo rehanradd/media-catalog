@@ -6656,6 +6656,101 @@ def _modpro_bridge_row(archives_url: str) -> dict:
     }
 
 
+#: URLFlix link protector (get-everything §2B item 4, 2026-12-09,
+#: live on the Mumbai VM): a MoviesMod archives page links
+#: ``urlflix.xyz/gets/<code>``; GET 302s to ``/views/<id>`` and the
+#: views page, when the link is unlocked, lists the protected links
+#: in plain HTML inside ``<div id="text-url">`` — 8 links on both
+#: live samples (anonfiles, bayfiles, gofile, racaty, files.im,
+#: clicknupload, dosya.tc, 1fichier). No captcha fired on either
+#: sample (the reCAPTCHA script loads but no challenge renders);
+#: a password/captcha-gated link shows a form instead of #text-url
+#: and is banked as the bridge row, never attempted. The unwrapped
+#: links are share/file pages for other hosts' resolvers (gofile,
+#: 1fichier), not direct files — so this is an importer-time
+#: expander like unwrap_linkszilla, with no resolve_live_source
+#: dispatch: a stored urlflix row expands at import time into one
+#: row per final host, and those rows resolve through their own
+#: branches.
+_URLFLIX_SERVICE_BY_HOST = {
+    "gofile.io": "gofile",
+    "1fichier.com": "1fichier",
+    "dosya.tc": "dosya",
+    "anonfiles.com": "anonfiles",
+    "bayfiles.com": "bayfiles",
+    "racaty.net": "racaty",
+    "files.im": "filesim",
+    "clicknupload.co": "clicknupload",
+}
+
+
+def _urlflix_service(url: str) -> str:
+    """Service name for an unwrapped URL: the known-host table, else
+    the first DNS label (``s7.dosya.tc`` still maps to ``dosya`` via
+    the table's bare-host match below)."""
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower()
+    except ValueError:
+        return "unknown"
+    host = host[4:] if host.startswith("www.") else host
+    for suffix, service in _URLFLIX_SERVICE_BY_HOST.items():
+        if host == suffix or host.endswith("." + suffix):
+            return service
+    return host.split(".")[0] if host else "unknown"
+
+
+def extract_urlflix_links(html: str) -> list:
+    """Protected links on a URLFlix ``/views/<id>`` page.
+
+    Returns the ``#text-url`` anchor hrefs in page order, deduped.
+    An unlocked page lists them in plain HTML; a gated page (password
+    / captcha form, no #text-url div) yields [] — the caller banks
+    the protector row instead of guessing.
+    """
+    if not html:
+        return []
+    m = re.search(r"""<div[^>]+id=[\"']text-url[\"'][^>]*>(.*?)</div>""",
+                  html, re.S)
+    if not m:
+        return []
+    out = []
+    seen = set()
+    for href in re.findall(r"""href=[\"']([^\"']+)[\"']""", m.group(1)):
+        href = html_module.unescape(href.strip())
+        if not href.startswith("http") or href in seen:
+            continue
+        seen.add(href)
+        out.append(href)
+    return out
+
+
+def _urlflix_resource_id(url: str) -> str:
+    """Short stable id for an unwrapped URL: the gofile ``?c=`` code,
+    the 1fichier ``?`` code, else the last path segment."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return url.rstrip("/").split("/")[-1][:24]
+    qs = urllib.parse.parse_qs(parsed.query)
+    for key in ("c",):
+        if qs.get(key):
+            return qs[key][0][:24]
+    if parsed.query:
+        return parsed.query[:24]
+    return parsed.path.rstrip("/").split("/")[-1][:24] or url[:24]
+
+
+def _urlflix_bridge_row(urlflix_url: str) -> dict:
+    return {
+        "source_name": "URLFlix Protector",
+        "service": "urlflix",
+        "resource_id": urlflix_url.rstrip("/").split("/")[-1][:24],
+        "source_url": urlflix_url,
+        "final_url": urlflix_url,
+        "is_temporary": 0,
+    }
+
+
 def unwrap_modpro_archives(archives_url: str, timeout: int = 10,
                            *, _fetch=None) -> list:
     """``links.modpro.blog`` / ``leechpro.blog`` ``/archives/<id>`` page
@@ -6694,6 +6789,44 @@ def unwrap_modpro_archives(archives_url: str, timeout: int = 10,
             "is_temporary": 0,
         })
     return results or [_modpro_bridge_row(archives_url)]
+
+
+def unwrap_urlflix(urlflix_url: str, timeout: int = 10,
+                   *, _fetch=None) -> list:
+    """``urlflix.xyz/gets/<code>`` (or a ``/views/<id>`` URL) -> the
+    protected links it guards, one dict per link (``source_name`` /
+    ``service`` / ``resource_id`` / ``source_url`` / ``final_url`` /
+    ``is_temporary``), in page order.
+
+    A URL that does not name urlflix.xyz is refused without a fetch.
+    A page that does not answer 200, or carries no #text-url links
+    (gated, dead, or changed layout), yields the single protector
+    row — the linkszilla fallback shape — so the importer still
+    banks the protector instead of dropping the release.
+    """
+    if "urlflix.xyz" not in (urlflix_url or "").lower():
+        return [_urlflix_bridge_row(urlflix_url)]
+    fetch = _fetch or (lambda u, **kw: http_get(
+        u, timeout=timeout, max_retries=RESOLVE_UNWRAP_MAX_RETRIES))
+    try:
+        code, _final, html = fetch(urlflix_url, timeout=timeout,
+                                   max_retries=RESOLVE_UNWRAP_MAX_RETRIES)
+    except Exception:
+        return [_urlflix_bridge_row(urlflix_url)]
+    if code != 200 or not html:
+        return [_urlflix_bridge_row(urlflix_url)]
+    results = []
+    for link in extract_urlflix_links(html):
+        service = _urlflix_service(link)
+        results.append({
+            "source_name": f"⚡ URLFlix [{service.title()}]",
+            "service": service,
+            "resource_id": _urlflix_resource_id(link),
+            "source_url": urlflix_url,
+            "final_url": link,
+            "is_temporary": 0,
+        })
+    return results or [_urlflix_bridge_row(urlflix_url)]
 
 
 def unwrap_direct_cloud(direct_cloud_url: str, timeout: int = 10,
