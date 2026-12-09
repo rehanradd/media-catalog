@@ -42,6 +42,23 @@ episodes free, no sign-up. Measured live 2026-11-10 from the Oracle VM:
     middle episodes are stored active-by-pattern exactly as in the
     ``v.dramadog.app`` path.
 
+  * Mirror preference (measured 2026-12-09, exhaustive trace lane A):
+    ``/api/eps/<id>`` answers one object per mirror; the rotating
+    ``v.<digits>.xyz`` mirror's manifests are Cloudflare-gated even for
+    a headless browser, while ``v.dramadog.app`` verifies (`#EXTM3U`,
+    10 s segments, ``video.provideoshrot.com`` segments). The
+    ``v.dramadog.app`` mirror is preferred by host from the response
+    (``prefer_api_mirror``); the rotating hostname is never hardcoded.
+  * Cloudflare: the drama pages and ``/api/eps`` answer 403 to plain
+    urllib from a datacenter IP — the trace passes them only through a
+    headless browser (Obscura `--stealth`). This module has no
+    clearance/bypass helper and none is invented here: the fetch seam
+    (`fetch=` on `fetch_episode_urls` / `unwrap_dramadog`, `fetcher=`
+    on `sync`) is where the operator's CF-passing fetcher is injected,
+    and the default plain-urllib path is documented as CF-gated.
+    ``unwrap_dramadog`` therefore reports a 403 as `blocked` with a
+    note naming the seam, rather than as a dead title.
+
 One post per series (media_type "series"), one release per episode
 (season 1, episode N), one source per release: source_url is the drama
 page, final_url is the episode .m3u8, playback_type "direct". Episode 1
@@ -113,6 +130,11 @@ MAX_EPISODES_PER_TITLE = 500
 
 SERVICE = "dramadog"
 SERVICE_TIER = 1
+# The /api/eps mirror to prefer (see prefer_api_mirror): the stable
+# v.dramadog.app host. The rotating v.<digits>.xyz mirror is never named
+# anywhere in this module — its hostname rotates and its manifests are
+# Cloudflare-gated even for a headless browser.
+PREFERRED_API_HOST = "v.dramadog.app"
 # Episode CDNs are hotlink-gated: v.73920583.xyz answers 403 to a bare
 # Range probe and 206 with Referer: https://dramadog.app/ (measured live
 # 2026-11-23). The probe sends the site origin, as a browser player would.
@@ -312,6 +334,46 @@ def parse_drama_page(html: str, page_url: str) -> dict | None:
     }
 
 
+def prefer_api_mirror(data) -> list:
+    """The episode .m3u8 list off one ``/api/eps/<id>`` answer, mirror-aware.
+
+    The API answers a list of ``{"host": ..., "urls": [...]}`` objects, one
+    per mirror, in no guaranteed order. Measured live 2026-12-09
+    (exhaustive site trace, lane A): the first mirror was the rotating
+    ``v.<digits>.xyz`` host, whose manifests are Cloudflare-gated even
+    for a headless browser, while the second was ``v.dramadog.app``,
+    whose manifests verify (`#EXTM3U`, 10 s segments). The preferred
+    mirror is therefore picked by host from the response — never
+    hardcoded by position, and the rotating hostname is never named
+    here at all, so a rotation cannot silently re-point the resolver
+    at the gated mirror. A single-mirror answer, or one with no
+    preferred host, falls back to the first entry that carries URLs.
+    """
+    entries = []
+    if isinstance(data, list):
+        entries = [e for e in data if isinstance(e, dict)]
+    elif isinstance(data, dict):
+        entries = [data]
+    usable = []
+    for entry in entries:
+        urls = entry.get("urls")
+        if not isinstance(urls, list):
+            continue
+        clean = [u for u in urls
+                 if isinstance(u, str) and u.startswith("http")
+                 and u.endswith(".m3u8")]
+        if clean:
+            usable.append((str(entry.get("host") or ""), clean))
+    if not usable:
+        return []
+    for host, urls in usable:
+        if host == PREFERRED_API_HOST or any(
+                urllib.parse.urlsplit(u).netloc == PREFERRED_API_HOST
+                for u in urls):
+            return urls
+    return usable[0][1]
+
+
 def fetch_episode_urls(base_url: str, drama_id: str, fetch=None) -> list:
     """Episode .m3u8 list off ``GET <base>/api/eps/<drama_id>``.
 
@@ -319,7 +381,10 @@ def fetch_episode_urls(base_url: str, drama_id: str, fetch=None) -> list:
     URL per episode in order; the count matched ``numberOfEpisodes``
     exactly on every platform probed live (30/30, 70/70, 28/28). Any
     transport failure, non-200, unparsable body or empty list returns
-    [] — the caller then skips the title, never stages a guess.
+    [] — the caller then skips the title, never stages a guess. When
+    the answer carries several mirrors, the ``v.dramadog.app`` one is
+    preferred (see ``prefer_api_mirror``): the rotating mirror's
+    manifests are Cloudflare-gated even for a headless browser.
     """
     fetch = fetch or (lambda url: http_get(url, timeout=SITEMAP_TIMEOUT)[0:2])
     if not drama_id:
@@ -331,21 +396,117 @@ def fetch_episode_urls(base_url: str, drama_id: str, fetch=None) -> list:
         data = json.loads(body)
     except Exception:
         return []
-    urls = None
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        urls = data[0].get("urls")
-    elif isinstance(data, dict):
-        urls = data.get("urls")
-    if not isinstance(urls, list):
-        return []
-    return [u for u in urls
-            if isinstance(u, str) and u.startswith("http")
-            and u.endswith(".m3u8")]
+    return prefer_api_mirror(data)
 
 
 def episode_url(platform: str, stream_id: str, episode: int) -> str:
     return ("https://v.dramadog.app/hls/%s/%s/ep%d.m3u8"
             % (platform, stream_id, episode))
+
+
+def unwrap_dramadog(drama_url: str, fetch=None, probe=None) -> dict:
+    """Drama page URL -> {status, slug, title, drama_id, mirror_host,
+    episodes:[{episode, playlist_url, referer, status}], notes}.
+
+    Drama page -> (embedded ``v.dramadog.app`` pattern, or
+    ``GET /api/eps/<drama_id>``) -> per-episode ``playlist.m3u8``.
+    The API path prefers the ``v.dramadog.app`` mirror (see
+    ``prefer_api_mirror``) and never hardcodes the rotating mirror
+    host. Every playlist carries ``Referer: https://dramadog.app/``:
+    the episode CDNs are hotlink-gated and answer 403 to a bare probe
+    (measured 2026-11-23), so the referer is part of the answer, not
+    an afterthought.
+
+    `fetch` is (status, body) — the same seam `sync` uses — and
+    `probe` is `probe(url) -> {"ok": ..., "status": ..., "is_playlist":
+    ...}` in the `probe_m3u8` vocabulary. Without a probe the
+    episodes are `unverified` (pattern-derived, both ends unprobed);
+    with one, episode 1 and the last episode carry the probe's
+    verdict and the middle episodes stay `unverified`, exactly the
+    staging rule in `build_record`. A 403 anywhere is `blocked` with
+    a note naming the CF-passing fetch seam — the pages are
+    Cloudflare-gated to plain urllib, and a gate is not a dead title.
+    """
+    notes: list[str] = []
+    if not drama_url or "/drama/" not in drama_url:
+        return {"site": SITE, "url": drama_url, "status": "unknown",
+                "slug": None, "title": None, "drama_id": None,
+                "mirror_host": None, "episodes": [],
+                "notes": ["not a dramadog.app drama URL"]}
+    fetch = fetch or (lambda url: http_get(url, timeout=SITEMAP_TIMEOUT)[0:2])
+    status, html = fetch(drama_url)
+    if status != 200 or not html:
+        result_status = ("dead" if status in (404, 410)
+                         else "blocked" if status in (401, 403, 429)
+                         else "unknown")
+        notes.append(f"drama page HTTP {status}")
+        if status in (401, 403, 429):
+            notes.append("Cloudflare-gated: pass a CF-passing fetcher "
+                         "via fetch= (this module invents no bypass)")
+        return {"site": SITE, "url": drama_url, "status": result_status,
+                "slug": None, "title": None, "drama_id": None,
+                "mirror_host": None, "episodes": [], "notes": notes}
+    page = parse_drama_page(html, drama_url)
+    if page is None:
+        return {"site": SITE, "url": drama_url, "status": "unknown",
+                "slug": None, "title": None, "drama_id": None,
+                "mirror_host": None, "episodes": [],
+                "notes": ["drama page did not parse"]}
+    urls: list[str] = []
+    source = None
+    if page.get("platform") and page.get("stream_id"):
+        source = "pattern"
+        total = min(int(page.get("episodes") or 1), MAX_EPISODES_PER_TITLE)
+        urls = [episode_url(page["platform"], page["stream_id"], n)
+                for n in range(1, total + 1)]
+    elif page.get("drama_id"):
+        source = "api"
+        base = "%s://%s" % urllib.parse.urlsplit(drama_url)[:2]
+        urls = fetch_episode_urls(base, page["drama_id"], fetch)
+        if not urls:
+            notes.append("GET /api/eps/%s returned no episode URLs"
+                         % page["drama_id"])
+    if not urls:
+        if page.get("video_object_url"):
+            notes.append("page carries only a platform VideoObject URL "
+                         "(episode 1); the episode API is the per-episode path")
+        return {"site": SITE, "url": drama_url, "status": "unknown",
+                "slug": page["slug"], "title": page["title"],
+                "drama_id": page.get("drama_id"), "mirror_host": None,
+                "episodes": [], "notes": notes}
+    mirror_host = urllib.parse.urlsplit(urls[0]).netloc or None
+    verdicts: dict[int, str] = {}
+    if probe is not None:
+        for index in (0, len(urls) - 1):
+            try:
+                answer = probe(urls[index])
+            except Exception:
+                answer = {"ok": False, "status": 0, "is_playlist": False}
+            verdicts[index] = ("active" if (answer or {}).get("ok")
+                               else "dead" if (answer or {}).get("status") in (404, 410)
+                               else "blocked" if (answer or {}).get("status") in (401, 403, 429)
+                               else "unverified")
+    episodes = []
+    for n, url in enumerate(urls, start=1):
+        episodes.append({
+            "episode": n, "playlist_url": url, "referer": REFERER,
+            "status": verdicts.get(n - 1, "unverified"),
+        })
+    if verdicts:
+        probed = [verdicts[i] for i in sorted(verdicts)]
+        overall = ("active" if "active" in probed
+                   else "dead" if all(v == "dead" for v in probed)
+                   else "blocked" if all(v == "blocked" for v in probed)
+                   else "unverified")
+    else:
+        overall = "unverified"
+    notes.append("episode URLs from the %s (%s mirror)"
+                 % (("v.dramadog.app pattern" if source == "pattern"
+                    else "/api/eps list"), mirror_host))
+    return {"site": SITE, "url": drama_url, "status": overall,
+            "slug": page["slug"], "title": page["title"],
+            "drama_id": page.get("drama_id"), "mirror_host": mirror_host,
+            "episodes": episodes, "notes": notes}
 
 
 def build_record(page: dict, probe=None) -> dict | None:

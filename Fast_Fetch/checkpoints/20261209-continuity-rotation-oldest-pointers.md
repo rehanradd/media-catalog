@@ -73,3 +73,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Doodstream wf/ws mirrors — `checkpoints/20261209-doodstream-hosts-wf-ws.md`.
 - **2026-12-08:** Phase 3 prepare — `checkpoints/20261208-prepare-phase3.md`.
 - **2026-12-08:** Uploadever unwrapper + ParkLogic + domain re-discovery — `checkpoints/20261208-uploadever-unwrapper-parklogic.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the Dramadog resolver session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** vCloud pixeldrain.dev fix — `checkpoints/20261209-vcloud-pixeldrain-dev.md`.
+- **2026-12-09:** bfdl.link resolver — `checkpoints/20261209-bfdl-resolver.md`.
+- **2026-12-09:** MediaFire resolver — `checkpoints/20261209-mediafire-resolver.md`.

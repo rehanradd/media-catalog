@@ -438,6 +438,112 @@ class TestEpisodeApi(unittest.TestCase):
         page["episode_urls"] = []
         self.assertIsNone(dd.build_record(page, probe=probe_all_ok))
 
+    def test_the_app_mirror_wins_over_the_rotating_mirror(self):
+        # Live 2026-12-09 (/api/eps/21726): the rotating xyz mirror is
+        # listed first and its manifests are Cloudflare-gated even for a
+        # headless browser; the v.dramadog.app mirror verifies. The
+        # resolver must pick the app mirror by host, never by position.
+        xyz = ["https://v.73920583.xyz/pk/2772/e%03d/playlist.m3u8" % i
+               for i in range(1, 52)]
+        app = ["https://v.dramadog.app/hls/blinkdrama/11302/ep%d.m3u8" % i
+               for i in range(1, 52)]
+        payload = json.dumps([{"host": "v.73920583.xyz", "urls": xyz},
+                              {"host": "v.dramadog.app", "urls": app}])
+        self.assertEqual(dd.prefer_api_mirror(json.loads(payload)), app)
+        self.assertEqual(dd.fetch_episode_urls(
+            "https://dramadog.app", "21726",
+            fetch=lambda url: (200, payload)), app)
+        # A single-mirror answer still resolves: the preference is a
+        # preference, not a filter.
+        self.assertEqual(dd.prefer_api_mirror(
+            [{"host": "video-v1.mydramawave.com",
+              "urls": ["https://video-v1.mydramawave.com/x/ep1.m3u8"]}]),
+            ["https://video-v1.mydramawave.com/x/ep1.m3u8"])
+        self.assertEqual(dd.prefer_api_mirror([]), [])
+        self.assertEqual(dd.prefer_api_mirror(
+            {"host": "v.dramadog.app",
+             "urls": ["https://v.dramadog.app/hls/a/b/ep1.m3u8"]}),
+            ["https://v.dramadog.app/hls/a/b/ep1.m3u8"])
+
+
+class TestUnwrapDramadog(unittest.TestCase):
+    """Play-time resolver: drama page -> per-episode playlist.m3u8."""
+
+    def test_pattern_path_yields_every_episode_with_the_site_referer(self):
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/drama/after-divorce-my-three-brothers-spoil-me-rotten",
+            fetch=lambda url: (200, DRAMA_HTML))
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["title"],
+                         "After Divorce, My Three Brothers Spoil Me Rotten")
+        self.assertEqual(result["mirror_host"], "v.dramadog.app")
+        self.assertEqual(len(result["episodes"]), 66)
+        self.assertEqual(result["episodes"][0]["playlist_url"],
+                         "https://v.dramadog.app/hls/goodshort/31001925906/ep1.m3u8")
+        self.assertEqual(result["episodes"][65]["playlist_url"],
+                         "https://v.dramadog.app/hls/goodshort/31001925906/ep66.m3u8")
+        self.assertTrue(all(e["referer"] == dd.REFERER
+                            for e in result["episodes"]))
+        self.assertTrue(all(e["status"] == "unverified"
+                            for e in result["episodes"]))
+
+    def test_a_probe_marks_the_first_and_last_episodes_only(self):
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/drama/after-divorce-my-three-brothers-spoil-me-rotten",
+            fetch=lambda url: (200, DRAMA_HTML), probe=probe_all_ok)
+        self.assertEqual(result["status"], "active")
+        self.assertEqual(result["episodes"][0]["status"], "active")
+        self.assertEqual(result["episodes"][65]["status"], "active")
+        self.assertEqual(result["episodes"][32]["status"], "unverified")
+
+    def test_api_path_prefers_the_app_mirror(self):
+        xyz = ["https://v.73920583.xyz/pk/2772/e%03d/playlist.m3u8" % i
+               for i in range(1, 31)]
+        app = ["https://v.dramadog.app/hls/blinkdrama/11302/ep%d.m3u8" % i
+               for i in range(1, 31)]
+        payload = json.dumps([{"host": "v.73920583.xyz", "urls": xyz},
+                              {"host": "v.dramadog.app", "urls": app}])
+
+        def fetch(url):
+            if "/api/eps/" in url:
+                return (200, payload)
+            return (200, DRAMA_HTML_API)
+
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/drama/the-heirs-captive", fetch=fetch)
+        self.assertEqual(result["mirror_host"], "v.dramadog.app")
+        self.assertEqual(len(result["episodes"]), 30)
+        self.assertEqual(result["episodes"][0]["playlist_url"], app[0])
+        self.assertEqual(result["episodes"][29]["playlist_url"], app[29])
+
+    def test_a_cloudflare_gate_is_blocked_not_dead(self):
+        seen = []
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/drama/the-fallen-elf-princess",
+            fetch=lambda url: seen.append(url) or (403, ""))
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["episodes"], [])
+        self.assertTrue(any("CF-passing" in n for n in result["notes"]))
+
+    def test_an_empty_api_answer_is_unknown_not_a_guess(self):
+        def fetch(url):
+            if "/api/eps/" in url:
+                return (200, "[]")
+            return (200, DRAMA_HTML_API)
+
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/drama/the-heirs-captive", fetch=fetch)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["episodes"], [])
+
+    def test_a_non_drama_url_is_refused_without_a_request(self):
+        seen = []
+        result = dd.unwrap_dramadog(
+            "https://dramadog.app/trending",
+            fetch=lambda url: seen.append(url) or (200, ""))
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(seen, [])
+
 
 class TestExportAndSync(unittest.TestCase):
     def _tmp_db(self):
