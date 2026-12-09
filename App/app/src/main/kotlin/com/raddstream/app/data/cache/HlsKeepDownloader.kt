@@ -67,10 +67,14 @@ data class HlsKeepCompletionEvidence(
 
 /**
  * The bridge between [CacheCoordinator] and Media3's [DownloadManager] for
- * HLS keeps (R3 — the MochiTV model).
+ * manifest keeps — HLS (R3 — the MochiTV model) and, since 9 Dec 2026 (G4),
+ * DASH. The two kinds differ only in the request mime (see [enqueue]):
+ * the manager builds a DashDownloader for a DASH manifest and an
+ * HlsDownloader for an HLS playlist, and both write into the same shared
+ * cache ([MediaDownloadCache]) the player reads offline from.
  *
  * One Media3 download per keep, id = the keep's [CacheTaskEntity.sourceKey]:
- * the manager fetches the playlist + segments, retries each segment with
+ * the manager fetches the manifest + segments, retries each segment with
  * backoff, persists its own resume state in its database (the aria2
  * control-file lesson, built in), and reassembles the segments — a completed
  * download plays offline through the shared cache ([MediaDownloadCache]).
@@ -78,7 +82,9 @@ data class HlsKeepCompletionEvidence(
  * What this deliberately does NOT replace: the auto-preview HLS path
  * ([HlsAheadBuffer]) still drives playhead-ahead buffering, and progressive
  * files still go through [AheadFetcher]. Only a user-requested FULL_DOWNLOAD
- * HLS keep goes through here — the row the viewer tapped "keep" on.
+ * manifest keep goes through here — the row the viewer tapped "keep" on.
+ * A DASH preview has no ahead buffer at all (the HLS buffer only parses
+ * m3u8); Media3's own load control buffers ahead while a DASH title plays.
  *
  * Pause is a stop reason, not a delete: [pause] sets
  * [STOP_REASON_USER_PAUSED] on the download (bytes stay in the cache) and
@@ -115,11 +121,17 @@ class HlsKeepDownloader(private val context: Context) {
         }
     }
 
-    /** Enqueue (or resume) the HLS keep for [sourceKey] from [manifestUrl]. */
-    fun enqueue(sourceKey: String, manifestUrl: String): Boolean {
-        val request = DownloadRequest.Builder(sourceKey, android.net.Uri.parse(manifestUrl))
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
-            .build()
+    /**
+     * Enqueue (or resume) the manifest keep for [sourceKey] from [manifestUrl].
+     *
+     * The [mimeType] is what picks the downloader inside Media3's
+     * DownloadManager — APPLICATION_MPD for a DASH manifest (DashDownloader),
+     * APPLICATION_M3U8 for an HLS playlist (HlsDownloader). It must name the
+     * manifest that is actually at the URL: a DASH manifest enqueued with
+     * the HLS mime would be parsed as a playlist and fail (G4, 9 Dec 2026).
+     */
+    fun enqueue(sourceKey: String, manifestUrl: String, mimeType: String = MimeTypes.APPLICATION_M3U8): Boolean {
+        val request = downloadRequestFor(sourceKey, manifestUrl, mimeType)
         return try {
             DownloadService.sendAddDownload(
                 appContext,
@@ -191,13 +203,19 @@ class HlsKeepDownloader(private val context: Context) {
     }
 
     /**
-     * Drive one HLS keep until it completes or fails, polling the manager.
+     * Drive one manifest keep (HLS or DASH) until it completes or fails, polling the manager.
      * Progress reports (downloaded, total) to [onProgress] for the task row.
      * Cancellation stops the Media3 download (bytes kept) and rethrows, so
      * the coordinator's pause/pre-empt keeps its meaning.
+     *
+     * [mimeType] must be the manifest's own mime (see [enqueue]): it is
+     * what the manager's downloader factory keys off, so a DASH keep
+     * driven with the HLS mime would fetch its .mpd through the HLS
+     * downloader and fail.
      */
     suspend fun drive(
         task: CacheTaskEntity,
+        mimeType: String = MimeTypes.APPLICATION_M3U8,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): HlsKeepDriveOutcome {
         val id = task.sourceKey
@@ -206,15 +224,15 @@ class HlsKeepDownloader(private val context: Context) {
             existing == null -> {
                 // Absent from the index — never added, or removed entirely
                 // (Media3 has no STATE_REMOVED; a removed download is gone).
-                if (!enqueue(id, task.currentUrl)) {
-                    return HlsKeepDriveOutcome.Failed("hls_enqueue_failed")
+                if (!enqueue(id, task.currentUrl, mimeType)) {
+                    return HlsKeepDriveOutcome.Failed("manifest_enqueue_failed")
                 }
             }
             existing.state == Download.STATE_FAILED -> {
                 // Re-adding the same id resumes from the segments already in
                 // the cache — a failed download is not a lost download.
-                if (!enqueue(id, task.currentUrl)) {
-                    return HlsKeepDriveOutcome.Failed("hls_enqueue_failed")
+                if (!enqueue(id, task.currentUrl, mimeType)) {
+                    return HlsKeepDriveOutcome.Failed("manifest_enqueue_failed")
                 }
             }
             existing.stopReason != Download.STOP_REASON_NONE -> {
@@ -248,7 +266,7 @@ class HlsKeepDownloader(private val context: Context) {
                     }
                     HlsKeepDownloadState.NOT_STARTED -> {
                         if (++notStartedPolls > MAX_NOT_STARTED_POLLS) {
-                            return HlsKeepDriveOutcome.Failed("hls_enqueue_failed")
+                            return HlsKeepDriveOutcome.Failed("manifest_enqueue_failed")
                         }
                     }
                     else -> {
@@ -303,11 +321,28 @@ class HlsKeepDownloader(private val context: Context) {
             code == GATE_REFUSED_HTTP_STATUS && download.bytesDownloaded == 0L ->
                 HlsKeepDriveOutcome.Gated
             code == 404 || code == 410 || code == 403 -> HlsKeepDriveOutcome.SourceDead
-            else -> HlsKeepDriveOutcome.Failed("hls_failed")
+            else -> HlsKeepDriveOutcome.Failed("manifest_failed")
         }
     }
 
     companion object {
+        /**
+         * The Media3 download request for one manifest keep. Pure, so a
+         * unit test pins the mime without a DownloadManager: the mime is
+         * the whole of the HLS/DASH split — the manager's downloader
+         * factory builds a DashDownloader for APPLICATION_MPD and an
+         * HlsDownloader for APPLICATION_M3U8, so a DASH request carrying
+         * the HLS mime would fetch an .mpd through the wrong downloader.
+         */
+        internal fun downloadRequestFor(
+            sourceKey: String,
+            manifestUrl: String,
+            mimeType: String,
+        ): DownloadRequest =
+            DownloadRequest.Builder(sourceKey, android.net.Uri.parse(manifestUrl))
+                .setMimeType(mimeType)
+                .build()
+
         /** Stop reason for a user-paused keep — any non-zero app reason pauses the download. */
         const val STOP_REASON_USER_PAUSED = 1
 

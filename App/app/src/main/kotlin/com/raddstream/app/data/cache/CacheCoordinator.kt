@@ -1,5 +1,6 @@
 package com.raddstream.app.data.cache
 
+import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -144,8 +145,8 @@ class CacheCoordinator(
             // file must carry. Neither may come from what was true when the job launched.
             task = taskDao.getById(taskId) ?: return
             mode = fetchModeFor(task)
-            val outcome = if (task.linkKind == KIND_HLS) {
-                runHlsPass(task, mode)
+            val outcome = if (task.linkKind == KIND_HLS || task.linkKind == KIND_DASH) {
+                runManifestPass(task, mode)
             } else {
                 val headByte = playheadBytes[taskId] ?: task.verifiedPrefixBytes
                 aheadFetcher.run(task, mode) { headByte }
@@ -276,8 +277,8 @@ class CacheCoordinator(
     }
 
     /**
-     * One HLS pass. A preview fills the window ahead of the playhead and parks; a full
-     * download fetches the whole playlist in one pass, from segment 0. The old code always
+     * One manifest pass. A preview fills the window ahead of the playhead and parks; a full
+     * download fetches the whole manifest in one pass, from segment 0. The old code always
      * started at the playhead and always took 20 segments, so a keep that was never played
      * re-covered segments 0..20 forever and never reached segment 21.
      *
@@ -285,8 +286,16 @@ class CacheCoordinator(
      * ([HlsKeepDownloader]) instead — durable, per-segment resumable, and
      * playable offline from the shared cache. Previews stay on [HlsAheadBuffer]:
      * the ahead window is a partial playlist, not a download.
+     *
+     * 9 Dec 2026 (G4): a DASH task has no ahead buffer — the HLS buffer
+     * only parses m3u8, so feeding it an .mpd would fail the pass forever.
+     * A DASH preview is a no-op (the window is "filled": Media3's own
+     * load control buffers ahead while a DASH title plays, so the engine
+     * has nothing to prefetch), and only a user-requested FULL_DOWNLOAD
+     * drives the Media3 DASH downloader, with the DASH mime so the manager
+     * picks DashDownloader instead of HlsDownloader.
      */
-    private suspend fun runHlsPass(task: CacheTaskEntity, mode: FetchMode): FetchOutcome {
+    private suspend fun runManifestPass(task: CacheTaskEntity, mode: FetchMode): FetchOutcome {
         if (mode == FetchMode.FULL_DOWNLOAD && hlsKeepDownloader != null) {
             // Storage gate, same shape as the progressive path's suspension:
             // a keep that cannot fit must park, not start a download the
@@ -295,8 +304,9 @@ class CacheCoordinator(
             if (task.totalSizeBytes > 0 && storage.osFreeBytes() < task.totalSizeBytes) {
                 return FetchOutcome.STORAGE_SUSPENDED
             }
-            return driveMedia3Hls(task)
+            return driveMedia3Manifest(task)
         }
+        if (task.linkKind == KIND_DASH) return FetchOutcome.WINDOW_FILLED
         val workDir = File(storage.openForWrite(task.sourceKey, task.totalSizeBytes.takeIf { it > 0 }).parentFile, task.sourceKey)
         val result = hlsBuffer.run(
             manifestUrl = task.currentUrl,
@@ -314,16 +324,22 @@ class CacheCoordinator(
     }
 
     /**
-     * Drive one user-requested HLS keep through Media3's DownloadManager.
+     * Drive one user-requested manifest keep (HLS or DASH) through Media3's DownloadManager.
      * Progress lands on the task row as it arrives, so the Downloads list
      * shows a real percent instead of 0-until-done; the final record stamps
-     * the total the playlist actually held. Outcomes map onto the existing
+     * the total the manifest actually held. Outcomes map onto the existing
      * fetch outcomes, so the retry / re-resolve / gate machinery above does
      * not learn a second vocabulary.
+     *
+     * 9 Dec 2026 (G4): the mime is what picks the downloader — the manager
+     * builds a DashDownloader for APPLICATION_MPD and an HlsDownloader for
+     * APPLICATION_M3U8 — so a DASH keep must carry the DASH mime, never the
+     * HLS one. Routing DASH with the HLS mime was the G4 bug in miniature:
+     * the manager would have parsed an .mpd as a playlist and failed.
      */
-    private suspend fun driveMedia3Hls(task: CacheTaskEntity): FetchOutcome {
+    private suspend fun driveMedia3Manifest(task: CacheTaskEntity): FetchOutcome {
         val downloader = hlsKeepDownloader ?: return FetchOutcome.RETRY_LATER
-        return when (val outcome = downloader.drive(task) { downloaded, total ->
+        return when (val outcome = downloader.drive(task, manifestMimeTypeFor(task.linkKind)) { downloaded, total ->
             taskDao.recordProgress(task.id, downloaded, downloaded, total, "", task.currentUrl)
         }) {
             is HlsKeepDriveOutcome.Completed -> {
@@ -644,6 +660,29 @@ class CacheCoordinator(
 
     companion object {
         const val KIND_HLS = "hls_manifest"
+
+        /**
+         * 9 Dec 2026 (G4): the DASH manifest kind. A DASH keep is a
+         * manifest keep exactly like an HLS one — fetched by Media3's
+         * DownloadManager and served back through the shared cache — but
+         * with a DASH manifest and DASH segments, so it needs its own
+         * kind: the HLS ahead buffer only parses m3u8, and the manager
+         * picks its downloader from the request mime (see
+         * [manifestMimeTypeFor]).
+         */
+        const val KIND_DASH = "dash_manifest"
+
+        /**
+         * The Media3 request mime for a manifest kind. The DownloadManager
+         * picks its downloader from it — a DashDownloader for
+         * APPLICATION_MPD, an HlsDownloader for APPLICATION_M3U8 — so
+         * this mapping is the whole of the HLS/DASH keep split at the
+         * fetch layer. Anything that is not a DASH manifest is an HLS
+         * one here: only the two manifest kinds ever reach this function.
+         */
+        internal fun manifestMimeTypeFor(linkKind: String): String =
+            if (linkKind == KIND_DASH) MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8
+
         const val AHEAD_SEGMENTS = 20
         const val MAX_RERESOLVES = 2
         const val DEFAULT_UNKNOWN_REMAINING = 64L * 1024 * 1024

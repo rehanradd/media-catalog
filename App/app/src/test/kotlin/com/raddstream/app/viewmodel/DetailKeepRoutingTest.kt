@@ -635,13 +635,17 @@ class DetailKeepRoutingTest {
     }
 
     @Test
-    fun `a playing dash handle routes to the keep engine`() {
+    fun `a playing dash handle routes to the dash keep engine`() {
         val choice = playingKeepChoice(
             handle = "8012672",
             playback = playingHlsPlayback("8012672").copy(protocol = "dash"),
             facts = rungFacts,
         )
-        assertEquals(KeepTarget.EngineHls, choice?.target)
+        // 9 Dec 2026 (G4): DASH is its own engine target — the old test
+        // pinned the bug (EngineHls, which only parses m3u8).
+        assertEquals(KeepTarget.EngineDash, choice?.target)
+        // The engine has no retry failover: no backup rides along.
+        assertEquals(emptyList<String>(), choice?.remainingBackups)
     }
 
     @Test
@@ -660,5 +664,134 @@ class DetailKeepRoutingTest {
             facts = PlayingRungFacts(sizeBytes = 1_157L, decrypt = null),
         )
         assertEquals(KeepTarget.EngineHls, choice?.target)
+    }
+
+    // ── 9 Dec 2026 (G4): DASH is its own engine target ───────────────────
+    //
+    // The old routing table sent protocol "dash" to EngineHls, and the
+    // keep engine only parses m3u8 — a DASH link that played routed into
+    // a keep path that could not fetch it. DASH now routes to EngineDash
+    // at every layer: the playing-handle fast path, the descriptor rule,
+    // and the backup-substitution decision.
+
+    private fun playingDashPlayback(handle: String) = PlaybackInfo(
+        streamId = handle,
+        protocol = "dash",
+        mimeType = "application/dash+xml",
+        kind = "dash_manifest",
+        resumable = true,
+    )
+
+    private fun dashMeta(handle: String) = StreamResponse(
+        success = true,
+        streamHandle = handle,
+        kind = "dash_manifest",
+        mimeType = "application/dash+xml",
+        fileSizeBytes = 2_048L,
+    )
+
+    @Test
+    fun `dash mime goes to the dash keep engine`() {
+        assertEquals(KeepTarget.EngineDash, keepTargetFor("application/dash+xml"))
+        assertEquals(KeepTarget.EngineDash, keepTargetFor("APPLICATION/DASH+XML"))
+    }
+
+    @Test
+    fun `dash kind goes to the dash keep engine`() {
+        assertEquals(KeepTarget.EngineDash, keepTargetFor(null, "dash", null))
+        assertEquals(KeepTarget.EngineDash, keepTargetFor(null, "dash_manifest", null))
+    }
+
+    @Test
+    fun `dash mime with a playlist sized total goes to the dash engine whatever kind says`() {
+        // The 1-21 non-determinism, DASH edition: a live resolve names
+        // the method ("url"), so mime + size decide before the file-kind
+        // short-circuit — exactly like the HLS rule above it.
+        assertEquals(
+            KeepTarget.EngineDash,
+            keepTargetFor("application/dash+xml", "url", 2_048L),
+        )
+        assertEquals(
+            KeepTarget.EngineDash,
+            keepTargetFor("application/dash+xml", null, 2_048L),
+        )
+    }
+
+    @Test
+    fun `dash mime with a file kind or a file size stays a device file`() {
+        // The 1-20 rule, DASH edition: a file stays a device file even
+        // when the mime says dash, and a manifest is never that large.
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/dash+xml", "file", null))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/dash+xml", "url", null))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/dash+xml", null, 1_045_590_762L))
+        assertEquals(KeepTarget.DeviceFile, keepTargetFor("application/dash+xml", "dash_manifest", 1_045_590_762L))
+    }
+
+    @Test
+    fun `a playing dash handle needs no resolve and carries its descriptor`() {
+        val choice = playingKeepChoice(
+            handle = "8012672",
+            playback = playingDashPlayback("8012672"),
+            facts = rungFacts,
+            backupHandles = listOf("4737"),
+        )
+        assertEquals("8012672", choice?.handle)
+        assertEquals(KeepTarget.EngineDash, choice?.target)
+        assertEquals(emptyList<String>(), choice?.remainingBackups)
+        val meta = choice?.meta
+        assertEquals("8012672", meta?.streamId)
+        assertEquals("dash_manifest", meta?.kind)
+        assertEquals("application/dash+xml", meta?.mimeType)
+    }
+
+    @Test
+    fun `a playing dash kind with no protocol still routes to the dash engine`() {
+        // The protocol is the primary signal, but the descriptor's own
+        // kind + mime must route a DASH play even when it is absent.
+        val choice = playingKeepChoice(
+            handle = "8012672",
+            playback = PlaybackInfo(
+                streamId = "8012672",
+                protocol = null,
+                mimeType = "application/dash+xml",
+                kind = "dash_manifest",
+                resumable = true,
+            ),
+            facts = PlayingRungFacts(sizeBytes = 2_048L, decrypt = null),
+        )
+        assertEquals(KeepTarget.EngineDash, choice?.target)
+    }
+
+    @Test
+    fun `a dash primary with a file backup substitutes the file handle`() {
+        // Same substitution as the HLS primary: a file runner-up wins
+        // the download and lands in MediaStore.
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = dashMeta("8012672"),
+            backups = listOf("8012674" to fileMeta("8012674")),
+        )
+        assertEquals("8012674", choice.handle)
+        assertEquals(KeepTarget.DeviceFile, choice.target)
+    }
+
+    @Test
+    fun `a dash primary with no file backup stays on the dash engine`() {
+        val choice = chooseKeepDownload(
+            primaryHandle = "8012672",
+            primaryMeta = dashMeta("8012672"),
+            backups = listOf("8012673" to dashMeta("8012673")),
+        )
+        assertEquals("8012672", choice.handle)
+        assertEquals(KeepTarget.EngineDash, choice.target)
+        assertEquals(emptyList<String>(), choice.remainingBackups)
+        assertFalse(choice.primaryResolveFailed)
+    }
+
+    @Test
+    fun `an engine target covers hls and dash but not a device file`() {
+        assertTrue(KeepTarget.EngineHls.isEngine)
+        assertTrue(KeepTarget.EngineDash.isEngine)
+        assertFalse(KeepTarget.DeviceFile.isEngine)
     }
 }

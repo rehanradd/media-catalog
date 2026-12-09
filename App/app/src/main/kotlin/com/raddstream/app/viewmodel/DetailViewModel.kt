@@ -2479,8 +2479,8 @@ class DetailViewModel @Inject constructor(
                 // that resolves to a file, so the episode lands in
                 // MediaStore instead of the keep engine.
                 val choice = resolveKeepChoice(option.streamId, option.backupHandles)
-                if (choice.target == KeepTarget.EngineHls) {
-                    // Data Saver mode (Dec 2026): an HLS episode still
+                if (choice.target.isEngine) {
+                    // Data Saver mode (Dec 2026): a manifest episode still
                     // refuses on mobile data — the engine has no deferral.
                     if (deferring) {
                         refused++
@@ -3467,7 +3467,7 @@ class DetailViewModel @Inject constructor(
         } else {
             KeepTarget.DeviceFile
         }
-        if (primaryTarget != KeepTarget.EngineHls) {
+        if (!primaryTarget.isEngine) {
             // A resumable file primary stands: every runner-up rides along,
             // untried, for the device-file path's retry failover (the batch
             // path passed them to enqueue before 1-21, and still does).
@@ -3524,13 +3524,13 @@ class DetailViewModel @Inject constructor(
         // change while the metadata ask is in flight, and the start is the
         // moment the bytes would actually begin.
         // Data Saver mode (Dec 2026): Wi-Fi preference — the gate is now
-        // target-aware. An HLS keep (engine) still refuses on mobile data
+        // target-aware. A manifest keep (HLS or DASH, engine) still refuses on mobile data
         // (the engine has no deferral — it would fetch the bytes now). A
         // device-file keep proceeds: the download service defers it to
         // Wi-Fi, so the viewer hears "will download on Wi-Fi" and the
         // row waits in Downloads instead of refusing.
         if (DataSaver.wifiOnlyBlocks(wifiOnlyDownloads, onWifi)) {
-            if (pending.target == KeepTarget.EngineHls) {
+            if (pending.target.isEngine) {
                 _uiState.update {
                     it.copy(actionMessage = "Wi-Fi only is on — connect to Wi-Fi to download this title. You can change it in Settings.")
                 }
@@ -3541,7 +3541,7 @@ class DetailViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            if (pending.target == KeepTarget.EngineHls) {
+            if (pending.target.isEngine) {
                 keepViaEngine(pending.handle, pending.printLabel, pending.title, pending.sizeBytes, pending.resumable)
                 return@launch
             }
@@ -3714,7 +3714,7 @@ class DetailViewModel @Inject constructor(
             // file_size as the keep's total — it is the manifest's size (the
             // Doraemon 720p playlist was 1,157 bytes), and the row would read
             // "1 KB" on a 1.2 GB keep. Leave it unknown; the drive stamps the
-            // real total at completion (see driveMedia3Hls).
+            // real total at completion (see driveMedia3Manifest).
             expectedTotalBytes = sizeBytes?.takeIf { it > 0 && !KeepIdentity.isPlaylistSized(it) },
             resumable = resumable,
             printLabel = printLabel,
@@ -5031,7 +5031,7 @@ internal fun chooseKeepDownload(
         KeepTarget.DeviceFile
     }
     val primaryFailed = primaryMeta == null
-    if (primaryTarget != KeepTarget.EngineHls) {
+    if (!primaryTarget.isEngine) {
         // 7 Dec 2026 (build 2817): a file primary that cannot resume yields
         // to a resumable runner-up. The 720p copy's upstream ignores Range,
         // so a pause restarts the whole download from zero; a resumable
@@ -5083,7 +5083,7 @@ internal fun chooseKeepDownload(
     }
     return KeepDownloadChoice(
         handle = primaryHandle,
-        target = KeepTarget.EngineHls,
+        target = primaryTarget,
         sizeBytes = primaryMeta?.fileSizeBytes?.takeIf { it > 0 },
         resumable = primaryMeta?.resumable ?: false,
         remainingBackups = emptyList(),
@@ -5092,8 +5092,22 @@ internal fun chooseKeepDownload(
     )
 }
 
-/** Which download system owns a copy. */
-enum class KeepTarget { DeviceFile, EngineHls }
+/**
+ * Which download system owns a copy.
+ *
+ * 9 Dec 2026 (G4): DASH is its own engine target, never an HLS alias.
+ * The old table routed protocol "dash" to [EngineHls], and the keep
+ * engine only parses m3u8 — so a DASH link that played routed into a
+ * keep path that could not fetch it. A DASH keep now rides the Media3
+ * DASH downloader (see CacheCoordinator.KIND_DASH); the two manifest
+ * targets share the engine shape (no retry failover, no device file),
+ * which [isEngine] names at the call sites.
+ */
+enum class KeepTarget { DeviceFile, EngineHls, EngineDash }
+
+/** True when the target is a manifest keep on the engine (HLS or DASH), not a device file. */
+internal val KeepTarget.isEngine: Boolean
+    get() = this == KeepTarget.EngineHls || this == KeepTarget.EngineDash
 
 /**
  * Reuse-proven-play-link (Dec 2026): the rung facts a Download tap
@@ -5142,7 +5156,11 @@ internal fun playingKeepChoice(
     // fast path stands down and the normal resolve fetches them.
     if (!known.decrypt.isNullOrBlank()) return null
     val target = when (playing.protocol?.lowercase()) {
-        "hls", "dash" -> KeepTarget.EngineHls
+        // 9 Dec 2026 (G4): DASH is its own engine target. The old
+        // `"hls", "dash" -> EngineHls` arm routed a playing DASH link
+        // into the HLS keep path, which only parses m3u8.
+        "hls" -> KeepTarget.EngineHls
+        "dash" -> KeepTarget.EngineDash
         else -> keepTargetFor(playing.mimeType, playing.kind, known.sizeBytes)
     }
     val meta = StreamResponse(
@@ -5158,7 +5176,7 @@ internal fun playingKeepChoice(
         target = target,
         sizeBytes = known.sizeBytes?.takeIf { it > 0 },
         resumable = playing.resumable,
-        remainingBackups = if (target == KeepTarget.EngineHls) emptyList() else backupHandles,
+        remainingBackups = if (target.isEngine) emptyList() else backupHandles,
         primaryResolveFailed = false,
         meta = meta,
     )
@@ -5167,19 +5185,20 @@ internal fun playingKeepChoice(
 /**
  * Which download system owns a copy, from its resolved descriptor — not its mime alone.
  * (1-20: a mime-only rule routed a file link with an mpegurl mime to the keep engine.)
- * A segmented playlist goes to the keep engine, which fetches segments; everything else stays
+ * A segmented playlist goes to the keep engine, which fetches segments; a DASH manifest
+ * goes to the keep engine's DASH path (G4); everything else stays
  * a device file. The rule is the engine's own [KeepIdentity.linkKindFor], so the
- * detail screen and the engine can never disagree about what HLS is.
+ * detail screen and the engine can never disagree about what HLS — or DASH — is.
  */
 internal fun keepTargetFor(
     mimeType: String?,
     kind: String? = null,
     fileSizeBytes: Long? = null,
 ): KeepTarget =
-    if (KeepIdentity.linkKindFor(mimeType, null, kind, fileSizeBytes) == CacheCoordinator.KIND_HLS) {
-        KeepTarget.EngineHls
-    } else {
-        KeepTarget.DeviceFile
+    when (KeepIdentity.linkKindFor(mimeType, null, kind, fileSizeBytes)) {
+        CacheCoordinator.KIND_HLS -> KeepTarget.EngineHls
+        CacheCoordinator.KIND_DASH -> KeepTarget.EngineDash
+        else -> KeepTarget.DeviceFile
     }
 
 /**

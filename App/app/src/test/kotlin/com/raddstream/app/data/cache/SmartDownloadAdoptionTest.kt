@@ -150,6 +150,14 @@ class SmartDownloadAdoptionTest {
     }
 
     @Test
+    fun `dash task never reuses`() = runBlocking {
+        // 9 Dec 2026 (G4): a DASH keep has no single file to adopt either —
+        // its bytes are manifest + segments in the shared Media3 cache.
+        val decision = adoption(task(linkKind = CacheCoordinator.KIND_DASH)).decide(handle, "720p")
+        assertEquals(ReuseDecision.NoReuse, decision)
+    }
+
+    @Test
     fun `no task means no reuse`() = runBlocking {
         val decision = adoption(task = null).decide(handle, "720p")
         assertEquals(ReuseDecision.NoReuse, decision)

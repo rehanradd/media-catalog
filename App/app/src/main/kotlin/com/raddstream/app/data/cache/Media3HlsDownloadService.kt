@@ -12,14 +12,16 @@ import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import com.raddstream.app.R
 
 /**
- * The foreground service behind Media3 HLS keeps (R3).
+ * The foreground service behind Media3 manifest keeps (R3 — HLS, and DASH since G4).
  *
  * Media3's [DownloadService] is the standard shell around a
- * [DownloadManager]: it keeps HLS keeps downloading while the app is
+ * [DownloadManager]: it keeps manifest keeps downloading while the app is
  * backgrounded, shows one progress notification, and owns the manager's
  * lifecycle for the process. It is instantiated by the system (no-arg
  * constructor), so it reads the manager from the process singleton
  * ([MediaDownloadCache]) — the Media3-endorsed pattern — rather than Hilt.
+ * The service itself is manifest-kind-agnostic: the manager picks the
+ * HLS or DASH downloader from each download request's mime type.
  *
  * [getScheduler] returns null on purpose: downloads resume when the app
  * next runs, because [CacheCoordinator] re-drives every unfinished keep on

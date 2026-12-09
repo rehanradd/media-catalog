@@ -242,8 +242,12 @@ class SmartDownloadsRunner @Inject constructor(
 
     /**
      * One candidate, through the same routing the season-keep flow
-     * uses: resolve the handle, HLS goes to the engine, anything else
-     * goes to the device file downloader.
+     * uses: resolve the handle, a manifest (HLS or DASH) goes to the
+     * engine, anything else goes to the device file downloader.
+     *
+     * 9 Dec 2026 (G4): DASH is a manifest kind, not a file — routing it
+     * to the device-file path would hand the .mpd to the mime gate,
+     * which refuses it. The engine keep is the DASH path.
      *
      * D10: [posterUrl] is the series' own poster from the detail this pass
      * already fetched — it rides to the device-file row so Smart Downloads
@@ -264,7 +268,8 @@ class SmartDownloadsRunner @Inject constructor(
         val resolved = runCatching { catalogRepository.resolveStream(candidate.handle) }.getOrNull()
             ?: return SeriesOutcome.Skipped
         if (!resolved.success) return SeriesOutcome.Skipped
-        return if (KeepIdentity.linkKindFor(resolved.mimeType, null, resolved.kind, resolved.fileSizeBytes) == CacheCoordinator.KIND_HLS) {
+        val linkKind = KeepIdentity.linkKindFor(resolved.mimeType, null, resolved.kind, resolved.fileSizeBytes)
+        return if (linkKind == CacheCoordinator.KIND_HLS || linkKind == CacheCoordinator.KIND_DASH) {
             when (val outcome = cacheRepository.keepAuto(
                 handle = candidate.handle,
                 title = rowTitle,

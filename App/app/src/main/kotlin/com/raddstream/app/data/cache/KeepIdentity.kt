@@ -71,9 +71,11 @@ object KeepIdentity {
     }
 
     /**
-     * Map a resolved descriptor onto the engine's two fetch branches. Only the exact HLS
-     * [CacheCoordinator.KIND_HLS] value routes to the segment buffer; everything else is treated
-     * as a progressive byte-range file. Unknown or absent types are progressive, the safe default.
+     * Map a resolved descriptor onto the engine's fetch branches. Only the exact HLS
+     * [CacheCoordinator.KIND_HLS] value routes to the segment buffer, and only the exact DASH
+     * [CacheCoordinator.KIND_DASH] value routes to the Media3 DASH downloader; everything else is
+     * treated as a progressive byte-range file. Unknown or absent types are progressive, the safe
+     * default.
      *
      * 3 Dec 2026 (inventory 1-20): a mime alone cannot decide this. The redirector can answer a
      * file link with an mpegurl mime — the Doraemon 720p tap resolved to a playlist link whose
@@ -86,6 +88,12 @@ object KeepIdentity {
      * kind with a file-sized total), the device-file path wins: it has the completion gates,
      * and a file-kind resolve with an mpegurl mime is honestly refused there instead of
      * silently becoming a fake download.
+     *
+     * 9 Dec 2026 (G4): the same shape holds for DASH, and the old code had no DASH branch at
+     * all — a DASH descriptor fell through to progressive, so a DASH keep fetched an .mpd
+     * manifest as if it were a byte-range file. A genuine DASH manifest (dash mime, .mpd URL,
+     * kind "dash"/"dash_manifest") now routes to KIND_DASH, with the same file-signal guards:
+     * a manifest is text and never reaches [PLAYLIST_SIZE_CEILING_BYTES].
      */
     fun linkKindFor(
         mimeType: String?,
@@ -109,9 +117,20 @@ object KeepIdentity {
         val playlistSizedManifest = isPlaylistSized(fileSizeBytes) &&
             (mime.contains("mpegurl") || mime.contains("mp2t") || urlPath.contains(".m3u8"))
         if (playlistSizedManifest) return CacheCoordinator.KIND_HLS
+        // 9 Dec 2026 (G4): the DASH twin of the rule above — a playlist-sized
+        // total with a DASH mime or .mpd URL is a manifest, never a title,
+        // whatever `kind` says (a live resolve names the method "url").
+        val dashSizedManifest = isPlaylistSized(fileSizeBytes) &&
+            (mime.contains("dash") || urlPath.contains(".mpd"))
+        if (dashSizedManifest) return CacheCoordinator.KIND_DASH
         val namesAFile = descriptorKind in FILE_KINDS ||
             (fileSizeBytes != null && fileSizeBytes >= PLAYLIST_SIZE_CEILING_BYTES)
         if (namesAFile) return KIND_PROGRESSIVE
+        // 9 Dec 2026 (G4): a DASH kind, DASH mime, or .mpd URL names a
+        // manifest — never an HLS alias, never a progressive file.
+        val dash = descriptorKind == KIND_DASH_MANIFEST || descriptorKind == "dash" ||
+            mime.contains("dash") || urlPath.contains(".mpd")
+        if (dash) return CacheCoordinator.KIND_DASH
         val hls = descriptorKind == KIND_PLAYLIST ||
             mime.contains("mpegurl") || mime.contains("vnd.apple.mpegurl") || urlPath.contains(".m3u8")
         return if (hls) CacheCoordinator.KIND_HLS else KIND_PROGRESSIVE
@@ -131,6 +150,9 @@ object KeepIdentity {
 
     /** The descriptor kind for a genuine playlist link. */
     const val KIND_PLAYLIST = "playlist"
+
+    /** The descriptor kind for a genuine DASH manifest link (the server's own classification). */
+    const val KIND_DASH_MANIFEST = "dash_manifest"
 
     /** Descriptor kinds that name a single file (the server's own classification). */
     val FILE_KINDS = setOf("file", "url", "direct", "resolve", "download", "external")

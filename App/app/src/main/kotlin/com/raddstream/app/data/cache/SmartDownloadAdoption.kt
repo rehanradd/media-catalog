@@ -41,7 +41,8 @@ class SmartDownloadAdoption(
      *
      * 1. Blank handle → [ReuseDecision.NoReuse].
      * 2. No cache task for the handle → [ReuseDecision.NoReuse].
-     * 3. HLS task → [ReuseDecision.NoReuse] (downloads refuse HLS anyway).
+     * 3. HLS or DASH task → [ReuseDecision.NoReuse] (downloads refuse
+     *    manifests anyway — a manifest keep has no single file to adopt).
      * 4. The task's print label is non-blank and differs from the requested
      *    one → [ReuseDecision.QualityMismatch]. Different qualities are
      *    different handles, so this is normally unreachable — defense in
@@ -56,7 +57,7 @@ class SmartDownloadAdoption(
         if (handle.isBlank()) return ReuseDecision.NoReuse
         val sourceKey = KeepIdentity.sourceKeyFor(handle)
         val task = taskDao.getBySourceKey(sourceKey) ?: return ReuseDecision.NoReuse
-        if (task.linkKind == CacheCoordinator.KIND_HLS) return ReuseDecision.NoReuse
+        if (task.linkKind == CacheCoordinator.KIND_HLS || task.linkKind == CacheCoordinator.KIND_DASH) return ReuseDecision.NoReuse
         val watchedLabel = task.printLabel.trim()
         if (watchedLabel.isNotEmpty() && watchedLabel != printLabel.trim()) {
             return ReuseDecision.QualityMismatch(watchedLabel)

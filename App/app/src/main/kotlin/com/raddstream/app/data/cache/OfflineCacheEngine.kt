@@ -228,12 +228,17 @@ class OfflineCacheEngine @Inject constructor(
      * Serve one kept work to the player — complete when it is complete, and
      * up to its verified prefix when it is not.
      *
-     * R3: a completed Media3 HLS keep does not go through the loopback proxy
+     * R3: a completed Media3 manifest keep (HLS or DASH) does not go through the loopback proxy
      * at all — there is no single file to serve. The player opens the
      * manifest URL the manager fetched, and the shared cache serves its
      * segments offline ([MediaDownloadCache.playbackFactory]). The URL
      * returned is the manager's own request URI, not the task row's
      * possibly re-resolved `currentUrl`: the cache keyed on the former.
+     *
+     * 9 Dec 2026 (G4): a DASH keep serves exactly like an HLS one — the
+     * player opens the .mpd URL and Media3's cache serves the segments.
+     * The play path already declares DASH from the bundle's protocol
+     * (PlaybackMediaItemFactory), so nothing here needs to know the mime.
      *
      * Session 123 (SU-1): this used to answer null for anything but a
      * committed file, so a download interrupted by a dead server was
@@ -246,7 +251,7 @@ class OfflineCacheEngine @Inject constructor(
      */
     private suspend fun serveUri(sourceKey: String): String? {
         val task = taskDao.getBySourceKey(sourceKey)
-        if (task != null && task.linkKind == CacheCoordinator.KIND_HLS) {
+        if (task != null && (task.linkKind == CacheCoordinator.KIND_HLS || task.linkKind == CacheCoordinator.KIND_DASH)) {
             val indexComplete = hlsKeepDownloader?.isComplete(sourceKey) == true
             val rowComplete = task.stateEnum == CacheTaskState.COMPLETED
             if (indexComplete || rowComplete) {
@@ -262,7 +267,7 @@ class OfflineCacheEngine @Inject constructor(
             // the entry or the Room row never reached COMPLETED — a bare
             // null cannot. (Progressive keeps take the file path below
             // without logging: that is their normal route, not a failure.)
-            Log.d(TAG, "HLS keep not servable: indexComplete=$indexComplete, rowComplete=$rowComplete")
+            Log.d(TAG, "Manifest keep not servable: kind=${task.linkKind}, indexComplete=$indexComplete, rowComplete=$rowComplete")
         }
         val files = fileDao.getBySourceKey(sourceKey)
         return when (val choice = selectServeFile(files)) {
@@ -386,8 +391,9 @@ class OfflineCacheEngine @Inject constructor(
 
     private suspend fun hasCommittedFile(sourceKey: String): Boolean =
         fileDao.getBySourceKey(sourceKey).any { it.isComplete && !it.isTemporary } ||
-            // R3: a completed Media3 HLS keep has no file row — its bytes live
-            // in the shared cache — but it is committed all the same.
+            // R3: a completed Media3 manifest keep (HLS, and DASH since G4)
+            // has no file row — its bytes live in the shared cache — but it
+            // is committed all the same.
             (hlsKeepDownloader?.isComplete(sourceKey) == true)
 
     private fun CacheSessionKey.sourceKeyOrNull(): String? =
@@ -434,15 +440,19 @@ class OfflineCacheEngine @Inject constructor(
 }
 
 /**
- * The address an HLS keep plays through (3 Dec 2026, inventory 1-21),
+ * The address a manifest keep plays through (3 Dec 2026, inventory 1-21),
  * pure so a unit test pins it without a DownloadManager. A completed HLS
- * keep serves its manifest URL: the manager's request URI when the index
+ * or DASH keep serves its manifest URL: the manager's request URI when the index
  * still has it, else the redirector URL rebuilt from the task's own
  * handle, else the task row's own URL. "Complete" is the Media3 index OR
  * the durable Room row — the index entry can be lost across a service
  * restart while the row still says COMPLETED, and a keep that finished is
  * still a keep. A blank address is no address: the next candidate is
  * tried instead of opening the player on an empty string.
+ *
+ * 9 Dec 2026 (G4): the helper is kind-agnostic across the two manifest
+ * kinds — the name still says HLS because the tests and the serve path
+ * already call it that, but a DASH task takes the identical branch.
  */
 internal fun hlsServeUrl(
     task: CacheTaskEntity,
@@ -450,7 +460,7 @@ internal fun hlsServeUrl(
     manifestUrl: String?,
     redirectorUrl: String?,
 ): String? {
-    if (task.linkKind != CacheCoordinator.KIND_HLS) return null
+    if (task.linkKind != CacheCoordinator.KIND_HLS && task.linkKind != CacheCoordinator.KIND_DASH) return null
     if (!isComplete && task.stateEnum != CacheTaskState.COMPLETED) return null
     return manifestUrl?.takeIf { it.isNotBlank() }
         ?: redirectorUrl?.takeIf { it.isNotBlank() }

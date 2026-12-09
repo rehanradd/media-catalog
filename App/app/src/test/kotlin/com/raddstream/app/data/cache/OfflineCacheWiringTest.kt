@@ -504,6 +504,65 @@ class OfflineCacheWiringTest {
         )
     }
 
+    // ── 9 Dec 2026 (G4): DASH is its own engine kind ─────────────────────
+    //
+    // A DASH descriptor used to fall through to progressive — the keep
+    // then fetched an .mpd manifest as if it were a byte-range file.
+    // It now routes to KIND_DASH, with the same file-signal guards as
+    // HLS: a file kind or a file-sized total still names a file.
+
+    @Test
+    fun `linkKindFor routes a dash manifest to the dash kind`() {
+        assertEquals(
+            CacheCoordinator.KIND_DASH,
+            KeepIdentity.linkKindFor("application/dash+xml", null, "dash_manifest", 2_048L),
+        )
+        assertEquals(
+            CacheCoordinator.KIND_DASH,
+            KeepIdentity.linkKindFor("application/dash+xml", null, "dash", null),
+        )
+        // A live resolve names the method ("url") — mime + size decide.
+        assertEquals(
+            CacheCoordinator.KIND_DASH,
+            KeepIdentity.linkKindFor("application/dash+xml", null, "url", 2_048L),
+        )
+        // An .mpd URL names a manifest even with no mime at all.
+        assertEquals(
+            CacheCoordinator.KIND_DASH,
+            KeepIdentity.linkKindFor(null, "https://example.test/title/manifest.mpd", "url", 2_048L),
+        )
+    }
+
+    @Test
+    fun `linkKindFor with a file kind stays progressive even for a dash mime`() {
+        assertEquals(
+            KeepIdentity.KIND_PROGRESSIVE,
+            KeepIdentity.linkKindFor("application/dash+xml", null, "file", null),
+        )
+        assertEquals(
+            KeepIdentity.KIND_PROGRESSIVE,
+            KeepIdentity.linkKindFor("application/dash+xml", null, null, 1_045_590_762L),
+        )
+        // A dash kind with a file-sized total is contradictory data — the
+        // content is a file, so the device-file path wins.
+        assertEquals(
+            KeepIdentity.KIND_PROGRESSIVE,
+            KeepIdentity.linkKindFor("application/dash+xml", null, "dash_manifest", 1_045_590_762L),
+        )
+    }
+
+    @Test
+    fun `manifestMimeTypeFor picks the dash downloader for a dash kind`() {
+        assertEquals(
+            "application/dash+xml",
+            CacheCoordinator.manifestMimeTypeFor(CacheCoordinator.KIND_DASH),
+        )
+        assertEquals(
+            "application/x-mpegURL",
+            CacheCoordinator.manifestMimeTypeFor(CacheCoordinator.KIND_HLS),
+        )
+    }
+
     // ── 3 Dec 2026 (inventory 1-21): the serveUri HLS fallback ─────────
     //
     // serveUri hands the player the manifest URL for a completed HLS
@@ -594,6 +653,52 @@ class OfflineCacheWiringTest {
                 manifestUrl = "",
                 redirectorUrl = "https://raddstream.duckdns.org/api/v1/stream?id=8012672",
             ),
+        )
+    }
+
+    // ── 9 Dec 2026 (G4): a completed DASH keep serves its manifest too ───
+    //
+    // The serve helper is kind-agnostic across the two manifest kinds: a
+    // DASH keep plays through the .mpd URL the manager fetched, and the
+    // shared cache serves its segments — the same branch as HLS.
+
+    private fun dashTask(
+        handle: String,
+        state: CacheTaskState,
+        url: String = "https://raddstream.duckdns.org/api/v1/stream?id=$handle",
+    ) = CacheTaskEntity(
+        id = 1L,
+        sourceKey = KeepIdentity.sourceKeyFor(handle),
+        releaseId = KeepIdentity.KEEP_RELEASE_ID,
+        linkKind = CacheCoordinator.KIND_DASH,
+        currentUrl = url,
+        resourceId = handle,
+        state = state.name,
+    )
+
+    @Test
+    fun `a completed DASH keep serves its manifest URL`() {
+        val task = dashTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            "https://example.test/manifest.mpd",
+            hlsServeUrl(task, isComplete = true, manifestUrl = "https://example.test/manifest.mpd", redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `a row-completed DASH keep serves its own URL when the index entry is gone`() {
+        val task = dashTask("8012672", CacheTaskState.COMPLETED)
+        assertEquals(
+            task.currentUrl,
+            hlsServeUrl(task, isComplete = false, manifestUrl = null, redirectorUrl = null),
+        )
+    }
+
+    @Test
+    fun `an incomplete DASH keep with an unfinished row serves nothing`() {
+        val task = dashTask("8012672", CacheTaskState.LOADING)
+        assertNull(
+            hlsServeUrl(task, isComplete = false, manifestUrl = "https://example.test/manifest.mpd", redirectorUrl = null),
         )
     }
 
