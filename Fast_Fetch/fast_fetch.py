@@ -5755,7 +5755,7 @@ _DIRECT_MEDIA_MARKERS = ("pixeldrain.com/api/file/",)
 #: hides. Returning one of these as a "stream" is what this pair of helpers is
 #: here to prevent.
 _BRIDGE_HOST_MARKERS = (
-    "nexdrive", "vega-city", "vcloud", "vegadrive", "linkszilla", "greenmotors",
+    "nexdrive", "vega-city", "joya9links", "vcloud", "vegadrive", "linkszilla", "greenmotors",
     "mobilejsr", "10moviesz",
     # Both packer hosts answer with an HTML page that holds a signed media URL;
     # only `importers/host_resolvers.py` may turn one into a stream, and a failed
@@ -5830,6 +5830,11 @@ def is_bridge_url(url: str) -> bool:
         # `/file/<id>` is the redirect shell `unwrap_hubcdn` decodes,
         # `/dl/` is its redirect target — neither serves bytes, so every
         # URL on either host is a bridge, as the authority table says.
+        return True
+    if host == "joya9tv1.com" and path.startswith("/links/"):
+        # Joya9tv's same-domain /links/<id>/ is a 301 to the joya9links
+        # view page, not a file (verified live 2026-12-09); a stored one
+        # must be refreshed, never served as a stream.
         return True
     return any(marker in host for marker in _BRIDGE_HOST_MARKERS)
 
@@ -8728,6 +8733,23 @@ def unwrap_vegacity(genxfm_url: str, timeout: int = 10) -> list[dict]:
     A dead page answers with the bridge itself, never an exception.
     """
     return _unwrap_nexdrive_family_page(genxfm_url, "vegacity", timeout)
+
+
+def unwrap_joya9links(links_url: str, timeout: int = 10) -> list[dict]:
+    """joya9links.com mirror list (Joya9tv bridge) -> mirror sources.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Joya9tv Anbil
+    Avan 2026 post): the post carries ``/links/<id>/`` (same-domain);
+    GET it -> 301 -> ``https://joya9links.com/view/<id>`` -> 200, a
+    plain ``<li><a href="<mirror>">`` list (gdflix, filepress,
+    multicloudlinks /view/, gdxfiles); anchor text is the URL itself
+    and the view page carries no quality headings — one /links/ id per
+    quality on the post. ``http_get`` follows the 301, so the caller
+    passes the /links/ URL and this fans the view page out through
+    :func:`resolve_nexdrive_family_anchors`. A dead page answers with
+    the bridge itself, never an exception.
+    """
+    return _unwrap_nexdrive_family_page(links_url, "joya9links", timeout)
 
 # ---------------------------------------------------------------------------
 # multiup (Phase C, 2026-11-20) — multi-host mirror hub.

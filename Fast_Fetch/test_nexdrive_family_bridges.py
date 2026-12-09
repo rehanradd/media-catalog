@@ -41,6 +41,8 @@ import fast_fetch  # noqa: E402
 
 MDISK_URL = "https://mdrive.sbs/mdisk/103727"
 GENXFM_URL = "https://vega-city.vip/genxfm784776524775/"
+JOYA_LINKS_URL = "https://joya9tv1.com/links/lk8erbamt8/"
+JOYA_VIEW_URL = "https://joya9links.com/view/X3wJBCWx"
 
 
 def mdisk_page() -> str:
@@ -184,6 +186,28 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
                 s["source_url"].split("/")[2], "vega-city.vip",
                 "no self-link may survive as a source")
 
+    def test_joya_entry_point_follows_redirect_and_fans_out(self):
+        self._unwrap_mocks()
+        # http_get follows the /links/<id>/ 301 to the /view/<id> page.
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(200, JOYA_VIEW_URL, joya_view_page())):
+            sources = fast_fetch.unwrap_joya9links(JOYA_LINKS_URL)
+        self.assertEqual(len(sources), 4)
+        by_service = {s["service"]: s for s in sources}
+        self.assertEqual(by_service["gdxfiles"]["final_url"],
+                         "https://gdxfiles.com/file/gdX1")
+        self.assertEqual(by_service["gdflix"]["final_url"],
+                         "https://video-downloads.googleusercontent.com/file/gd1")
+        self.assertEqual(by_service["filepress"]["final_url"],
+                         "https://filebee.live/file/fpFile1")
+        self.assertEqual(by_service["multicloud"]["final_url"],
+                         "https://new3.multicloudlinks.com/view/mcView1")
+        for s in sources:
+            self.assertNotEqual(
+                s["source_url"].split("/")[2], "joya9links.com",
+                "no self-link may survive as a source")
+
     def test_vegacity_fastdl_shape_twin_and_vglist_redirect(self):
         self._unwrap_mocks()
         anchors = fast_fetch.extract_bridge_mirror_anchors(
@@ -251,6 +275,17 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
         self.assertEqual(sources[0]["final_url"], GENXFM_URL)
         self.assertEqual(sources[0]["is_temporary"], 0)
 
+    def test_joya_dead_page_returns_bridge_fallback(self):
+        self._unwrap_mocks()
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(0, JOYA_LINKS_URL, "")):
+            sources = fast_fetch.unwrap_joya9links(JOYA_LINKS_URL)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "joya9links")
+        self.assertEqual(sources[0]["final_url"], JOYA_LINKS_URL)
+        self.assertEqual(sources[0]["is_temporary"], 0)
+
     def test_vegacity_empty_mirror_list_returns_bridge_fallback(self):
         self._unwrap_mocks()
         with mock.patch.object(
@@ -261,6 +296,17 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
         self.assertEqual(len(sources), 1)
         self.assertEqual(sources[0]["service"], "vegacity")
         self.assertEqual(sources[0]["final_url"], GENXFM_URL)
+
+    def test_joya_empty_mirror_list_returns_bridge_fallback(self):
+        self._unwrap_mocks()
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(200, JOYA_VIEW_URL,
+                              "<html><body>no mirrors here</body></html>")):
+            sources = fast_fetch.unwrap_joya9links(JOYA_LINKS_URL)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "joya9links")
+        self.assertEqual(sources[0]["final_url"], JOYA_LINKS_URL)
 
     def test_pixeldrain_anchor_unwraps(self):
         self._unwrap_mocks()
@@ -276,6 +322,18 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
             "https://vega-city.vip/genxfm784776524775/"))
         self.assertFalse(fast_fetch.is_bridge_url(
             "https://video-downloads.googleusercontent.com/file/fd1"))
+
+    def test_joya9links_is_bridge_url(self):
+        self.assertTrue(fast_fetch.is_bridge_url(
+            "https://joya9links.com/view/X3wJBCWx"))
+        self.assertTrue(fast_fetch.is_bridge_url(
+            "https://joya9tv1.com/links/lk8erbamt8/"))
+        self.assertFalse(fast_fetch.is_bridge_url(
+            "https://video-downloads.googleusercontent.com/file/fd1"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
 
 
 if __name__ == "__main__":

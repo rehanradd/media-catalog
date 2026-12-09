@@ -228,6 +228,9 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     # vega-city.vip — Zeefliz's NexDrive-family bridge (genxfm pages fan
     # out like nexdrive.beer), verified live 2026-12-09.
     ("vega-city", CATEGORY_BRIDGE, "nexdrive"),
+    # joya9links.com — Joya9tv's mirror-list bridge (/links/<id>/ 301s
+    # to /view/<id>), verified live 2026-12-09.
+    ("joya9links", CATEGORY_BRIDGE, "joya9links"),
     ("mobilejsr", CATEGORY_BRIDGE, "mobilejsr"),
     ("linkszilla", CATEGORY_BRIDGE, "linkszilla"),
     ("greenmotors", CATEGORY_BRIDGE, "greenmotors"),
