@@ -1478,6 +1478,8 @@ jobs:
         run: python3 -S Fast_Fetch/test_backfill_animated_flag.py
       - name: 🧪 test_bolly4u_import.py
         run: python3 -S Fast_Fetch/test_bolly4u_import.py
+      - name: 🧪 test_bollyflix3_download.py
+        run: python3 -S Fast_Fetch/test_bollyflix3_download.py
       - name: 🧪 test_desicinemas.py
         run: python3 -S Fast_Fetch/test_desicinemas.py
       - name: 🧪 test_filmyzilla_import.py
