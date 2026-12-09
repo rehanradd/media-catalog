@@ -1594,7 +1594,7 @@ class Fleet(Fixture):
     The panel's wider promise is that JSON bodies carry no provenance; the fleet
     is the one card whose HTML may name the engines the operator configured, so
     both halves are asserted here: the JSON screen stays opaque, the loopback page
-    names the 18 configured crawlers, and a run can only be queued for a handle
+    names the 30 configured crawlers, and a run can only be queued for a handle
     that maps onto that fixed tuple.
     """
 
@@ -1633,13 +1633,19 @@ class Fleet(Fixture):
         return next(crawler for crawler, name in admin_panel._CRAWLER_SITES.items()
                     if name == site)
 
-    def test_the_fleet_is_exactly_the_eighteen_configured_crawlers(self):
+    def test_the_fleet_is_exactly_the_thirty_configured_crawlers(self):
         data = self.payload()
-        self.assertEqual(data["total"], 18)
-        self.assertEqual(len(data["crawlers"]), 18)
+        self.assertEqual(data["total"], 30)
+        self.assertEqual(len(data["crawlers"]), 30)
         self.assertEqual([row["crawler_id"] for row in data["crawlers"]],
-                         [f"crawler-{i:02d}" for i in range(1, 19)])
-        self.assertEqual(len(set(admin_panel.FLEET_SITES)), 18)
+                         [f"crawler-{i:02d}" for i in range(1, 31)])
+        self.assertEqual(len(set(admin_panel.FLEET_SITES)), 30)
+        # B3: the original 18 keep their handles — crawler-01..18 mean the
+        # same sites they always did; the 12 new sites append after them.
+        self.assertEqual(admin_panel._CRAWLER_SITES["crawler-01"], "10xflix")
+        self.assertEqual(admin_panel._CRAWLER_SITES["crawler-18"], "world4ufree")
+        self.assertEqual(admin_panel._CRAWLER_SITES["crawler-19"], "harpalgeo")
+        self.assertEqual(admin_panel._CRAWLER_SITES["crawler-30"], "hindianimeszone")
 
     def test_the_fleet_json_names_no_site_and_no_url(self):
         """The JSON screen is a machine surface like every other: handles only.
@@ -1820,7 +1826,7 @@ class Requests(Fixture):
 
     The trigger is the honest half of the page: it queues one run for one site
     the operator picks, through the same `_queue_crawler_run` the fleet page
-    uses — it never claims to search all 18 scrapers for the title.
+    uses — it never claims to search all 30 scrapers for the title.
     """
 
     def setUp(self):
@@ -1916,7 +1922,7 @@ class Requests(Fixture):
         for site in admin_panel.FLEET_SITES:
             self.assertNotIn(site, blob)
         self.assertEqual([row["crawler_id"] for row in data["crawlers"]],
-                         [f"crawler-{i:02d}" for i in range(1, 19)])
+                         [f"crawler-{i:02d}" for i in range(1, 31)])
 
     def test_the_html_page_lists_the_request_and_offers_all_three_actions(self):
         status, content_type, raw = self.get("/admin/requests")

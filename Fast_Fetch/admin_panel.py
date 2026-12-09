@@ -72,7 +72,7 @@ PROVENANCE (absolute, ``redact.py`` is the vocabulary owner):
   labels are additionally run through ``redact.scrub_text`` at build time.
 
   One narrow, deliberate exception: the loopback-only HTML fleet card prints the
-  18 *configured* crawler names from :data:`FLEET_SITES` so an operator can tell
+  30 *configured* crawler names from :data:`FLEET_SITES` so an operator can tell
   their own engines apart. Those names are configuration, not scraped provenance,
   and the page is never mounted on the public port (``viewer.py`` 404s ``/admin``
   there). The JSON screen ``/admin/api/fleet`` stays opaque (stable
@@ -176,40 +176,31 @@ _LEDGER_TABLES = ("posts", "releases", "download_sources")
 
 # ── scraper fleet ────────────────────────────────────────────────────────────
 #
-#: The 18 configured crawlers, one dedicated staging importer each. Ordered and
-#: fixed on purpose: the ``crawler-NN`` handle an operator sees is
+#: The 30 configured crawlers, one dedicated staging importer each. Ordered
+#: and fixed on purpose: the ``crawler-NN`` handle an operator sees is
 #: ``index + 1`` in this tuple, so it is stable between requests and restarts.
 #: A handle never changes meaning, which is what makes it safe to queue a run
 #: against it and safe to write it into the audit journal.
+#: B3 (2026-12-09) appended the 12 sites the fleet worker gained — after the
+#: original 18, so crawler-01..18 keep their meaning: harpalgeo, movienestbd,
+#: xprimehub (script sites), castle, dramadog, megacartoons, themoviebox,
+#: missav (importer sites), moviehax, animeworld, hindidubbedmovies,
+#: hindianimeszone (wp_family sites). Command shapes live in exactly one
+#: place — fleet_worker.fleet_command — which _fleet_command delegates to.
 FLEET_SITES = (
     "10xflix", "7starhd", "9xmovies", "bolly4u", "desicinemas", "filmyzilla",
     "hdhub4u", "hdtvb", "hindilinks4u", "katmoviehd", "moviezguru",
     "multimovies", "rareanimes", "rogmovies", "ssrmovies", "toonworld4all",
     "vegamovies", "world4ufree",
+    "harpalgeo", "movienestbd", "xprimehub",
+    "castle", "dramadog", "megacartoons", "themoviebox", "missav",
+    "moviehax", "animeworld", "hindidubbedmovies", "hindianimeszone",
 )
 _CRAWLER_SITES = {f"crawler-{index:02d}": site
                   for index, site in enumerate(FLEET_SITES, 1)}
 
 FLEET_PATH = "/admin/api/fleet"
 RUN_SCRAPER_PATH = "/admin/action/run-scraper"
-
-#: Sites whose sitemap sync is implemented by the main engine's ``sync`` command.
-#: Every other crawler has its own staging importer with a dedicated flag.
-_ENGINE_SYNC_SITES = frozenset({
-    "vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd",
-    "multimovies", "10xflix", "hdhub4u", "filmyzilla",
-})
-_SCRIPT_SYNC_FLAGS = {
-    "9xmovies": "--sync-api",
-    "bolly4u": "--sync-api",
-    "desicinemas": "--sync-sitemaps",
-    "hdtvb": "--sync-sitemap",
-    "hindilinks4u": "--sync-sitemap",
-    "moviezguru": "--sync-api",
-    "rareanimes": "--sync-api",
-    "toonworld4all": "--sync-api",
-    "world4ufree": "--sync-api",
-}
 
 #: The crawler run is bounded on purpose: an operator pressing a button must not
 #: turn into an unbounded scrape of a 600k-row staging database.
@@ -1589,7 +1580,7 @@ def _audit_effective_status(status, pid):
 
 
 def screen_fleet(conn, n):
-    """The 18 crawlers, their last recorded progress, and the recent audit tail.
+    """The 30 crawlers, their last recorded progress, and the recent audit tail.
 
     Deliberately *opaque*: handles are ``crawler-NN`` from :data:`FLEET_SITES`
     order, and nothing here prints a site name, a host or a scraped URL. The
@@ -1655,21 +1646,22 @@ def screen_fleet(conn, n):
 def _fleet_command(site, mode, limit):
     """The argv for one validated run. Every piece is a literal or an integer;
     the site must be in :data:`FLEET_SITES`, so a request body can never add an
-    argument, a path or a shell word."""
+    argument, a path or a shell word.
+
+    Delegates to fleet_worker.fleet_command — the single table of truth for
+    command shapes (B3, 2026-12-09). The duplicated _ENGINE_SYNC_SITES /
+    _SCRIPT_SYNC_FLAGS copies that used to live here drifted from the worker
+    and are gone; this module keeps only the site list (for handles) and the
+    modes.
+    """
     if site not in FLEET_SITES:
         raise ValueError("unknown crawler")
     if mode not in FLEET_MODES:
         raise ValueError("unknown mode")
-    engine = Path(config.BASE_DIR) / "fast_fetch.py"
-    script = Path(config.BASE_DIR) / f"import_{site}.py"
-    if mode == "sync":
-        if site in _ENGINE_SYNC_SITES:
-            return [sys.executable, str(engine), "sync", "--site", site]
-        return [sys.executable, str(script), _SCRIPT_SYNC_FLAGS[site]]
-    limit = int(limit)
-    if site == "multimovies":
-        return [sys.executable, str(script), "--limit-roots", str(limit)]
-    return [sys.executable, str(script), "--limit", str(limit)]
+    import fleet_worker
+    return fleet_worker.fleet_command(
+        site, mode, limit, python=sys.executable,
+        base_dir=Path(config.BASE_DIR))
 
 
 def _spawn_fleet_run(site, mode, limit, crawler_id, audit_id, db_path):

@@ -16,22 +16,28 @@ failed, with pid and exit code) and in the panel's `fleet_crawlers`
 one run per day, so the 1-vCPU box is never asked to crawl the whole fleet
 at once.
 
-What it can run: the repo's 18 engine/script sites (FLEET_SITES) plus the 3
-importer sites (castle, dramadog, megacartoons) — 21 sites. The command it
-builds is exactly the panel's `fleet_command` (live_stores.py): importer
-sites take `importers/import_<site>.py sync --limit N` for both modes;
-engine sites take `fast_fetch.py sync --site <site>` in sync mode; script
-sites take `import_<site>.py <site sync flag>`; crawl mode takes
-`import_<site>.py --limit N` (multimovies: `--limit-roots N`). Every piece
-is a literal or an integer; the site must be in the runnable set, so a
-caller can never add an argument, a path, or a shell word. No shell is ever
-used.
+What it can run (B3, 2026-12-09): the repo's 21 engine/script sites
+(FLEET_SITES) plus the 5 importer sites (castle, dramadog, megacartoons,
+themoviebox, missav) plus the 4 wp_family sites (moviehax, animeworld,
+hindidubbedmovies, hindianimeszone) — 30 sites. The command it builds is
+exactly the panel's `fleet_command` (live_stores.py): importer sites take
+`importers/import_<site>.py sync --limit N` for both modes; wp_family sites
+take `importers/import_wp_family.py <site> sync` in sync mode and
+`<site> crawl --limit N` in crawl mode; engine sites take `fast_fetch.py
+sync --site <site>` in sync mode; script sites take `import_<site>.py
+<site sync flag>`; crawl mode takes `import_<site>.py --limit N`
+(multimovies: `--limit-roots N`). Every piece is a literal or an integer;
+the site must be in the runnable set, so a caller can never add an
+argument, a path, or a shell word. No shell is ever used.
 
-What it cannot run (4 of the panel's 25): harpalgeo, movienestbd,
-moviesdrive, xprimehub — those have no validated command in the main repo
-(they were one-off sweeps, or, for xprimehub, an 18+ site with no importer
-wired). The worker refuses them with a clear error; wiring their command is
-a separate job, not a schedule. The runbook (FLEET_RUNBOOK.md) lists them.
+What it cannot run (2 sites): moviesdrive and bollyflix. moviesdrive is
+Cloudflare-blocked on every mirror (redirect loop, proven twice); bollyflix
+is Cloudflare-403 on its registered base and its real domain moved — its
+fix belongs to the lane that re-cracks it, not to the schedule. Adding
+either to the runnable set would starve the rotation: a failed run does
+not update `last_sync_at`, so the worker would pick the failing site at
+every firing. javmost is deliberately absent everywhere — owner-deleted,
+never listed. The runbook (FLEET_RUNBOOK.md) lists them.
 
 Politeness is part of the contract: a `/proc/loadavg` gate before the run
 (ceiling 4.0, bounded wait 300 s — the same numbers as the prefetch worker),
@@ -41,14 +47,15 @@ touches the live catalog's posts — a crawler writes to its own staging
 database; merging staging into the live catalog is `merge_fleet.py` /
 `merge_catalogs.py`, a separate, gated step.
 
-RUN MODE (gap A20, 2026-11-11): a systemd timer + oneshot service, shipped
-beside this file as `radd-fleet.timer` / `radd-fleet.service` and installed
-by the landing (see `FLEET_RUNBOOK.md`). The timer fires once a day at
-03:30 PKT — a quiet hour, clear of the prefetch sweeps (00:30, 06:30, 12:30,
-18:30) and the gate-backup window — and the worker runs the single stalest
-site, so the fleet rotates over ~3 weeks. Until the units are installed the
-fleet does not run on a schedule; the panel's run-scraper button is the only
-trigger.
+RUN MODE (gap A20, 2026-11-11; B3, 2026-12-09): a systemd timer + oneshot
+service, shipped beside this file as `radd-fleet.timer` /
+`radd-fleet.service` and installed by the landing (see
+`FLEET_RUNBOOK.md`). The timer fires four times a day at 03:30, 09:30,
+15:30 and 21:30 PKT — quiet hours, clear of the prefetch sweeps (00:30,
+06:30, 12:30, 18:30) and the gate-backup window — and the worker runs the
+single stalest site, so the 30 runnable crawlers rotate over ~7–8 days.
+Until the units are installed the fleet does not run on a schedule; the
+panel's run-scraper button is the only trigger.
 
 Stdlib only, like everything else in Fast_Fetch. Run it under systemd or
 `nohup`; SIGINT/SIGTERM finish the current wait and exit cleanly.
@@ -72,19 +79,31 @@ from pathlib import Path
 
 import config
 
-#: The 18 engine/script fleet sites, exactly admin_panel.FLEET_SITES.
+#: The 21 engine/script fleet sites, exactly admin_panel.FLEET_SITES' first
+#: 21 (B3 appended harpalgeo, movienestbd, xprimehub — their commands were
+#: validated 2026-12-09: --sync-google-sitemaps, --sync-search, --sync-sitemap).
 FLEET_SITES = (
     "10xflix", "7starhd", "9xmovies", "bolly4u", "desicinemas", "filmyzilla",
     "hdhub4u", "hdtvb", "hindilinks4u", "katmoviehd", "moviezguru",
     "multimovies", "rareanimes", "rogmovies", "ssrmovies", "toonworld4all",
     "vegamovies", "world4ufree",
+    "harpalgeo", "movienestbd", "xprimehub",
 )
 
 #: Importer sites: importers/import_<site>.py takes `sync --limit N` for both modes.
-IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons"})
+IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons",
+                            "themoviebox", "missav"})
 
-#: Sites the worker can run: the 18 fleet sites plus the 3 importers.
-RUNNABLE_SITES = frozenset(FLEET_SITES) | IMPORTER_SITES
+#: wp_family sites (B3): one shared importer, one command per site.
+#: `import_wp_family.py <site> sync` enumerates + stages; `<site> crawl
+#: --limit N` fetches queued pages. main() always returns 0 (declined
+#: pages are counted, not fatal), so even a 0-row site is rotation-safe.
+WP_FAMILY_SITES = frozenset({"moviehax", "animeworld",
+                             "hindidubbedmovies", "hindianimeszone"})
+
+#: Sites the worker can run: the 21 fleet sites plus the 5 importers plus
+#: the 4 wp_family sites — 30.
+RUNNABLE_SITES = frozenset(FLEET_SITES) | IMPORTER_SITES | WP_FAMILY_SITES
 
 #: Engine-sync sites take `fast_fetch.py sync --site <site>` in sync mode.
 ENGINE_SYNC_SITES = frozenset({
@@ -103,13 +122,20 @@ SCRIPT_SYNC_FLAGS = {
     "rareanimes": "--sync-api",
     "toonworld4all": "--sync-api",
     "world4ufree": "--sync-api",
+    "harpalgeo": "--sync-google-sitemaps",
+    "movienestbd": "--sync-search",
+    "xprimehub": "--sync-sitemap",
 }
 
 FLEET_MODES = ("sync", "crawl")
 
-#: The panel's 25 sites minus the 21 runnable ones: no validated command in
-#: the main repo. The worker refuses these; see the module docstring.
-UNRUNNABLE_SITES = frozenset({"harpalgeo", "movienestbd", "moviesdrive", "xprimehub"})
+#: Sites the worker refuses (B3): moviesdrive is Cloudflare-blocked on
+#: every mirror; bollyflix is Cloudflare-403 on its registered base and
+#: its real domain moved. A permanently failing site would be picked at
+#: every firing (a failed run never updates last_sync_at) and starve the
+#: rotation, so neither is runnable until its fix lands. javmost is
+#: deliberately absent everywhere — owner-deleted, never listed.
+UNRUNNABLE_SITES = frozenset({"moviesdrive", "bollyflix"})
 
 #: Panel DB default (VM-only, not in git): the live panel's data-live database.
 DEFAULT_PANEL_DB = os.environ.get(
@@ -179,6 +205,14 @@ def fleet_command(site, mode, limit, *, python="python3", base_dir=None):
         # importers/ modules take `sync --limit N` for both modes.
         return [python, str(base / "importers" / ("import_%s.py" % site)),
                 "sync", "--limit", str(int(limit))]
+    if site in WP_FAMILY_SITES:
+        # One shared importer; sync enumerates + stages, crawl fetches
+        # queued pages (bounded by --limit in crawl mode only).
+        if mode == "sync":
+            return [python, str(base / "importers" / "import_wp_family.py"),
+                    site, "sync"]
+        return [python, str(base / "importers" / "import_wp_family.py"),
+                site, "crawl", "--limit", str(int(limit))]
     if mode == "sync":
         if site in ENGINE_SYNC_SITES:
             return [python, str(base / "fast_fetch.py"), "sync", "--site", site]
@@ -217,6 +251,26 @@ def wait_for_quiet_machine(load_ceiling: float,
         if deadline is not None and time.monotonic() >= deadline:
             return False
         time.sleep(LOAD_POLL_SECONDS)
+
+
+def ensure_fleet_rows(panel_conn, *, now: int | None = None) -> int:
+    """Seed a fleet_crawlers row for every runnable site (B3).
+
+    Self-healing: the panel seeds rows only from its own FLEET_SITES at
+    start, so a site added here would otherwise never be picked by
+    pick_stalest. INSERT OR IGNORE makes the call idempotent. Returns the
+    number of rows inserted. Commits.
+    """
+    now = now if now is not None else int(time.time())
+    inserted = 0
+    for site in sorted(RUNNABLE_SITES):
+        cur = panel_conn.execute(
+            "INSERT OR IGNORE INTO fleet_crawlers (site_key, status, created_at) "
+            "VALUES (?, 'idle', ?)",
+            (site, now))
+        inserted += cur.rowcount
+    panel_conn.commit()
+    return inserted
 
 
 def pick_stalest(panel_conn):
@@ -378,13 +432,16 @@ def main(argv=None) -> int:
     log_dir = Path(args.log_dir).expanduser() if args.log_dir else base_dir
 
     if args.stalest:
-        panel_conn = sqlite3.connect("file:%s?mode=ro" % panel_db, uri=True)
+        # Writable (not mode=ro): ensure_fleet_rows seeds rows for sites
+        # added after the panel last seeded, so they are pickable.
+        panel_conn = sqlite3.connect(str(panel_db))
         try:
+            ensure_fleet_rows(panel_conn)
             site = pick_stalest(panel_conn)
         finally:
             panel_conn.close()
         if site is None:
-            print("no runnable crawler found (all 21 have synced)")
+            print("no runnable crawler found (all 30 have synced)")
             return 0
     else:
         site = args.site

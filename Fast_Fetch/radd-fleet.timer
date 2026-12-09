@@ -6,7 +6,7 @@ Description=Run one fleet crawler four times a day (gap A20)
 # clear of the prefetch sweeps (00:30, 06:30, 12:30, 18:30), the autocrawl
 # cycles (02:00, 08:00, 14:00, 20:00 + link-sweep :30), the backup-hf run
 # (03:40), the domain probe (10:30) and the themoviebox sync (05:00).
-# One site per run means the 21 runnable crawlers rotate over ~5 days, not
+# One site per run means the 30 runnable crawlers rotate over ~7–8 days, not
 # ~3 weeks: at one run a day (2026-11-11..23) a site was synced only every
 # 3 weeks, which is exactly the 3–4-week staleness the freshness audit
 # found. A site that fails is retried at the next firing, because the

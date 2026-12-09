@@ -748,6 +748,31 @@ def _follow_bollyflix_downloads(post: dict, fetch=None) -> int:
     return added
 
 
+_IMDB_RATING_RE = re.compile(
+    r"""IMDb(?:\s*Rating)?\s*[:–-]?\s*([0-9.]+(?:\s*/\s*10)?)""", re.I)
+
+
+def _info_fields_from_html(html: str) -> dict:
+    """cast / director / duration / release date / IMDb rating off a page.
+
+    B3 (2026-12-09): the shared parser used to drop all five on every row —
+    parse_page filled only og:title/poster/synopsis and export_staging
+    hard-coded NULLs. The four info-block fields come from
+    fast_fetch._extract_info_fields (visible text, then scripts, then
+    JSON-LD); the IMDb rating is a local regex in the same shape
+    parse_post_metadata uses. A site that carries nothing (hindianimeszone's
+    REST posts) keeps NULLs — no invented data.
+    """
+    fields = fast_fetch._extract_info_fields(html)
+    rating = None
+    visible = html_mod.unescape(re.sub(r"""<[^>]+>""", " ", html or ""))
+    match = _IMDB_RATING_RE.search(visible)
+    if match:
+        rating = match.group(1).strip()
+    fields["imdb_rating"] = rating
+    return fields
+
+
 def parse_page(html: str, page_url: str, site: str,
                config: dict | None = None) -> dict | None:
     """Maps a server-rendered detail page onto the staging post shape."""
@@ -771,6 +796,7 @@ def parse_page(html: str, page_url: str, site: str,
     poster = _meta(html, OG_RE.format(name="image"))
     genres = [g.strip() for g in TAG_RE.findall(html) if g.strip()]
     genres = list(dict.fromkeys(_strip_tags(g) for g in genres))[:8]
+    info = _info_fields_from_html(html)
     languages = [w.title() for w in LANGUAGE_WORDS
                  if re.search(rf"\b{w}\b", searchable, re.I)]
     sources = _sources_from_html(html, page_url, cfg)
@@ -824,6 +850,11 @@ def parse_page(html: str, page_url: str, site: str,
         "poster_url": poster or None,
         "genres": ", ".join(genres) if genres else None,
         "synopsis": synopsis or None,
+        "imdb_rating": info.get("imdb_rating"),
+        "cast_names": info.get("cast_names"),
+        "director": info.get("director"),
+        "duration": info.get("duration"),
+        "release_date": info.get("release_date"),
         "languages": ", ".join(languages) if languages else "Unknown",
         "industry": "Unknown",
         "country": "Unknown",
@@ -938,8 +969,10 @@ def parse_rest_post(post: dict, site: str,
     content info box (Genre/Language/Synopsis) and the filtered WP
     categories, poster from the validated featured media, releases from
     the per-episode download1.php gateway links (one per quality x codec).
-    The site carries no IMDb rating, cast or director, so those stay NULL;
-    the post date is a publish date, never a release year.
+    The content HTML is also run through _info_fields_from_html — the
+    site's posts carry no info block, so those fields stay NULL unless a
+    post happens to carry them; the post date is a publish date, never a
+    release year.
     """
     cfg = config or SITES.get(site, {})
     raw_title = (post.get("title") or {}).get("rendered") or ""
@@ -977,6 +1010,7 @@ def parse_rest_post(post: dict, site: str,
     releases = _haz_episode_releases(content, season if is_series else None)
     if not releases:
         return None
+    info = _info_fields_from_html(content)
     return {
         "url": post_url,
         "slug": slug,
@@ -990,6 +1024,11 @@ def parse_rest_post(post: dict, site: str,
         "poster_url": poster or None,
         "genres": ", ".join(genres) if genres else None,
         "synopsis": synopsis or None,
+        "imdb_rating": info.get("imdb_rating"),
+        "cast_names": info.get("cast_names"),
+        "director": info.get("director"),
+        "duration": info.get("duration"),
+        "release_date": info.get("release_date"),
         "languages": languages,
         "industry": "Unknown",
         "country": "Unknown",
@@ -1016,10 +1055,10 @@ def export_staging(db_path: Path | str, site: str, posts: list[dict]) -> dict:
                 """
                 INSERT INTO posts (
                     canonical_key, title, clean_title, year, media_type, poster_url,
-                    imdb_rating, synopsis, genres, cast_names, duration,
+                    imdb_rating, synopsis, genres, director, cast_names, duration,
                     release_date, languages, industry, country, seasons, url, slug,
                     is_18_plus, is_animated, source_site, raw_meta
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                           ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(canonical_key) DO UPDATE SET
                     title = excluded.title,
@@ -1027,8 +1066,13 @@ def export_staging(db_path: Path | str, site: str, posts: list[dict]) -> dict:
                     year = excluded.year,
                     media_type = excluded.media_type,
                     poster_url = COALESCE(excluded.poster_url, posts.poster_url),
+                    imdb_rating = COALESCE(excluded.imdb_rating, posts.imdb_rating),
                     synopsis = COALESCE(excluded.synopsis, posts.synopsis),
                     genres = COALESCE(excluded.genres, posts.genres),
+                    director = COALESCE(excluded.director, posts.director),
+                    cast_names = COALESCE(excluded.cast_names, posts.cast_names),
+                    duration = COALESCE(excluded.duration, posts.duration),
+                    release_date = COALESCE(excluded.release_date, posts.release_date),
                     languages = COALESCE(excluded.languages, posts.languages),
                     seasons = COALESCE(excluded.seasons, posts.seasons),
                     url = excluded.url,
@@ -1039,7 +1083,10 @@ def export_staging(db_path: Path | str, site: str, posts: list[dict]) -> dict:
                 """,
                 (post["canonical_key"], post["title"], post["clean_title"],
                  post.get("year"), post.get("content_type") or "movie",
-                 post.get("poster_url"), post.get("synopsis"), post.get("genres"),
+                 post.get("poster_url"), post.get("imdb_rating"),
+                 post.get("synopsis"), post.get("genres"),
+                 post.get("director"), post.get("cast_names"),
+                 post.get("duration"), post.get("release_date"),
                  post.get("languages"), post.get("industry") or "Unknown",
                  post.get("country") or "Unknown", post.get("seasons"),
                  post["url"], post.get("slug"), post.get("is_18_plus", 0),

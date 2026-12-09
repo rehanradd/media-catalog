@@ -25,10 +25,12 @@ temp files / in-memory sqlite.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
 import pathlib
+import re
 import sqlite3
 import sys
 import tempfile
@@ -690,6 +692,120 @@ class TestSyncSitemapsReportsEmptyFeeds(unittest.TestCase):
         self.assertEqual(total, 0)
         self.assertIn("[!] [BOLLYSHARES] feed HTTP 404", out)
         self.assertIn("[!] Sync problems (1)", out)
+
+
+class TestB3SiteChoicesAndDelegation(unittest.TestCase):
+    """B3 (2026-12-09): SITE_CHOICES covered only the 10 engine sites, so
+    `sync --site <importer>` was rejected by argparse and 23 registry
+    sites had no on-demand sync path at all. SITE_CHOICES now covers
+    every registry site (minus javmost, owner-deleted, never re-added)
+    plus the legacy bollyshares, and sync_sitemaps §10 delegates a named
+    non-engine site to its importer's sync command — the same argv the
+    fleet timer runs. `--site all` stays engine-only on purpose: the
+    fleet timer owns the importer rotation.
+    """
+
+    def _site_choices(self):
+        src = (HERE / "fast_fetch.py").read_text(encoding="utf-8")
+        match = re.search(r"SITE_CHOICES = (\[.*?\])\n", src, re.S)
+        self.assertIsNotNone(match, "SITE_CHOICES literal not found")
+        return ast.literal_eval(match.group(1))
+
+    def test_site_choices_cover_the_registry(self):
+        registry = json.loads(
+            (HERE / "domain_registry.json").read_text(encoding="utf-8"))
+        site_keys = list(registry["sites"])
+        choices = self._site_choices()
+        # Every registry site except javmost (owner-deleted 2026-12-07/08),
+        # plus the legacy bollyshares (not a registry site) and "all".
+        expected = [k for k in site_keys if k != "javmost"] + ["bollyshares", "all"]
+        self.assertEqual(len(site_keys), 33)
+        self.assertEqual(choices, expected)
+        self.assertEqual(len(choices), 34)
+        self.assertNotIn("javmost", choices)
+
+    def test_site_individual_stays_engine_only(self):
+        src = (HERE / "fast_fetch.py").read_text(encoding="utf-8")
+        match = re.search(r"SITE_INDIVIDUAL = (\[.*?\])\n", src, re.S)
+        self.assertIsNotNone(match, "SITE_INDIVIDUAL literal not found")
+        individual = ast.literal_eval(match.group(1))
+        self.assertEqual(individual, [
+            "vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd",
+            "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla"])
+        # No importer site may sneak in: crawl --site reads the live
+        # sitemap_cache, importer queues live in staging DBs.
+        for site in ("harpalgeo", "moviehax", "themoviebox", "castle"):
+            self.assertNotIn(site, individual)
+
+
+class TestB3ImporterDelegation(unittest.TestCase):
+    """sync_sitemaps §10 delegation, offline: _run_importer_sync stubbed,
+    temp DB, stubbed http_get. A delegated run writes to staging, never
+    to the live sitemap_cache, so total stays 0 either way — the tests
+    assert the delegation happened (or pointedly did not) via stdout."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self._db = pathlib.Path(self._td.name) / "sync.db"
+        self._db_patch = mock.patch.object(ff, "DB_PATH", self._db)
+        self._db_patch.start()
+        self.addCleanup(self._db_patch.stop)
+
+    def _run(self, site, run_importers=True, exit_code=0):
+        calls = []
+
+        def fake_runner(s, **k):
+            calls.append(s)
+            return (exit_code, "")
+
+        out = io.StringIO()
+        with mock.patch.object(ff, "http_get",
+                               lambda u, *a, **k: (404, u, "")), \
+             mock.patch.object(ff, "_run_importer_sync", fake_runner), \
+             contextlib.redirect_stdout(out):
+            total = ff.sync_sitemaps(site=site, verbose=True,
+                                     run_importers=run_importers)
+        return total, out.getvalue(), calls
+
+    def test_named_importer_site_delegates(self):
+        total, out, calls = self._run("harpalgeo")
+        self.assertEqual(calls, ["harpalgeo"])
+        self.assertIn("Delegating HARPALGEO sync", out)
+        self.assertIn("[✓] [HARPALGEO] Importer sync finished", out)
+        self.assertEqual(total, 0)  # staging rows never join the live total
+        self.assertNotIn("Sync problems", out)
+
+    def test_failed_importer_sync_reports_loudly(self):
+        total, out, calls = self._run("moviehax", exit_code=3)
+        self.assertEqual(calls, ["moviehax"])
+        self.assertIn("[!] [MOVIEHAX] importer sync exited 3", out)
+        self.assertIn("[!] Sync problems (1)", out)
+
+    def test_site_all_skips_delegation(self):
+        total, out, calls = self._run("all")
+        self.assertEqual(calls, [])
+        self.assertIn("Importer-site syncs ride the fleet timer", out)
+        self.assertNotIn("Delegating", out)
+
+    def test_run_importers_false_skips_delegation(self):
+        total, out, calls = self._run("harpalgeo", run_importers=False)
+        self.assertEqual(calls, [])
+        self.assertNotIn("Delegating", out)
+
+    def test_blocked_site_reports_loudly_without_running(self):
+        total, out, calls = self._run("moviesdrive")
+        self.assertEqual(calls, [])
+        self.assertIn("[!] [MOVIESDRIVE] no validated harvest command", out)
+        self.assertIn("[!] Sync problems (1)", out)
+
+    def test_engine_site_does_not_delegate(self):
+        # vegamovies has a native section; §10 must not run an importer
+        # for it (the stubbed http_get 404s, so the native section reports
+        # its own loud failure instead).
+        total, out, calls = self._run("vegamovies")
+        self.assertEqual(calls, [])
+        self.assertNotIn("Delegating", out)
 
 
 class TestKatmoviehdWpSync(unittest.TestCase):

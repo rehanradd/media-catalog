@@ -23,6 +23,12 @@ FLEET_SITES = [
     "movienestbd", "moviesdrive", "moviezguru", "multimovies",
     "rareanimes", "rogmovies", "ssrmovies", "toonworld4all",
     "vegamovies", "world4ufree", "xprimehub",
+    # B3 (2026-12-09): the six sites the fleet worker gained — themoviebox
+    # and missav (importer sites) plus the four wp_family sites. Seeded into
+    # fleet_crawlers at next panel start. moviesdrive stays (pre-existing);
+    # bollyflix and javmost are NOT added (blocked / owner-deleted).
+    "themoviebox", "missav", "moviehax", "animeworld",
+    "hindidubbedmovies", "hindianimeszone",
 ]
 
 # Coin pass prices, stored in the live catalog's app_remote_config

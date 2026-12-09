@@ -325,6 +325,10 @@ class AdapterDegenerateHtmlTests(unittest.TestCase):
                     "https://hdtvb.net/some-movie-2024/"),
         "bollyshares": (fast_fetch.extract_post_data_bollyshares,
                         "https://bollyshares.xyz/some-movie-2024/"),
+        "vegamovies": (fast_fetch.extract_post_data_vegamovies,
+                       "https://vegamoviez.cv/some-movie-2024/"),
+        "rogmovies": (fast_fetch.extract_post_data_rogmovies,
+                      "https://rogmovies.beauty/some-movie-2024/"),
     }
 
     def test_no_adapter_raises_on_degenerate_html(self):
@@ -339,6 +343,129 @@ class AdapterDegenerateHtmlTests(unittest.TestCase):
                         self.assertEqual([], data.get("releases"), (site, fx_name))
         finally:
             fast_fetch.http_get = orig
+
+
+class VegaRogExtractorTests(unittest.TestCase):
+    """B3 (2026-12-09): vegamovies + rogmovies had no dedicated extractor —
+    they fell through to the generic nexdrive-only path, which stored
+    GoFile/VikingFile/1fichier/MegaUp/GDToT and unknown hosts under a
+    domain-label bridge and numbered episodes positionally. The dedicated
+    extractors name those services, keep the generic fallback for unknown
+    hosts, and read real episode numbers off the `-:Episodes: N:-` blocks.
+
+    Fully offline: http_get is stubbed to serve the post page and the
+    nexdrive page; bridge resolution for the fixture hosts is pure (no
+    unwrapper call), so no socket is ever opened.
+    """
+
+    POST_HTML = (
+        "<html><head><title>Test Series (2024) Hindi Dubbed</title>"
+        '<meta property="og:image" content="https://example.com/poster.jpg" />'
+        "</head><body>"
+        '<a href="https://nexdrive.xyz/abc123">Download S01</a>'
+        "</body></html>")
+    NEX_HTML = (
+        "<html><head><title>Test Series S01 720p WEB-DL</title></head><body>"
+        "<h3>-:Episodes: 1:-</h3>"
+        '<p><a href="https://gofile.io/d/abc123">GoFile</a> '
+        '<a href="https://examplehost.net/file/xyz">Watch</a></p>'
+        "<h3>-:Episodes: 2:-</h3>"
+        '<p><a href="https://vikingfile.com/f/def456">VikingFile</a></p>'
+        "</body></html>")
+    NEX_SINGLE_HTML = (
+        "<html><head><title>Test Movie (2024) 720p WEB-DL</title></head><body>"
+        '<p><a href="https://gofile.io/d/abc123">GoFile</a></p>'
+        "</body></html>")
+
+    def _stub_http_get(self, nex_html):
+        def fake(url, *a, **k):
+            if "nexdrive" in url:
+                return (200, url, nex_html)
+            return (200, url, self.POST_HTML)
+        return fake
+
+    def test_episode_blocks_become_numbered_releases(self):
+        orig = fast_fetch.http_get
+        fast_fetch.http_get = self._stub_http_get(self.NEX_HTML)
+        try:
+            data = fast_fetch.extract_post_data_vegamovies(
+                "https://vegamoviez.cv/test-series-2024/", self.POST_HTML,
+                verbose=False)
+        finally:
+            fast_fetch.http_get = orig
+        self.assertEqual(data["source_site"], "vegamovies")
+        releases = data["releases"]
+        self.assertEqual(len(releases), 2)
+        self.assertEqual([r["episode"] for r in releases], ["E01", "E02"])
+        self.assertIn("S01E01", releases[0]["release_title"])
+        self.assertIn("S01E02", releases[1]["release_title"])
+        services_1 = {s["service"] for s in releases[0]["sources"]}
+        self.assertEqual(services_1, {"gofile", "examplehost"})
+        gofile = [s for s in releases[0]["sources"]
+                  if s["service"] == "gofile"][0]
+        self.assertEqual(gofile["source_name"], "⚡ GoFile [Direct]")
+        services_2 = {s["service"] for s in releases[1]["sources"]}
+        self.assertEqual(services_2, {"vikingfile"})
+        # The unknown host is kept under a domain fallback, never dropped.
+        generic = [s for s in releases[0]["sources"]
+                   if s["service"] == "examplehost"][0]
+        self.assertEqual(generic["final_url"],
+                         "https://examplehost.net/file/xyz")
+
+    def test_single_block_page_becomes_one_release(self):
+        orig = fast_fetch.http_get
+        fast_fetch.http_get = self._stub_http_get(self.NEX_SINGLE_HTML)
+        try:
+            data = fast_fetch.extract_post_data_vegamovies(
+                "https://vegamoviez.cv/test-movie-2024/", self.POST_HTML,
+                verbose=False)
+        finally:
+            fast_fetch.http_get = orig
+        self.assertEqual(len(data["releases"]), 1)
+        self.assertEqual(
+            {s["service"] for s in data["releases"][0]["sources"]},
+            {"gofile"})
+
+    def test_rogmovies_default_poster_is_dropped(self):
+        # The site-wide default poster is never the post's own art — the
+        # extractor returns None so enrich can fill the real poster by
+        # title instead of stamping the wrong film's art on the row.
+        html = self.POST_HTML.replace(
+            "https://example.com/poster.jpg",
+            fast_fetch.ROGMOVIES_DEFAULT_POSTER)
+        orig = fast_fetch.http_get
+        fast_fetch.http_get = self._stub_http_get(self.NEX_SINGLE_HTML)
+        try:
+            data = fast_fetch.extract_post_data_rogmovies(
+                "https://rogmovies.beauty/test-movie-2024/", html,
+                verbose=False)
+        finally:
+            fast_fetch.http_get = orig
+        self.assertIsNone(data["poster_url"])
+
+    def test_vegamovies_keeps_a_real_poster(self):
+        orig = fast_fetch.http_get
+        fast_fetch.http_get = self._stub_http_get(self.NEX_SINGLE_HTML)
+        try:
+            data = fast_fetch.extract_post_data_vegamovies(
+                "https://vegamoviez.cv/test-movie-2024/", self.POST_HTML,
+                verbose=False)
+        finally:
+            fast_fetch.http_get = orig
+        self.assertEqual(data["poster_url"], "https://example.com/poster.jpg")
+
+    def test_dispatcher_routes_vega_family_to_the_dedicated_extractors(self):
+        orig = fast_fetch.http_get
+        fast_fetch.http_get = self._stub_http_get(self.NEX_SINGLE_HTML)
+        try:
+            vega = fast_fetch.extract_post_data(
+                "https://vegamoviez.cv/test-movie-2024/", verbose=False)
+            rog = fast_fetch.extract_post_data(
+                "https://rogmovies.beauty/test-movie-2024/", verbose=False)
+        finally:
+            fast_fetch.http_get = orig
+        self.assertEqual(vega["source_site"], "vegamovies")
+        self.assertEqual(rog["source_site"], "rogmovies")
 
 
 class SelectCrawlCandidatesInterleavedTests(unittest.TestCase):

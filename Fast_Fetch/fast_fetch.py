@@ -32,6 +32,7 @@ import http.client
 import io
 import sqlite3
 import argparse
+import subprocess
 import threading
 import urllib.request
 import urllib.parse
@@ -2748,12 +2749,59 @@ def extract_xml_tags(xml_text: str, tag: str) -> list[str]:
     return re.findall(rf"<{tag}>(.*?)</{tag}>", xml_text, flags=re.DOTALL | re.IGNORECASE)
 
 
-def sync_sitemaps(site: str = "all", max_sub_sitemaps: int | None = None, include_categories: bool = False, cat_pages: int = 3, verbose: bool = True) -> int:
+#: Sites whose feeds sync_sitemaps fetches natively into the live
+#: sitemap_cache (B3, 2026-12-09): the 9 registry sites with a native
+#: section below plus bollyshares, the legacy non-registry site whose
+#: section reports its dead feed loudly. Every other registry site is
+#: harvested by its dedicated importer — see §10 in sync_sitemaps.
+ENGINE_SYNC_SITES = frozenset({
+    "vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd",
+    "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla",
+})
+
+
+def _run_importer_sync(site: str, *, timeout: int = 3600,
+                       runner=None) -> tuple[int, str]:
+    """Run one importer's sync command (the argv the fleet timer runs).
+
+    Returns (exit_code, tail_of_output). ``runner`` is injected by tests
+    (a fake taking (argv, timeout) and returning (exit_code, output));
+    the default spawns the real importer as a subprocess with a bounded
+    timeout so a hung importer cannot hang the caller forever. The
+    command table lives in exactly one place — fleet_worker.fleet_command
+    — so this helper never invents an argv.
+    """
+    import fleet_worker
+
+    argv = fleet_worker.fleet_command(site, "sync", 100)
+    if runner is not None:
+        return runner(argv, timeout)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        tail = (exc.stdout or "")[-500:] if isinstance(exc.stdout, str) else ""
+        return 124, tail
+    except OSError as exc:
+        return 127, str(exc)
+    out = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, out[-500:]
+
+
+def sync_sitemaps(site: str = "all", max_sub_sitemaps: int | None = None, include_categories: bool = False, cat_pages: int = 3, verbose: bool = True, run_importers: bool = True) -> int:
     """
     Fetches the main sitemap and post feeds, caching URLs into sitemap_cache.
     Supports site='vegamovies', 'rogmovies', 'ssrmovies', '7starhd',
     'katmoviehd', 'multimovies', '10xflix', 'hdhub4u', 'bollyshares',
-    'filmyzilla', or 'all'.
+    'filmyzilla', or 'all' natively, plus every other registry site by
+    delegation (B3, 2026-12-09 — see §10 below): a named non-engine site
+    runs its dedicated importer's sync command, the same argv the fleet
+    timer runs. `--site all` stays engine-only on purpose: inlining the
+    importer syncs would run ~20 unbounded importer scrapes inside the
+    6h autocrawl cycle, duplicating the fleet timer's rotation (which
+    owns them, load-gated, 4x/day). A site with no validated harvest
+    command (moviesdrive: CF-blocked; bollyflix: broken base, B2;
+    javmost: owner-deleted) is reported loudly, never silently skipped.
 
     Every feed reports its outcome: a non-200 fetch or a 200-with-0-records
     parse is printed loudly and collected for the summary line at the end,
@@ -3313,6 +3361,48 @@ def sync_sitemaps(site: str = "all", max_sub_sitemaps: int | None = None, includ
             sync_problems.append(f"[!] [FILMYZILLA] feed error: {e}")
             if verbose:
                 print(f"[!] Error fetching FilmyZilla sitemap: {e}")
+
+    # 10. Importer sites (B3, 2026-12-09): every registry site without a
+    # native section above is harvested by its dedicated importer. A NAMED
+    # site runs that importer's sync command (the same argv the fleet
+    # timer runs for it); `--site all` does NOT inline them — the fleet
+    # timer owns their rotation, and inlining ~20 unbounded importer
+    # scrapes would blow the 6h autocrawl cycle's time budget and
+    # duplicate the fleet's job. The crawl fallback passes
+    # run_importers=False for the same reason. A delegated run writes to
+    # the site's STAGING database, not the live sitemap_cache, so its
+    # rows are never added to total_added_global (that total is live-cache
+    # rows only — the autocrawl log's meaning); the outcome is reported
+    # loudly either way, like every other feed.
+    if run_importers:
+        if site == "all":
+            if verbose:
+                print("[i] Importer-site syncs ride the fleet timer "
+                      "(radd-fleet.timer); `sync --site <site>` runs one "
+                      "on demand.")
+        elif site not in ENGINE_SYNC_SITES:
+            import fleet_worker
+
+            if site in fleet_worker.RUNNABLE_SITES:
+                if verbose:
+                    print(f"\n[i] Delegating {site.upper()} sync to its "
+                          f"dedicated importer.")
+                code, tail = _run_importer_sync(site)
+                if code == 0:
+                    if verbose:
+                        print(f"[✓] [{site.upper()}] Importer sync "
+                              f"finished (staging).")
+                else:
+                    line = (f"[!] [{site.upper()}] importer sync exited "
+                            f"{code} — staging not updated")
+                    sync_problems.append(line)
+                    print(line)
+            else:
+                line = (f"[!] [{site.upper()}] no validated harvest "
+                        f"command — site is blocked, broken or deleted "
+                        f"(see fleet_worker.UNRUNNABLE_SITES)")
+                sync_problems.append(line)
+                print(line)
 
     # Optional: category archive ingestion (HDHub4u & SSRMovies)
     if include_categories:
@@ -10338,10 +10428,16 @@ def _iso8601_duration_minutes(value: str | None) -> int | None:
 
 
 def _display_runtime_minutes(value: str | None) -> int | None:
-    """Minutes in a display runtime ("2h 26m" -> 146, "45m" -> 45)."""
+    """Minutes in a display runtime ("2h 26m" -> 146, "45m" -> 45).
+
+    B3 (2026-12-09): the minute unit also accepts the "min"/"mins" spelling
+    ("2h 15min", "135 mins") — the form wp_family pages write — which the
+    old `m`-only pattern silently dropped to None.
+    """
     if not value:
         return None
-    m = re.fullmatch(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", value.strip(), re.I)
+    m = re.fullmatch(r"""(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in(?:s)?)?)?""",
+                     value.strip(), re.I)
     if not m or not any(m.groups()):
         return None
     total = int(m.group(1) or 0) * 60 + int(m.group(2) or 0)
@@ -11575,6 +11671,361 @@ def extract_post_data_filmyzilla(post_url: str, html: str, verbose: bool = True)
     }
 
 
+# ── Vegamovies / Rogmovies dedicated extractors (B3, 2026-12-09) ─────────────
+#
+# Both sites used to fall through to the generic nexdrive-only path below,
+# which (a) numbered multi-episode nexdrive pages positionally instead of
+# reading the explicit `-:Episodes: N:-` blocks, so non-contiguous episodes
+# were mislabelled, (b) stored nexdrive's newer servers (GoFile,
+# VikingFile, MegaUp, 1fichier, GDToT, DropGalaxy) under a generic
+# domain-label fallback instead of their real service names, and (c) for
+# rogmovies, accepted the site-wide default poster as the post's own art.
+# These two extractors are the staging importers' logic
+# (import_vegamovies / import_rogmovies, same anchor rules, same episode
+# blocks, same service names) ported onto the live http_get + unwrappers,
+# so the live crawl and the staging importer now file the same rows.
+# Non-nexdrive bridges on the post page itself: neither the staging
+# importer nor this extractor has ever seen one on these two sites — every
+# download button routes through nexdrive — so none is invented here.
+
+#: The site-wide default poster rogmovies serves on posts that have no
+#: real poster (2026-11-23): 5,430 live rows share this one TMDB URL.
+#: A stored copy is worse than no poster at all — it shows the wrong
+#: film's art — so it is never accepted as a post's poster (same rule as
+#: import_rogmovies.ROGMOVIES_DEFAULT_POSTER).
+ROGMOVIES_DEFAULT_POSTER = (
+    "https://image.tmdb.org/t/p/w500/qsnsKf59pYN3GzfQRqvNjE8tcdz.jpg")
+
+
+def _is_valid_vega_rog_link(href: str) -> bool:
+    """The staging importers' anchor filter: real download mirrors only."""
+    if not href or not href.startswith("http"):
+        return False
+    href_l = href.lower()
+    if any(bad in href_l for bad in [
+        "javascript:", "telegram", "whatsapp", "vglist.cv", "facebook.com",
+        "twitter.com", "instagram.com", "how-to-download", "disclaimer",
+        "dmca", "privacy-policy",
+    ]):
+        return False
+    if "nexdrive." in href_l and ("/category/" in href_l or href_l.rstrip("/").endswith(
+            ("nexdrive.beer", "nexdrive.pro", "nexdrive.lat", "nexdrive.site"))):
+        return False
+    return True
+
+
+def _resolve_vega_rog_bridge(href: str, clean_btn: str) -> list[dict]:
+    """One anchor that no live unwrapper resolves: store it as a bridge
+    under its real service name (the staging importers' names), never
+    under a guessed domain label and never dropped."""
+    href_lower = href.lower()
+    tail = href.rstrip("/").split("/")[-1].split("?")[0]
+
+    def _bridge(source_name: str, service: str) -> list[dict]:
+        return [{
+            "source_name": source_name,
+            "service": service,
+            "resource_id": tail,
+            "source_url": href,
+            "final_url": href,
+            "is_temporary": 0,
+        }]
+
+    if "gofile.io" in href_lower:
+        return _bridge("⚡ GoFile [Direct]", "gofile")
+    if "vikingfile.com" in href_lower:
+        return _bridge("⚡ VikingFile", "vikingfile")
+    if "megaup.net" in href_lower:
+        return _bridge("⚡ MegaUp", "megaup")
+    if "1fichier.com" in href_lower:
+        return _bridge("⚡ 1fichier", "1fichier")
+    if "gdtot" in href_lower:
+        return _bridge("⚡ GDToT [G-Drive]", "gdtot")
+    return _resolve_vega_rog_bridge_rest(href, clean_btn, href_lower, tail)
+
+
+def _resolve_vega_rog_bridge_rest(href: str, clean_btn: str,
+                                  href_lower: str, tail: str) -> list[dict]:
+    """Second half of _resolve_vega_rog_bridge (split for readability)."""
+    if re.search(r"mega\.(co\.)?nz", href_lower):
+        return [{
+            "source_name": "⚡ Mega [Cloud]",
+            "service": "mega",
+            "resource_id": tail,
+            "source_url": href,
+            "final_url": href,
+            "is_temporary": 0,
+        }]
+    if "dropgalaxy" in href_lower or "dgdrive" in href_lower:
+        return [{
+            "source_name": "⚡ DropGalaxy",
+            "service": "dropgalaxy",
+            "resource_id": tail,
+            "source_url": href,
+            "final_url": href,
+            "is_temporary": 0,
+        }]
+    if "firebasestorage" in href_lower:
+        return [{
+            "source_name": "⚡ Google Firebase [Direct]",
+            "service": "firebase",
+            "resource_id": href.split("/")[-1].split("?")[0],
+            "source_url": href,
+            "final_url": href,
+            "is_temporary": 0,
+        }]
+    domain_name = urllib.parse.urlparse(href).netloc.replace("www.", "")
+    if not domain_name:
+        return []
+    return [{
+        "source_name": f"🌐 {clean_btn or domain_name}",
+        "service": domain_name.split(".")[0],
+        "resource_id": href.rstrip("/").split("/")[-1],
+        "source_url": href,
+        "final_url": href,
+        "is_temporary": 0,
+    }]
+
+
+def _resolve_vega_rog_anchors(anchor_list: list[tuple[str, str]]) -> list[dict]:
+    """Resolve one nexdrive page's anchors into sources.
+
+    Known file hosts resolve through the live unwrappers; nexdrive's
+    newer servers (GoFile, VikingFile, MegaUp, 1fichier, GDToT, Mega,
+    DropGalaxy) have no headless resolver, so they are stored as bridges
+    under their real service names — exactly as the staging importers
+    file them — instead of the generic path's domain-label fallback.
+    Anything else is stored as a bridge under its domain, never dropped
+    (Zero Data Loss: an unknown host today is a resolver tomorrow).
+    """
+    sources = []
+    for href, text in anchor_list:
+        href_lower = href.lower()
+        clean_btn = re.sub(r"<[^>]+>", "", text).strip()
+        if "fastdl." in href_lower:
+            direct_url, res_id, _is_temp = unwrap_fastdl(href)
+            sources.append({
+                "source_name": "⚡ G-Direct [Instant]",
+                "service": "fastdl",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": _is_temp,
+            })
+        elif "vcloud." in href_lower:
+            res_id = href.rstrip("/").split("/")[-1].split("?")[0]
+            for s_name, s_srv, s_fin, is_temp in unwrap_vcloud(href):
+                sources.append({
+                    "source_name": s_name,
+                    "service": s_srv,
+                    "resource_id": res_id,
+                    "source_url": href,
+                    "final_url": s_fin,
+                    "is_temporary": is_temp,
+                })
+        elif "vegadrive." in href_lower:
+            direct_url, res_id, _is_temp = unwrap_vegadrive(href)
+            sources.append({
+                "source_name": "⚡ V-Drive [10Gbps]",
+                "service": "vegadrive",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": _is_temp,
+            })
+        elif "filebee." in href_lower or "filepress." in href_lower:
+            final_fp, res_id, _is_temp = unwrap_filepress(href)
+            sources.append({
+                "source_name": "⚡ Filepress [G-Drive]",
+                "service": "filepress",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": final_fp,
+                "is_temporary": _is_temp,
+            })
+        elif "hubcloud." in href_lower:
+            direct_url, svc, is_temp = unwrap_hubcloud(href)
+            sources.append({
+                "source_name": "⚡ HubCloud [Direct]" if svc == "google_cdn" else "HubCloud 10Gbps",
+                "service": svc,
+                "resource_id": href.rstrip("/").split("/")[-1],
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": is_temp,
+            })
+        elif "pixeldrain." in href_lower:
+            direct_url, res_id, _is_temp = unwrap_pixeldrain(href)
+            sources.append({
+                "source_name": "⚡ PixelDrain [Direct CDN]",
+                "service": "pixeldrain",
+                "resource_id": res_id,
+                "source_url": href,
+                "final_url": direct_url,
+                "is_temporary": 0,
+            })
+        else:
+            sources.extend(_resolve_vega_rog_bridge(href, clean_btn))
+    return sources
+
+
+def _process_vega_rog_p_blocks(n_html: str, rel_base: dict,
+                               content_type: str, verbose: bool) -> list[dict]:
+    """<p>-block releases for a nexdrive page with no explicit episode
+    blocks: several <p> blocks mean several episodes (numbered in page
+    order), one block (or none) means a single movie/batch release."""
+    p_blocks = []
+    for p_match in re.finditer(r"<p[^>]*>(.*?)</p>", n_html, re.S | re.I):
+        p_content = p_match.group(1)
+        anchors = re.findall(
+            r'<a\s+[^>]*href=[\"\'](https?://[^\"\']+)[\"\'][^>]*>(.*?)</a>',
+            p_content, re.S)
+        valid = [(h, t) for h, t in anchors if _is_valid_vega_rog_link(h)]
+        if valid:
+            p_blocks.append(valid)
+
+    results = []
+    if len(p_blocks) > 1:
+        season_str = rel_base["season"] or "S01"
+        for ep_num, anchor_list in enumerate(p_blocks, 1):
+            ep_code = f"E{ep_num:02d}"
+            ep_info = dict(rel_base)
+            ep_info["episode"] = ep_code
+            ep_info["release_title"] = f"{rel_base['release_title']} - {season_str}{ep_code}"
+            ep_info["sources"] = _resolve_vega_rog_anchors(anchor_list)
+            results.append(ep_info)
+        if verbose:
+            print(f"           ✓ Multi-Episode Page: extracted {len(results)} individual episodes ({season_str})", flush=True)
+    else:
+        single_info = dict(rel_base)
+        if p_blocks:
+            single_info["sources"] = _resolve_vega_rog_anchors(p_blocks[0])
+        else:
+            all_anchors = re.findall(
+                r'<a\s+[^>]*href=[\"\'](https?://[^\"\']+)[\"\'][^>]*>(.*?)</a>',
+                n_html, re.DOTALL)
+            single_info["sources"] = _resolve_vega_rog_anchors(
+                [(h, t) for h, t in all_anchors if _is_valid_vega_rog_link(h)])
+        if single_info.get("is_batch") and content_type == "series":
+            single_info["episode"] = "Batch"
+        results.append(single_info)
+        if verbose:
+            tag = f"Batch Zip ({rel_base['season']})" if rel_base.get("is_batch") else "Movie / Single Release"
+            print(f"           ✓ {tag}: {len(single_info['sources'])} sources resolved", flush=True)
+    return results
+
+
+def extract_post_data_vegamovies(post_url: str, html: str, verbose: bool = True) -> dict | None:
+    """Dedicated live extractor for vegamovies (see _extract_vega_family_post)."""
+    return _extract_vega_family_post(post_url, html, "vegamovies", verbose)
+
+
+def extract_post_data_rogmovies(post_url: str, html: str, verbose: bool = True) -> dict | None:
+    """Dedicated live extractor for rogmovies (see _extract_vega_family_post)."""
+    return _extract_vega_family_post(post_url, html, "rogmovies", verbose)
+
+
+def _extract_vega_family_post(post_url: str, html: str, site: str,
+                              verbose: bool = True) -> dict | None:
+    """Shared body of the vegamovies / rogmovies extractors.
+
+    Metadata comes from parse_post_metadata (which already reads the
+    info block: IMDb rating, synopsis, genres, cast, director, duration).
+    Releases come from the nexdrive bridges on the post page; a nexdrive
+    page's explicit `-:Episodes: N:-` blocks become per-episode releases
+    with their real episode numbers, a batch/complete title becomes one
+    Batch release, anything else becomes one release per <p> block (or a
+    single release when the page has one block).
+    """
+    post_meta = parse_post_metadata(post_url, html)
+    if verbose:
+        print(f"    Title: {post_meta['clean_title']} ({post_meta['year'] or 'N/A'})")
+        print(f"    Type : {post_meta['content_type']}")
+
+    nex_links = re.findall(r'href=[\"\'](https?://nexdrive\.[a-z]+/[^\"\']+)[\"\']', html)
+    seen_nex = set()
+    unique_nex = []
+    for link in nex_links:
+        if link not in seen_nex:
+            seen_nex.add(link)
+            unique_nex.append(link)
+
+    if verbose:
+        print(f"    Found {len(unique_nex)} release options (Nexdrive bridges).")
+
+    def _process_single_release(idx: int, nex_url: str) -> list[dict]:
+        if verbose:
+            print(f"    [{idx}/{len(unique_nex)}] Inspecting release bridge: {nex_url}", flush=True)
+        n_code, _n_final_url, n_html = http_get(nex_url)
+        if n_code != 200 or not n_html:
+            return []
+        n_title_m = re.search(r"<title>(.*?)</title>", n_html, re.IGNORECASE)
+        n_title = n_title_m.group(1).strip() if n_title_m else f"Release {idx}"
+        rel_base = parse_release_info(n_title)
+        rel_base["intermediate_url"] = nex_url
+        rel_base["source_site"] = site
+        if verbose:
+            s_label = f" | Season: {rel_base['season']}" if rel_base['season'] else ""
+            print(f"        -> {rel_base['release_title']}", flush=True)
+            print(f"           Quality: {rel_base['quality']}{s_label} | Size: {rel_base['size']} | Lang: {rel_base['languages']}", flush=True)
+
+        # Explicit episode blocks first: `-:Episodes: N:-` carries the real
+        # episode number, which positional <p>-block counting gets wrong
+        # whenever a page skips or reorders episodes.
+        ep_blocks = re.findall(
+            r'-:Episodes?:\s*(\d+):-.*?</(?:h[1-6]|p)>\s*<p[^>]*>(.*?)</p>',
+            n_html, re.S | re.I)
+        results = []
+        if ep_blocks:
+            season_str = rel_base["season"] or "S01"
+            for ep_num_str, p_content in ep_blocks:
+                ep_num = int(ep_num_str)
+                ep_code = f"E{ep_num:02d}"
+                anchors = re.findall(
+                    r'<a\s+[^>]*href=[\"\'](https?://[^\"\']+)[\"\'][^>]*>(.*?)</a>',
+                    p_content, re.S)
+                valid = [(h, t) for h, t in anchors if _is_valid_vega_rog_link(h)]
+                if valid:
+                    ep_entry = dict(rel_base)
+                    ep_entry["episode"] = ep_code
+                    clean_rel_title = re.sub(r'\s*-\s*S\d+E\d+', '', rel_base['release_title'])
+                    ep_entry["release_title"] = f"{clean_rel_title} - {season_str}{ep_code}"
+                    ep_entry["sources"] = _resolve_vega_rog_anchors(valid)
+                    results.append(ep_entry)
+            if verbose:
+                print(f"           ✓ Episode blocks: extracted {len(results)} individual episodes ({season_str})", flush=True)
+            return results
+        return _process_vega_rog_p_blocks(
+            n_html, rel_base, post_meta["content_type"], verbose)
+
+    releases_data = []
+    max_workers = min(_tuning_knob("import_concurrency", 6), len(unique_nex)) if unique_nex else 1
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        future_map = {pool.submit(_process_single_release, idx, nex_url): idx
+                      for idx, nex_url in enumerate(unique_nex, 1)}
+        indexed_results = []
+        for fut in as_completed(future_map):
+            idx = future_map[fut]
+            try:
+                res = fut.result()
+                if res:
+                    indexed_results.append((idx, res))
+            except Exception as e:
+                if verbose:
+                    print(f"    ✗ Error on release #{idx}: {e}", flush=True)
+    indexed_results.sort(key=lambda x: x[0])
+    for _idx, r in indexed_results:
+        releases_data.extend(r)
+
+    # Rogmovies only: the site-wide default poster is never a post's own
+    # art — return None so the enrich path can fill the real poster by
+    # title instead of stamping the wrong film's art on the row.
+    if site == "rogmovies" and post_meta.get("poster_url") == ROGMOVIES_DEFAULT_POSTER:
+        post_meta["poster_url"] = None
+
+    post_meta["releases"] = releases_data
+    return post_meta
+
+
 def extract_post_data(post_url: str, verbose: bool = True) -> dict | None:
     """
     Extracts post metadata, all releases, and resolves their download sources.
@@ -11589,6 +12040,10 @@ def extract_post_data(post_url: str, verbose: bool = True) -> dict | None:
 
     # Multi-Site Dispatcher
     f_lower = final_url.lower()
+    if "vegamovies" in f_lower or "vegamoviez" in f_lower:
+        return extract_post_data_vegamovies(final_url, html, verbose)
+    if "rogmovies" in f_lower:
+        return extract_post_data_rogmovies(final_url, html, verbose)
     if "ssrmovies" in f_lower:
         return extract_post_data_ssrmovies(final_url, html, verbose)
     if "katmovie" in f_lower:
@@ -17466,7 +17921,27 @@ def main():
     )
     subparsers = parser.add_subparsers(dest="command")
 
-    SITE_CHOICES = ["vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd", "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla", "all"]
+    # B3 (2026-12-09): every registry site is addressable by name. The
+    # keys are domain_registry.json v2.0 in registry order, MINUS javmost:
+    # owner-deleted 2026-12-07/08, never re-added to any site list — so
+    # `sync --site javmost` is rejected by argparse, like every other
+    # harvest path refuses it. "bollyshares" is NOT a registry site (it is
+    # a legacy sync site whose feed is down — see sync_sitemaps §8) but
+    # stays so `search --site bollyshares` still filters the catalog rows
+    # it harvested before it died, and so no parser is deleted.
+    # SITE_INDIVIDUAL stays engine-only on purpose: `crawl --site` reads
+    # the live sitemap_cache, and importer-site queues live in their
+    # staging DBs, never in that cache — expanding it would let
+    # `crawl --site <importer>` run and find nothing.
+    SITE_CHOICES = ["10xflix", "7starhd", "9xmovies", "bolly4u", "desicinemas",
+                    "filmyzilla", "hdhub4u", "hdtvb", "katmoviehd", "moviezguru",
+                    "multimovies", "rareanimes", "rogmovies", "ssrmovies",
+                    "vegamovies", "world4ufree", "hindilinks4u", "toonworld4all",
+                    "xprimehub", "harpalgeo", "movienestbd", "moviesdrive",
+                    "dramadog", "megacartoons", "missav", "castle",
+                    "themoviebox", "moviehax", "bollyflix", "animeworld",
+                    "hindidubbedmovies", "hindianimeszone",
+                    "bollyshares", "all"]
     SITE_INDIVIDUAL = ["vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd", "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla"]
 
     # sync
@@ -17675,7 +18150,11 @@ def main():
 
         if not rows:
             print("[i] Cache empty or all crawled. Syncing sitemap first...")
-            sync_sitemaps(site=site_filter or "all", max_sub_sitemaps=2)
+            # B3: run_importers=False — a crawl fallback must never trigger
+            # an unbounded importer run; importer queues live in staging
+            # DBs and are drained by the fleet timer, not by this cache.
+            sync_sitemaps(site=site_filter or "all", max_sub_sitemaps=2,
+                          run_importers=False)
             with get_db() as conn:
                 rows = select_crawl_candidates(conn, site_filter, limit)
 

@@ -32,6 +32,16 @@ SITES = [
     # "staging" family (sources table) — both merge via merge_site_db.
     "xprimehub", "themoviebox", "animeworld", "dramadog",
     "megacartoons",
+    # B3 (2026-12-09): the six sites the fleet worker now harvests that
+    # were never registered here, so their staging rows never merged:
+    # castle (staging family), harpalgeo + movienestbd (unified family),
+    # moviehax, hindidubbedmovies, hindianimeszone (wp_family staging).
+    # All six use the default `<site>.db` name (no SOURCES override).
+    # NOT added: moviesdrive (Cloudflare-blocked), bollyflix (broken base,
+    # B2's fix first), missav (harvest wired, merge is an owner decision —
+    # adult, bridge-only, no file links), javmost (owner-deleted, never).
+    "castle", "harpalgeo", "movienestbd", "moviehax",
+    "hindidubbedmovies", "hindianimeszone",
 ]
 
 #: A site whose staging database was re-derived after it was first scraped. Merging

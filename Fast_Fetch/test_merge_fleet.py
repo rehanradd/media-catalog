@@ -209,6 +209,60 @@ class DroughtSiteListTests(unittest.TestCase):
                 self.assertTrue(producer.exists(), f"missing {producer}")
 
 
+class B3WiringTests(unittest.TestCase):
+    """B3 (2026-12-09): six sites the fleet worker now harvests were never
+    registered here, so their staging rows never merged. The wiring is
+    pinned so a silent drop skips the site forever with only a "[!]
+    missing" line in the fleet log.
+
+    Producer map:
+      harpalgeo / movienestbd -> Fast_Fetch/import_<site>.py (unified family)
+      castle                  -> Fast_Fetch/importers/import_castle.py
+      moviehax / hindidubbedmovies / hindianimeszone
+                              -> Fast_Fetch/importers/import_wp_family.py entry
+
+    NOT added, with reasons: moviesdrive (Cloudflare-blocked on every
+    mirror), bollyflix (broken base, its lane's fix first), missav
+    (harvest wired, merge is an owner decision — adult, bridge-only, no
+    file links), javmost (owner-deleted 2026-12-07/08, never re-added).
+    """
+
+    B3_SITES = (
+        "castle", "harpalgeo", "movienestbd", "moviehax",
+        "hindidubbedmovies", "hindianimeszone",
+    )
+
+    def test_b3_sites_are_fleet_sites(self):
+        self.assertEqual(len(merge_fleet.SITES), 31)
+        for site in self.B3_SITES:
+            self.assertIn(site, merge_fleet.SITES)
+
+    def test_b3_sites_use_the_default_staging_db(self):
+        for site in self.B3_SITES:
+            self.assertNotIn(site, merge_fleet.SOURCES)
+            self.assertEqual(
+                merge_fleet.SOURCES.get(
+                    site, merge_fleet.DATA_DIR / f"{site}.db").name,
+                f"{site}.db")
+
+    def test_b3_sites_have_a_producer(self):
+        for site in self.B3_SITES:
+            if site in ("harpalgeo", "movienestbd"):
+                producer = BASE_DIR / f"import_{site}.py"
+                self.assertTrue(producer.exists(), f"missing {producer}")
+            elif site == "castle":
+                producer = BASE_DIR / "importers" / "import_castle.py"
+                self.assertTrue(producer.exists(), f"missing {producer}")
+            else:
+                wp_family = BASE_DIR / "importers" / "import_wp_family.py"
+                self.assertTrue(wp_family.exists(), f"missing {wp_family}")
+                self.assertIn(site, wp_family.read_text(encoding="utf-8"))
+
+    def test_blocked_and_owner_gated_sites_are_not_fleet_sites(self):
+        for site in ("moviesdrive", "bollyflix", "missav", "javmost"):
+            self.assertNotIn(site, merge_fleet.SITES)
+
+
 class MainLoopTests(unittest.TestCase):
     """End-to-end through main() with a stubbed merge: skip / re-merge / retry."""
 

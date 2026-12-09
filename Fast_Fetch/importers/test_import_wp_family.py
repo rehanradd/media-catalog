@@ -93,6 +93,23 @@ def hdm_trembed_body(episode: int) -> str:
             f'&s=1&e={episode}"></iframe></body></html>')
 
 
+INFO_PAGE = """<html><head>
+<title>Test Film (2024) Full Movie Download</title>
+<meta property="og:title" content="Test Film (2024) Full Movie Download">
+<meta property="og:description" content="A test story.">
+<meta property="og:image" content="https://cdn.example.com/test-film.jpg">
+</head><body>
+<h1>Test Film (2024)</h1>
+<div class="info">
+<p>IMDb Rating: 8.2/10</p>
+<p>Director: Jane Director</p>
+<p>Stars: Actor One, Actor Two</p>
+<p>Duration: 2h 15min</p>
+<p>Release Date: 12 January 2024</p>
+</div>
+<iframe src="https://pkembed.site/e/abc123"></iframe>
+</body></html>"""
+
 class ParsePageTests(unittest.TestCase):
     def test_movie_page_splits_iframe_and_quality_anchors(self):
         post = wp.parse_page(MOVIE_PAGE, "https://www.moviesmela.com/jawan-2023/", "hindidubbedmovies")
@@ -106,6 +123,27 @@ class ParsePageTests(unittest.TestCase):
         kinds = [rel["sources"][0]["playback_type"] for rel in post["releases"]]
         self.assertIn("iframe", kinds)
         self.assertEqual(kinds.count("download"), 2, "each quality is its own release")
+
+    def test_info_block_fields_are_captured_not_dropped(self):
+        # B3: the shared parser used to drop cast / director / duration /
+        # IMDb rating on every row. The info block is read through the same
+        # fast_fetch._extract_info_fields the live engine uses.
+        post = wp.parse_page(INFO_PAGE, "https://moviehax.run/test-film-2024/", "moviehax")
+        self.assertIsNotNone(post)
+        self.assertEqual(post["imdb_rating"], "8.2/10")
+        self.assertEqual(post["cast_names"], "Actor One, Actor Two")
+        self.assertEqual(post["director"], "Jane Director")
+        self.assertEqual(post["duration"], "135 min")
+        self.assertEqual(post["release_date"], "2024-01-12")
+
+    def test_page_without_info_block_keeps_nulls(self):
+        # A site that carries nothing keeps NULLs — no invented data.
+        post = wp.parse_page(MOVIE_PAGE, "https://www.moviesmela.com/jawan-2023/", "hindidubbedmovies")
+        self.assertIsNone(post["imdb_rating"])
+        self.assertIsNone(post["cast_names"])
+        self.assertIsNone(post["director"])
+        self.assertIsNone(post["duration"])
+        self.assertIsNone(post["release_date"])
 
     def test_ad_network_iframe_is_dropped(self):
         post = wp.parse_page(MOVIE_PAGE, "https://www.moviesmela.com/jawan-2023/", "hindidubbedmovies")
@@ -777,6 +815,35 @@ class ExportStagingTests(unittest.TestCase):
                 conn.execute("SELECT is_18_plus FROM posts").fetchone()[0], 1)
         finally:
             conn.close()
+
+    def test_info_block_fields_persist_and_survive_a_null_reexport(self):
+        # B3: export_staging hard-coded imdb_rating / cast_names /
+        # duration / release_date NULL and never wrote director. The
+        # round-trip stores them, and a re-crawl that finds nothing must
+        # not blank the values a previous crawl stored (COALESCE).
+        post = wp.parse_page(INFO_PAGE, "https://moviehax.run/test-film-2024/", "moviehax")
+        wp.export_staging(self.db, "moviehax", [post])
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute(
+                "SELECT imdb_rating, cast_names, director, duration, release_date"
+                " FROM posts").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, ("8.2/10", "Actor One, Actor Two",
+                               "Jane Director", "135 min", "2024-01-12"))
+        blank = dict(post, imdb_rating=None, cast_names=None, director=None,
+                     duration=None, release_date=None)
+        wp.export_staging(self.db, "moviehax", [blank])
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute(
+                "SELECT imdb_rating, cast_names, director, duration, release_date"
+                " FROM posts").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, ("8.2/10", "Actor One, Actor Two",
+                               "Jane Director", "135 min", "2024-01-12"))
 
 
 class SyncAndCrawlTests(unittest.TestCase):

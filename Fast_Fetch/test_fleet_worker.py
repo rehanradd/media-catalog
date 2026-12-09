@@ -45,13 +45,44 @@ class FleetCommandTests(unittest.TestCase):
     BASE = "/opt/radd-stream/Fast_Fetch"
 
     def test_importer_sites_take_sync_limit_for_both_modes(self):
-        for site in ("castle", "dramadog", "megacartoons"):
+        for site in ("castle", "dramadog", "megacartoons",
+                     "themoviebox", "missav"):
             for mode in ("sync", "crawl"):
                 with self.subTest(site=site, mode=mode):
                     self.assertEqual(
                         fw.fleet_command(site, mode, 10, base_dir=self.BASE),
                         ["python3", "%s/importers/import_%s.py" % (self.BASE, site),
                          "sync", "--limit", "10"])
+
+    def test_new_script_sites_use_their_validated_flag(self):
+        # B3: harpalgeo / movienestbd / xprimehub were unrunnable; their
+        # commands were validated 2026-12-09.
+        self.assertEqual(
+            fw.fleet_command("harpalgeo", "sync", 100, base_dir=self.BASE),
+            ["python3", "%s/import_harpalgeo.py" % self.BASE,
+             "--sync-google-sitemaps"])
+        self.assertEqual(
+            fw.fleet_command("movienestbd", "sync", 100, base_dir=self.BASE),
+            ["python3", "%s/import_movienestbd.py" % self.BASE, "--sync-search"])
+        self.assertEqual(
+            fw.fleet_command("xprimehub", "sync", 100, base_dir=self.BASE),
+            ["python3", "%s/import_xprimehub.py" % self.BASE, "--sync-sitemap"])
+
+    def test_wp_family_sites_use_the_shared_importer(self):
+        # B3: sync enumerates + stages; crawl fetches queued pages bounded.
+        self.assertEqual(
+            fw.fleet_command("moviehax", "sync", 100, base_dir=self.BASE),
+            ["python3", "%s/importers/import_wp_family.py" % self.BASE,
+             "moviehax", "sync"])
+        self.assertEqual(
+            fw.fleet_command("animeworld", "crawl", 25, base_dir=self.BASE),
+            ["python3", "%s/importers/import_wp_family.py" % self.BASE,
+             "animeworld", "crawl", "--limit", "25"])
+        for site in ("hindidubbedmovies", "hindianimeszone"):
+            with self.subTest(site=site):
+                self.assertEqual(
+                    fw.fleet_command(site, "sync", 100, base_dir=self.BASE)[-2:],
+                    [site, "sync"])
 
     def test_engine_sync_sites(self):
         self.assertEqual(
@@ -82,9 +113,12 @@ class FleetCommandTests(unittest.TestCase):
             fw.fleet_command("notasite", "sync", 10, base_dir=self.BASE)
 
     def test_unrunnable_panel_sites_are_refused(self):
-        # harpalgeo, movienestbd, moviesdrive, xprimehub have no validated
-        # command in the main repo; the worker must not invent one.
-        for site in ("harpalgeo", "movienestbd", "moviesdrive", "xprimehub"):
+        # B3: only moviesdrive (Cloudflare-blocked) and bollyflix (broken
+        # base) stay unrunnable — a permanently failing site would be
+        # picked at every firing and starve the rotation. javmost is
+        # owner-deleted and is refused too. harpalgeo, movienestbd and
+        # xprimehub were unrunnable before B3 and are runnable now.
+        for site in ("moviesdrive", "bollyflix", "javmost"):
             with self.subTest(site=site):
                 with self.assertRaises(ValueError):
                     fw.fleet_command(site, "sync", 10, base_dir=self.BASE)
@@ -93,10 +127,12 @@ class FleetCommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fw.fleet_command("rogmovies", "bogus", 10, base_dir=self.BASE)
 
-    def test_runnable_set_is_21_sites(self):
-        self.assertEqual(len(fw.RUNNABLE_SITES), 21)
-        self.assertEqual(len(fw.FLEET_SITES), 18)
-        self.assertEqual(len(fw.IMPORTER_SITES), 3)
+    def test_runnable_set_is_30_sites(self):
+        self.assertEqual(len(fw.RUNNABLE_SITES), 30)
+        self.assertEqual(len(fw.FLEET_SITES), 21)
+        self.assertEqual(len(fw.IMPORTER_SITES), 5)
+        self.assertEqual(len(fw.WP_FAMILY_SITES), 4)
+        self.assertEqual(fw.UNRUNNABLE_SITES, {"moviesdrive", "bollyflix"})
 
 
 class PickStalestTests(unittest.TestCase):
@@ -107,7 +143,7 @@ class PickStalestTests(unittest.TestCase):
                 ("vegamovies", 1700000000),
                 ("rogmovies", None),
                 ("ssrmovies", 1600000000),
-                ("harpalgeo", None),  # unrunnable: must be skipped
+                ("moviesdrive", None),  # unrunnable: must be skipped
             ])
             conn = sqlite3.connect(str(panel_db))
             try:
@@ -131,10 +167,39 @@ class PickStalestTests(unittest.TestCase):
     def test_none_when_only_unrunnable_sites_remain(self):
         with tempfile.TemporaryDirectory() as tmp:
             panel_db = Path(tmp) / "admin_v2.db"
-            make_panel_db(panel_db, [("harpalgeo", None), ("xprimehub", None)])
+            make_panel_db(panel_db, [("moviesdrive", None), ("bollyflix", None)])
             conn = sqlite3.connect(str(panel_db))
             try:
                 self.assertIsNone(fw.pick_stalest(conn))
+            finally:
+                conn.close()
+
+
+class EnsureFleetRowsTests(unittest.TestCase):
+    """B3: the worker seeds fleet_crawlers rows for runnable sites the
+    panel never seeded, so pick_stalest can pick them."""
+
+    def test_seeds_all_runnable_sites_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            panel_db = Path(tmp) / "admin_v2.db"
+            make_panel_db(panel_db, [("vegamovies", 1700000000)])
+            conn = sqlite3.connect(str(panel_db))
+            try:
+                inserted = fw.ensure_fleet_rows(conn)
+                self.assertEqual(inserted, len(fw.RUNNABLE_SITES) - 1)
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM fleet_crawlers").fetchone()[0]
+                self.assertEqual(count, len(fw.RUNNABLE_SITES))
+                # Second call inserts nothing.
+                self.assertEqual(fw.ensure_fleet_rows(conn), 0)
+                # The pre-existing row kept its last_sync_at.
+                row = conn.execute(
+                    "SELECT last_sync_at FROM fleet_crawlers "
+                    "WHERE site_key='vegamovies'").fetchone()
+                self.assertEqual(row[0], 1700000000)
+                # A newly seeded site is pickable (NULLs first, then
+                # site_key ASC — 10xflix sorts first).
+                self.assertEqual(fw.pick_stalest(conn), "10xflix")
             finally:
                 conn.close()
 
