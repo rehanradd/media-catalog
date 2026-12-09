@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import import_joya9tv as j9
 
-POST_URL = "https://joya9tv1.com/anbil-avan-2026-bengali-hq-dubbed/"
+POST_URL = "https://joya9tv1.com/movies/anbil-avan-2026-bengali-dubbed/"
 POST_HTML = """
 <html><head><title>Anbil Avan (2026) Bengali HQ Dubbed Sonyliv WEB-DL H264 AAC
 1080p 720p 480p Download | Joya9tv</title></head><body>
@@ -73,7 +73,7 @@ class ParseTests(unittest.TestCase):
 
     def test_slug_from(self):
         self.assertEqual(j9.slug_from(POST_URL),
-                         "anbil-avan-2026-bengali-hq-dubbed")
+                         "anbil-avan-2026-bengali-dubbed")
         self.assertEqual(j9.slug_from("https://joya9tv1.com/"), "")
 
 

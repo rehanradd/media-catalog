@@ -282,7 +282,7 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://(?:www\.)?moviezwap\.tours/(?P<slug>movie/[A-Za-z0-9][A-Za-z0-9._\-]*"
+    r"^https://(?:www\.)?moviezwap\.tours/(?P<slug>movie/[A-Za-z0-9][A-Za-z0-9._\-()%]*"
     r"\.html)$",
     re.I)
 DWLOAD_RE = re.compile(r"^/dwload\.php\?file=(?P<file_id>\d+)$", re.I)

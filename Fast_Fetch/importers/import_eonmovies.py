@@ -312,16 +312,22 @@ def slug_from(loc: str) -> str:
     return match.group("slug") if match else ""
 
 
-ROW_RE = re.compile(r"<tr[^>]*>(?P<body>.*?)</tr>", re.S | re.I)
+ROW_OPEN_RE = re.compile(
+    r"""<div[^>]*class=["']dl-row(?:\s[^"']*)?["'][^>]*>""", re.I)
+DLNAME_RE = re.compile(r"""data-dlname=["']([^"']+)["']""", re.I)
 
 
 def dl_rows(post_html: str) -> list[dict]:
-    """Every /dl/<id> anchor, with the quality/size/codec from its own table
-    row only (a window across rows leaks the previous row's HEVC label)."""
+    """Every /dl/<id> anchor, with the quality/size/codec from its own
+    `<div class="dl-row" data-dlname="...">` block only (a window across
+    rows leaks the previous row's HEVC label). The live page has no <tr>
+    at all — the row IS the dl-row div (verified 9 Dec 2026)."""
     found: list[dict] = []
     seen: set[str] = set()
-    for row_match in ROW_RE.finditer(post_html or ""):
-        body = row_match.group("body")
+    opens = list(ROW_OPEN_RE.finditer(post_html or ""))
+    for index, row_match in enumerate(opens):
+        chunk_end = opens[index + 1].start() if index + 1 < len(opens) else len(post_html)
+        body = post_html[row_match.start():chunk_end]
         anchor = ANCHOR_RE.search(body)
         if not anchor:
             continue
@@ -330,12 +336,18 @@ def dl_rows(post_html: str) -> list[dict]:
         if not dl or href in seen:
             continue
         seen.add(href)
+        dlname = DLNAME_RE.search(row_match.group(0))
         text = _plain(body)
-        quality_matches = list(QUALITY_RE.finditer(text))
         quality = None
-        if quality_matches:
-            value = quality_matches[-1].group("q").lower()
-            quality = "2160p" if value == "4k" else value
+        if dlname:
+            dlname_quality = quality_of(dlname.group(1))
+            if dlname_quality:
+                quality = dlname_quality
+        if quality is None:
+            quality_matches = list(QUALITY_RE.finditer(text))
+            if quality_matches:
+                value = quality_matches[-1].group("q").lower()
+                quality = "2160p" if value == "4k" else value
         size_matches = list(SIZE_RE.finditer(text))
         size = size_bytes(size_matches[-1].group(0)) if size_matches else None
         codec = None

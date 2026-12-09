@@ -293,7 +293,7 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://joya9tv1\.com/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
+    r"^https://joya9tv1\.com/movies/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
     re.I)
 MIRROR_ROW_RE = re.compile(
     r"""<tr[^>]*id=['"]link-\d+['"][^>]*>(?P<body>.*?)</tr>""",

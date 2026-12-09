@@ -16,20 +16,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_eonmovies as eo
 
 POST_URL = "https://new4.eonmovies.click/reminders-of-him-2026-3810"
+# Real live markup (from the 9 Dec probe page): rows are dl-row divs with
+# a data-dlname attribute — there is no <tr> on the page at all.
 POST_HTML = """
 <html><head><title>Reminders of Him - EonMovies</title></head><body>
-<table>
-<tr><td>5 Links</td><td>480p</td><td>509.55 MB</td>
-<td><a href="/dl/39944" target="_blank" class="dl-btn">Download</a></td></tr>
-<tr><td>720p HEVC</td><td>899.57 MB</td>
-<td><a href="/dl/39945" target="_blank" class="dl-btn">Download</a></td></tr>
-<tr><td>720p</td><td>1.10 GB</td>
-<td><a href="/dl/39946" target="_blank" class="dl-btn">Download</a></td></tr>
-<tr><td>1080p HEVC</td><td>1.80 GB</td>
-<td><a href="/dl/39947" target="_blank" class="dl-btn">Download</a></td></tr>
-<tr><td>1080p</td><td>2.40 GB</td>
-<td><a href="/dl/39948" target="_blank" class="dl-btn">Download</a></td></tr>
-</table>
+<div class="dl-wrap"><div class="dl-header"><span class="dl-count-badge">5 Links</span></div>
+<div class="dl-rows">
+<div class="dl-row" data-dlname="480p"><div class="dl-row-info"><div class="dl-row-name">480p</div></div>
+<span class="dl-size-chip">509.55 MB</span>
+<a href="/dl/39944" target="_blank" class="dl-btn">Download</a></div>
+<div class="dl-row" data-dlname="720p HEVC"><div class="dl-row-info"><div class="dl-row-name">720p HEVC</div></div>
+<span class="dl-size-chip">899.57 MB</span>
+<a href="/dl/39945" target="_blank" class="dl-btn">Download</a></div>
+<div class="dl-row" data-dlname="720p"><div class="dl-row-info"><div class="dl-row-name">720p</div></div>
+<span class="dl-size-chip">1.10 GB</span>
+<a href="/dl/39946" target="_blank" class="dl-btn">Download</a></div>
+<div class="dl-row" data-dlname="1080p HEVC"><div class="dl-row-info"><div class="dl-row-name">1080p HEVC</div></div>
+<span class="dl-size-chip">1.80 GB</span>
+<a href="/dl/39947" target="_blank" class="dl-btn">Download</a></div>
+<div class="dl-row" data-dlname="1080p"><div class="dl-row-info"><div class="dl-row-name">1080p</div></div>
+<span class="dl-size-chip">2.40 GB</span>
+<a href="/dl/39948" target="_blank" class="dl-btn">Download</a></div>
+</div></div>
 </body></html>
 """
 LINKS_HTML = """
