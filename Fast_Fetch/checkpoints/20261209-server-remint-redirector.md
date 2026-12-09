@@ -141,8 +141,27 @@ Green after fixes: `test_bank_defects.py` 12 tests OK;
 `test_resolved_cache.py` 144 tests OK; `test_serve_verify.py` OK;
 `test_download_endpoint.py` 32 tests OK (first run showed 6 errors under
 concurrent load; clean re-run 32/32 OK — flake, not a regression);
-`test_api_v2.py` 188 tests OK; `test_redact.py` OK; `test_docs_invariants.py`
-OK (count claim updated 353→354 / 350→351 dated; rotation below).
+`test_api_v2.py` 195 tests OK; `test_docs_invariants.py` 22 tests OK
+(count claim updated 353→354 / 350→351 dated; rotation below).
+
+`test_redact.py` full suite (138 tests) does NOT go green locally — on this
+branch AND on unmodified base: run 1 on the branch 1 failure + 4 errors,
+run 2 on the branch 1 failure + 5 errors; BASELINE on base `d42efc59`
+(scratch worktree `/tmp/remint-base-check`, full suite) **1 failure + 4
+errors — the identical failure and the identical 4 errors**. The failure
+is `PublicEdgeHttpTests.test_stale_refusal_covers_json_mode_and_shows_the_operator_the_truth`
+(200 != 404, same descriptor shape on base and branch; the test passes
+alone on the branch in 1.3 s). The errors are 10 s loopback-HTTP timeouts
+in `test_stream_handle_redirects_and_reports_nothing_extra`,
+`test_public_payloads_still_play_the_whole_catalog`,
+`test_row_ids_are_not_addresses_the_public_can_walk`,
+`test_the_operator_port_is_never_gated` (+ once
+`test_a_safe_link_still_plays_on_the_operator_port`, which also errored on
+base in the 6-test subset). Verdict: **pre-existing environment flake on
+this box, not a regression from this lane** — the same tests fail the same
+way with no code change. Backend CI on the hosted runner is the real gate
+for this suite; if CI's `test_redact.py` step fails, that is a different
+signal and must be investigated as a lane regression.
 
 ## Live probe (read-only GETs against the live API)
 
