@@ -1,8 +1,9 @@
 package com.raddstream.app.data.cache
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
-import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.common.util.Util
 import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -106,21 +107,31 @@ class DashManifestKeepTest {
     )
 
     @Test
-    fun `a dash request carries the dash mime and dash type`() {
+    fun `a dash request carries the dash mime and infers the dash content type`() {
+        // Media3 1.11 has no DownloadRequest.type field: the manager's
+        // downloader factory infers the content type from the request's
+        // URI + mime at creation time, so the mime IS the selection.
+        // Assert exactly what the factory keys off.
         val request = HlsKeepDownloader.downloadRequestFor(
             sourceKey = "dash-request",
             manifestUrl = "$baseUrl/manifest.mpd",
             mimeType = MimeTypes.APPLICATION_MPD,
         )
         assertEquals(MimeTypes.APPLICATION_MPD, request.mimeType)
-        assertEquals(DownloadRequest.TYPE_DASH, request.type)
+        assertEquals(
+            C.CONTENT_TYPE_DASH,
+            Util.inferContentTypeForUriAndMimeType(request.uri, request.mimeType),
+        )
         val hlsRequest = HlsKeepDownloader.downloadRequestFor(
             sourceKey = "hls-request",
             manifestUrl = "$baseUrl/manifest.m3u8",
             mimeType = MimeTypes.APPLICATION_M3U8,
         )
         assertEquals(MimeTypes.APPLICATION_M3U8, hlsRequest.mimeType)
-        assertEquals(DownloadRequest.TYPE_HLS, hlsRequest.type)
+        assertEquals(
+            C.CONTENT_TYPE_HLS,
+            Util.inferContentTypeForUriAndMimeType(hlsRequest.uri, hlsRequest.mimeType),
+        )
     }
 
     @Test
