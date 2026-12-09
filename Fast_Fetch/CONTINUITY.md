@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 402 session files (399 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 403 session files (400 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** world4ufree llms.txt enumeration — `checkpoints/20261209-world4ufree-llms-enumeration.md`.
 - **2026-12-09:** fastxmp4 720p Dark Feathers exclude — `checkpoints/20261209-fastxmp4-dark-feathers-exclude.md`.
 - **2026-12-09:** test_redact tearDown retry — shared FixtureMixin cleanup retries past a mid-rmtree daemon — `checkpoints/20261209-test-redact-teardown-retry.md`.
 - **2026-12-09:** vidmoly fixture re-mint — signed-token `s` minted at import time — `checkpoints/20261209-vidmoly-fixture-remint.md`.

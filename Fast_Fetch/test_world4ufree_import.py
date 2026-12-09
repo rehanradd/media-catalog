@@ -333,5 +333,109 @@ class Session20261123WatchMoveTests(unittest.TestCase):
         self.assertEqual(row[1], 0)
 
 
+class LlmsTxtEnumerationTests(unittest.TestCase):
+    """2026-12-09 robots re-check §2 F9: llms.txt = 1,027 posts in one GET.
+
+    Live file verified from the VM this session: new6.world4ufree.watch
+    /llms.txt, 200, 280,045 B, 1,027 `- [` lines. Fixtures below reuse
+    the live file's real first lines. No live network in tests.
+    """
+
+    SAMPLE = (
+        "\ufeff# World4UFree\n"
+        "\n"
+        "> Download HD Movies, Web Series & TV Shows Free\n"
+        "\n"
+        "## Posts\n"
+        "\n"
+        "- [Download Cross (Season 01, 02) Dual Audio (Hindi 5.1 \u2013 English) WEB Series (E08) WEB-DL 1080p 720p 480p HEVC](https://new6.world4ufree.watch/download-cross-season-01-02-dual-audio/): Download Cross (Season 01, 02) (Hindi \u2013 English) , Hindi Dubbed web series Download\n"
+        "- [Download Sting 2024 Dual Audio (Hindi ORG 5.1-Eng) BluRay Movie 1080p 720p 480p HEVC](https://new6.world4ufree.watch/download-sting-2024-dual-audio-movie/): Download Sting 2024 Dual Audio Movie\n"
+        "- [Download Sting 2024 Dual Audio (Hindi ORG 5.1-Eng) BluRay Movie 1080p 720p 480p HEVC](https://new6.world4ufree.watch/download-sting-2024-dual-audio-movie/): duplicate line, same URL\n"
+        "- not a link line at all\n"
+        "- [No URL here]()\n"
+        "\n"
+        "## Pages\n"
+        "\n"
+        "- [Top IMDb](https://new6.world4ufree.watch/top-imdb/): Top IMDb rated movies\n"
+    )
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test_world4ufree.db"
+        import_world4ufree.init_staging_db(self.db_path)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_parse_llms_txt_live_shape(self):
+        entries = import_world4ufree.parse_llms_txt(self.SAMPLE)
+        self.assertEqual(len(entries), 3)  # 2 posts + 1 page; dup + junk skipped
+        posts = [e for e in entries if e["kind"] == "post"]
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0]["title"], "Download Cross (Season 01, 02) Dual Audio (Hindi 5.1 \u2013 English) WEB Series (E08) WEB-DL 1080p 720p 480p HEVC")
+        self.assertEqual(posts[0]["url"], "https://new6.world4ufree.watch/download-cross-season-01-02-dual-audio/")
+        self.assertIn("Hindi Dubbed web series Download", posts[0]["tags"])
+        self.assertEqual(posts[0]["section"], "Posts")
+        page = [e for e in entries if e["kind"] == "page"]
+        self.assertEqual(len(page), 1)
+        self.assertEqual(page[0]["url"], "https://new6.world4ufree.watch/top-imdb/")
+
+    def test_parse_llms_txt_empty(self):
+        self.assertEqual(import_world4ufree.parse_llms_txt(""), [])
+        self.assertEqual(import_world4ufree.parse_llms_txt("\ufeff# World4UFree\n"), [])
+
+    def test_sync_llms_txt_queues_posts_only_offline(self):
+        requested = []
+
+        class StubClient:
+            base_url = "https://new6.world4ufree.watch"
+
+            def get_text(self, url, timeout=15):
+                requested.append(url)
+                return 200, url, LlmsTxtEnumerationTests.SAMPLE, {}
+
+        count = import_world4ufree.sync_llms_txt(StubClient(), self.db_path)
+        self.assertEqual(count, 2)
+        self.assertEqual(requested, ["https://new6.world4ufree.watch/llms.txt"])
+        with sqlite3.connect(str(self.db_path)) as conn:
+            rows = conn.execute(
+                "SELECT loc, slug, scraped FROM sitemap_cache ORDER BY loc;"
+            ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][1], "download-cross-season-01-02-dual-audio")
+        self.assertEqual(rows[0][2], 0)
+        self.assertEqual(rows[1][1], "download-sting-2024-dual-audio-movie")
+        # The Pages entry is navigation, not catalog: never queued.
+        self.assertFalse(any("top-imdb" in r[0] for r in rows))
+
+    def test_sync_llms_txt_skips_existing(self):
+        class StubClient:
+            base_url = "https://new6.world4ufree.watch"
+
+            def get_text(self, url, timeout=15):
+                return 200, url, LlmsTxtEnumerationTests.SAMPLE, {}
+
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.execute(
+                "INSERT INTO sitemap_cache (loc, slug, scraped, site) VALUES (?, ?, 1, 'world4ufree');",
+                ("https://new6.world4ufree.watch/download-cross-season-01-02-dual-audio/",
+                 "download-cross-season-01-02-dual-audio"),
+            )
+            conn.commit()
+        count = import_world4ufree.sync_llms_txt(StubClient(), self.db_path)
+        self.assertEqual(count, 1)
+
+    def test_sync_llms_txt_http_error_returns_zero(self):
+        class StubClient:
+            base_url = "https://new6.world4ufree.watch"
+
+            def get_text(self, url, timeout=15):
+                return 404, url, "", {}
+
+        self.assertEqual(import_world4ufree.sync_llms_txt(StubClient(), self.db_path), 0)
+        with sqlite3.connect(str(self.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM sitemap_cache;").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

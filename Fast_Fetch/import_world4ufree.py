@@ -676,6 +676,126 @@ def sync_api_catalog(client: World4uFreeClient, db_path: Path, max_pages: int | 
     return total_new
 
 
+def parse_llms_txt(text: str) -> list[dict]:
+    """Parses a world4ufree llms.txt file into entries.
+
+    Live shape (verified 2026-12-09, new6.world4ufree.watch/llms.txt,
+    280,045 B, 1,027 post lines — robots re-check §2 F9):
+
+        ## Posts
+        - [Download Cross (Season 01, 02) ... WEB-DL 1080p 720p 480p HEVC](https://new6.world4ufree.watch/download-cross-season-01-02-dual-audio/): Download Cross ..., Hindi Dubbed web series Download, ...
+
+        ## Pages
+        - [Top IMDb](https://new6.world4ufree.watch/top-imdb/): ...
+
+    Returns one dict per ``- [title](url)`` line, in file order, deduped
+    by URL: {"title", "url", "tags", "section", "kind"} where kind is
+    "post" under a Posts heading, "page" under a Pages heading, and the
+    lower-cased heading otherwise. Lines that do not match, non-http(s)
+    URLs and empty titles are skipped. A leading BOM is stripped.
+    """
+    entries: list[dict] = []
+    seen_urls: set[str] = set()
+    section = ""
+    line_re = re.compile(
+        r"""^-\s+\[(?P<title>[^\]]+)\]\((?P<url>[^)\s]+)\)(?::\s*(?P<tags>.*))?$"""
+    )
+    for raw_line in (text or "").lstrip("\ufeff").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        heading = re.match(r"^##\s+(?P<name>.+?)\s*$", line)
+        if heading:
+            section = heading.group("name").strip()
+            continue
+        if not line.startswith("- ["):
+            continue
+        m = line_re.match(line)
+        if not m:
+            continue
+        title = html.unescape(m.group("title")).strip()
+        url = m.group("url").strip()
+        if not title or not url.startswith(("http://", "https://")):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        section_low = section.lower()
+        if section_low.startswith("post"):
+            kind = "post"
+        elif section_low.startswith("page"):
+            kind = "page"
+        else:
+            kind = section_low or "other"
+        entries.append({
+            "title": title,
+            "url": url,
+            "tags": (m.group("tags") or "").strip(),
+            "section": section,
+            "kind": kind,
+        })
+    return entries
+
+
+def sync_llms_txt(client: World4uFreeClient, db_path: Path, max_items: int | None = None) -> int:
+    """Enumerates world4ufree from its single llms.txt file into staging.
+
+    One GET of ``<base>/llms.txt`` yields the newest 1,027 posts (title +
+    URL + tags) with no WP-JSON pagination; WP-JSON stays the
+    full-catalog route (24.7k titles). Only "post" entries are queued —
+    the Pages section is navigation, not catalog. Rows already in
+    sitemap_cache are skipped, so a re-run queues only the new posts.
+    Returns the number of newly queued posts.
+    """
+    init_staging_db(db_path)
+    url = f"{client.base_url}/llms.txt"
+    print(f"[*] Starting World4uFree llms.txt sync -> {db_path}...", flush=True)
+    code, _final_url, text, _headers = client.get_text(url, timeout=15)
+    if code != 200 or not text:
+        print(f"[!] llms.txt returned HTTP {code}; nothing queued.", flush=True)
+        return 0
+
+    entries = [e for e in parse_llms_txt(text) if e["kind"] == "post"]
+    if max_items is not None:
+        entries = entries[: max(0, max_items)]
+    print(f"[+] llms.txt lists {len(entries):,} posts.", flush=True)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        existing_locs = {
+            row[0] for row in conn.execute(
+                "SELECT loc FROM sitemap_cache WHERE loc IS NOT NULL"
+            ).fetchall()
+        }
+
+    batch_records = []
+    for e in entries:
+        loc = e["url"]
+        if loc in existing_locs:
+            continue
+        slug = urllib.parse.urlsplit(loc).path.strip("/").split("/")[-1]
+        if not slug:
+            continue
+        batch_records.append((loc, "", slug, 0, "world4ufree", json.dumps(e)))
+        existing_locs.add(loc)
+
+    if batch_records:
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executemany(
+                """
+                INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, site, raw_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(loc) DO UPDATE SET
+                    lastmod=excluded.lastmod,
+                    raw_json=excluded.raw_json;
+                """,
+                batch_records,
+            )
+            conn.commit()
+
+    print(f"[✓] llms.txt sync finished: {len(batch_records):,} brand new titles queued.", flush=True)
+    return len(batch_records)
+
+
 def scrape_post_item(item: tuple, client: World4uFreeClient) -> dict | None:
     """Processes a single World4uFree post item, unwrapping w4links and fastilinks."""
     loc, lastmod, slug, raw_json_str = item
@@ -980,6 +1100,7 @@ def print_status(db_path: Path):
 def main():
     parser = argparse.ArgumentParser(description="World4uFree Dedicated Staging Importer & Crawler")
     parser.add_argument("--sync-api", action="store_true", help="Sync full catalog via WP REST API")
+    parser.add_argument("--sync-llms", action="store_true", help="Sync newest posts via llms.txt (single GET, 1,027 posts)")
     parser.add_argument("--max-pages", type=int, help="Limit WP REST API pagination pages")
     parser.add_argument("--workers", type=int, default=4, help="Concurrent workers (default: 4)")
     parser.add_argument("--delay", type=float, default=0.3, help="Request delay in seconds (default: 0.3)")
@@ -1003,6 +1124,18 @@ def main():
                 print(f"[!] World4uFree: sync found 0 posts and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
                 client = World4uFreeClient(base_url=new_base, request_interval=args.delay)
                 sync_api_catalog(client, args.db_path, max_pages=args.max_pages)
+        return
+
+    if args.sync_llms:
+        client = World4uFreeClient(request_interval=args.delay)
+        count = sync_llms_txt(client, args.db_path)
+        if count == 0:
+            # Empty sync: retry once on the chain's verdict, and only then.
+            new_base = resolve_if_dead(SITE_NAME)
+            if new_base:
+                print(f"[!] World4uFree: llms.txt sync found 0 posts and the cached domain is dead; chain found {new_base}; retrying once", flush=True)
+                client = World4uFreeClient(base_url=new_base, request_interval=args.delay)
+                sync_llms_txt(client, args.db_path)
         return
 
     run_crawler(args.db_path, workers=args.workers, delay=args.delay, limit=args.limit)
