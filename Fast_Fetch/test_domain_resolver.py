@@ -1692,5 +1692,32 @@ class SafeUrlparseTests(unittest.TestCase):
         self.assertFalse(res["ok"])
 
 
+class ToonWorld4AllReaddTests(unittest.TestCase):
+    """Re-verify 2026-12-09: ToonWorld4All was marked dead on the .top
+    TLD, but .me was never dead — it serves current Dec 2026 posts.
+    The shipped registry must keep .me as the live base with a fresh
+    stamp, so no discovery chain re-demotes it and no harvester
+    skips it."""
+
+    def test_shipped_registry_keeps_me_live(self):
+        reg = dr.load_registry(BASE_DIR / "domain_registry.json")
+        entry = reg["sites"]["toonworld4all"]
+        self.assertEqual(entry["status"], "active")
+        self.assertEqual(entry["active_base_url"],
+                         "https://toonworld4all.me")
+        self.assertEqual(entry["api_endpoint"], "/wp-json/wp/v2/posts")
+        self.assertTrue(entry["last_verified"].startswith("2026-12-09"),
+                        entry["last_verified"])
+        self.assertNotIn("toonworld4all.top",
+                         json.dumps(entry.get("known_mirrors", [])))
+        self.assertIn(".top DNS-dead", entry["notes"])
+
+    def test_resolver_returns_me_not_the_dead_top(self):
+        self.assertEqual(
+            dr.get_active_base_url("toonworld4all", None,
+                                   BASE_DIR / "domain_registry.json"),
+            "https://toonworld4all.me")
+
+
 if __name__ == "__main__":
     unittest.main()

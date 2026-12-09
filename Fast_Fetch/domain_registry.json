@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "updated_at": "2026-12-08T01:26:27Z",
+  "updated_at": "2026-12-09T02:05:00Z",
   "sites": {
     "10xflix": {
       "active_base_url": "https://10xflix.beer/m",
@@ -727,7 +727,7 @@
     },
     "toonworld4all": {
       "active_base_url": "https://toonworld4all.me",
-      "last_verified": "2026-11-23T00:00:00Z",
+      "last_verified": "2026-12-09T00:00:00Z",
       "verified_by": "wp-json",
       "known_mirrors": [
         "https://toonworld4all.me",
@@ -742,9 +742,9 @@
       "api_type": "wp_rest_api",
       "status": "active",
       "rotation_history": [],
-      "last_checked": "2026-11-23T00:00:00Z",
+      "last_checked": "2026-12-09T00:00:00Z",
       "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "WP REST live, 2,316 posts (site-API hunt 2026-11-23).",
+      "notes": "WP REST live, 2,316 posts (site-API hunt 2026-11-23). Re-verified 2026-12-09: .me 200 (229,363 B), WP REST serving current Dec 2026 posts (latest 2026-12-08T21:00:09), archive.toonworld4all.me 200; .top DNS-dead (000). The exhaustive-trace 'dead' verdict was on .top only \u2014 .me was never dead.",
       "site_name": "toonworld4all"
     },
     "xprimehub": {

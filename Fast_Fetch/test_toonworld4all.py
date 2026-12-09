@@ -508,5 +508,22 @@ class SaveMetadataTests(unittest.TestCase):
             self.assertEqual(row, (7.5, 95, "Jane Doe"))
 
 
+class ReaddLiveTests(unittest.TestCase):
+    """Re-verify 2026-12-09: .me is live (200, current Dec 2026 posts),
+    .top is DNS-dead. The importer must resolve its base to .me from
+    the shipped registry, and its episode links must stay on the live
+    archive host."""
+
+    def test_client_resolves_base_to_me_from_the_registry(self):
+        client = tw.ToonClient()
+        self.assertEqual(client.base_url, "https://toonworld4all.me")
+
+    def test_explicit_base_url_still_wins(self):
+        client = tw.ToonClient(base_url="https://www.toonworld4all.me/")
+        self.assertEqual(client.base_url, "https://www.toonworld4all.me")
+
+    def test_episode_links_stay_on_the_live_archive_host(self):
+        self.assertIn("archive.toonworld4all.me", EPISODE_URL)
+
 if __name__ == "__main__":
     unittest.main()
