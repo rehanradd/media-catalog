@@ -257,6 +257,7 @@ PROVIDER_LABELS = {
     "easysyncr": "Easysyncr",
     "streamwish": "Streamwish",
     "filelions": "Filelions",
+    "earnvids": "EarnVids",
 }
 PROVIDER_BY_HOST = (
     ("vcdnlare", "streamlare"),
@@ -264,7 +265,7 @@ PROVIDER_BY_HOST = (
     ("uperbox", "uperbox"),
     ("easysyncr", "easysyncr"),
     ("hglink", "streamwish"),
-    ("minochinos", "filelions"),
+    ("minochinos", "earnvids"),
 )
 
 # ---------------------------------------------------------------------------

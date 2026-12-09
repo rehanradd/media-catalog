@@ -207,12 +207,14 @@ class TestCategoryB(unittest.TestCase):
         # in the post DOM (no click). Each host classifies Category B
         # under the backend the 5movierulz importer stamps, so a classified
         # row and an imported row agree on the dedup key.
+        # minochinos is EarnVids, not Filelions: both its /f/ and /embed/
+        # URLs 301 to callistanise.com (parent-verified live 2026-12-09).
         for url, backend in (
             ("https://ww7.vcdnlare.com/v/ADexglUCIwnKREi?sid=9481&t=hls",
              "streamlare"),
             ("https://www.uperbox.cx/wGYT2hIz", "uperbox"),
             ("https://www.easysyncr.me/BjouwLqX", "easysyncr"),
-            ("https://minochinos.com/f/aaezcy3dxp82", "filelions"),
+            ("https://minochinos.com/f/aaezcy3dxp82", "earnvids"),
             ("https://streamvin.com/video/3a15c7d0", "streamvin"),
             ("https://hglink.to/dqyazgvajunf", "streamwish"),
         ):

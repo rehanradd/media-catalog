@@ -108,6 +108,30 @@ reading `links` is the decoder. Verified on both hosts, two captures each
   class generally. Not attempted here; the hls2-first order is the fix
   for this family.
 
+## Merge-time fix — minochinos is EarnVids, not Filelions (2026-12-09)
+
+Backend CI 48313429719 FAILED on the original tip: `test_host_classifier`
+expected `filelions` for `https://minochinos.com/f/aaezcy3dxp82` while the
+classifier said `earnvids`. The classifier was right: the parent verified
+live from the VM that BOTH the `/f/` and `/embed/` URLs 301 to
+callistanise.com, an EarnVids host (the 403 after is a datacenter block).
+The branch's `/embed/` evidence was correct; the `/f/` URL's backend was
+unproven until that probe. Fix, on the branch:
+
+- `importers/import_5movierulz.py`: `("minochinos", "filelions")` →
+  `("minochinos", "earnvids")` in `PROVIDER_BY_HOST`; `"earnvids":
+  "EarnVids"` added to `PROVIDER_LABELS`.
+- `host_classifier.py`: removed the now-shadowed `("minochinos.com", …,
+  "filelions")` row — the bare-label EarnVids row above it already covers
+  minochinos.com first-match-wins; leaving it would be contradictory.
+- `test_host_classifier.py`: expectation for the `/f/` URL → `earnvids`.
+- `importers/test_5movierulz_import.py`: `assertIn("filelions", services)`
+  → `assertIn("earnvids", services)` (the fixture's printed platform name
+  still reads "Filelions"; the service is the dedup key).
+- Lesson (hard rule): whenever `host_classifier.py` changes, ALWAYS run
+  `test_host_classifier.py` locally — round 2 ran only the branch's own
+  suites and missed this.
+
 ## Files changed
 
 - `Fast_Fetch/current_hosts.py` (decoder + classification + dispatch)

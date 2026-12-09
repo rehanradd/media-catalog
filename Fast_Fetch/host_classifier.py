@@ -186,10 +186,14 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     # NOT used — no TLD rotation is proven for any of them. The backend
     # is the service label the 5movierulz importer already stamps
     # (PROVIDER_BY_HOST), so a classified row and an imported row agree.
+    # minochinos is NOT listed here: its bare-label EarnVids row above
+    # (first-match-wins) already covers minochinos.com — the host 301s
+    # to callistanise.com, an EarnVids host (parent-verified live
+    # 2026-12-09), and the importer stamps "earnvids" for it. A
+    # minochinos.com row here would be shadowed AND contradictory.
     ("vcdnlare.com", CATEGORY_HLS_EMBED, "streamlare"),
     ("uperbox.cx", CATEGORY_HLS_EMBED, "uperbox"),
     ("easysyncr.me", CATEGORY_HLS_EMBED, "easysyncr"),
-    ("minochinos.com", CATEGORY_HLS_EMBED, "filelions"),
     ("streamvin.com", CATEGORY_HLS_EMBED, "streamvin"),
     ("hglink.to", CATEGORY_HLS_EMBED, "streamwish"),
 

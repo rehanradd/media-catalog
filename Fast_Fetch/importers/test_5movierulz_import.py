@@ -366,7 +366,10 @@ class TestParsePage(unittest.TestCase):
         # own service — magnets are the download rows, these are the watch rows.
         self.assertIn("uperbox", services)
         self.assertIn("streamwish", services)
-        self.assertIn("filelions", services)
+        # minochinos stamps "earnvids" (live 301 to callistanise.com,
+        # parent-verified 2026-12-09) — the fixture's printed platform
+        # name still reads "Filelions", but the service is the dedup key.
+        self.assertIn("earnvids", services)
         self.assertEqual(services.count("easysyncr"), 2)
         self.assertTrue(all(s["status"] == "unknown" for s in watch["sources"]))
         temp = {s["service"]: s["is_temporary"] for s in watch["sources"]}
