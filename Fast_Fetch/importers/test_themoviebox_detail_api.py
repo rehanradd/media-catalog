@@ -119,6 +119,23 @@ DATA = {
 }
 PAYLOAD = {"code": 0, "message": "ok", "data": DATA}
 
+# The download API's answer for one (se, ep): captions live here, not in
+# the play API — measured 2026-12-09 on Prison Break S1E1.
+DOWNLOAD_PAYLOAD = {"code": 0, "message": "ok", "data": {
+    "captions": [
+        {"id": "c1", "lan": "en", "lanName": "English", "delay": 0,
+         "size": 12345,
+         "url": "https://cacdn.hakunaymatata.com/subtitle/en.srt?sig=x"},
+        {"id": "c2", "lan": "es", "lanName": "Spanish", "delay": 0,
+         "size": 23456,
+         "url": "https://cacdn.hakunaymatata.com/subtitle/es.srt?sig=y"},
+    ],
+    "downloads": [
+        {"resolutions": "1080", "vipLocked": True},
+        {"resolutions": "720", "vipLocked": False},
+    ],
+}}
+
 
 def record_for(payload=PAYLOAD) -> dict:
     records = mb.parse_detail_api(payload, DETAIL_URL)
@@ -295,6 +312,72 @@ class HtmlPathTests(unittest.TestCase):
                          "Original Audio, French dub, Russian dub")
 
 
+class DownloadApiTests(unittest.TestCase):
+    """Captions live in the download API, not the play API (2026-12-09)."""
+
+    def _fake_fetch(self, payload=None, status=200):
+        calls = []
+
+        def fetch(url, referer=None):
+            calls.append((url, referer))
+            return status, url, json.dumps(payload or DOWNLOAD_PAYLOAD)
+
+        return fetch, calls
+
+    def test_download_api_url_shape(self):
+        self.assertEqual(
+            mb.download_api_url("2835060171381039112",
+                                "prison-break-mdR9oayBqn3", 1, 1),
+            "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/download"
+            "?subjectId=2835060171381039112&se=1&ep=1"
+            "&detailPath=prison-break-mdR9oayBqn3")
+
+    def test_fetch_download_reads_captions_and_vip_map(self):
+        fetch, _calls = self._fake_fetch()
+        captions, vip = mb.fetch_download(
+            "2835060171381039112", "prison-break-mdR9oayBqn3", 1, 1,
+            referer="https://themoviebox.example/movies/x?id=1&type=/movie/detail&detailSe=&detailEp=&lang=en",
+            fetch=fetch)
+        self.assertEqual([c["lan"] for c in captions], ["en", "es"])
+        self.assertEqual(vip, {"1080p": True, "720p": False})
+
+    def test_fetch_download_failure_is_empty_not_fatal(self):
+        fetch, _calls = self._fake_fetch(status=500)
+        self.assertEqual(mb.fetch_download("1", "x", fetch=fetch), ([], {}))
+
+        def boom(url, referer=None):
+            raise ConnectionError("down")
+
+        self.assertEqual(mb.fetch_download("1", "x", fetch=boom), ([], {}))
+
+    def test_attach_adds_subtitle_sources_per_season_and_dedupes(self):
+        record = record_for()
+        fetch, calls = self._fake_fetch()
+        added = mb._attach_download_captions(record, fetch=fetch)
+        # 2 captions × 4 tiers × 5 seasons.
+        self.assertEqual(added, 40)
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(all("subject/download" in url for url, _ in calls))
+        self.assertTrue(all(ref and "/movies/prison-break-mdR9oayBqn3?id="
+                            in ref for _url, ref in calls))
+        for rel in record["releases"]:
+            subs = [s for s in rel["sources"] if s["playback_type"] == "subtitle"]
+            self.assertEqual(len(subs), 2, rel)
+            self.assertEqual(subs[0]["source_name"], "English")
+            self.assertEqual(subs[0]["is_temporary"], 1)
+        self.assertEqual(record["raw_meta"]["download_vip_locked"],
+                         {"1080p": True, "720p": False})
+        # A second attach adds nothing (deduped on source_url).
+        self.assertEqual(mb._attach_download_captions(record, fetch=fetch), 0)
+
+    def test_attach_without_subject_id_adds_nothing(self):
+        record = record_for()
+        record["raw_meta"] = {}
+        fetch, calls = self._fake_fetch()
+        self.assertEqual(mb._attach_download_captions(record, fetch=fetch), 0)
+        self.assertEqual(calls, [])
+
+
 class CrawlSurfaceTests(unittest.TestCase):
     """The queue decides the surface: a stored subjectId reads the JSON endpoint."""
 
@@ -315,6 +398,10 @@ class CrawlSurfaceTests(unittest.TestCase):
 
         def fake_get(url, **kwargs):
             calls.append(url)
+            # The download API answers its own payload (captions + prints);
+            # the detail payload would parse as an empty download answer.
+            if "subject/download" in url:
+                return status, url, json.dumps(DOWNLOAD_PAYLOAD)
             return status, url, body
 
         with mock.patch.object(mb, "http_get", fake_get), \
@@ -327,17 +414,29 @@ class CrawlSurfaceTests(unittest.TestCase):
             db = Path(tmp) / "vault.db"
             self._seed(db, json.dumps({"subjectId": SUBJECT["subjectId"]}))
             totals, calls = self._crawl(db, json.dumps(PAYLOAD))
+            # Detail first, then one download call per season (se=N, ep=1).
             self.assertEqual(calls,
-                             [mb.detail_api_url(SUBJECT["subjectId"])])
+                             [mb.detail_api_url(SUBJECT["subjectId"])] +
+                             [mb.download_api_url(SUBJECT["subjectId"],
+                                                 SUBJECT["detailPath"], se, 1)
+                              for se in (1, 2, 3, 4, 5)])
             self.assertIn("subjectId=", calls[0])
             self.assertEqual(totals["api_pages"], 1)
             self.assertEqual(totals["releases"], 20)
-            self.assertEqual(totals["sources"], 20,
-                             "one detail-URL source per declared tier")
+            # 20 detail-URL sources + 2 captions × 4 tiers × 5 seasons.
+            self.assertEqual(totals["sources"], 60)
             with closing(sqlite3.connect(db)) as conn:
                 row = conn.execute(
                     "SELECT seasons, backdrop_url, director FROM posts").fetchone()
                 self.assertEqual(json.loads(row[0]), [1, 2, 3, 4, 5])
+                sub_rows = conn.execute(
+                    "SELECT COUNT(*) FROM sources WHERE playback_type='subtitle'"
+                    ).fetchone()[0]
+                self.assertEqual(sub_rows, 40)
+                vip = json.loads(conn.execute(
+                    "SELECT raw_meta FROM posts").fetchone()[0])
+                self.assertEqual(vip["download_vip_locked"],
+                                 {"1080p": True, "720p": False})
                 self.assertEqual(row[1], STILL_URL)
                 self.assertEqual(row[2], "Bobby Roth, Kevin Hooks, Dwight H. Little")
                 self.assertEqual(conn.execute(

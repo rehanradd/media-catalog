@@ -680,3 +680,14 @@ verbatim while logging the protector filename-match helper session, to bring the
 back under its 12,000-byte budget.
 
 - **2026-12-09:** Nexus resolver: PoW challenge → /api/extract → hex URLs — `checkpoints/20261209-nexus-resolver.md`.
+
+---
+
+## Rotation while logging the B2 subtitles session (2026-12-09)
+
+The two oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the B2 subtitles session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** imostatic do NOT soft-delete (host alive: fresh live pages carry bigf.imostatic.com, bare host 204) — `checkpoints/20261209-imostatic-not-dead.md`.
+- **2026-12-09:** VidBolt resolve resolver — `checkpoints/20261209-vidbolt-resolve-resolver.md`.

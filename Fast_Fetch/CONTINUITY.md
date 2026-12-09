@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 440 session files (437 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 441 session files (438 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** B2 subtitles (rank 19): filmywap captions + llms-full.txt enumeration, themoviebox download-API captions + vipLocked, fzmovies subtitle-page source, kisskh year from post date — `checkpoints/20261209-b2-subtitles.md`.
 - **2026-12-09:** Protector filename-match gate (fix/protector-filename-match).
 - **2026-12-09:** Fastilinks bridge resolver (repo-learnings item 4) — standalone `host_resolvers.unwrap_fastilinks` + serve-time dispatch branch; live proof from the VM (2 + 5 mirrors); Backend CI 48328871041 SUCCESS — `checkpoints/20261209-fastilinks-resolver.md`.
 - **2026-12-09:** mdrive.sbs mdisk bridge resolver — `checkpoints/20261209-mdrive-mdisk-bridge.md`.
@@ -87,9 +88,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
 - **2026-12-09:** xprimehub fastdl hop-skip — `checkpoints/20261209-xprimehub-fastdl-hopskip.md`.
 - **2026-12-09:** MovieBox /subject/play client — `checkpoints/20261209-moviebox-subject-play.md`.
-- **2026-12-09:** imostatic do NOT soft-delete (host alive: fresh live pages carry bigf.imostatic.com, bare host 204) — `checkpoints/20261209-imostatic-not-dead.md`.
-- **2026-12-09:** VidBolt resolve resolver — `checkpoints/20261209-vidbolt-resolve-resolver.md`.
-- **2026-12-09 — rotated out:** the oldest session entries (most recently: Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+- **2026-12-09 — rotated out:** the oldest session entries (most recently: imostatic not-dead, VidBolt resolve resolver, Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

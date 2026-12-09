@@ -430,6 +430,16 @@ class TestWpRecord(unittest.TestCase):
                              {"html": blob(eps=("1",))})
         self.assertEqual(post["synopsis"], "Twenty episodes of chaos.")
 
+    def test_year_comes_from_the_post_date_not_a_null(self):
+        # The site publishes no release year anywhere else; the column
+        # stayed NULL until 2026-12-09.
+        post = kk.build_post(wp_record(), {"html": blob(eps=("1",))})
+        self.assertEqual(post["year"], 2026)
+        self.assertEqual(post["release_date"], "2026-05-01")
+        record = wp_record()
+        record["date"] = "not-a-date"
+        self.assertIsNone(kk.build_post(record, {"html": blob(eps=("1",))})["year"])
+
     def test_a_placeholder_synopsis_is_a_null(self):
         self.assertIsNone(kk._meaningful("N/A"))
         self.assertIsNone(kk._meaningful(" —., "))

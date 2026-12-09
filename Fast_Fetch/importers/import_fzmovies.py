@@ -627,6 +627,39 @@ def parse_item(html_text: str, url: str) -> dict | None:
             }
         )
 
+    # The item page carries a `--subtitle.htm` link (measured 2026-12-09).
+    # It is stored as its own subtitle release + source pair — write_result
+    # zips releases and sources 1:1, so a subtitle source must ride its own
+    # release row. The subtitle *page* URL is stored, never a fabricated
+    # .srt URL: the page itself is JS/list-rendered and no direct .srt/.zip
+    # file link appears in its static HTML.
+    subtitle_url = None
+    for href, _inner in _anchors(html_text):
+        path = href.split("?")[0].lstrip("./")
+        if SUBTITLE_HREF_RE.match(path):
+            subtitle_url = absolute(path)
+            break
+    if subtitle_url:
+        releases.append({
+            "label": "Subtitles",
+            "quality": None,
+            "container": None,
+            "source": None,
+            "size_bytes": None,
+            "hits": None,
+        })
+        sources.append({
+            "source_name": SITE_NAME,
+            "service": SITE_NAME,
+            "resource_id": None,
+            "source_url": subtitle_url,
+            "final_url": subtitle_url,
+            "playback_type": "subtitle",
+            "status": "unverified",
+            "is_temporary": 0,
+            "quality": None,
+        })
+
     page_year = re.search(r"year\.php\?catID=\d+&year=(\d{4})", html_text, re.IGNORECASE)
     if year is None and page_year:
         year = int(page_year.group(1))

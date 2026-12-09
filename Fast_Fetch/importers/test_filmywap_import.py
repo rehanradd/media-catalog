@@ -257,6 +257,38 @@ class ReleaseTests(unittest.TestCase):
         payload = movie_stream(sources=[{"id": "x", "resolution": 1080}])
         self.assertEqual(fw.releases_from_stream(payload, "T", MOVIE_URL), [])
 
+    def test_captions_become_subtitle_sources_on_every_release(self):
+        captions = [
+            {"language": "English", "code": "en", "format": "srt",
+             "url": "https://cacdn.hakunaymatata.com/msubt/en.srt?sign=a"},
+            {"language": "Hindi", "code": "hi", "format": "srt",
+             "url": "https://cacdn.hakunaymatata.com/msubt/hi.srt?sign=b"},
+            {"language": "Broken", "code": "xx"},  # no URL: never invented
+        ]
+        releases = fw.releases_from_stream(
+            movie_stream(captions=captions), "Runner [Hindi]", MOVIE_URL)
+        self.assertEqual(len(releases), 3)
+        for rel in releases:
+            subs = [s for s in rel["sources"] if s["playback_type"] == "subtitle"]
+            self.assertEqual(len(subs), 2, rel["sources"])
+            self.assertEqual([s["source_name"] for s in subs], ["English", "Hindi"])
+            self.assertTrue(all(s["is_temporary"] == 1 for s in subs))
+            self.assertTrue(all(s["status"] == "unverified" for s in subs))
+            self.assertEqual(subs[0]["final_url"],
+                             "https://cacdn.hakunaymatata.com/msubt/en.srt?sign=a")
+            # The MP4 stays first; the subtitle sources are copies per release.
+            self.assertEqual(rel["sources"][0]["playback_type"], "download")
+        self.assertIsNot(releases[0]["sources"][1], releases[1]["sources"][1])
+
+    def test_llms_full_txt_is_a_second_enumeration_surface(self):
+        text = ("# Filmywap\n"
+                "https://filmywap.site/movie/runner-hindi-Qmo94ivMnY5\n"
+                "https://filmywap.site/movie/dr-house-C5lmFzu3Ph6\n"
+                "https://filmywap.site/genre/action\n"
+                "https://filmywap.site/movie/runner-hindi-Qmo94ivMnY5\n")
+        self.assertEqual(fw.parse_llms(text),
+                         [(MOVIE_URL, None), (SERIES_URL, None)])
+
 
 class BuildRecordTests(unittest.TestCase):
     def test_movie_record_fields(self):

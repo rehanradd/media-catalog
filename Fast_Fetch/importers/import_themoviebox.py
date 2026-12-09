@@ -1539,16 +1539,20 @@ def log(message: str) -> None:
 
 
 def _request(url: str, method: str | None = None,
-             accept: str | None = None) -> urllib.request.Request:
+             accept: str | None = None,
+             referer: str | None = None) -> urllib.request.Request:
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
     if accept:
         headers["Accept"] = accept
+    if referer:
+        headers["Referer"] = referer
     return urllib.request.Request(url, headers=headers, method=method)
 
 
 def http_get(url: str, timeout: int = PAGE_TIMEOUT, retries: int | None = None,
              debug: dict | None = None, delay: float = DEFAULT_DELAY,
-             transport_retries: int = TRANSPORT_RETRIES) -> tuple[int, str, str]:
+             transport_retries: int = TRANSPORT_RETRIES,
+             referer: str | None = None) -> tuple[int, str, str]:
     """Returns (status, final_url, body). Status 0 means transport failure.
 
     The two failure kinds are budgeted separately because they mean different
@@ -1574,7 +1578,8 @@ def http_get(url: str, timeout: int = PAGE_TIMEOUT, retries: int | None = None,
             time.sleep(0.25 + 0.15 * (attempt % 4))
         _throttle(delay)
         try:
-            with urllib.request.urlopen(_request(url), timeout=timeout) as resp:
+            with urllib.request.urlopen(_request(url, referer=referer),
+                                       timeout=timeout) as resp:
                 body = resp.read().decode("utf-8", "replace")
                 return resp.status, resp.geturl(), body
         except urllib.error.HTTPError as exc:
@@ -1859,6 +1864,143 @@ def _detail_url(item: dict, base_url: str | None = None) -> str | None:
 
 def detail_api_url(subject_id) -> str:
     return f"{API_BASE}/detail?subjectId={urllib.parse.quote(str(subject_id))}"
+
+
+def download_api_url(subject_id, detail_path, season: int = 0,
+                     episode: int = 0) -> str:
+    """The download API: captions + downloadable prints for one (se, ep)."""
+    return (f"{API_BASE}/subject/download"
+            f"?subjectId={urllib.parse.quote(str(subject_id))}"
+            f"&se={int(season)}&ep={int(episode)}"
+            f"&detailPath={urllib.parse.quote(str(detail_path or ''))}")
+
+
+def _player_referer(page_url: str, subject_id, detail_path) -> str:
+    """The /movies/ player-page URL — the same Referer the MovieBox
+    unwrapper sends to the play API, and the one the download API wants:
+    the same call from /detail/ returns empty captions."""
+    base = urllib.parse.urlsplit(page_url or "").scheme + "://" + \
+        urllib.parse.urlsplit(page_url or "").netloc
+    base = base.rstrip("/")
+    return (f"{base}/movies/{detail_path}?id={subject_id}"
+            "&type=/movie/detail&detailSe=&detailEp=&lang=en")
+
+
+def fetch_download(subject_id, detail_path, season: int = 0, episode: int = 0,
+                   referer: str | None = None,
+                   fetch=None) -> tuple[list[dict], dict]:
+    """One download-API call -> (captions, vip_locked_by_quality).
+
+    Captions are ``data.captions`` items (``lan``/``lanName``, signed ``.srt``
+    ``url``); the vip map is ``{quality: vipLocked}`` from ``data.downloads``
+    (measured 2026-12-09: the play API carries NO captions and the declared
+    renditions carry no vipLocked, so both facts live only here). Any
+    failure returns ({}, {}) — the record is never lost because this call
+    failed. ``fetch`` is ``(url, referer) -> (status, final, body)``.
+    """
+    if fetch is None:
+        def fetch(url, referer=None):
+            return http_get(url, timeout=API_TIMEOUT, referer=referer)
+    try:
+        status, _final, body = fetch(
+            download_api_url(subject_id, detail_path, season, episode), referer)
+    except Exception:
+        return [], {}
+    if status != 200 or not body:
+        return [], {}
+    try:
+        data = json.loads(body).get("data") or {}
+    except (TypeError, ValueError):
+        return [], {}
+    captions = [c for c in (data.get("captions") or [])
+                if isinstance(c, dict) and c.get("url")]
+    vip_locked: dict[str, bool] = {}
+    for item in data.get("downloads") or []:
+        if not isinstance(item, dict) or "vipLocked" not in item:
+            continue
+        res = next((item.get(k) for k in ("resolutions", "resolution",
+                                          "quality", "res") if item.get(k)),
+                   None)
+        if res is not None:
+            key = f"{int(res)}p" if str(res).isdigit() else str(res)
+            vip_locked[key] = bool(item.get("vipLocked"))
+    return captions, vip_locked
+
+
+def _subtitle_source(caption: dict) -> dict | None:
+    """One download-API caption -> a subtitle source (KissKH model)."""
+    url = caption.get("url")
+    if not url or not str(url).startswith("http"):
+        return None
+    name = caption.get("lanName") or caption.get("lan") or "Subtitle"
+    host = urllib.parse.urlsplit(str(url)).hostname or ""
+    return {
+        "source_name": name,
+        "service": host or SERVICE,
+        "service_tier": SERVICE_TIER,
+        "resource_id": str(caption.get("id") or "") or None,
+        "source_url": url,
+        "final_url": url,
+        "playback_type": "subtitle",
+        "status": "unverified",
+        "is_temporary": 1,
+        "quality": None,
+        "mime_type": "text/srt",
+        "last_checked": None,
+        "raw_meta": {"caption_id": caption.get("id"),
+                     "language": caption.get("lan"),
+                     "language_name": caption.get("lanName"),
+                     "delay": caption.get("delay"),
+                     "size": caption.get("size")},
+    }
+
+
+def _attach_download_captions(record: dict, fetch=None) -> int:
+    """Attach download-API captions (and per-resolution vipLocked) to a record.
+
+    One download call per season the record carries (movies: se=0/ep=0;
+    series: se=N/ep=1, matching the declared releases' ``?se=N&ep=1``
+    detail URLs). Captions land as subtitle sources on every release of
+    that season; the vip map is recorded per release and on the record.
+    Returns how many subtitle sources were added. Best-effort: a failed
+    call adds nothing and never raises.
+    """
+    meta = record.get("raw_meta") or {}
+    subject_id = meta.get("subjectId")
+    detail_path = meta.get("detailPath")
+    if not subject_id or not detail_path:
+        return 0
+    referer = _player_referer(record.get("url") or "", subject_id, detail_path)
+    seasons: dict = {}
+    for rel in record.get("releases") or []:
+        seasons.setdefault(rel.get("season"), []).append(rel)
+    added = 0
+    vip_all: dict[str, bool] = {}
+    for season, rels in sorted(seasons.items(), key=lambda kv: str(kv[0])):
+        se = int(season) if season is not None else 0
+        ep = 1 if season is not None else 0
+        try:
+            captions, vip_locked = fetch_download(
+                subject_id, detail_path, se, ep, referer, fetch=fetch)
+        except Exception:
+            continue
+        vip_all.update(vip_locked)
+        for rel in rels:
+            if rel.get("quality") in vip_locked:
+                rel.setdefault("raw_meta", {})["vip_locked"] = \
+                    vip_locked[rel["quality"]]
+            for cap in captions:
+                src = _subtitle_source(cap)
+                if src is None:
+                    continue
+                if any(s.get("source_url") == src["source_url"]
+                       for s in rel.get("sources") or []):
+                    continue
+                rel.setdefault("sources", []).append(dict(src))
+                added += 1
+    if vip_all:
+        meta["download_vip_locked"] = vip_all
+    return added
 
 
 def _queued_subject_id(row) -> str | None:
@@ -2785,7 +2927,8 @@ def _clamp_workers(workers: int) -> int:
 
 def crawl_pending(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH,
                   workers: int = DEFAULT_WORKERS, delay: float = DEFAULT_DELAY,
-                  batch_size: int = BATCH_SIZE, verbose: bool = True) -> dict:
+                  batch_size: int = BATCH_SIZE, verbose: bool = True,
+                  downloader=None) -> dict:
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     workers = _clamp_workers(workers)
@@ -2863,6 +3006,13 @@ def crawl_pending(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PAT
             except (TypeError, ValueError):
                 payload = None
             records = parse_detail_api(payload, loc)
+            # Captions live in the download API, not the play API: one call
+            # per season, best-effort — a failed call never loses the record.
+            for record in records:
+                try:
+                    _attach_download_captions(record, fetch=downloader)
+                except Exception:
+                    pass
         else:
             records = parse_page(body, loc)
         if not records:

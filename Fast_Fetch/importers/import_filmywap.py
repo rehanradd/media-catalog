@@ -11,9 +11,11 @@ Measured on 2026-10-29, domain by domain, before this file was written:
   importer does not touch it and does not try to route around it.
 * `filmywap.cloud`, `filmywap.run` and `filmywap.sbs` redirect to
   `filmstopia.com`, a different brand (FilmyFly). They are not this family.
-* `filmywap.site` is the live Filmywap surface: a 1,584-URL `sitemap.xml` of
-  which 1,522 are `/movie/<slug>-<id>` detail pages, plus listing/genre/year
-  pages that are skipped here.
+* `filmywap.site` is the live Filmywap surface: a 2,886-URL `sitemap.xml`
+  (measured 2026-12-09; 2,803 of them `/movie/<slug>-<id>` detail pages),
+  plus `/llms-full.txt` (454 lines, 428 URLs, 344 of them `/movie/` links)
+  as a second enumeration surface — both are fetched and deduped. Listing/
+  genre/year pages are skipped here.
 
 What a detail page publishes (server-rendered, no browser needed):
 
@@ -22,7 +24,11 @@ What a detail page publishes (server-rendered, no browser needed):
   countryOfOrigin, inLanguage. There is no duration and no imdb id in it.
 * a public `/api/stream?slug=<slug>` JSON endpoint: `subjectId`, `isSeries`,
   `seasons[{se,episodes[]}]`, `allowDownload`, `vipLocked`, and `sources[]`
-  with `resolution`, `size`, `duration`, `codec` and an MP4 `url`.
+  with `resolution`, `size`, `duration`, `codec` and an MP4 `url` — plus
+  `captions[]` (`language`, `code`, signed `.srt` `url`, `format: "srt"`).
+  The captions are stored as real subtitle sources on every release built
+  from that stream payload (playback_type='subtitle', is_temporary=1 —
+  the KissKH model), not just in `raw_meta`.
 
 Series are episode-addressable only: the first API call returns every season's
 episode numbers plus the sources of `se=1&ep=1`; each further episode needs its
@@ -65,6 +71,7 @@ from pathlib import Path
 SITE = "filmywap"
 BASE_URL = "https://filmywap.site"
 SITEMAP_URL = f"{BASE_URL}/sitemap.xml"
+LLMS_URL = f"{BASE_URL}/llms-full.txt"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/filmywap.db")
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -259,17 +266,46 @@ def slug_from(loc: str) -> str:
     return match.group("slug") if match else ""
 
 
+def parse_llms(text: str) -> list[tuple[str, None]]:
+    """(loc, None) pairs for /movie/ URLs in a llms-full.txt dump.
+
+    The file is one URL per line (plus headings); only /movie/ detail
+    URLs are kept, via the same MOVIE_URL_RE the sitemap uses.
+    """
+    rows: list[tuple[str, None]] = []
+    seen: set[str] = set()
+    for line in (text or "").splitlines():
+        loc = html_mod.unescape(line.strip())
+        if not MOVIE_URL_RE.match(loc) or loc in seen:
+            continue
+        seen.add(loc)
+        rows.append((loc, None))
+    return rows
+
+
 def sync_catalog(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH,
                  verbose: bool = True) -> int:
     status, _final, xml, _headers = http_get(SITEMAP_URL, timeout=SITEMAP_TIMEOUT)
+    rows: list[tuple[str, str | None]] = []
     if status != 200:
         print(f"[!] [{SITE}] sitemap -> HTTP {status}", flush=True)
+    else:
+        rows = parse_sitemap(xml)
+    # Second enumeration surface: /llms-full.txt lists 344 /movie/ links
+    # the sitemap does not (measured 2026-12-09). A dead llms file costs
+    # nothing — the sitemap rows still queue.
+    llms_status, _final, llms_text, _headers = http_get(
+        LLMS_URL, timeout=SITEMAP_TIMEOUT)
+    if llms_status == 200:
+        seen = {loc for loc, _ in rows}
+        rows.extend((loc, mod) for loc, mod in parse_llms(llms_text)
+                    if loc not in seen)
+    if not rows:
         return 0
-    rows = parse_sitemap(xml)
     if limit:
         rows = rows[:limit]
     if verbose:
-        print(f"[*] [{SITE}] sitemap: {len(rows)} movie URLs", flush=True)
+        print(f"[*] [{SITE}] sitemap+llms: {len(rows)} movie URLs", flush=True)
 
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -416,13 +452,47 @@ def _expiry(url: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _subtitle_sources(stream: dict) -> list[dict]:
+    """One subtitle source per caption the stream payload publishes.
+
+    The KissKH model: playback_type='subtitle', the caption language (or
+    code) as the name, the signed .srt URL as both URLs, is_temporary=1 —
+    the URL carries a short-lived signature, like the MP4s. A caption with
+    no usable URL is skipped, never invented.
+    """
+    out: list[dict] = []
+    for cap in stream.get("captions") or []:
+        if not isinstance(cap, dict):
+            continue
+        url = cap.get("url") or cap.get("proxyUrl")
+        if not url or not str(url).startswith("http"):
+            continue
+        name = cap.get("language") or cap.get("code") or "Subtitle"
+        host = urllib.parse.urlsplit(str(url)).hostname or ""
+        out.append({
+            "source_name": name,
+            "service": host or SITE,
+            "resource_id": str(cap.get("code") or "") or None,
+            "source_url": url,
+            "final_url": url,
+            "playback_type": "subtitle",
+            "status": DEFAULT_SOURCE_STATUS,
+            "is_temporary": 1,
+            "quality": None,
+            "last_checked": None,
+        })
+    return out
+
+
 def releases_from_stream(stream: dict, title: str, origin_url: str,
                          season: int | None = None,
                          episode: int | None = None) -> list[dict]:
-    """One release per published resolution, each carrying its signed MP4 source."""
+    """One release per published resolution, each carrying its signed MP4 source
+    plus one subtitle source per caption the stream publishes."""
     releases = []
     bridge = stream_api_url(stream.get("detailPath") or "",
                             season, episode) if stream.get("detailPath") else None
+    captions = _subtitle_sources(stream)
     for src in _sources(stream):
         resolution = src.get("resolution")
         quality = f"{int(resolution)}p" if resolution else None
@@ -433,6 +503,18 @@ def releases_from_stream(stream: dict, title: str, origin_url: str,
             label += f" [{quality}]"
         source_url = src.get("url") or src.get("directUrl")
         host = urllib.parse.urlsplit(source_url or "").hostname or ""
+        mp4_source = {
+            "source_name": SITE,
+            "service": host or SERVICE_PREFIX,
+            "resource_id": str(src.get("id") or "") or None,
+            "source_url": source_url,
+            "final_url": source_url,
+            "playback_type": PLAYBACK_DOWNLOAD,
+            "status": DEFAULT_SOURCE_STATUS,
+            "is_temporary": 1 if _expiry(source_url) else 0,
+            "quality": quality,
+            "last_checked": None,
+        }
         releases.append({
             "label": label,
             "quality": quality,
@@ -450,18 +532,9 @@ def releases_from_stream(stream: dict, title: str, origin_url: str,
                 "signed_expires_at": _expiry(source_url),
                 "api_url": bridge,
             },
-            "sources": [{
-                "source_name": SITE,
-                "service": host or SERVICE_PREFIX,
-                "resource_id": str(src.get("id") or "") or None,
-                "source_url": source_url,
-                "final_url": source_url,
-                "playback_type": PLAYBACK_DOWNLOAD,
-                "status": DEFAULT_SOURCE_STATUS,
-                "is_temporary": 1 if _expiry(source_url) else 0,
-                "quality": quality,
-                "last_checked": None,
-            }],
+            # The MP4 first, then one subtitle source per caption (copied
+            # per release so no two releases share one dict).
+            "sources": [mp4_source] + [dict(c) for c in captions],
         })
     return releases
 

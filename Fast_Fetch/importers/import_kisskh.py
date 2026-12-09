@@ -797,9 +797,13 @@ def build_post(wp_post: dict, player: dict | None) -> dict | None:
     countries = terms.get("country") or []
     sub_names = subtitle_language_names(episodes)
     media_type = media_type_for(terms, len(episodes))
+    # The post date is the only year source: the site publishes no release
+    # year anywhere else, and the column stayed NULL until 2026-12-09.
+    date_prefix = (wp_post.get("date") or "")[:4]
+    year = int(date_prefix) if date_prefix.isdigit() else None
     return {
         "id": post_id, "canonical_key": slug, "title": title, "clean_title": clean,
-        "year": None, "media_type": media_type,
+        "year": year, "media_type": media_type,
         "poster_url": poster_from_embed(wp_post) or blob_poster or None,
         "tmdb_id": None, "imdb_id": None, "imdb_rating": None,
         "synopsis": _meaningful(synopsis), "genres": _name_list(genre_names),

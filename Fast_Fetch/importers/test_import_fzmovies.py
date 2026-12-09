@@ -176,7 +176,9 @@ class DownloadKeyTests(unittest.TestCase):
 
     def test_stored_url_carries_no_visitor_token(self):
         result = fz.parse_item(ITEM_PAGE, "https://fzmovies.host/movie-The%20Break-Up%202006--hmp4.htm")
-        for src in result["sources"]:
+        redirects = [s for s in result["sources"] if s["playback_type"] == "redirect"]
+        self.assertTrue(redirects)
+        for src in redirects:
             self.assertNotIn("pt=", src["source_url"])
             self.assertTrue(src["source_url"].startswith("https://fzmovies.host/download1.php?downloadoptionskey="))
 
@@ -309,8 +311,9 @@ class ReleaseCounterTests(unittest.TestCase):
         result = fz.parse_item(ITEM_PAGE, "https://fzmovies.host/movie-The%20Break-Up%202006--hmp4.htm")
         sizes = [rel["size_bytes"] for rel in result["releases"]]
         hits = [rel["hits"] for rel in result["releases"]]
-        self.assertEqual(sizes, [284 * 1024**2, 673 * 1024**2])
-        self.assertEqual(hits, [34466, 6547])
+        # Two download releases, then the subtitle release (no size, no hits).
+        self.assertEqual(sizes, [284 * 1024**2, 673 * 1024**2, None])
+        self.assertEqual(hits, [34466, 6547, None])
 
     def test_a_release_inherits_only_the_counter_that_follows_it(self):
         page = ("<a href='download1.php?downloadoptionskey=9-9-abc'>Film 2024 720p.mp4</a>"
@@ -358,16 +361,34 @@ class ParseItemTests(unittest.TestCase):
 
     def test_the_grouping_anchor_is_not_a_release(self):
         labels = [rel["label"] for rel in self.result["releases"]]
-        self.assertEqual(len(labels), 2, labels)
+        # Two download releases plus the subtitle release.
+        self.assertEqual(len(labels), 3, labels)
+        self.assertIn("Subtitles", labels)
         self.assertFalse(any("and" == label.lower() for label in labels))
+
+    def test_the_subtitle_link_becomes_its_own_subtitle_release(self):
+        subs = [s for s in self.result["sources"] if s["playback_type"] == "subtitle"]
+        self.assertEqual(len(subs), 1, self.result["sources"])
+        self.assertEqual(subs[0]["source_url"],
+                         "https://fzmovies.host/movie-The Break-Up 2006--subtitle.htm")
+        self.assertEqual(subs[0]["final_url"], subs[0]["source_url"])
+        self.assertEqual(subs[0]["status"], "unverified")
+        self.assertEqual(subs[0]["is_temporary"], 0)
+        labels = [rel["label"] for rel in self.result["releases"]]
+        self.assertEqual(labels[-1], "Subtitles")
 
     def test_a_sibling_sidebar_item_is_not_mistaken_for_a_release(self):
         for src in self.result["sources"]:
-            self.assertIn("downloadoptionskey", src["source_url"])
             self.assertNotIn("Get.Out", src["source_url"])
-
-    def test_every_source_is_unverified_redirect_evidence_never_a_watchable_link(self):
         for src in self.result["sources"]:
+            if src["playback_type"] != "redirect":
+                continue
+            self.assertIn("downloadoptionskey", src["source_url"])
+
+    def test_every_redirect_source_is_unverified_redirect_evidence_never_a_watchable_link(self):
+        for src in self.result["sources"]:
+            if src["playback_type"] != "redirect":
+                continue
             self.assertEqual(src["playback_type"], "redirect")
             self.assertEqual(src["status"], "unverified")
             self.assertEqual(src["is_temporary"], 1)
@@ -465,20 +486,21 @@ class SchemaWriteTests(unittest.TestCase):
 
     def test_one_item_writes_one_post_and_one_row_per_release_and_source(self):
         result = fz.parse_item(ITEM_PAGE, "https://fzmovies.host/movie-The%20Break-Up%202006--hmp4.htm")
-        self.assertEqual(fz.write_result(self.conn, result), 2)
+        self.assertEqual(fz.write_result(self.conn, result), 3)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0], 1)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0], 2)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 2)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0], 3)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 3)
         self.assertEqual(
             self.conn.execute("SELECT size_bytes, container, source_tag, site_hits "
                               "FROM releases ORDER BY id").fetchall(),
-            [(284 * 1024**2, "mp4", "BluRay", 34466), (673 * 1024**2, "mkv", "BluRay", 6547)])
+            [(284 * 1024**2, "mp4", "BluRay", 34466), (673 * 1024**2, "mkv", "BluRay", 6547),
+             (None, None, None, None)])
 
     def test_re_running_the_same_page_stores_nothing_twice(self):
         result = fz.parse_item(ITEM_PAGE, "https://fzmovies.host/movie-The%20Break-Up%202006--hmp4.htm")
         fz.write_result(self.conn, result)
         self.assertEqual(fz.write_result(self.conn, dict(result)), 0)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0], 2)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM releases").fetchone()[0], 3)
 
     def test_each_source_row_points_at_its_own_release(self):
         result = fz.parse_item(ITEM_PAGE, "https://fzmovies.host/movie-The%20Break-Up%202006--hmp4.htm")
@@ -487,7 +509,7 @@ class SchemaWriteTests(unittest.TestCase):
             "SELECT r.quality, s.quality, s.resource_id FROM releases r "
             "JOIN sources s ON s.release_id = r.id ORDER BY r.id").fetchall()
         self.assertEqual([r[0] for r in rows], [r[1] for r in rows])
-        self.assertEqual([r[0] for r in rows], ["480p", "720p"])
+        self.assertEqual([r[0] for r in rows], ["480p", "720p", None])
 
     def test_the_importer_never_names_the_production_catalog(self):
         """The per-site staging rule, asserted rather than promised."""
