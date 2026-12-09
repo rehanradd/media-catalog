@@ -83,6 +83,23 @@ signal.signal(signal.SIGTERM, sig_handler)
 
 
 # --- HTTP Client & Bridge Unwrapper ---
+def _load_protector_filename_filter():
+    """``host_resolvers.filter_protector_mirrors``, loaded lazily (same
+    pattern as ``fast_fetch._embed_resolvers``): the importers dir joins
+    sys.path and the module imports as top-level ``host_resolvers``. A
+    missing or broken module is None and the filename check is skipped —
+    the unwrap behaves exactly as before."""
+    directory = str(BASE_DIR / "importers")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    try:
+        import host_resolvers
+
+        return host_resolvers.filter_protector_mirrors
+    except Exception:
+        return None
+
+
 class NineXMoviesClient:
     """HTTP client with cookie management and bridge unwrapping capabilities."""
 
@@ -135,12 +152,19 @@ class NineXMoviesClient:
                 return status, None, headers
         return status, None, headers
 
-    def unwrap_linksddr(self, bridge_url: str) -> list[dict]:
+    def unwrap_linksddr(self, bridge_url: str, post_title: str | None = None) -> list[dict]:
         """
         Unwraps linksddr.com/view/<TOKEN> gateway into direct streaming/download mirrors.
         Uses session cookie + CSRF token POST submission.
+
+        ``post_title`` is the post this bridge was linked from: mirrors whose
+        filename positively mismatches it are dropped (a protector page holds
+        whatever file was uploaded, not necessarily the post's title), while
+        mirrors with no filename are kept. Without a title the check is
+        skipped and every mirror is returned as before.
         """
         sources = []
+        anchor_labels = {}
         try:
             # 1. Initial GET to retrieve cookies and CSRF token
             status, final_url, html_doc, _ = self.get_text(
@@ -185,6 +209,12 @@ class NineXMoviesClient:
 
             # 3. Parse direct source links
             all_hrefs = re.findall(r'href=[\'"]([^\'"]+)[\'"]', post_html)
+            for _href, _text in re.findall(
+                r'<a[^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>',
+                post_html,
+                re.I | re.S,
+            ):
+                anchor_labels[_href] = re.sub(r"<[^>]+>", "", _text).strip()
             seen = set()
 
             for h in all_hrefs:
@@ -306,6 +336,11 @@ class NineXMoviesClient:
 
         except Exception:
             pass
+
+        if post_title:
+            _filter = _load_protector_filename_filter()
+            if _filter is not None:
+                sources = _filter(post_title, sources, labels=anchor_labels)
 
         return sources
 
@@ -923,7 +958,7 @@ def scrape_post_item(
             sources = []
 
             if bridge_url and unwrap_bridges:
-                sources = client.unwrap_linksddr(bridge_url)
+                sources = client.unwrap_linksddr(bridge_url, post_title=clean_title)
 
             # Zero Data Loss: Preserve gateway mirror if unwrap yields 0 or unwrap is disabled
             if not sources and bridge_url:

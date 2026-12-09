@@ -579,7 +579,7 @@ def extract_post_data_7starhd(
 
         sources = []
         if resolve_direct:
-            sources = fast_fetch.unwrap_mobilejsr(jsr_url)
+            sources = fast_fetch.unwrap_mobilejsr(jsr_url, post_title=clean_title)
         else:
             sources = [{
                 "source_name": "MobileJSR Gateway",

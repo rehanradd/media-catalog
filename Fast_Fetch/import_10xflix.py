@@ -532,7 +532,9 @@ def extract_post_data_10xflix(
 
         if resolve_direct:
             try:
-                unwrapped = fast_fetch.unwrap_mobilejsr(bridge_url)
+                unwrapped = fast_fetch.unwrap_mobilejsr(
+                    bridge_url, post_title=clean_title
+                )
                 for s in unwrapped:
                     sources.append({
                         "source_name": s.get("source_name", "⚡ Mirror Link"),
