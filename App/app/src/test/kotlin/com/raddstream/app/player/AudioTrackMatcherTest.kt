@@ -473,10 +473,12 @@ class AudioTrackMatcherTest {
 
     @Test
     fun `selector tag passes an unknown code through for Media3 to normalise`() {
-        // "ru" is not in the matcher's table (B1 owns that) — but it is
-        // still a real BCP-47 tag, and Media3 normalises 639-2 itself.
+        // "swa" (Swahili) is not in the matcher's table — but it is still
+        // a real BCP-47 tag, and Media3 normalises 639-2 itself. (B1 has
+        // since tabled ru/uk/pt/de/ar/tr, so "rus" now normalises to "ru"
+        // instead of passing through.)
         assertEquals("ru", AudioTrackMatcher.preferredAudioLanguageTag("ru"))
-        assertEquals("rus", AudioTrackMatcher.preferredAudioLanguageTag("rus"))
+        assertEquals("swa", AudioTrackMatcher.preferredAudioLanguageTag("swa"))
         assertEquals("pt", AudioTrackMatcher.preferredAudioLanguageTag("pt"))
     }
 

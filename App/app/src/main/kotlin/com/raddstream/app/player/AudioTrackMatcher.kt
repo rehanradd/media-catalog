@@ -168,7 +168,7 @@ object AudioTrackMatcher {
      * The value goes through the same mapping the matcher itself uses
      * ([canonicalLanguageCode]), so a preference spelled "Hindi", "hi"
      * or "hin" all resolve to the same tag the match would have picked
-     * — and a code the table does not know ("ru", "rus") passes through
+     * — and a code the table does not know ("swa") passes through
      * untouched, because Media3 normalises 639-2 to 639-1 itself. The
      * stored words that are not a language at all return null, so the
      * selector preference is cleared instead of set to a word no track
