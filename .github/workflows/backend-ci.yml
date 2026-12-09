@@ -455,6 +455,12 @@ jobs:
       # button regex requiring the secure host. Offline — mocked http_get.
       - name: 🧪 test_linkszilla_domain.py
         run: python3 -S Fast_Fetch/test_linkszilla_domain.py
+      # Dooplay doo_player_ajax resolver (re-verify §5 item 6, 2026-12-09):
+      # post-page player options -> POST admin-ajax.php action=doo_player_ajax
+      # (no nonce) -> playmogo + Byse embed URLs; stops at the embeds (both
+      # browser-gated). Offline — mocked client.
+      - name: 🧪 test_dooplay.py
+        run: python3 -S Fast_Fetch/test_dooplay.py
 
       - name: 🧪 test_link_state.py
         run: python3 -S Fast_Fetch/test_link_state.py
