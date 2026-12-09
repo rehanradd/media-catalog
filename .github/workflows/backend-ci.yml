@@ -1355,6 +1355,13 @@ jobs:
       # Offline - loopback server mimicking the measured chain.
       - name: 🧪 test_unwrap_mp4moviez.py
         run: python3 -S Fast_Fetch/importers/test_unwrap_mp4moviez.py
+      # Exhaustive site trace §5 (2026-12-09): pagalmovies pmfiles +
+      # VidCloud/md2stream resolvers — /download/ (Referer-gated) ->
+      # flash.pmfiles.vip, and /download/<id>/vidcloud -> VidCloud ->
+      # md2stream videoUrl (public R2). Offline - loopback server
+      # mimicking both measured chains.
+      - name: 🧪 test_unwrap_pagalmovies.py
+        run: python3 -S Fast_Fetch/importers/test_unwrap_pagalmovies.py
       # API-03 (Phase 4, 2026-11-24): bank expiry at resolve time for
       # every signed host — parsed off the fresh URL (R2 SigV4, s+e,
       # absolute e/exp) or the measured window for a token-bound origin
