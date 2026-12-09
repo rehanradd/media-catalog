@@ -6803,5 +6803,184 @@ class TestUnwrapPhotolinx(unittest.TestCase):
         self.assertEqual(verdict["status"], "active")
         self.assertEqual(verdict["final_url"], PL_WORKERS_URL)
 
+# ---------------------------------------------------------------------------
+# upbolt (re-verify §5.12, 2026-12-09): desiserials episode player.
+#
+# Fixtures model the live Anupamaa 9 Dec 2026 episode: the embed page
+# (200, 170,747 B) prints the signed HLS master in plain JS — no packed
+# script — and the master (200, 1,692 B) carries 640x360 + 852x480
+# renditions. The embed code below is the live one; it names a real
+# episode's player, not a file. The signed token is invented (TESTTOKEN)
+# and the issue epoch is synthetic — no live credential is reproduced.
+# ---------------------------------------------------------------------------
+
+UPBOLT_EMBED = "https://upbolt.to/emb-2s7yda5rl3ol"
+UPBOLT_MASTER = ("https://s019.upbolt.to/hls2/01/00049/,0mo8tn4s0p3h_l,"
+                 "0mo8tn4s0p3h_n,0mo8tn4s0p3h_h,.urlset/master.m3u8"
+                 "?t=TESTTOKEN&s=1796780000&e=86400&v=51155854&i=0.3&sp=1000")
+UPBOLT_VARIANT_360 = ("https://s019.upbolt.to/hls2/01/00049/0mo8tn4s0p3h_l/"
+                      "index-v1-a1.m3u8?t=TESTTOKEN&s=1796780000&e=86400"
+                      "&v=51155854&i=0.3&sp=1000")
+UPBOLT_VARIANT_480 = ("https://s019.upbolt.to/hls2/01/00049/0mo8tn4s0p3h_n/"
+                      "index-v1-a1.m3u8?t=TESTTOKEN&s=1796780000&e=86400"
+                      "&v=51155854&i=0.3&sp=1000")
+UPBOLT_EMBED_PAGE = (
+    """<html><head><title>UpBolt</title></head><body>\n"""
+    """<script>jwplayer("player").setup({sources: [{file:"""
+    f'''"{UPBOLT_MASTER}"'''
+    """}], tracks: [{file: "https://i.upbolt.to/2s7yda5rl3ol_sli.vtt", """
+    """kind: "captions"}]});</script>\n"""
+    """</body></html>""")
+UPBOLT_MASTER_TEXT = (
+    "#EXTM3U\n"
+    "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=413282,RESOLUTION=640x360,"
+    "FRAME-RATE=25.000,CODECS=\"avc1.64001e,mp4a.40.2\",VIDEO-RANGE=SDR\n"
+    f"{UPBOLT_VARIANT_360}\n"
+    "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=685023,RESOLUTION=852x480,"
+    "FRAME-RATE=25.000,CODECS=\"avc1.64001e,mp4a.40.2\",VIDEO-RANGE=SDR\n"
+    f"{UPBOLT_VARIANT_480}\n")
+
+
+class TestUnwrapUpbolt(unittest.TestCase):
+    def test_embed_shape_recognition(self):
+        self.assertTrue(hr.is_upbolt_embed(UPBOLT_EMBED))
+        self.assertTrue(hr.is_upbolt_embed(
+            "https://www.upbolt.to/emb-0rcbfxpczw4c"))
+        self.assertFalse(hr.is_upbolt_embed(
+            "https://vkspeed.com/embed-szie0zx4uvis.html"))
+        self.assertFalse(hr.is_upbolt_embed(UPBOLT_MASTER))
+        self.assertFalse(hr.is_upbolt_embed(
+            "https://upbolt.to/download/abc123"))
+
+    def test_master_is_read_off_the_embed_page(self):
+        self.assertEqual(hr.upbolt_master_url(UPBOLT_EMBED_PAGE),
+                         UPBOLT_MASTER)
+        self.assertEqual(hr.upbolt_master_url("<html></html>"), "")
+
+    def test_subtitle_is_read_off_the_embed_page(self):
+        self.assertEqual(hr.upbolt_subtitle_url(UPBOLT_EMBED_PAGE),
+                         "https://i.upbolt.to/2s7yda5rl3ol_sli.vtt")
+        self.assertEqual(hr.upbolt_subtitle_url("<html></html>"), "")
+
+    def test_renditions_are_parsed_from_the_master(self):
+        renditions = hr.upbolt_renditions(UPBOLT_MASTER_TEXT, UPBOLT_MASTER)
+        self.assertEqual([r["label"] for r in renditions], ["360p", "480p"])
+        self.assertEqual([r["url"] for r in renditions],
+                         [UPBOLT_VARIANT_360, UPBOLT_VARIANT_480])
+        self.assertTrue(all(
+            r["mime"] == "application/vnd.apple.mpegurl" for r in renditions))
+
+    def test_relative_variant_urls_resolve_against_the_master(self):
+        text = ("#EXTM3U\n"
+                "#EXT-X-STREAM-INF:BANDWIDTH=413282,RESOLUTION=640x360\n"
+                "0mo8tn4s0p3h_l/index-v1-a1.m3u8\n")
+        renditions = hr.upbolt_renditions(text, UPBOLT_MASTER)
+        self.assertEqual(len(renditions), 1)
+        self.assertTrue(renditions[0]["url"].startswith(
+            "https://s019.upbolt.to/hls2/01/00049/"))
+        self.assertTrue(renditions[0]["url"].endswith(
+            "0mo8tn4s0p3h_l/index-v1-a1.m3u8"))
+
+    def test_full_chain_is_active(self):
+        fetch = scripted_fetch({
+            "upbolt.to/emb-2s7yda5rl3ol": (200, UPBOLT_EMBED_PAGE, {}),
+            "s019.upbolt.to": (200, UPBOLT_MASTER_TEXT,
+                               {"content-type":
+                                "application/vnd.apple.mpegurl"}),
+        })
+        verdict = hr.unwrap_upbolt(UPBOLT_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "upbolt")
+        self.assertEqual(verdict["final_url"], UPBOLT_MASTER)
+        self.assertEqual(verdict["quality"], "480p")
+        self.assertEqual([r["label"] for r in verdict["sources"]],
+                         ["360p", "480p"])
+        self.assertEqual(verdict["subtitles"],
+                         [{"language": "subtitle",
+                           "url": "https://i.upbolt.to/2s7yda5rl3ol_sli.vtt"}])
+        self.assertAlmostEqual(verdict["expires_in"],
+                               1796780000 + 86400 - time.time(), delta=5)
+        self.assertEqual(verdict["signed_params"], ["e", "s", "t"])
+        self.assertEqual(verdict["size_bytes"],
+                         len(UPBOLT_MASTER_TEXT.encode("utf-8")))
+        self.assertEqual(len(fetch.calls), 3)
+        self.assertEqual(fetch.calls[1][1].get("Referer"), UPBOLT_EMBED)
+
+    def test_embed_page_failure_shapes(self):
+        for status, want in ((404, "dead"), (403, "blocked"), (500, "unknown")):
+            with self.subTest(status=status):
+                fetch = scripted_fetch(
+                    {"upbolt.to/emb-": (status, b"", {})})
+                verdict = hr.unwrap_upbolt(UPBOLT_EMBED, fetch=fetch)
+                self.assertEqual(verdict["status"], want)
+
+    def test_embed_page_without_a_master_is_unknown(self):
+        fetch = scripted_fetch(
+            {"upbolt.to/emb-": (200, "<html></html>", {})})
+        verdict = hr.unwrap_upbolt(UPBOLT_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no HLS master", json.dumps(verdict["notes"]))
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_verify_off_extracts_without_probing(self):
+        fetch = scripted_fetch(
+            {"upbolt.to/emb-": (200, UPBOLT_EMBED_PAGE, {})})
+        verdict = hr.unwrap_upbolt(UPBOLT_EMBED, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], UPBOLT_MASTER)
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_non_upbolt_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_upbolt(
+            "https://vkspeed.com/embed-szie0zx4uvis.html", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(fetch.calls, [])
+
+    def test_master_probe_failure_shapes(self):
+        for status, want in ((404, "dead"), (403, "blocked")):
+            with self.subTest(status=status):
+                fetch = scripted_fetch({
+                    "upbolt.to/emb-": (200, UPBOLT_EMBED_PAGE, {}),
+                    "s019.upbolt.to": (status, b"", {}),
+                })
+                verdict = hr.unwrap_upbolt(UPBOLT_EMBED, fetch=fetch)
+                self.assertEqual(verdict["status"], want)
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("upbolt"),
+                         hr.unwrap_upbolt)
+        self.assertTrue(any(
+            pred(UPBOLT_EMBED) and fn is hr.unwrap_upbolt
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+    def test_alpn_openers_use_the_alpn_context(self):
+        follow, _no_follow = hr._build_openers(hr._ALPN_CONTEXT)
+        self.assertIs(hr._build_openers(hr._ALPN_CONTEXT)[0], follow)
+        https = next(h for h in follow.handlers
+                     if isinstance(h, urllib.request.HTTPSHandler))
+        self.assertIs(https._context, hr._ALPN_CONTEXT)
+
+    def test_default_fetch_goes_through_the_alpn_context(self):
+        seen = []
+
+        def recorder(url, headers=None, timeout=None, method="GET",
+                     follow=True, data=None, transport_retries=None,
+                     context=None):
+            seen.append(context)
+            if "upbolt.to/emb-" in url:
+                return (200, UPBOLT_EMBED_PAGE,
+                        {"content-type": "text/html"}, url)
+            return (200, UPBOLT_MASTER_TEXT,
+                    {"content-type": "application/vnd.apple.mpegurl"}, url)
+
+        with mock.patch.object(hr, "_http_request_urllib",
+                               side_effect=recorder):
+            verdict = hr.unwrap_upbolt(UPBOLT_EMBED)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(c is hr._ALPN_CONTEXT for c in seen))
+
+
 if __name__ == "__main__":
     unittest.main()

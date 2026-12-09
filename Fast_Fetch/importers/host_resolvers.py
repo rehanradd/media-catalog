@@ -600,6 +600,8 @@ SERVICE_MOVIEZZWAPHD = "moviezzwaphd"
 
 SERVICE_MODLIST = "modlist"
 
+SERVICE_UPBOLT = "upbolt"
+
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
 # 301s to photojin.garden, and the /action API lives on whatever origin
@@ -1030,12 +1032,28 @@ _SSL_CONTEXT = _build_ssl_context()
 _FOLLOW, _NO_FOLLOW = _build_openers(_SSL_CONTEXT)
 
 
+#: ALPN-enabled twin of _SSL_CONTEXT (upbolt, 2026-12-09): Cloudflare's
+#: "Just a moment" challenge 403s a ClientHello that carries no ALPN
+#: extension — measured on upbolt.to, same headers/IP/URL: stock urllib
+#: (ALPN http/1.1) answers 200 while the pool's ALPN-less hello answers
+#: 403. The stock handler sets ALPN; this context matches it, so a host
+#: that gates on ALPN can be fetched through the repo's own urllib
+#: transport instead of the pool. Other resolvers keep _SSL_CONTEXT.
+def _build_alpn_context() -> ssl.SSLContext:
+    context = _build_ssl_context()
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+_ALPN_CONTEXT = _build_alpn_context()
+
+
 def _open(request: urllib.request.Request, timeout: float = DEFAULT_TIMEOUT,
-          follow: bool = True):
+          follow: bool = True, context: ssl.SSLContext | None = None):
     """The only socket call in this module; everything above it is testable."""
     # Re-derived per call (cached by _build_openers) so a proxy setting
     # that changes after import is honoured instead of the import-time one.
-    _follow, _no_follow = _build_openers(_SSL_CONTEXT)
+    _follow, _no_follow = _build_openers(context or _SSL_CONTEXT)
     opener = _follow if follow else _no_follow
     return opener.open(request, timeout=timeout)
 
@@ -1141,7 +1159,8 @@ def _http_request_urllib(url: str, headers: dict | None = None, timeout: float =
                  method: str = "GET", follow: bool = True,
                  data: bytes | None = None,
                  transport_retries: int = TRANSPORT_RETRIES,
-                 timeout_retries: int = TIMEOUT_RETRIES):
+                 timeout_retries: int = TIMEOUT_RETRIES,
+                 context: ssl.SSLContext | None = None):
     """
     (status, body, headers, final_url) for one request, via plain urllib.
 
@@ -1174,11 +1193,17 @@ def _http_request_urllib(url: str, headers: dict | None = None, timeout: float =
         return (0, "host timeout budget exhausted", {}, url)
     last: tuple = (0, "", {}, url)
     timeout_attempts = 0
+    # The context rides along only when a caller asked for one, so the
+    # default call keeps _open's old shape (its test doubles assert it).
+    open_kwargs = {}
+    if context is not None:
+        open_kwargs["context"] = context
     for attempt in range(max(1, transport_retries + 1)):
         if attempt:
             time.sleep(0.25 + 0.15 * (attempt % 4))
         try:
-            with _open(request, timeout=timeout, follow=follow) as response:
+            with _open(request, timeout=timeout, follow=follow,
+                       **open_kwargs) as response:
                 _note_host_timeout(url, False)
                 return (int(response.status), response.read(PROBE_READ_BYTES),
                         {k.lower(): v for k, v in response.getheaders()},
@@ -5367,6 +5392,42 @@ def is_lplaygo_url(url: str) -> bool:
     if not LPLAYGO_HOST_RE.match(host):
         return False
     return bool(LPLAYGO_PATH_RE.match(parts.path or ""))
+# ---------------------------------------------------------------------------
+# upbolt — embed page -> sources file -> signed HLS master
+# ---------------------------------------------------------------------------
+# Chain (verified live 2026-12-09 from the Mumbai VM, re-verify §5.12 /
+# Lane B item 33): a desiserials episode page carries the iframe
+# https://upbolt.to/emb-<code> in its HTML (no JS). GET of the embed
+# answers 200 (~170 KB) and prints the file in plain JS:
+#   sources: [{file:"https://<sNNN>.upbolt.to/hls2/01/<id>/,<a>_l,<a>_n,
+#              <a>_h,.urlset/master.m3u8?t=<signed>&s=<epoch>&e=86400&v=..."}]
+# The master is a 1,692 B #EXTM3U (640x360 + 852x480 renditions) and
+# probes 200. The signed URL is minted per page load: `s` is the issue
+# epoch, `e` is the lifetime in seconds (86400 = 24 h), read by
+# duration_expiry_from_url. The media host is a rotating sNNN subdomain
+# of upbolt.to — never hardcoded; only the embed host upbolt.to is
+# matched. The embed also prints a subtitle track
+# (https://i.upbolt.to/<code>_sli.vtt), surfaced when present.
+UPBOLT_HOST_RE = re.compile(r"""(?:^|\.)upbolt\.to$""", re.I)
+UPBOLT_EMBED_RE = re.compile(r"""^/emb-[A-Za-z0-9_-]+$""", re.I)
+UPBOLT_SOURCES_RE = re.compile(
+    r"""sources\s*:\s*\[\s*\{\s*file\s*:\s*["']([^"']+\.m3u8(?:\?[^"']*)?)["']""",
+    re.I)
+UPBOLT_SUBTITLE_RE = re.compile(
+    r"""["'](https?://[^"']+\.vtt(?:\?[^"']*)?)["']""", re.I)
+UPBOLT_RENDITION_RE = re.compile(
+    r"""#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n([^\n#][^\n]*)""",
+    re.I)
+
+
+def is_upbolt_embed(url: str) -> bool:
+    """upbolt.to/emb-<code> — the desiserials episode player (Server 1)."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    return bool(UPBOLT_HOST_RE.search(parts.hostname or "")
+                and UPBOLT_EMBED_RE.match(parts.path or ""))
 
 
 def unwrap_lplaygo(embed_url: str, fetch=None, verify: bool = True,
@@ -5406,6 +5467,117 @@ def unwrap_lplaygo(embed_url: str, fetch=None, verify: bool = True,
             result["expires_in"] = exact
         result["notes"].append(
             "Lulustream embed: packed player JS unpacks to an HLS master")
+    return result
+def upbolt_master_url(embed_html: str) -> str:
+    """The signed HLS master the upbolt embed page prints, or "" when it prints none."""
+    m = UPBOLT_SOURCES_RE.search(embed_html or "")
+    return m.group(1) if m else ""
+
+
+def upbolt_subtitle_url(embed_html: str) -> str:
+    """The .vtt subtitle track the upbolt embed page prints, or ""."""
+    m = UPBOLT_SUBTITLE_RE.search(embed_html or "")
+    return m.group(1) if m else ""
+
+
+def upbolt_renditions(master_text: str, master_url: str) -> list:
+    """[{url, mime, label}] for each #EXT-X-STREAM-INF rendition in a master."""
+    renditions = []
+    for m in UPBOLT_RENDITION_RE.finditer(master_text or ""):
+        width, height, rel = m.group(1), m.group(2), m.group(3).strip()
+        renditions.append({
+            "url": urllib.parse.urljoin(master_url, rel),
+            "mime": "application/vnd.apple.mpegurl",
+            "label": f"{height}p",
+        })
+    return renditions
+
+
+def _upbolt_fetch(url, headers=None, timeout=None, method="GET", follow=True,
+                  data=None, transport_retries=None):
+    """http_request-shaped fetch over the ALPN-enabled context (see _ALPN_CONTEXT).
+
+    upbolt.to's Cloudflare challenge 403s the pool's ALPN-less hello, so
+    this host is fetched through the repo's own urllib transport with the
+    ALPN context instead of `http_request` (measured 2026-12-09: stock
+    urllib answers 200, the pool answers 403, same headers/IP/URL).
+    """
+    return _http_request_urllib(
+        url, headers=headers,
+        timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+        method=method, follow=follow, data=data,
+        transport_retries=(TRANSPORT_RETRIES if transport_retries is None
+                           else transport_retries),
+        context=_ALPN_CONTEXT)
+
+
+def unwrap_upbolt(url: str, fetch=None, verify: bool = True) -> dict:
+    """
+    upbolt embed URL -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    GET the embed page, read the signed HLS master out of its plain-JS
+    `sources: [{file: ...}]`, Range-probe the master (Referer: the embed
+    page) — an HLS master is accepted as playable media — then fetch the
+    master body (a ~1.7 KB text playlist) to list its renditions. Expiry
+    comes from the master's own s= (issue epoch) + e= (lifetime) params.
+    A page that prints no master is "unknown", never "dead": the file
+    step is a mint, and only the mint can say the file is gone. The fetch
+    defaults to the ALPN transport (`_upbolt_fetch`): the keep-alive pool
+    is 403-challenged on this host.
+    """
+    fetch = fetch or _upbolt_fetch
+    result = _new_result(SERVICE_UPBOLT, url)
+    if not is_upbolt_embed(url):
+        result["status"] = "unknown"
+        result["notes"].append("not an upbolt embed URL")
+        return result
+    status, body, _headers, _final = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"embed page HTTP {status}")
+        return result
+    page = _page_text(body)
+    master = upbolt_master_url(page)
+    if not master:
+        result["status"] = "unknown"
+        result["notes"].append("embed page prints no HLS master")
+        return result
+    result["final_url"] = absolutize(master)
+    subtitle = upbolt_subtitle_url(page)
+    if subtitle:
+        result["subtitles"] = [{"language": "subtitle", "url": subtitle}]
+    _expires_at, result["expires_in"] = duration_expiry_from_url(result["final_url"])
+    result["signed_params"] = sorted(signature_params(result["final_url"]))
+    if not verify:
+        result["notes"].append("extracted only; the master was not probed")
+        return result
+    probe = _probe_playlist_or_file(result["final_url"], fetch,
+                                    result["embed_url"])
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    if probe["status"] == "active" and probe.get("is_playlist"):
+        # The Range probe only reads the first 512 bytes; fetch the whole
+        # master (a ~1.7 KB text playlist) to list its renditions.
+        mstatus, mbody, _mheaders, _mfinal = fetch(result["final_url"])
+        if mstatus in (200, 206):
+            master_text = _page_text(mbody)
+            renditions = upbolt_renditions(master_text, result["final_url"])
+            if renditions:
+                result["sources"] = renditions
+                best = max(renditions,
+                           key=lambda r: int(r["label"].rstrip("p") or 0))
+                result["quality"] = best["label"]
+                result["size_bytes"] = len(master_text.encode("utf-8"))
+    if not result["sources"]:
+        result["sources"] = [{"url": result["final_url"],
+                              "mime": "application/vnd.apple.mpegurl",
+                              "label": ""}]
     return result
 
 
@@ -8742,6 +8914,8 @@ SERVICE_RESOLVERS = (
     (SERVICE_MOVIEZZWAPHD, is_moviezzwaphd_url, unwrap_moviezzwaphd),
 
     (SERVICE_MODLIST, is_modlist_url, unwrap_modlist),
+
+    (SERVICE_UPBOLT, is_upbolt_embed, unwrap_upbolt),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -8783,6 +8957,8 @@ RESOLVER_BY_SERVICE = {
     SERVICE_MOVIEZZWAPHD: unwrap_moviezzwaphd,
 
     SERVICE_MODLIST: unwrap_modlist,
+
+    SERVICE_UPBOLT: unwrap_upbolt,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 429 session files (426 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 430 session files (427 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** upbolt HLS (desiserials Server 1) — `checkpoints/20261209-upbolt-hls.md`.
 - **2026-12-09:** Dooplay doo_player_ajax resolver — `checkpoints/20261209-dooplay-player-ajax.md`.
 - **2026-12-09:** modlist.in / mmodlist.org hub parser + ?type= redirect resolver — `checkpoints/20261209-modlist-hubs.md`.
 - **2026-12-09:** moviezzwaphd direct MP4 resolver — `checkpoints/20261209-moviezzwaphd-direct-mp4.md`.
@@ -87,9 +88,6 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** EarnVids + StreamHG: one VidHide packed-table decoder serves both hosts — `checkpoints/20261209-earnvid-streamhg-urlset-decode.md`.
 - **2026-12-09:** hdhed POST search client — `checkpoints/20261209-hdhed-post-search.md`.
 - **2026-12-09:** Enumeration supplements: sitemap / llms.txt / RSS parsers — `checkpoints/20261209-enumeration-supplements.md`.
-- **2026-12-09:** Dramadog /px/ relay as manifest fetcher — `checkpoints/20261209-dramadog-px-relay.md`.
-- **2026-12-09:** Dramadog API clients: suggest / eps / geo / e — `checkpoints/20261209-dramadog-apis.md`.
-- **2026-12-09:** MultiMovies metadata backfill fetcher + parser — `checkpoints/20261209-multimovies-metadata-backfill.md`.
 - **2026-12-09 — rotated out:** the oldest session entries (most recently: Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 

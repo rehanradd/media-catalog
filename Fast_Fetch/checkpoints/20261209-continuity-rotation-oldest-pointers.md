@@ -615,3 +615,22 @@ index back under its 12,000-byte budget.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
 - **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+---
+
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the upbolt HLS session, to bring the index back under its
+12,000-byte budget.
+
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
+- **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+---
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the upbolt HLS (re-verify §5.12, Lane B item 33) session, to bring the index back under its 12,000-byte budget.
+
+- **2026-12-09:** Dramadog /px/ relay as manifest fetcher — `checkpoints/20261209-dramadog-px-relay.md`.
+- **2026-12-09:** Dramadog API clients: suggest / eps / geo / e — `checkpoints/20261209-dramadog-apis.md`.
+- **2026-12-09:** MultiMovies metadata backfill fetcher + parser — `checkpoints/20261209-multimovies-metadata-backfill.md`.
