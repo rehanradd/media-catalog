@@ -105,6 +105,120 @@ def enrich(posts, mp4="https://ww.megacartoons.net/cartoons/ducktales/woo-oo.mp4
     return out
 
 
+POST_HTML_NO_FILE = """<!DOCTYPE html><html><head>
+<meta property="og:image" content="https://www.megacartoons.net/wp-content/uploads/x.jpg" />
+</head><body>
+<div class="video-series-wrap video-series-list video-series-spider-man-the-animated-series">
+<a href="https://www.megacartoons.net/video-serie/spider-man-the-animated-series/">Spider-Man: The Animated Series</a>
+</div><p>An episode page whose player carries no file.</p></body></html>"""
+
+
+class TestConstructMp4Url(unittest.TestCase):
+    def test_series_class_plus_post_slug(self):
+        self.assertEqual(
+            mc.construct_mp4_url(
+                POST_HTML_NO_FILE,
+                "https://www.megacartoons.net/the-insidious-six/"),
+            "https://ww.megacartoons.net/cartoons/"
+            "spider-man-the-animated-series/the-insidious-six.mp4")
+
+    def test_layout_classes_are_not_a_series(self):
+        html = ("<div class='video-series-wrap video-series-list'>"
+                "</div>")
+        self.assertIsNone(mc.construct_mp4_url(
+            html, "https://www.megacartoons.net/the-insidious-six/"))
+
+    def test_no_series_no_url(self):
+        self.assertIsNone(mc.construct_mp4_url(
+            POST_HTML_NO_VIDEO,
+            "https://www.megacartoons.net/the-insidious-six/"))
+
+
+class TestUnwrapMegacartoons(unittest.TestCase):
+    def _fetch(self, html, status=200):
+        def fetch(url):
+            return (status, html)
+        return fetch
+
+    def test_extracted_mp4_unverified_without_probe(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/woo-oo/",
+            fetch=self._fetch(POST_HTML))
+        self.assertEqual(out["status"], "unverified")
+        self.assertEqual(
+            out["mp4_url"],
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo.mp4")
+        self.assertFalse(out["constructed"])
+        self.assertIn("DuckTales-Woo-oo.jpg", out["poster_url"])
+
+    def test_probe_makes_extracted_mp4_active(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/woo-oo/",
+            fetch=self._fetch(POST_HTML), probe=range_ok)
+        self.assertEqual(out["status"], "active")
+
+    def test_probe_404_marks_extracted_mp4_dead(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/woo-oo/",
+            fetch=self._fetch(POST_HTML), probe=range_fail)
+        self.assertEqual(out["status"], "dead")
+        self.assertEqual(
+            out["mp4_url"],
+            "https://ww.megacartoons.net/cartoons/ducktales/woo-oo.mp4")
+
+    def test_constructed_url_unverified_without_probe(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/the-insidious-six/",
+            fetch=self._fetch(POST_HTML_NO_FILE))
+        self.assertEqual(out["status"], "unverified")
+        self.assertTrue(out["constructed"])
+        self.assertEqual(
+            out["mp4_url"],
+            "https://ww.megacartoons.net/cartoons/"
+            "spider-man-the-animated-series/the-insidious-six.mp4")
+
+    def test_constructed_url_probed_active(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/the-insidious-six/",
+            fetch=self._fetch(POST_HTML_NO_FILE), probe=range_ok)
+        self.assertEqual(out["status"], "active")
+        self.assertTrue(out["constructed"])
+
+    def test_constructed_url_probed_404_is_dropped_not_served(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/the-insidious-six/",
+            fetch=self._fetch(POST_HTML_NO_FILE), probe=range_fail)
+        self.assertEqual(out["status"], "dead")
+        self.assertIsNone(out["mp4_url"])
+        self.assertTrue(out["constructed"])
+
+    def test_no_file_and_no_series_is_unknown(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/the-insidious-six/",
+            fetch=self._fetch(POST_HTML_NO_VIDEO))
+        self.assertEqual(out["status"], "unknown")
+        self.assertIsNone(out["mp4_url"])
+
+    def test_gone_post_is_dead(self):
+        out = mc.unwrap_megacartoons(
+            "https://www.megacartoons.net/the-insidious-six/",
+            fetch=self._fetch("", status=404))
+        self.assertEqual(out["status"], "dead")
+
+    def test_off_site_url_refused_without_a_request(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return (200, POST_HTML)
+
+        out = mc.unwrap_megacartoons("https://example.com/woo-oo/",
+                                     fetch=fetch)
+        self.assertEqual(out["status"], "unknown")
+        self.assertIsNone(out["mp4_url"])
+        self.assertEqual(calls, [])
+
+
 class TestParsePage(unittest.TestCase):
     def test_mp4_and_poster_from_jw_and_og_image(self):
         parsed = mc.parse_post_page(POST_HTML)

@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 361 session files (358 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 362 session files (359 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Megacartoons direct-MP4 resolver — `checkpoints/20261209-megacartoons-mp4-resolver.md`.
 - **2026-12-09:** Dramadog resolver — `checkpoints/20261209-dramadog-resolver.md`.
 - **2026-12-09:** KissKH resolver + subtitle ingest — `checkpoints/20261209-kisskh-resolver-subs.md`.
 - **2026-12-09:** HubCDN l.php routes + club/wiki inventoryidea chain — `checkpoints/20261209-hubcdn-lphp-routes.md`.

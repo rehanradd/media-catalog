@@ -230,6 +230,119 @@ def parse_post_page(html: str) -> dict:
             "poster_url": poster}
 
 
+# The series folder for the construction fallback (see construct_mp4_url):
+# the page names its series in a `video-series-<slug>` CSS class and in
+# `/video-serie/<slug>/` links. `video-series-wrap` / `video-series-list`
+# are layout classes, not series, and are excluded by name.
+SERIES_CLASS_RE = re.compile(r"""video-series-([A-Za-z0-9_-]+)""")
+SERIES_LINK_RE = re.compile(r"""/video-serie/([A-Za-z0-9_-]+)/""")
+SERIES_CLASS_EXCLUDE = frozenset({"wrap", "list"})
+
+
+def construct_mp4_url(page_html: str, post_url: str) -> str | None:
+    """The direct .mp4 built from the series folder + post slug, or None.
+
+    Measured live 2026-12-09 (exhaustive trace, lane A): the file lives
+    at ``https://ww.megacartoons.net/cartoons/<series>/<slug>.mp4``,
+    where `<series>` is the series folder named on the page and `<slug>`
+    is the post slug from the post URL. This is a fallback for a page
+    whose JW Player setup carries no file — the constructed URL is a
+    guess about the site's layout, so `unwrap_megacartoons` only serves
+    it after a Range probe confirms it (or marks it `constructed` and
+    `unverified` when no probe ran). A page naming no series yields
+    nothing: a slug without a folder is not a URL.
+    """
+    text = page_html or ""
+    series = None
+    for match in SERIES_CLASS_RE.finditer(text):
+        candidate = match.group(1)
+        if candidate.lower() not in SERIES_CLASS_EXCLUDE:
+            series = candidate
+            break
+    if not series:
+        link_m = SERIES_LINK_RE.search(text)
+        if link_m:
+            series = link_m.group(1)
+    if not series:
+        return None
+    slug = (urllib.parse.urlsplit(post_url or "").path.strip("/")
+            .split("/")[-1] or "")
+    if not slug:
+        return None
+    return ("https://ww.megacartoons.net/cartoons/%s/%s.mp4" % (series, slug))
+
+
+def unwrap_megacartoons(post_url: str, fetch=None, probe=None) -> dict:
+    """Post URL -> {status, mp4_url, constructed, poster_url, notes}.
+
+    Post page -> the direct `ww.megacartoons.net/.../*.mp4` (JW Player
+    `file:` / JSON-LD `contentUrl`), or the same URL constructed from
+    the series folder when the page carries no file (see
+    `construct_mp4_url`). No signing, no login, no expiry — the file
+    is self-hosted and the URL is stable, so the answer is durable
+    until the site republishes. `fetch` is (status, text), the
+    module's `http_get` shape; `probe` is `probe_range`'s vocabulary
+    (`{"ok", "status", "content_type"}`). Without a probe the file is
+    `unverified`; with one, a 206 + video/* is `active` and anything
+    else is `dead` (404/410) or `blocked` (401/403/429). A constructed
+    URL whose probe fails is dropped, not served: it was a guess, and
+    the probe proved it wrong.
+    """
+    notes: list[str] = []
+    host = urllib.parse.urlsplit(post_url or "").netloc.lower()
+    if not host.endswith("megacartoons.net"):
+        return {"site": SITE, "url": post_url, "status": "unknown",
+                "mp4_url": None, "constructed": False, "poster_url": None,
+                "notes": ["not a megacartoons.net post URL"]}
+    fetch = fetch or http_get
+    status, html = fetch(post_url)
+    if status != 200 or not html:
+        result_status = ("dead" if status in (404, 410)
+                         else "blocked" if status in (401, 403, 429)
+                         else "unknown")
+        notes.append(f"post page HTTP {status}")
+        return {"site": SITE, "url": post_url, "status": result_status,
+                "mp4_url": None, "constructed": False, "poster_url": None,
+                "notes": notes}
+    parsed = parse_post_page(html)
+    mp4_url = parsed["mp4_url"]
+    constructed = False
+    if not mp4_url:
+        mp4_url = construct_mp4_url(html, post_url)
+        constructed = mp4_url is not None
+        if constructed:
+            notes.append("no file on the page; URL constructed from the "
+                         "series folder + post slug")
+    if not mp4_url:
+        notes.append("post page carries no mp4 and names no series folder")
+        return {"site": SITE, "url": post_url, "status": "unknown",
+                "mp4_url": None, "constructed": False,
+                "poster_url": parsed["poster_url"], "notes": notes}
+    if probe is None:
+        return {"site": SITE, "url": post_url, "status": "unverified",
+                "mp4_url": mp4_url, "constructed": constructed,
+                "poster_url": parsed["poster_url"], "notes": notes}
+    try:
+        verdict = probe(mp4_url)
+    except Exception:
+        verdict = {"ok": False, "status": 0, "content_type": ""}
+    if (verdict or {}).get("ok"):
+        result_status = "active"
+    else:
+        code = (verdict or {}).get("status")
+        result_status = ("dead" if code in (404, 410)
+                         else "blocked" if code in (401, 403, 429)
+                         else "unknown")
+        if constructed:
+            notes.append(f"constructed URL probed HTTP {code}; not served")
+            return {"site": SITE, "url": post_url, "status": result_status,
+                    "mp4_url": None, "constructed": True,
+                    "poster_url": parsed["poster_url"], "notes": notes}
+    return {"site": SITE, "url": post_url, "status": result_status,
+            "mp4_url": mp4_url, "constructed": constructed,
+            "poster_url": parsed["poster_url"], "notes": notes}
+
+
 def fetch_series_names(base: str, term_ids: list,
                        json_get=None) -> dict:
     """wp-json video-series term id -> (slug, name). Empty when unresolvable."""
