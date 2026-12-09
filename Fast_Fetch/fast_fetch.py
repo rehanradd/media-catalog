@@ -8562,7 +8562,10 @@ def unwrap_mobilejsr(jsr_url: str) -> list[dict]:
                 "final_url": href,
                 "is_temporary": 0,
             })
-        elif "voe.sx" in h_lower or "/v/" in h_lower:
+        elif "voe.sx" in h_lower:
+            # (2026-12-09) voe-only: the bare "/v/" also matched
+            # filelions.to/v/... and vidhidevip.com/v/..., mislabelling
+            # them as voe. Those fall through to the generic branch now.
             results.append({
                 "source_name": "▶ Voe [Stream Player]",
                 "service": "voe",

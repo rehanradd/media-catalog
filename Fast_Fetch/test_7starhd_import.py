@@ -233,6 +233,51 @@ class TestSevenStarHDImport(unittest.TestCase):
         self.assertEqual(get_req.get_header("Origin"), "https://mobilejsr.me")
         self.assertIn("_csrf=" + csrf, post_req.data.decode("utf-8"))
 
+    def test_mobilejsr_voe_anchor_matches_voe_only(self):
+        # (2026-12-09) the voe anchor used to be `"voe.sx" in h or "/v/"
+        # in h`, which mislabelled filelions.to/v/... and
+        # vidhidevip.com/v/... mirrors as voe. Only a voe.sx href is voe;
+        # the /v/ mirrors fall through to the generic branch and keep
+        # their own service name.
+        csrf = "0123456789abcdef" * 4
+        landing = (
+            '<html><body><form method="post" action="">'
+            f'<input type="hidden" name="_csrf" value="{csrf}">'
+            '<button>Unlock Links</button></form></body></html>'
+        )
+        unlocked = (
+            '<html><body>'
+            '<a href="https://voe.sx/e/abc123">VOE</a>'
+            '<a href="https://filelions.to/v/xyz789">FileLions</a>'
+            '<a href="https://vidhidevip.com/v/def456">VidHide</a>'
+            '</body></html>'
+        )
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body.encode("utf-8")
+            def read(self):
+                return self._body
+
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                if getattr(request, "data", None):
+                    return _FakeResp(unlocked)
+                return _FakeResp(landing)
+
+        with patch("urllib.request.build_opener",
+                   return_value=_FakeOpener()):
+            sources = fast_fetch.unwrap_mobilejsr(
+                "https://mobilejsr.me/view/ZKAYys5rNC")
+        by_url = {s["source_url"]: s["service"] for s in sources}
+        self.assertEqual(by_url["https://voe.sx/e/abc123"], "voe")
+        self.assertEqual(by_url["https://filelions.to/v/xyz789"],
+                         "filelions")
+        self.assertEqual(by_url["https://vidhidevip.com/v/def456"],
+                         "vidhidevip")
+        self.assertNotIn("voe", {by_url["https://filelions.to/v/xyz789"],
+                                 by_url["https://vidhidevip.com/v/def456"]})
+
     def test_parse_release_links_accepts_mobilejsr_me(self):
         # Live posts (10xflix + 7starhd, Dec 2026) link mobilejsr.me, not
         # .com; the parser must accept both fronts.
