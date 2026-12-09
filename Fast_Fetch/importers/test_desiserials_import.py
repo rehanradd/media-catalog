@@ -206,6 +206,24 @@ class TestPlayers(unittest.TestCase):
         players = ds.players_from_page(page)
         self.assertEqual([p["service"] for p in players], ["vkspeed", "upbolt"])
 
+    def test_three_players_on_one_episode_all_survive(self):
+        """The player set varies per episode (upbolt AND vkspeed AND vkprime
+        when present) — a first-only capture would silently drop two of them.
+        The ad frame on the same page must still be dropped."""
+        vkprime = "https://vkprime.com/embed-9k2m4n7p1q3r.html"
+        page = (f'<iframe src="{VK_ABS}"></iframe>'
+                f'<iframe src="{UPBOLT_URL}"></iframe>'
+                f'<iframe src="{vkprime}"></iframe>'
+                '<iframe src="https://exoclick.com/zon/8812"></iframe>')
+        players = ds.players_from_page(page)
+        self.assertEqual([p["service"] for p in players],
+                         ["vkspeed", "upbolt", "vkprime"])
+        self.assertEqual([p["url"] for p in players],
+                         [VK_ABS, UPBOLT_URL, vkprime])
+        self.assertEqual([p["resource_id"] for p in players],
+                         ["embed-8i6f58m6to0g", "emb-y1q5jqsfgotr",
+                          "embed-9k2m4n7p1q3r"])
+
     def test_a_frame_that_is_not_a_real_url_is_skipped(self):
         self.assertEqual(ds.players_from_page('<iframe src="javascript:void(0)">'
                                               '</iframe>'), [])
@@ -274,6 +292,27 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(source["is_temporary"], 0)
         self.assertIsNone(source["final_url"])
         self.assertEqual(source["source_url"], VK_ABS)
+
+    def test_three_players_all_land_as_sources_on_the_release(self):
+        """The full per-episode set, not the first player: one source per
+        iframe on the release, bridge_url the first, player_count the total."""
+        vkprime = "https://vkprime.com/embed-9k2m4n7p1q3r.html"
+        page = (f'<iframe src="{VK_ABS}"></iframe>'
+                f'<iframe src="{UPBOLT_URL}"></iframe>'
+                f'<iframe src="{vkprime}"></iframe>')
+        record = ds.build_record(wp_post(), page, wp_post()["link"])
+        release = record["releases"][0]
+        self.assertEqual([s["service"] for s in release["sources"]],
+                         ["vkspeed", "upbolt", "vkprime"])
+        self.assertTrue(all(s["playback_type"] == "iframe"
+                            for s in release["sources"]))
+        self.assertTrue(all(s["status"] == "unverified"
+                            for s in release["sources"]))
+        self.assertEqual(release["bridge_url"], VK_ABS)
+        meta = json.loads(release["raw_meta"])
+        self.assertEqual(meta["player_count"], 3)
+        self.assertEqual([p["service"] for p in meta["players"]],
+                         ["vkspeed", "upbolt", "vkprime"])
 
     def test_no_resolved_byte_url_token_or_referer_appears_anywhere(self):
         blob = json.dumps(self.record)

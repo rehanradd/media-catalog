@@ -5,7 +5,8 @@ DesiSerials staging importer — https://desiserials.watch -> desiserials.db
 What this site is, measured on 2026-10-28
 -----------------------------------------
 A WordPress (theme: sahifa) catalogue of Indian and Pakistani daily serials. The
-public REST collection answers with `X-WP-Total: 3646` posts, and the unit of
+public REST collection answers with `X-WP-Total: 4727` posts (measured
+2026-10-28: 3,646; re-measured 2026-12-09), and the unit of
 publication is not a series page but a single episode:
 
     title    "Kaun Banega Crorepati 18 28th October 2026 Full Episode 58 Watch Online"
@@ -45,10 +46,15 @@ demands one is refusing, not being helped.
 Why the staging write is an upsert, not a replacement
 -----------------------------------------------------
 AnimaHD owns one page per post, so a re-crawl replaces that post's releases
-wholesale. Here 3,646 queue rows share ~31 series rows: replacing wholesale would
+wholesale. Here 4,727 queue rows share ~31 series rows: replacing wholesale would
 leave each series holding only the last episode crawled. `export_staging`
 therefore writes one release per episode, keyed by (series, origin_url), and
-touches nothing else.
+touches nothing else. The player set varies per episode (upbolt AND vkspeed
+AND vkprime when present) — `players_from_page` captures every allow-listed
+iframe on the page, one source each, never first-only (pinned by
+`test_three_players_on_one_episode_all_survive` and
+`test_three_players_all_land_as_sources_on_the_release`, 2026-12-09). The
+upbolt m3u8 itself is resolver-side, not this importer's job.
 
 Stdlib only. Staging only: the default path is
 /home/ubuntu/radd-stream-data/desiserials.db and this module never opens a
@@ -545,7 +551,7 @@ def build_record(wp_post: dict, page: str, url: str) -> dict | None:
     year = int(parenthetical.group("year")) if parenthetical else None
     primary = players[0]
     # An episode is the record this site publishes, so its own facts ride on the
-    # release: 3,646 episodes write one series row, and per-episode detail in
+    # release: 4,727 episodes write one series row, and per-episode detail in
     # posts.raw_meta would be last-episode-wins.
     episode_meta = {
         "site": SITE,
@@ -860,7 +866,7 @@ def export_staging(db_path: Path | str = DEFAULT_DB_PATH, posts=()) -> dict:
             row = _series_row(post)
             placeholders = ", ".join(f":{c}" for c in POST_COLUMNS)
             # The two grade columns are sticky by MAX(), never by COALESCE: this
-            # module writes one series row from 3,646 episode rows, so every later
+            # module writes one series row from 4,727 episode rows, so every later
             # clean episode would otherwise un-flag a series already marked adult.
             mergeable = [c for c in POST_COLUMNS
                          if c not in ("canonical_key", "title", "clean_title",
@@ -1092,7 +1098,7 @@ def crawl_pending(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PAT
 
     One request per episode and no player is opened here: the embed hosts are
     third-party, iframe rows are not playable from this project, and probing them
-    at 3,646 per pass buys nothing. Verification is the separate bounded `sample`.
+    at 4,727 per pass buys nothing. Verification is the separate bounded `sample`.
     """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
