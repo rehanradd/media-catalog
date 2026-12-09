@@ -1080,7 +1080,10 @@ class RegistryCorrections20261123Tests(unittest.TestCase):
     """Site-API hunt + scraper-audit corrections (23 Nov 2026):
     the six hunt fixes plus audit items 7 (xprimehub/toonworld4all
     WP REST), 8 (dramadog /api/), 9 (live sites must not be "down")
-    and 10 (bollyflix unverifiable, not down).
+    and 10 (bollyflix unverifiable, not down — SUPERSEDED 2026-12-09:
+    bollyflix3.asia re-verified live with HTTP 200, so the entry is
+    now "live"; the guard that remains is that a live site is never
+    marked "down" on weak evidence).
 
     Each test pins the corrected value in the SHIPPED registry, so a
     future refresh that reverts one of them goes red here. The probe
@@ -1245,11 +1248,17 @@ class RegistryCorrections20261123Tests(unittest.TestCase):
             self.assertNotEqual(reg["sites"][site]["status"], "down", site)
 
     def test_bollyflix_stays_unverifiable_not_down(self):
+        # SUPERSEDED 2026-12-09 (B2 bollyflix): gen.in and io.in are both
+        # Cloudflare-403 dead and the live base is the Next.js app
+        # bollyflix3.asia, verified HTTP 200 from Frankfurt — so the entry
+        # is "live" now, not "unverifiable". The guard that survives is
+        # the name's promise: a live site is never marked "down".
         reg = dr.load_registry()
         entry = reg["sites"]["bollyflix"]
-        self.assertEqual(entry["status"], "unverifiable")
-        self.assertEqual(entry["verified_by"], "redirect")
-        self.assertIn("unproven", entry["notes"])
+        self.assertEqual(entry["active_base_url"], "https://bollyflix3.asia")
+        self.assertEqual(entry["status"], "live")
+        self.assertEqual(entry["verified_by"], "http_200")
+        self.assertNotEqual(entry["status"], "down")
 
     def test_probe_xprimehub_wp_posts_with_stub(self):
         entry = {"site_name": "xprimehub",
