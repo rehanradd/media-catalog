@@ -227,3 +227,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Preferred audio language handed to Media3 (B2) — `checkpoints/20261209-preferred-audio-language-media3.md`.
 - **2026-12-09:** Preferred subtitle language reaches Media3 (D4) — `checkpoints/20261209-preferred-subtitle-language-media3.md`.
 - **2026-12-09:** filesdl resolver (Pixeldrain-preferred mirror unwrap) — `checkpoints/20261209-filesdl-resolver.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the ToonWorld4All harvest session (stacked onto fastdl-gdrive tip 5d4bb7d5), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Auto-quality bandwidth fallback sample (A4) — `checkpoints/20261209-auto-quality-bandwidth-fallback.md`.
+- **2026-12-09:** Download ledger parse off the main thread (G9 / A-17) — `checkpoints/20261209-download-ledger-off-main-thread.md`.
+- **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.

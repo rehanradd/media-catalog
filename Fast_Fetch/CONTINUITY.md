@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 382 session files (379 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 383 session files (380 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** ToonWorld4All harvest — `checkpoints/20261209-toonworld4all-harvest.md`.
 - **2026-12-09:** xprimehub fastdl → GDrive resolver — `checkpoints/20261209-xprimehub-fastdl-gdrive.md`.
 - **2026-12-09:** xprimehub nexdrive bridge resolver — `checkpoints/20261209-xprimehub-nexdrive-bridge.md`.
 - **2026-12-09:** multimovies hubcloud.ist /download/ mirrors + trailers — `checkpoints/20261209-multimovies-hubcloud-downloads.md`.
@@ -80,9 +81,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** fastxmp4 resolver (mp4moviez domain rotation) — `checkpoints/20261209-fastxmp4-resolver.md`.
 - **2026-12-09:** ssrmovies linkszilla Watch + GDrive sets — `checkpoints/20261209-ssrmovies-linkszilla.md`.
 - **2026-12-09:** linkshub resolver (url.php → continue.php → server list) — `checkpoints/20261209-linkshub-resolver.md`.
-- **2026-12-09:** Auto-quality bandwidth fallback sample (A4) — `checkpoints/20261209-auto-quality-bandwidth-fallback.md`.
-- **2026-12-09:** Download ledger parse off the main thread (G9 / A-17) — `checkpoints/20261209-download-ledger-off-main-thread.md`.
-- **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
