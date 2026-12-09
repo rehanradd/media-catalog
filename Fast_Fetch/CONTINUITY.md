@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 351 session files (348 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 352 session files (349 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** argon _juicycodes decoder — `checkpoints/20261209-argon-juicycodes-decoder.md`.
 - **2026-12-09:** mzgserver /dl/ → Drive confirm+uuid — `checkpoints/20261209-mzgserver-dl-drive.md`.
 - **2026-12-09:** mzgserver bridge (.sbs host + vikingfile mirror) — `checkpoints/20261209-mzgserver-bridge.md`.
 - **2026-12-09:** harpalgeo Google sitemaps enumeration — `checkpoints/20261209-harpalgeo-google-sitemaps.md`.
