@@ -3071,6 +3071,88 @@ class DatabaseSaveTests(unittest.TestCase):
                     "https://mxdrop.to/xo78jxvjagwq9x"):
             self.assertFalse(hr.is_mxdrop_embed(url), url)
 
+    def test_mxdrop_file_page_rewrites_to_embed_before_fetch(self):
+        """A stored `/f/<id>` file page resolves through `unwrap_mxdrop`
+        itself: the unwrapper rewrites it to `/e/<id>` before fetching,
+        so no caller has to rewrite first. The fake embed page is a
+        minimal real packer (payload "0", one key holding the MDCore
+        snippet), and the Range probe proves the unpacked wurl."""
+        hr = fast_fetch._embed_resolvers()
+        snippet = ('MDCore.wurl="https://cdn.mxdrop.example/f.mp4'
+                   '?s=abc123&e=1999999999";'
+                   'MDCore.poster="https://cdn.mxdrop.example/p.jpg";')
+        page = ("<html><script>eval(function(p,a,c,k,e,d){e=function(c)"
+                "{return c};if(!''.replace(/^/,String)){while(c--)if(k[c])"
+                "p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),"
+                "k[c]);return p}('0',36,1,'" + snippet + "'.split('|')))"
+                "</script></html>").encode()
+        seen = []
+
+        def fake_fetch(url, headers=None, timeout=25, method="GET",
+                       follow=True):
+            seen.append(url)
+            if "cdn.mxdrop.example/f.mp4" in url:
+                return (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
+                        {"content-type": "video/mp4",
+                         "content-range": "bytes 0-511/1401038502"}, url)
+            return (200, page, {}, url)
+
+        verdict = hr.unwrap_mxdrop(
+            "https://mixdrop.ag/f/k0ndmr6xbpdw6w", fetch=fake_fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(
+            verdict["final_url"],
+            "https://cdn.mxdrop.example/f.mp4?s=abc123&e=1999999999")
+        # The file page itself is never fetched: only the rewritten
+        # embed page and the probed byte URL.
+        self.assertEqual(seen[0], "https://mixdrop.ag/e/k0ndmr6xbpdw6w")
+        self.assertNotIn("https://mixdrop.ag/f/k0ndmr6xbpdw6w", seen)
+        self.assertEqual(verdict["embed_url"],
+                         "https://mixdrop.ag/e/k0ndmr6xbpdw6w")
+
+    def test_mxdrop_embed_url_is_unchanged_and_other_hosts_untouched(self):
+        """An `/e/` embed passes through `unwrap_mxdrop` exactly as
+        given, and the rewrite helper leaves non-file pages and
+        non-MixDrop hosts alone."""
+        hr = fast_fetch._embed_resolvers()
+        snippet = ('MDCore.wurl="https://cdn.mxdrop.example/f.mp4'
+                   '?s=abc123&e=1999999999";')
+        page = ("<html><script>eval(function(p,a,c,k,e,d){e=function(c)"
+                "{return c};if(!''.replace(/^/,String)){while(c--)if(k[c])"
+                "p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),"
+                "k[c]);return p}('0',36,1,'" + snippet + "'.split('|')))"
+                "</script></html>").encode()
+        seen = []
+
+        def fake_fetch(url, headers=None, timeout=25, method="GET",
+                       follow=True):
+            seen.append(url)
+            if "cdn.mxdrop.example/f.mp4" in url:
+                return (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
+                        {"content-type": "video/mp4",
+                         "content-range": "bytes 0-511/1401038502"}, url)
+            return (200, page, {}, url)
+
+        verdict = hr.unwrap_mxdrop(
+            "https://mxdrop.to/e/6d9c9f6d93dfb18063cbdb697dd4db5d",
+            fetch=fake_fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(
+            seen[0], "https://mxdrop.to/e/6d9c9f6d93dfb18063cbdb697dd4db5d")
+        self.assertEqual(verdict["embed_url"], seen[0])
+        for url, expected in (
+                ("https://mxdrop.to/e/abc123",
+                 "https://mxdrop.to/e/abc123"),
+                ("https://mxdrop.to/embed/abc123",
+                 "https://mxdrop.to/embed/abc123"),
+                ("https://mxdrop.click/f/abc123/",
+                 "https://mxdrop.click/e/abc123"),
+                ("https://mxdrop.to/xo78jxvjagwq9x",
+                 "https://mxdrop.to/xo78jxvjagwq9x"),
+                ("https://example.com/f/abc123",
+                 "https://example.com/f/abc123")):
+            self.assertEqual(hr.mxdrop_embed_url(url), expected, url)
+
     def test_gofile_website_token_pins_the_hash_format(self):
         """Session 103: the website token is sha256(UA :: language ::
         accountToken :: 4h-window :: salt) — the UA and language hashed

@@ -469,7 +469,8 @@ def _cap_fetch_timeout(timeout):
 # URL answered 206 video/mp4). `mixdrop.ag/e/<id>` 302s to the same embed.
 # The host rule therefore covers both spellings and the live TLDs (.ag,
 # .click); the catalog's `mixdrop` service rows resolve through the same
-# `unwrap_mxdrop` once the resolver rewrites `/f/` to `/e/`.
+# `unwrap_mxdrop`, which rewrites a stored `/f/` file page to `/e/` itself
+# (`mxdrop_embed_url`) instead of relying on the caller to do it.
 #
 # 2026-11-22: mixdrop has rotated through more TLDs since Session 103, and
 # the catalog now stores rows on eight more of them (measured on the live
@@ -2254,6 +2255,28 @@ def _finish_media(result: dict, fetch, verify: bool,
 # mxdrop
 # ---------------------------------------------------------------------------
 
+def mxdrop_embed_url(url: str) -> str:
+    """
+    A MixDrop file page (`/f/<id>`) -> the embed page (`/e/<id>`) on the
+    same host, or the URL unchanged when it is not a file page.
+
+    The packed config lives only on the embed page: the file page is a
+    landing page, never the packer. The id is the same on both paths, so
+    the rewrite swaps one path segment and nothing else moves — scheme,
+    host, query and fragment are kept. Only a MixDrop host is rewritten;
+    any other host's `/f/` path is returned untouched.
+    """
+    parts = urllib.parse.urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    if not host or not MXDROP_HOST_RE.search(host):
+        return url
+    match = re.fullmatch(r"/f/([A-Za-z0-9_-]+)/?", parts.path or "")
+    if not match:
+        return url
+    return urllib.parse.urlunsplit(
+        parts._replace(path=f"/e/{match.group(1)}"))
+
+
 def unwrap_mxdrop(embed_url: str, fetch=None, verify: bool = True,
                   referer: str | None = None) -> dict:
     """
@@ -2265,6 +2288,11 @@ def unwrap_mxdrop(embed_url: str, fetch=None, verify: bool = True,
     The mp4 URL is a return value, never a stored value.
     """
     fetch = fetch or http_request
+    # The catalog stores file pages (`/f/<id>`), not embeds: normalise to
+    # the embed page before anything else, so a direct caller gets the
+    # same rewrite the resolve path used to do for it. An `/e/` URL passes
+    # through unchanged.
+    embed_url = mxdrop_embed_url(embed_url)
     result = _new_result(SERVICE_MXDROP, embed_url)
     _withheld_referrer(result, referer)
     if not is_mxdrop_embed(result["embed_url"]):
