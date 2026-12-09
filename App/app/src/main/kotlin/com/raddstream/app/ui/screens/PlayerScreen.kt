@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -990,18 +991,35 @@ private fun PlayerScreenContent(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.align(Alignment.Center),
                 ) {
-                    // F4 (Batch B): the notice names how much is buffered ahead
-                    // ("Buffering… 42%") on a VOD, so a stall shows progress, not
-                    // just a spinner. A live stream never shows a percent — see
-                    // [bufferingPercent].
-                    PlayerLoadingIndicator(
-                        label = if (bufferedPct != null) {
-                            stringResource(R.string.player_buffering_percent, bufferedPct)
-                        } else {
-                            stringResource(R.string.player_buffering)
-                        },
+                    // UI-2027 lane 2: the buffering plate is determinate, not
+                    // just a spinner — the ring plus the percent label plus
+                    // a jade progress bar, so a stall shows real progress.
+                    // A live stream has no percent and keeps the ring only.
+                    Column(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // F4 (Batch B): the notice names how much is buffered ahead
+                        // ("Buffering… 42%") on a VOD, so a stall shows progress, not
+                        // just a spinner. A live stream never shows a percent — see
+                        // [bufferingPercent].
+                        PlayerLoadingIndicator(
+                            label = if (bufferedPct != null) {
+                                stringResource(R.string.player_buffering_percent, bufferedPct)
+                            } else {
+                                stringResource(R.string.player_buffering)
+                            },
+                        )
+                        if (bufferedPct != null) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (bufferedPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.width(160.dp),
+                                color = RaddCurrent500,
+                                trackColor = Color.White.copy(alpha = 0.20f),
+                            )
+                        }
+                    }
                 }
             }
         }

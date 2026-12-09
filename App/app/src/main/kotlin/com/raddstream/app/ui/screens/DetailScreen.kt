@@ -16,6 +16,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -490,6 +491,25 @@ fun DetailScreen(
                                 }
                                 Spacer(Modifier.width(8.dp))
                             }
+                            // UI-2027 lane 2: Dislike joins the glass cluster —
+                            // the 360 audit found the top corner had no dislike
+                            // control. Same thumbs vote as the row's
+                            // (setTitleThumb): tap thumb-down to dislike, tap
+                            // again to clear; jade when disliked, onSurface
+                            // otherwise. Only once a title is on screen, like
+                            // Save and Share above.
+                            DetailTopBarTarget(onClick = { viewModel.setTitleThumb(-1) }) {
+                                Icon(
+                                    painterResource(R.drawable.ic_action_thumb_down),
+                                    contentDescription = if (state.titleThumb == -1) "Disliked" else "Dislike",
+                                    tint = if (state.titleThumb == -1) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
                         }
                         // Detail redesign (Nov 2026): Cast lives here now,
                         // not in the player — the player is for watching,
@@ -721,7 +741,16 @@ fun DetailScreen(
                     }
                 }
             }
-            post != null -> DetailContent(
+            // UI-2027 lane 2: loaded content fades in over 175 ms instead
+            // of snapping — the skeleton already matches the layout, so
+            // the fade is the only change of state. Reduced motion gets a
+            // 30 ms crossfade, never the full fade.
+            post != null -> AnimatedVisibility(
+                visible = true,
+                enter = if (rememberReduceMotion()) fadeIn(tween(30)) else fadeIn(tween(175)),
+                exit = fadeOut(tween(150)),
+            ) {
+                DetailContent(
                 post = post,
                 seasons = state.layout?.seasons ?: emptyList(),
                 workPrints = state.layout?.workPrints ?: emptyList(),
@@ -819,7 +848,8 @@ fun DetailScreen(
                 sharedElementKey = viewModel.sharedElementKey,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
-            )
+                )
+            }
         }
     }
 
@@ -2124,6 +2154,21 @@ private fun DetailHeroSection(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.65f)),
         )
+        // UI-2027 lane 2: a jade-tinted gradient over the ambient blur —
+        // the hero reads as brand while the backdrop loads, not a black
+        // void; low opacity, fading to transparent before the title.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2168,6 +2213,23 @@ private fun DetailHeroSection(
                     ),
             )
         }
+        // UI-2027 lane 2: the top scrim — a black gradient from the top
+        // edge, so the floating back / save / share / dislike bar stays
+        // readable over any artwork, bright or dark.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(120.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
         DetailTitleBlock(
             post = post,
             seasonCount = seasonCount,
@@ -2602,6 +2664,10 @@ private fun DetailDownloadProgressRow(
             progress.bytesTotal > 0 ->
                 "${QualityOption.formatBytes(progress.bytesDownloaded)} of " +
                     "${QualityOption.formatBytes(progress.bytesTotal)}$percentText"
+            // UI-2027 lane 2: a download that has not moved a byte yet
+            // says "Preparing…" — never "0 B downloaded", which reads as
+            // stuck at 0% with no explanation.
+            progress.bytesDownloaded <= 0 -> "Preparing…"
             else -> "${QualityOption.formatBytes(progress.bytesDownloaded)} downloaded"
         }
         DeviceDownloadState.QUEUED -> "Waiting to start"
@@ -2819,8 +2885,9 @@ private fun PrimaryActions(
                 // MM UI/UX top-10 #4 (Dec 2026, double-verify corrected):
                 // the white Play button — white bg, black text, 12dp
                 // vertical / 28dp horizontal padding, 12dp radius,
-                // 14sp/800 label (the reference is 15px; 15 is off the M3
-                // scale, so the on-scale 14sp stands in — TypeScaleTest).
+                // 15sp/800 label (the MM reference is 15px; 15 is off the
+                // M3 scale, so TypeScaleTest carries a named one-call-site
+                // exception for this label only — UI-2027 lane 2).
                 // The double-verify proved the reference
                 // button's radius is 12px, so the old CircleShape + jade
                 // fill are gone with it. The
@@ -2863,9 +2930,10 @@ private fun PrimaryActions(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = playLabel,
-                        // MM top-10 #4: 14sp/800 — the corrected Play label
-                        // (reference 15px; 15 is off-scale, see above).
-                        fontSize = brandSp(14),
+                        // MM top-10 #4: 15sp/800 — the reference label
+                        // (15px; off the M3 scale, see the note above and
+                        // the TypeScaleTest exception for this call site).
+                        fontSize = brandSp(15),
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -3399,9 +3467,15 @@ private fun DetailQualityRowView(
     // band; PLAY: Auto; DOWNLOAD: the recommended band) — the dot marks
     // the copy that will actually play, and a tap on any other row moves
     // it. The radius drops 16dp → 8dp to match the chip.
+    // UI-2027 lane 2: the row presses — scale 0.98 on press (the shared
+    // pressScale with the row's own source, so the scale tracks the real
+    // press), so a tap answers at once instead of reading dead.
+    val rowPressSource = remember { MutableInteractionSource() }
     Surface(
         onClick = { if (row.isLocked) onLocked() else onClick() },
         enabled = !row.isDead,
+        modifier = Modifier.pressScale(rowPressSource, pressedScale = 0.98f),
+        interactionSource = rowPressSource,
         shape = RoundedCornerShape(8.dp),
         color = if (row.isRecommended) MaterialTheme.colorScheme.primaryContainer
         else MaterialTheme.colorScheme.surfaceVariant,
