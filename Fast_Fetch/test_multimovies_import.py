@@ -693,5 +693,110 @@ class TestWatchConfigParse(unittest.TestCase):
         self.assertEqual(data["tmdb_id"], 1437511)
         self.assertIsNone(data["imdb_id"])
 
+class MultiMoviesHistoryCommentsTests(unittest.TestCase):
+    def _history_art_request(self, calls, payload=None, status=200):
+        body = json.dumps(payload if payload is not None else {
+            "items": [{"titleId": 780,
+                       "backdrop": "https://image.tmdb.org/t/p/w780/abc.jpg"}]
+        }).encode("utf-8")
+
+        def fake_request(method, url, headers, data):
+            calls.append((method, url, headers, data))
+            return (status, body, "application/json")
+
+        return fake_request
+
+    def test_history_art_posts_twelve_capped_items(self):
+        calls = []
+        items = [{"titleId": 700 + n, "season": 1, "episode": n + 1}
+                 for n in range(13)]
+        data = fast_fetch.fetch_multimovies_history_art(
+            items, _request=self._history_art_request(calls))
+        self.assertEqual(len(calls), 1)
+        method, url, headers, sent = calls[0]
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/api/history_art"), url)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        posted = json.loads(sent.decode("utf-8"))
+        self.assertEqual(len(posted["items"]), 12)
+        self.assertEqual(posted["items"][0]["titleId"], 700)
+        self.assertEqual(posted["items"][11]["titleId"], 711)
+        self.assertEqual(data, {"items": [{
+            "titleId": 780,
+            "backdrop": "https://image.tmdb.org/t/p/w780/abc.jpg"}]})
+
+    def test_history_art_skips_items_without_a_title_id(self):
+        calls = []
+        data = fast_fetch.fetch_multimovies_history_art(
+            [{"season": 1}, {"titleId": "780", "season": 1, "episode": 1}],
+            _request=self._history_art_request(calls))
+        posted = json.loads(calls[0][3].decode("utf-8"))
+        self.assertEqual(posted["items"],
+                         [{"titleId": 780, "season": 1, "episode": 1}])
+        self.assertEqual(data["items"][0]["titleId"], 780)
+
+    def test_history_art_empty_input_makes_no_call(self):
+        calls = []
+        data = fast_fetch.fetch_multimovies_history_art(
+            [], _request=self._history_art_request(calls))
+        self.assertEqual(calls, [])
+        self.assertEqual(data, {"items": []})
+
+    def test_history_art_failure_answers_the_empty_shape(self):
+        for status in (0, 405, 500):
+            data = fast_fetch.fetch_multimovies_history_art(
+                [{"titleId": 780, "season": 1, "episode": 1}],
+                _request=self._history_art_request([], status=status))
+            self.assertEqual(data, {"items": []},
+                             f"status {status} did not answer empty")
+
+    def test_comments_gets_the_envelope_and_passes_comments_through(self):
+        calls = []
+        payload = {"enabled": True,
+                   "comments": [{"id": 1, "author": "A",
+                                 "text": "Great film!", "created_at": "2026-12-01"}],
+                   "total": 1, "csrf_token": "c70a1b2c", "moderation": True}
+
+        def fake_request(method, url, headers, data):
+            calls.append((method, url, headers, data))
+            return (200, json.dumps(payload).encode("utf-8"),
+                    "application/json")
+
+        data = fast_fetch.fetch_multimovies_comments(
+            177571, limit=12, offset=0, _request=fake_request)
+        self.assertEqual(len(calls), 1)
+        method, url, headers, sent = calls[0]
+        self.assertEqual(method, "GET")
+        self.assertIn("/api/comments.php?", url)
+        self.assertIn("title_id=177571", url)
+        self.assertIn("limit=12", url)
+        self.assertIn("offset=0", url)
+        self.assertIsNone(sent)
+        self.assertEqual(data, payload)
+
+    def test_comments_empty_live_shape(self):
+        def fake_request(method, url, headers, data):
+            return (200, json.dumps(
+                {"enabled": True, "comments": [], "total": 0,
+                 "csrf_token": "c70a1b2c", "moderation": True}).encode("utf-8"),
+                "application/json")
+
+        data = fast_fetch.fetch_multimovies_comments(
+            177571, _request=fake_request)
+        self.assertEqual(data, {"enabled": True, "comments": [], "total": 0,
+                                "csrf_token": "c70a1b2c", "moderation": True})
+
+    def test_comments_failure_answers_the_empty_shape(self):
+        def failing(method, url, headers, data):
+            return (0, b"", "")
+
+        data = fast_fetch.fetch_multimovies_comments(
+            177571, _request=failing)
+        self.assertEqual(data, {"enabled": False, "comments": [], "total": 0,
+                                "csrf_token": None, "moderation": False})
+        bad_id = fast_fetch.fetch_multimovies_comments(
+            "not-an-id", _request=failing)
+        self.assertEqual(bad_id["comments"], [])
+
 if __name__ == "__main__":
     unittest.main()

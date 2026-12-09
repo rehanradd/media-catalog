@@ -3678,6 +3678,117 @@ def _multimovies_json_request(method: str, url: str, payload: dict | None = None
         return (0, b"", "")
 
 
+def fetch_multimovies_history_art(items, _request=None) -> dict:
+    """Continue-Watching art for up to 12 titles (POST /api/history_art).
+
+    ``items`` is a list of ``{titleId, season, episode}`` dicts; only
+    the first 12 are sent (the API's cap) and items without a usable
+    ``titleId`` are skipped. Returns ``{"items": [{titleId, backdrop}]}``
+    — ``backdrop`` is the w780 TMDb art URL, or None when the title has
+    none. A non-200, bad JSON or transport failure answers the empty
+    shape, and an empty input makes no call at all.
+
+    POST-only, verified live 2026-12-09: a GET answers 405, and
+    ``POST {"items": [{"titleId": 780, "season": 1, "episode": 1}]}``
+    answers ``{"items": [{"titleId": 780, "backdrop":
+    "https://image.tmdb.org/t/p/w780/..."}]}``. No auth.
+    ``_request`` is the offline-test seam (see
+    :func:`_multimovies_json_request`).
+    """
+    cleaned = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            title_id = int(item.get("titleId"))
+        except (TypeError, ValueError):
+            continue
+        entry = {"titleId": title_id}
+        for key in ("season", "episode"):
+            value = item.get(key)
+            if value is not None:
+                try:
+                    entry[key] = int(value)
+                except (TypeError, ValueError):
+                    continue
+        cleaned.append(entry)
+        if len(cleaned) >= 12:
+            break
+    if not cleaned:
+        return {"items": []}
+    base = _multimovies_api_base().rstrip("/")
+    status, body, _ = _multimovies_json_request(
+        "POST", f"{base}/api/history_art", {"items": cleaned},
+        _request=_request)
+    if status != 200 or not body:
+        return {"items": []}
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except Exception:
+        return {"items": []}
+    out = []
+    for row in data.get("items", []) or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            title_id = int(row.get("titleId"))
+        except (TypeError, ValueError):
+            continue
+        out.append({"titleId": title_id,
+                    "backdrop": row.get("backdrop") or None})
+    return {"items": out}
+
+def fetch_multimovies_comments(title_id, limit: int = 12, offset: int = 0,
+                              _request=None) -> dict:
+    """Read comments for one title (GET /api/comments.php).
+
+    Returns ``{"enabled": bool, "comments": [...], "total": int,
+    "csrf_token": str|None, "moderation": bool}``. Comment dicts are
+    passed through as the API returns them (the verified live sample
+    had zero comments, so no comment shape is assumed). A non-200, bad
+    JSON or transport failure answers the empty shape. READ-ONLY by
+    design: the POST comment endpoint exists, but this client never
+    submits comments — research only. Verified live 2026-12-09 on
+    How to Rob a Bank (id 177571): enabled, 0 comments, moderation
+    on. ``_request`` is the offline-test seam (see
+    :func:`_multimovies_json_request`).
+    """
+    try:
+        title_id = int(title_id)
+    except (TypeError, ValueError):
+        return {"enabled": False, "comments": [], "total": 0,
+                "csrf_token": None, "moderation": False}
+    limit = max(0, int(limit))
+    offset = max(0, int(offset))
+    base = _multimovies_api_base().rstrip("/")
+    query = urllib.parse.urlencode(
+        {"title_id": title_id, "limit": limit, "offset": offset})
+    status, body, _ = _multimovies_json_request(
+        "GET", f"{base}/api/comments.php?{query}", None, _request=_request)
+    if status != 200 or not body:
+        return {"enabled": False, "comments": [], "total": 0,
+                "csrf_token": None, "moderation": False}
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except Exception:
+        return {"enabled": False, "comments": [], "total": 0,
+                "csrf_token": None, "moderation": False}
+    if not isinstance(data, dict):
+        return {"enabled": False, "comments": [], "total": 0,
+                "csrf_token": None, "moderation": False}
+    comments = data.get("comments") or []
+    try:
+        total = int(data.get("total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return {
+        "enabled": bool(data.get("enabled", False)),
+        "comments": [c for c in comments if isinstance(c, dict)],
+        "total": total,
+        "csrf_token": data.get("csrf_token") or None,
+        "moderation": bool(data.get("moderation", False)),
+    }
+
 def _fix_multimovies_poster(poster: str | None) -> str:
     """Split a glued poster URL — defensive only.
 
