@@ -1325,6 +1325,13 @@ jobs:
       - name: 🧪 test_fastilinks_unwrap.py
         run: python3 -S Fast_Fetch/test_fastilinks_unwrap.py
 
+      # Transfer.it (repo-learnings item 5, 2026-12-09): MEGA JSON API —
+      # node list, first file node, download address, /video.mp4 suffix;
+      # the probe carries Referer: https://transfer.it/. Offline —
+      # canned API answers via the fetch seam.
+      - name: 🧪 test_transferit_unwrap.py
+        run: python3 -S Fast_Fetch/test_transferit_unwrap.py
+
       # VCloud _cy-first (sweep H1, 2026-11-23): when the api page has no
       # atob(atob()), fetch the _cy page first and decode there; old
       # first-page path kept as fallback. Offline - mocked http_get.

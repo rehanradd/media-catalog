@@ -15654,6 +15654,25 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                     fresh_temp = 1
                     embed_verdict = verdict
                     _gate_from_verdict = True
+            elif hr and (service == hr.SERVICE_TRANSFERIT
+                         or hr.is_transferit_url(source_u)
+                         or hr.is_transferit_url(cached_u)):
+                # Transfer.it (repo-learnings item 5, 2026-12-09): the
+                # pagalmovies TransferIt mirror is MEGA's transfer front
+                # — the share page names only a transfer id, and the file
+                # comes from the MEGA JSON API (node list, then a download
+                # address per file node, /video.mp4 suffix). The
+                # unwrapper's Referer-carrying Range probe IS the gate
+                # evidence: the minted address 403s a bare probe.
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_transferit(hoster_input("transferit"),
+                                               verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
             elif hr and service in (hr.SERVICE_ARYZAP_VOD,
                                     hr.SERVICE_BCDNXW):
                 # Phase 5 (2026-11-29): direct-media identity rows.

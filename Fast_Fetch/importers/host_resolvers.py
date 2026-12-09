@@ -615,6 +615,7 @@ SERVICE_UPBOLT = "upbolt"
 # whose rows carry service "fzsdl" / "gdrive" and never reach this label.
 SERVICE_FILMYZILLA = "filmyzilla"
 SERVICE_FASTILINKS = "fastilinks"
+SERVICE_TRANSFERIT = "transferit"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -6838,6 +6839,130 @@ def unwrap_mediafire(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# transfer.it — MEGA's no-encryption file-transfer front
+# ---------------------------------------------------------------------------
+
+#: A transfer.it share page: the transfer id is the single path segment
+#: after /t/. The id is the `x` the API calls below carry.
+TRANSFERIT_PAGE_RE = re.compile(
+    r"""^https?://(?:www\.)?transfer\.it/t/([A-Za-z0-9_-]+)(?:/)?(?:[?#].*)?$""",
+    re.I)
+
+#: The MEGA API endpoint the transfer front talks to. `x` is the
+#: transfer id, `bc=1` asks for the byte count on each node.
+TRANSFERIT_API_URL = "https://g.api.mega.co.nz/cs?x={transfer_id}&bc=1"
+
+#: The Referer the file endpoint demands on the byte request: a bare
+#: Range probe of the minted address answers 403 without it. The same
+#: value is what per_url_headers serves to the app for the play.
+TRANSFERIT_REFERER = "https://transfer.it/"
+
+
+def is_transferit_url(url: str) -> bool:
+    """True for a transfer.it share page."""
+    return bool(TRANSFERIT_PAGE_RE.match((url or "").strip()))
+
+
+def transferit_extract_id(url: str) -> str:
+    """The transfer id of a transfer.it share URL, or "" when it has none."""
+    match = TRANSFERIT_PAGE_RE.match((url or "").strip())
+    return match.group(1) if match else ""
+
+
+def _transferit_api_answer(body) -> dict:
+    """One MEGA API answer as a dict, whether it arrived bare or as the
+    single element of a one-command response array."""
+    try:
+        payload = json.loads(_page_text(body))
+    except Exception:
+        return {}
+    if isinstance(payload, list):
+        payload = payload[0] if payload else {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def unwrap_transferit(url: str, fetch=None, verify: bool = True,
+                      referer: str | None = None) -> dict:
+    """
+    transfer.it share page -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (audit 2026-12-09, re-implemented from the technique in my
+    own code — no third-party client was read for the chain): the share
+    page names only a transfer id, and the file lives behind MEGA's
+    JSON API. POST ``[{"a":"f","c":1,"r":1}]`` to list the transfer's
+    nodes and take the first file node (``t == 0`` — folders are
+    ``t == 1``), then POST ``[{"a":"g","n":<handle>,"pt":1,"g":1,
+    "ssl":1}]`` for that node's download address and append
+    ``/video.mp4`` so the player sees a media suffix. Both calls are
+    plain JSON over urllib (stdlib only, no requests). The minted
+    address carries a per-transfer token, so the link is a result,
+    never stored durably; the resolver re-unwraps on every press. The
+    byte request carries ``Referer: https://transfer.it/`` — the file
+    endpoint 403s a bare probe — and the probe IS the gate evidence.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_TRANSFERIT, url)
+    _withheld_referrer(result, referer)
+    transfer_id = transferit_extract_id(result["embed_url"])
+    if not transfer_id:
+        result["status"] = "unknown"
+        result["notes"].append("not a transfer.it share URL")
+        return result
+    api_url = TRANSFERIT_API_URL.format(transfer_id=transfer_id)
+    headers = {"Content-Type": "application/json",
+               "User-Agent": USER_AGENT}
+    status, body, _headers, _final = fetch(
+        api_url, headers=headers, method="POST",
+        data=json.dumps([{"a": "f", "c": 1, "r": 1}]).encode())
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"transfer node list HTTP {status}")
+        return result
+    listing = _transferit_api_answer(body)
+    nodes = listing.get("f") or []
+    handle = next((n.get("h") for n in nodes
+                   if isinstance(n, dict) and n.get("t") == 0
+                   and n.get("h")), None)
+    if not handle:
+        result["status"] = "unknown"
+        result["notes"].append("transfer lists no file node")
+        return result
+    status, body, _headers, _final = fetch(
+        api_url, headers=headers, method="POST",
+        data=json.dumps([{"a": "g", "n": handle, "pt": 1, "g": 1,
+                          "ssl": 1}]).encode())
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"transfer download address HTTP {status}")
+        return result
+    address = _transferit_api_answer(body).get("g")
+    if not address or not isinstance(address, str):
+        result["status"] = "unknown"
+        result["notes"].append("transfer answer carries no download address")
+        return result
+    link = address.rstrip("/") + "/video.mp4"
+    result["final_url"] = link
+    result["sources"] = [{"url": link, "mime": "", "label": "video.mp4"}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    probe = probe_range(link, fetch=fetch,
+                        req_headers={"Referer": TRANSFERIT_REFERER})
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # bfdl.link — Bollyflix bridge: download page -> /go/ tokens -> moviesdl file
 # ---------------------------------------------------------------------------
 
@@ -9978,6 +10103,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_MODLIST, is_modlist_url, unwrap_modlist),
 
     (SERVICE_UPBOLT, is_upbolt_embed, unwrap_upbolt),
+    (SERVICE_TRANSFERIT, is_transferit_url, unwrap_transferit),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -10024,6 +10150,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_MODLIST: unwrap_modlist,
 
     SERVICE_UPBOLT: unwrap_upbolt,
+    SERVICE_TRANSFERIT: unwrap_transferit,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

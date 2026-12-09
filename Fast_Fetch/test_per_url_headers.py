@@ -263,6 +263,18 @@ class LinkViewTests(unittest.TestCase):
             view["http_headers"],
             {"Referer": "https://kisskh.asia/Drama/Example?id=42"})
 
+    def test_a_transferit_link_view_carries_its_static_referer(self):
+        # Repo-learnings item 5 (2026-12-09): the minted MEGA address
+        # 403s a bare request, so the bundle serves the same Referer
+        # the resolver's own probe carries.
+        view = catalog_api._link_view(
+            _link_row(service="transferit",
+                      url="https://transfer.it/t/AbC123xYz",
+                      final_url="https://g.api.mega.co.nz/dl/TOKEN123/video.mp4"),
+            None, "")
+        self.assertEqual(view["http_headers"],
+                         {"Referer": "https://transfer.it/"})
+
     def test_a_plain_link_view_carries_empty_headers(self):
         view = catalog_api._link_view(
             _link_row(service="pixeldrain",
