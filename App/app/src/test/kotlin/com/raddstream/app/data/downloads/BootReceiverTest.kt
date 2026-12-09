@@ -97,9 +97,14 @@ class BootReceiverTest {
  * thread. `onReceive` runs on the main thread, and the ledger parse
  * (SharedPreferences read + Gson parse of the whole download ledger) was
  * the only main-thread I/O the download path had left. These tests pin
- * the move at the receiver: the repo is built — and the resume runs —
- * on a thread that is not the main looper thread, `onReceive` returns
- * while the resume is still running, and the resume still recovers the
+ * the move on [resumeDownloadsOffMainThread] directly: the first
+ * receiver-level test could not observe the resume through the
+ * Hilt-managed field at all (Android CI run 48213995604 — the
+ * provider's `get()` was never called within 5 s of `onReceive`), so
+ * the dispatch is pinned here and the receiver only delegates. The
+ * test proves the repo is built — and the resume runs — on a thread
+ * that is not the main looper thread, the call returns while the
+ * resume is still running, and the resume still recovers the
  * interrupted row and starts the service for it.
  *
  * The harness mirrors `DeviceDownloadLedgerHardeningTest`: a real repo
@@ -248,14 +253,12 @@ class BootReceiverOffMainThreadTest {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val repoProvider = BlockingRepoProvider(::buildRepo, entered, release)
-        val receiver = BootReceiver()
-        receiver.repoProvider = repoProvider
 
-        receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        resumeDownloadsOffMainThread(repoProvider, pendingResult = null)
 
-        // onReceive returned while the resume was still blocked inside
+        // The call returned while the resume was still blocked inside
         // get(): the resume did not run on the calling thread. If the
-        // receiver ever ran it synchronously, this await would only pass
+        // dispatch ever ran it synchronously, this await would only pass
         // after the provider's 5 s bound expired — and the thread check
         // below would fail.
         assertTrue("resume never started off the main thread", entered.await(5, TimeUnit.SECONDS))

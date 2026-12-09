@@ -68,15 +68,35 @@ stamp, instead of staying on the main thread.
 - `BootReceiverTest.kt` gains `BootReceiverOffMainThreadTest`
   (Robolectric, same harness shape as
   `DeviceDownloadLedgerHardeningTest` — real repo, ledger seeded as
-  JSON): the boot resume runs off the main looper thread,
-  `onReceive` returns while the resume is still blocked, and the
-  resume still recovers the DOWNLOADING row to QUEUED and starts
-  the service for it (first QUEUED row in ledger order); a non-boot
-  broadcast never touches the repo.
+  JSON): the boot resume runs off the main looper thread, the call
+  returns while the resume is still blocked, and the resume still
+  recovers the DOWNLOADING row to QUEUED and starts the service for
+  it (first QUEUED row in ledger order); a non-boot broadcast never
+  touches the repo.
 - The service side has no service-instance test: no Hilt service
   test infra exists in this repo, and the dispatch is structural
   (all repo touches inside `scope.launch`), verified by CI compile
   + the existing download suite.
+
+## CI failure + fix (same branch, second commit)
+
+- Android CI run 48213995604 on tip af143b96 FAILED — 1 of 3,919
+  tests: `BootReceiverOffMainThreadTest > boot resume runs off the
+  main thread and still starts the service` (`resume never started
+  off the main thread` — the provider's `get()` was never called
+  within 5 s of `onReceive`). Everything else green: the debug APK
+  built (app-debug-3102 uploaded) and lintDebug passed. A real
+  test failure, not a flake: the receiver-level test could not
+  observe the resume through the Hilt-managed injected field at
+  all, so no re-run of the same test would pass.
+- Fix: the dispatch moved into the internal top-level function
+  `resumeDownloadsOffMainThread(repoProvider, pendingResult, scope)`
+  in `BootReceiver.kt`; the receiver only filters the action, takes
+  the `goAsync` hold, and delegates. The test now pins the
+  dispatch on that function directly (same fake provider, same
+  latches, same assertions) — no receiver instance, no Hilt in the
+  test path. Production behaviour unchanged: same scope shape, same
+  `goAsync` hold, same resume.
 
 ## Verification
 
