@@ -3614,56 +3614,188 @@ def search_sitemap(query: str, site: str | None = None, limit: int = 25) -> list
         return [dict(r) for r in rows]
 
 
-def search_multimovies(query: str, limit: int = 20) -> list[dict]:
-    """Search MultiMovies via their JSON API. Returns structured results with TMDB metadata."""
-    mm_base = DOMAINS.get("multimovies", "https://multimovies.garden")
-    search_url = f"{mm_base}/api/search?q={urllib.parse.quote(query)}"
-    code, _, body = http_get(search_url)
+#: Live MultiMovies origin for the JSON APIs (checkup §1, re-probed
+#: 2026-12-09 from the VM: garden /api/search -> 403, m1.multimovies.bar
+#: -> 200). The registry's active base wins; the old DOMAINS["multimovies"]
+#: value (multimovies.garden) must never be used for API calls.
+MULTIMOVIES_API_BASE_FALLBACK = "https://m1.multimovies.bar"
+#: Minimum query length the live /api/search enforces: q=a returns empty
+#: arrays, no total key; the client short-circuits instead of calling.
+MULTIMOVIES_SEARCH_MIN_CHARS = 2
+
+
+def _multimovies_api_base() -> str:
+    """Live MultiMovies origin for the JSON API clients.
+
+    Reads the registry's verified active base (``domain_resolver`` is the
+    sole live-domain reader); falls back to the verified m1 host when the
+    registry has no entry. Never the garden registry base — it 403s /api/*.
+    """
+    try:
+        from domain_resolver import get_active_base_url
+        base = get_active_base_url("multimovies", MULTIMOVIES_API_BASE_FALLBACK)
+        return (base or "").rstrip("/") or MULTIMOVIES_API_BASE_FALLBACK
+    except Exception:
+        return MULTIMOVIES_API_BASE_FALLBACK
+
+
+def _multimovies_json_request(method: str, url: str, payload: dict | None = None,
+                             timeout: int = 15, _request=None):
+    """One MultiMovies JSON API call. Returns (status, body_bytes, content_type).
+
+    Status 0 = transport failure (reset/timeout). An HTTP error status is
+    returned with its body, not raised, so callers can tell a 405
+    (POST-only endpoint) from a dead host. ``_request`` is the test seam:
+    (method, url, headers, data_bytes) -> (status, body_bytes, content_type),
+    mirroring :func:`_filemoon_api_request`.
+    """
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if _request is not None:
+        return _request(method, url, headers, data)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=_tls_context(url)) as resp:
+            return (resp.status, resp.read(65536),
+                    (resp.headers.get("Content-Type") or ""))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(65536)
+        except Exception:
+            body = b""
+        return (int(exc.code), body,
+                (exc.headers.get("Content-Type") or "") if exc.headers else "")
+    except Exception:
+        return (0, b"", "")
+
+
+def _fix_multimovies_poster(poster: str | None) -> str:
+    """Split a glued poster URL (live data bug, checkup §1/§8).
+
+    Some /api/search ``poster`` values are two URLs concatenated, e.g.
+    ``…/t/p/w185https://image.tmdb.org/t/p/original/…`` — the head ends
+    mid-path (``…/w185`` with no filename) and the tail is the complete
+    URL, so the tail wins. A single well-formed URL passes through.
+    """
+    if not poster or not isinstance(poster, str):
+        return poster or ""
+    starts = [m.start() for m in re.finditer(r"https?://", poster)]
+    if len(starts) < 2:
+        return poster
+    tail = poster[starts[-1]:]
+    parsed = urllib.parse.urlsplit(tail)
+    if parsed.netloc and len([seg for seg in parsed.path.split("/") if seg]) >= 2:
+        return tail
+    return poster[:starts[1]]
+
+
+def _clean_multimovies_search_item(item: dict, default_type: str) -> dict:
+    return {
+        "id": item.get("id"),
+        "title": item.get("title", ""),
+        "type": item.get("type") or default_type,
+        "year": item.get("year"),
+        "rating": item.get("rating"),
+        "quality": item.get("quality", ""),
+        "poster": _fix_multimovies_poster(item.get("poster", "")),
+        "url": item.get("url", ""),
+    }
+
+
+def _clean_multimovies_person(item: dict) -> dict:
+    image = _fix_multimovies_poster(item.get("image", ""))
+    return {
+        "id": item.get("id"),
+        "title": item.get("name", ""),
+        "name": item.get("name", ""),
+        "type": "person",
+        "role": item.get("role", ""),
+        "image": image,
+        "poster": image,
+        "url": item.get("url", ""),
+    }
+
+
+def search_multimovies_api(query: str, limit: int = 20,
+                           _get=None, _base: str | None = None) -> dict:
+    """Search MultiMovies via GET /api/search — the full payload, cleaned.
+
+    Live shape (checkup §1, re-probed 2026-12-09): ``{"movies": […≤6],
+    "tv_shows": […≤6], "people": […≤4], "results": [movies+tv],
+    "total": N}``. No auth, no pagination, ``type``/``page`` ignored by the
+    server; the site sends ``limit=6``. Queries under 2 chars return the
+    empty payload without a call (live: ``q=a`` -> empty arrays, no total
+    key); a missing ``total`` is recomputed as len(results)+len(people).
+    Posters pass through :func:`_fix_multimovies_poster` (glued-URL bug).
+    ``_get``/``_base`` are the offline-test seams (``_get`` mimics
+    :func:`http_get`: (url) -> (status, final_url, body)).
+    """
+    empty = {"movies": [], "tv_shows": [], "people": [], "results": [], "total": 0}
+    q = (query or "").strip()
+    if len(q) < MULTIMOVIES_SEARCH_MIN_CHARS:
+        return dict(empty)
+    base = (_base or _multimovies_api_base()).rstrip("/")
+    search_url = f"{base}/api/search?q={urllib.parse.quote(q)}&limit=6"
+    get = _get or http_get
+    code, _, body = get(search_url)
     if code != 200:
         print(f"  [!] MultiMovies search failed: HTTP {code}")
-        return []
+        return dict(empty)
     try:
         data = json.loads(body)
     except Exception:
-        print(f"  [!] MultiMovies search: invalid JSON response")
-        return []
-    results = []
-    for item in data.get("results", [])[:limit]:
-        results.append({
-            "id": item.get("id"),
-            "title": item.get("title", ""),
-            "type": item.get("type", "movie"),
-            "year": item.get("year"),
-            "rating": item.get("rating"),
-            "quality": item.get("quality", ""),
-            "poster": item.get("poster", ""),
-            "url": item.get("url", ""),
-        })
-    # Also include categorized results
-    for item in data.get("movies", []):
-        if not any(r["id"] == item.get("id") for r in results):
-            results.append({
-                "id": item.get("id"),
-                "title": item.get("title", ""),
-                "type": "movie",
-                "year": item.get("year"),
-                "rating": item.get("rating"),
-                "quality": item.get("quality", ""),
-                "poster": item.get("poster", ""),
-                "url": item.get("url", ""),
-            })
-    for item in data.get("tv_shows", []):
-        if not any(r["id"] == item.get("id") for r in results):
-            results.append({
-                "id": item.get("id"),
-                "title": item.get("title", ""),
-                "type": "tv",
-                "year": item.get("year"),
-                "rating": item.get("rating"),
-                "quality": item.get("quality", ""),
-                "poster": item.get("poster", ""),
-                "url": item.get("url", ""),
-            })
+        print("  [!] MultiMovies search: invalid JSON response")
+        return dict(empty)
+    if not isinstance(data, dict):
+        return dict(empty)
+    movies = [_clean_multimovies_search_item(item, "movie")
+              for item in data.get("movies", []) or []]
+    tv_shows = [_clean_multimovies_search_item(item, "tv")
+                for item in data.get("tv_shows", []) or []]
+    people = [_clean_multimovies_person(item)
+              for item in data.get("people", []) or []]
+    results = [_clean_multimovies_search_item(item, item.get("type") or "movie")
+               for item in data.get("results", []) or []]
+    total = data.get("total")
+    if not isinstance(total, int):
+        total = len(results) + len(people)
+    return {
+        "movies": movies,
+        "tv_shows": tv_shows,
+        "people": people,
+        "results": results,
+        "total": total,
+    }
+
+
+def search_multimovies(query: str, limit: int = 20,
+                       _get=None, _base: str | None = None) -> list[dict]:
+    """Search MultiMovies via their JSON API. Returns structured results with TMDB metadata.
+
+    Back-compat wrapper over :func:`search_multimovies_api`: the merged
+    ``results`` slice (capped at ``limit``) plus any categorized movies /
+    TV shows / people not already in it. People carry ``type == "person"``
+    and both ``title`` and ``name``. Queries under 2 chars return [].
+    """
+    data = search_multimovies_api(query, limit=limit, _get=_get, _base=_base)
+    results = list(data["results"][:limit])
+    for item in data["movies"]:
+        if not any(r["id"] == item.get("id") and r["type"] != "person"
+                   for r in results):
+            results.append(item)
+    for item in data["tv_shows"]:
+        if not any(r["id"] == item.get("id") and r["type"] != "person"
+                   for r in results):
+            results.append(item)
+    for item in data["people"]:
+        if not any(r["id"] == item.get("id") and r["type"] == "person"
+                   for r in results):
+            results.append(item)
     return results
 
 

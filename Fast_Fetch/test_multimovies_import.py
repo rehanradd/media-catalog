@@ -369,5 +369,129 @@ class MultiMoviesFieldPopulationTests(unittest.TestCase):
             fast_fetch.DB_PATH = original_db_path
 
 
+SEARCH_API_PAYLOAD = {
+    "movies": [
+        {"id": 780, "title": "Batman 2 : The Dark Knight", "type": "movie",
+         "year": 2008, "rating": 8.5, "quality": "1080p",
+         "poster": "https://image.tmdb.org/t/p/w185/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
+         "url": "/movie/the-dark-knight-780"},
+        # Live data bug (checkup §1): two poster URLs glued together.
+        {"id": 999, "title": "Venom: The Last Dance", "type": "movie",
+         "year": 2024, "rating": 6.5, "quality": "1080p",
+         "poster": "https://image.tmdb.org/t/p/w185https://image.tmdb.org/t/p/original/abc123.jpg",
+         "url": "/movie/venom-the-last-dance-999"},
+    ],
+    "tv_shows": [
+        {"id": 926, "title": "Dark", "type": "tv", "year": 2017, "rating": 8.4,
+         "quality": "1080p",
+         "poster": "https://image.tmdb.org/t/p/w185/darkposter.jpg",
+         "url": "/series/dark-926"},
+    ],
+    "people": [
+        {"id": 605, "name": "Darko Perić", "type": "person", "role": "Acting",
+         "image": "/assets/img/default-col.svg",
+         "url": "/person/605-darko-peri"},
+    ],
+    "results": [
+        {"id": 780, "title": "Batman 2 : The Dark Knight", "type": "movie",
+         "year": 2008, "rating": 8.5, "quality": "1080p",
+         "poster": "https://image.tmdb.org/t/p/w185/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
+         "url": "/movie/the-dark-knight-780"},
+        {"id": 926, "title": "Dark", "type": "tv", "year": 2017, "rating": 8.4,
+         "quality": "1080p",
+         "poster": "https://image.tmdb.org/t/p/w185/darkposter.jpg",
+         "url": "/series/dark-926"},
+    ],
+    "total": 4,
+}
+
+
+class MultiMoviesSearchApiTests(unittest.TestCase):
+    def _fake_get(self, payload, status=200, calls=None):
+        def fake(url):
+            if calls is not None:
+                calls.append(url)
+            return (status, url, json.dumps(payload))
+        return fake
+
+    def test_short_query_never_calls_the_api(self):
+        calls = []
+        data = fast_fetch.search_multimovies_api(
+            "a", _get=self._fake_get(SEARCH_API_PAYLOAD, calls=calls),
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(calls, [])
+        self.assertEqual(data, {"movies": [], "tv_shows": [], "people": [],
+                                "results": [], "total": 0})
+        self.assertEqual(fast_fetch.search_multimovies(
+            "a", _get=self._fake_get(SEARCH_API_PAYLOAD, calls=calls),
+            _base="https://m1.multimovies.bar"), [])
+
+    def test_full_payload_keeps_categories_people_and_total(self):
+        calls = []
+        data = fast_fetch.search_multimovies_api(
+            "dark", _get=self._fake_get(SEARCH_API_PAYLOAD, calls=calls),
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("q=dark", calls[0])
+        self.assertIn("limit=6", calls[0])
+        self.assertEqual(data["total"], 4)
+        self.assertEqual([m["id"] for m in data["movies"]], [780, 999])
+        self.assertEqual([t["id"] for t in data["tv_shows"]], [926])
+        self.assertEqual(data["people"][0]["name"], "Darko Perić")
+        self.assertEqual(data["people"][0]["type"], "person")
+        self.assertEqual(len(data["results"]), 2)
+
+    def test_missing_total_is_recomputed(self):
+        payload = dict(SEARCH_API_PAYLOAD)
+        payload.pop("total")
+        data = fast_fetch.search_multimovies_api(
+            "dark", _get=self._fake_get(payload),
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(data["total"], 3)  # 2 results + 1 person
+
+    def test_glued_poster_url_is_split_to_the_complete_url(self):
+        fixed = fast_fetch._fix_multimovies_poster(
+            "https://image.tmdb.org/t/p/w185https://image.tmdb.org/t/p/original/abc123.jpg")
+        self.assertEqual(
+            fixed, "https://image.tmdb.org/t/p/original/abc123.jpg")
+        plain = "https://image.tmdb.org/t/p/w185/qJ2tW6WMUDux911r6m7haRef0WH.jpg"
+        self.assertEqual(fast_fetch._fix_multimovies_poster(plain), plain)
+        self.assertEqual(
+            fast_fetch._fix_multimovies_poster("/assets/img/default-col.svg"),
+            "/assets/img/default-col.svg")
+        self.assertEqual(fast_fetch._fix_multimovies_poster(None), "")
+        data = fast_fetch.search_multimovies_api(
+            "dark", _get=self._fake_get(SEARCH_API_PAYLOAD),
+            _base="https://m1.multimovies.bar")
+        venom = [m for m in data["movies"] if m["id"] == 999][0]
+        self.assertEqual(
+            venom["poster"], "https://image.tmdb.org/t/p/original/abc123.jpg")
+
+    def test_wrapper_merges_categories_and_people_without_duplicates(self):
+        results = fast_fetch.search_multimovies(
+            "dark", _get=self._fake_get(SEARCH_API_PAYLOAD),
+            _base="https://m1.multimovies.bar")
+        self.assertEqual(
+            [(r["id"], r["type"]) for r in results],
+            [(780, "movie"), (926, "tv"), (999, "movie"), (605, "person")])
+        person = [r for r in results if r["type"] == "person"][0]
+        self.assertEqual(person["title"], "Darko Perić")
+        self.assertEqual(person["url"], "/person/605-darko-peri")
+
+    def test_non_200_and_bad_json_return_empty(self):
+        self.assertEqual(fast_fetch.search_multimovies(
+            "dark", _get=self._fake_get({}, status=403),
+            _base="https://m1.multimovies.bar"), [])
+        self.assertEqual(fast_fetch.search_multimovies_api(
+            "dark", _get=lambda url: (200, url, "not json"),
+            _base="https://m1.multimovies.bar")["total"], 0)
+
+    def test_api_base_is_the_live_m1_host_not_the_registry_base(self):
+        base = fast_fetch._multimovies_api_base()
+        self.assertTrue(base.startswith("https://m1.multimovies."),
+                        base)
+        self.assertNotIn("garden", base)
+
+
 if __name__ == "__main__":
     unittest.main()
