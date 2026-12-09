@@ -26,8 +26,8 @@ Key Features:
      - The mfilmyzilla template serves per-quality fzsdl.xyz/cloud/<id>
        anchors instead (`<div class="dlink dl">`, label
        "Download 440Mb {480p-HEVC}"); those resolve via
-       importers.unwrap_fzsdl (R2 Cloud Direct / fffast -> GDrive) when
-       that module has landed, and are stored as bridges until then.
+       importers.unwrap_fzsdl (R2 Cloud Direct / fffast -> GDrive), merged
+       2026-12-09; a missing module still falls back to bridges.
   5. 100% Python Standard Library. Zero external pip packages.
   6. Resumable via sitemap_cache table in staging SQLite database.
 
@@ -489,10 +489,11 @@ def _resolve_fzsdl_cloud(cloud_url: str) -> list[dict]:
     """Resolves one fzsdl cloud URL to direct media rows, or [].
 
     Uses ``importers.unwrap_fzsdl`` (sibling branch fix/fzsdl-r2-resolver:
-    R2 Cloud Direct / fffast -> GDrive, both Range-probed). The module has
-    not merged yet, so its absence is NOT an error — the caller keeps the
-    cloud URL as a bridge instead. Any resolver failure also yields []:
-    a failed resolve never becomes a dressed-up media row.
+    R2 Cloud Direct / fffast -> GDrive, both Range-probed; merged
+    2026-12-09 as 659427cc). The module's absence is still NOT an error
+    — the caller keeps the cloud URL as a bridge instead. Any resolver
+    failure also yields []: a failed resolve never becomes a dressed-up
+    media row.
     """
     try:
         from importers.unwrap_fzsdl import unwrap_fzsdl
@@ -824,9 +825,10 @@ def extract_post_data_filmyzilla(client: FilmyZillaClient, movie_url: str, resol
             })
 
     # fzsdl cloud anchors (mfilmyzilla template): one release per quality.
-    # Resolved via importers.unwrap_fzsdl when it has landed; until then the
-    # cloud URL is stored as a bridge (service fzsdl, is_temporary 0) and
-    # the resolver picks it up after the merge — nothing is fabricated.
+    # Resolved via importers.unwrap_fzsdl (merged 2026-12-09); if the
+    # module is absent the cloud URL is stored as a bridge (service
+    # fzsdl, is_temporary 0) and the resolver picks it up after the
+    # merge — nothing is fabricated.
     if not releases_data and parsed.get("fzsdl_links"):
         for link in parsed["fzsdl_links"]:
             sources = []

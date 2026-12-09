@@ -42,15 +42,21 @@ Branch: `fix/b4-filmyzilla-fzsdl-token` (from main `78f2dd1d`). Phase B lane B4,
   gateway rows and no fabricated file. That hop is browser work, not
   this branch.
 
-## Tests (`Fast_Fetch/test_filmyzilla_import.py`, 20 → 25)
+## Tests (`Fast_Fetch/test_filmyzilla_import.py`, 20 → 26)
 
-New `FzsdlAndVerifiedTokenTests` (5 tests): live-shape fzsdl extraction
+New `FzsdlAndVerifiedTokenTests` (6 tests): live-shape fzsdl extraction
 (4 anchors, ids, qualities, sizes incl. 440MB and 2.7GB), empty without
 anchors, a stubbed fzsdl post → 4 bridge releases, the rotated-`5ry`
 token resolving to gdflix through the fake client, and
-`_resolve_fzsdl_cloud` returning `[]` while the resolver module is absent.
+`_resolve_fzsdl_cloud` passing through stubbed resolver rows plus `[]`
+on resolver failure (offline, mocked).
 
-Local: `test_filmyzilla_import.py` **25 OK**, `test_docs_invariants.py` **22 OK**.
+Rebase fix 2026-12-09: `importers.unwrap_fzsdl` merged onto main as
+659427cc, so the old "module absent → []" test failed locally (the real
+7OMzuVp1qE id resolves live). The test now stubs the resolver; the
+docstring/comment claims of "not merged yet" are corrected.
+
+Local: `test_filmyzilla_import.py` **26 OK**, `test_docs_invariants.py` **22 OK**.
 
 ## Backend CI
 

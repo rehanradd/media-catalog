@@ -596,11 +596,26 @@ class FzsdlAndVerifiedTokenTests(unittest.TestCase):
                   if s["service"] == "gdflix"]
         self.assertTrue(all(u == "https://gdflix.dev/file/ROTATED5RY" for u in finals))
 
-    def test_resolve_fzsdl_cloud_absent_module_yields_bridge_only(self):
-        # importers.unwrap_fzsdl has not merged: no import, no crash, no
-        # fabricated row — the bridge is all a post yields until it lands.
-        self.assertEqual(import_filmyzilla._resolve_fzsdl_cloud(
-            "https://fzsdl.xyz/cloud/7OMzuVp1qE"), [])
+    def test_resolve_fzsdl_cloud_module_present_returns_rows(self):
+        # importers.unwrap_fzsdl merged 2026-12-09 (659427cc): a cloud URL
+        # now resolves to direct rows instead of []. The resolver is
+        # stubbed so the test stays offline.
+        row = [{"source_name": "Fzsdl Cloud Direct", "service": "fzsdl",
+                "resource_id": "7OMzuVp1qE",
+                "source_url": "https://fzsdl.xyz/cloud/7OMzuVp1qE",
+                "final_url": "https://pub-x.r2.dev/f.mkv?expired=1",
+                "is_temporary": 1}]
+        with patch("importers.unwrap_fzsdl.unwrap_fzsdl",
+                   return_value=row):
+            self.assertEqual(import_filmyzilla._resolve_fzsdl_cloud(
+                "https://fzsdl.xyz/cloud/7OMzuVp1qE"), row)
+
+    def test_resolve_fzsdl_cloud_resolver_failure_yields_empty(self):
+        # A resolver failure never becomes a dressed-up media row.
+        with patch("importers.unwrap_fzsdl.unwrap_fzsdl",
+                   side_effect=RuntimeError("dead cloud id")):
+            self.assertEqual(import_filmyzilla._resolve_fzsdl_cloud(
+                "https://fzsdl.xyz/cloud/DEADDEAD00"), [])
 
 
 if __name__ == "__main__":
