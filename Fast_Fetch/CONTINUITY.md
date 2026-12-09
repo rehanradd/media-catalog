@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Multimovies watchConfig parse — `checkpoints/20261209-multimovies-watchconfig-parse.md`.
 - **2026-12-09:** URLFlix link-protector unwrapper — `checkpoints/20261209-urlflix-protector.md`.
 - **2026-12-09:** ModPro/LeechPro archives bridge resolver — `checkpoints/20261209-modpro-leechpro-archives.md`.
 - **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
