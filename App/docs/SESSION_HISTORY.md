@@ -5253,3 +5253,9 @@ Tests (7 new, pure JUnit, no device): switcher — a meter estimate feeds the sa
 What it does NOT fix: a network that dies after buffering ends is still only detected by the stall step-down (A3, green) once playback actually stalls — the fallback keeps the director's picture current from the meter's last estimate, it does not invent a live measurement while nothing loads. No device proof: no live progressive title was played to watch a fallback step-down on a phone.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the new tip (workflow 398476977, dispatched). Not merged by this lane — merging is the parent's gate call.
+
+## UI-2027 lane 2 — Detail + Player (10 Dec 2026, ~01:30 PKT)
+
+Detail + Player 2027 polish (branch `fix/ui2027-detail-player`, base f7180143). Detail: Dislike button joins the top-bar glass cluster (existing `setTitleThumb(-1)` + `ic_action_thumb_down`, jade when disliked); Play label 14sp → 15sp per the MM reference spec (TypeScaleTest carries a named one-call-site exception for this label only — 15 stays forbidden everywhere else); quality rows press at 0.98 via the shared pressScale; a 0-byte download says "Preparing…" instead of "0 B downloaded"; jade-tinted gradient over the ambient hero + a 120dp top scrim under the floating bar; loaded content fades in 175ms (30ms under reduced motion). Player: buffering plate gains a determinate jade progress bar under the "Buffering… 42%" label (live keeps the ring only). Verified already present, not rebuilt: shimmer skeleton matching the layout, player 200ms fade transition, chrome fade with expressive springs, "Try another version" fallback on the give-up card.
+
+Tests: TypeScaleTest logic simulated in Python (no offenders, exactly one brandSp(15)); brace balance checked vs HEAD on all three files. No local Gradle on this VM (owner order) — Android CI on the pushed branch is the gate. Not merged by this lane.

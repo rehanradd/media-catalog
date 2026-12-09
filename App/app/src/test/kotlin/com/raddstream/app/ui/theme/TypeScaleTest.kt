@@ -21,7 +21,9 @@ import java.io.File
  * It fails when:
  *  1. a `brandSp(13)`, `brandSp(15)` or `brandSp(18)` call survives anywhere
  *     in `ui/` — those sizes are off the M3 scale (Type.kt: "off-scale sizes
- *     such as 13, 15, 18 are non-conformant");
+ *     such as 13, 15, 18 are non-conformant") — except exactly one
+ *     `brandSp(15)`: the Detail Play label, whose reference spec is 15px
+ *     (UI-2027 lane 2). A second 15 anywhere still fails;
  *  2. the Downloads empty state goes back to a fixed-height box — Robo v7
  *     (v7-11.png) caught the 240dp box half-cutting the "Find something to
  *     download" pill, because EmptyState's fillScreen padding left 176dp of
@@ -57,15 +59,26 @@ class TypeScaleTest {
     // ── 1. no off-scale type size ────────────────────────────────────────────
     @Test
     fun noOffScaleBrandSpSizes() {
+        // UI-2027 lane 2: exactly one brandSp(15) survives — the Detail
+        // Play label, whose reference spec is 15px. Every other 13/15/18,
+        // and any second 15, is still an offender.
         val offenders = sourcesByPath()
-            .filter { (_, body) ->
-                Regex("""brandSp\(\s*(13|15|18)\s*\)""").containsMatchIn(body)
+            .flatMap { (path, body) ->
+                val sizes = Regex("""brandSp\(\s*(13|15|18)\s*\)""").findAll(body)
+                    .map { it.groupValues[1] }.toList()
+                val excess = if (path.endsWith("ui/screens/DetailScreen.kt")) {
+                    sizes.filter { it != "15" } +
+                        List(maxOf(0, sizes.count { it == "15" } - 1)) { "15" }
+                } else {
+                    sizes
+                }
+                excess.map { path }
             }
-            .keys
             .sorted()
         assertEquals(
             "an off-scale type size survived — 13, 15 and 18 are not on the M3 scale " +
-                "(Type.kt). Move to 12, 14 or 16 and keep one size per role",
+                "(Type.kt). Move to 12, 14 or 16 and keep one size per role " +
+                "(one brandSp(15) is allowed, DetailScreen.kt Play label only)",
             emptyList<String>(),
             offenders,
         )
