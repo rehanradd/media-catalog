@@ -271,5 +271,253 @@ class LegacyLayoutTests(unittest.TestCase):
         self.assertEqual(calls, [], "the KatDrive REST API has no legacy records")
 
 
+#: The rendered Sinners post page's download library, verbatim shape from the
+#: live page (2026-12-09, Frankfurt): 1 watch variant + 5 download variants,
+#: every button a /go/<slug>/ vidxone gateway, quality + size in the title.
+SINNERS_DL_LIB_HTML = """
+<div class="fe-dl-lib fe-dl-lib--movie" aria-label="Download library">
+<section class="fe-dl-lib__group fe-dl-lib__group--watch"><h3 class="fe-dl-lib__group-title">Watch Online</h3>
+<div class="fe-dl-lib__variants"><div class="fe-dl-lib__variant">
+<div class="fe-dl-lib__variant-head"><span class="fe-dl-lib__variant-title">Watch Online</span>
+<span class="fe-dl-lib__variant-meta">WATCH ONLINE</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn fe-dl-lib__btn--watch"
+href="https://katmoviehd.mom/go/kmhd-279196-watch-online/">Watch Online</a></div></div></div></section>
+<section class="fe-dl-lib__group fe-dl-lib__group--quality_set"><h3 class="fe-dl-lib__group-title">Download Links</h3>
+<div class="fe-dl-lib__variants">
+<div class="fe-dl-lib__variant"><div class="fe-dl-lib__variant-head">
+<span class="fe-dl-lib__variant-title">480p [647MB]</span><span class="fe-dl-lib__variant-meta">647MB</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn"
+href="https://katmoviehd.mom/go/kmhd-279196-480p-links-647mb/">Download</a></div></div>
+<div class="fe-dl-lib__variant"><div class="fe-dl-lib__variant-head">
+<span class="fe-dl-lib__variant-title">720p 10bit [944MB]</span><span class="fe-dl-lib__variant-meta">944MB</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn"
+href="https://katmoviehd.mom/go/kmhd-279196-720p-10bit-links-944mb/">Download</a></div></div>
+<div class="fe-dl-lib__variant"><div class="fe-dl-lib__variant-head">
+<span class="fe-dl-lib__variant-title">720p [1.28GB]</span><span class="fe-dl-lib__variant-meta">1.28GB</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn"
+href="https://katmoviehd.mom/go/kmhd-279196-720p-links-1-28gb/">Download</a></div></div>
+<div class="fe-dl-lib__variant"><div class="fe-dl-lib__variant-head">
+<span class="fe-dl-lib__variant-title">1080p 10bit 5.1 [2.31GB]</span><span class="fe-dl-lib__variant-meta">2.31GB</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn"
+href="https://katmoviehd.mom/go/kmhd-279196-1080p-10bit-5-1-links-2-31gb/">Download</a></div></div>
+<div class="fe-dl-lib__variant"><div class="fe-dl-lib__variant-head">
+<span class="fe-dl-lib__variant-title">2160p HDR DV [6.07GB]</span><span class="fe-dl-lib__variant-meta">6.07GB</span></div>
+<div class="fe-dl-lib__entries"><a class="fe-dl-lib__btn"
+href="https://katmoviehd.mom/go/kmhd-279196-2160p-hdr-dv-links-6-07gb/">Download</a></div></div>
+</div></section></div>
+"""
+
+#: Post content as the SvelteKit detail chunk carries it (2026-12-09): the
+#: info block as a <ul> list, but ZERO /go/ anchors — the library lives
+#: only in the page. (The rendered intro paragraph is the same text plain;
+#: the chunk's list form is what the extractor's <strong> regexes read.)
+SINNERS_CHUNK_CONTENT = (
+    "<p>Download Sinners (2025) BluRay 1080p 720p 480p Dual Audio "
+    "[Hindi Studio Dubbed &amp; English] , Watch Sinners Full Movie in Hindi "
+    "Online Free on KatMovieHD . Movie Name: Sinners (2025)</p>"
+    "<ul><li><strong><a href=\"https://www.imdb.com/title/tt31193180/\">"
+    "IMDb Rating:-7.5/10</a></strong></li>"
+    "<li><strong>Director:</strong> Ryan Coogler</li>"
+    "<li><strong>Stars:</strong> Michael B. Jordan, Jack O'Connell, Hailee Steinfeld</li>"
+    "<li><strong>Genres: </strong>Action, Drama, Horror</li></ul>"
+    "<a href=\"/category/dubbed-movie/\">Hindi</a> G-Direct Links"
+)
+
+
+class DownloadLibraryTests(unittest.TestCase):
+    """The /go/ vidxone gateway library (B4 rank 10, 2026-12-09)."""
+
+    def test_sinners_library_yields_six_vidxone_releases(self):
+        rels = import_katmoviehd.parse_katmoviehd_download_library(SINNERS_DL_LIB_HTML)
+        self.assertEqual(len(rels), 6)
+        self.assertEqual([r["quality"] for r in rels],
+                         ["HD", "480p", "720p", "720p", "1080p", "2160p"])
+        self.assertTrue(all(r["source_type"] == "vidxone" for r in rels))
+        self.assertEqual(rels[0]["label"], "Watch Online")
+        self.assertEqual(rels[0]["bridge_url"],
+                         "https://katmoviehd.mom/go/kmhd-279196-watch-online/")
+        self.assertEqual(rels[1]["file_id"], "kmhd-279196-480p-links-647mb")
+        self.assertEqual(rels[1]["size_bytes"], 647 * 1024 ** 2)
+        self.assertEqual(rels[4]["label"], "1080p 10bit 5.1 [2.31GB]")
+        self.assertEqual(rels[4]["size_bytes"], int(2.31 * 1024 ** 3))
+        self.assertEqual(rels[5]["resolution"], "2160p")
+        self.assertEqual(rels[5]["size_bytes"], int(6.07 * 1024 ** 3))
+
+    def test_empty_or_library_free_page_yields_nothing(self):
+        self.assertEqual(import_katmoviehd.parse_katmoviehd_download_library(None), [])
+        self.assertEqual(import_katmoviehd.parse_katmoviehd_download_library("<p>no library</p>"), [])
+
+    def test_size_labels_parse(self):
+        self.assertEqual(import_katmoviehd._parse_kmhd_size_bytes("647MB"), 647 * 1024 ** 2)
+        self.assertEqual(import_katmoviehd._parse_kmhd_size_bytes("1.28GB"), int(1.28 * 1024 ** 3))
+        self.assertIsNone(import_katmoviehd._parse_kmhd_size_bytes("Watch Online"))
+        self.assertIsNone(import_katmoviehd._parse_kmhd_size_bytes(None))
+
+
+class VidxoneResolveTests(unittest.TestCase):
+    """The gateway is stored verbatim — no session is ever minted at harvest."""
+
+    def test_vidxone_gateway_stored_verbatim_without_network(self):
+        class NoNetworkClient:
+            def get_text(self, *a, **k):
+                raise AssertionError("a vidxone gateway must not be resolved over HTTP")
+
+            def get_api_json(self, url, timeout=12):
+                raise AssertionError("a vidxone gateway must not call the KatDrive API")
+
+        size, sources = import_katmoviehd.resolve_file_sources(
+            client=NoNetworkClient(), file_id="kmhd-279196-480p-links-647mb",
+            bridge_url="https://katmoviehd.mom/go/kmhd-279196-480p-links-647mb/",
+            source_type="vidxone")
+        self.assertIsNone(size)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "vidxone")
+        self.assertEqual(sources[0]["final_url"],
+                         "https://katmoviehd.mom/go/kmhd-279196-480p-links-647mb/")
+        self.assertEqual(sources[0]["is_temporary"], 0)
+
+
+class WpJsonTests(unittest.TestCase):
+    """WP-JSON fallback enumeration (probed live 200, 2026-12-09)."""
+
+    def test_normalize_wp_post(self):
+        item = import_katmoviehd.normalize_wp_post({
+            "slug": "sinners-2025-hindi",
+            "title": {"rendered": "Sinners (2025) Hindi Dubbed &amp; English [Dual Audio]"},
+            "content": {"rendered": "<p>Download Sinners</p>"},
+            "date": "2026-12-01T10:00:00",
+            "categories": [12, 34],
+        })
+        self.assertIsNotNone(item)
+        self.assertEqual(item["slug"], "sinners-2025-hindi")
+        self.assertEqual(item["post_title"], "Sinners (2025) Hindi Dubbed & English [Dual Audio]")
+        self.assertEqual(item["categories"], [])
+        self.assertEqual(item["content_rendered"], "<p>Download Sinners</p>")
+
+    def test_normalize_wp_post_rejects_missing_slug_or_title(self):
+        self.assertIsNone(import_katmoviehd.normalize_wp_post({"slug": "", "title": {"rendered": "x"}}))
+        self.assertIsNone(import_katmoviehd.normalize_wp_post({"slug": "x", "title": {"rendered": ""}}))
+        self.assertIsNone(import_katmoviehd.normalize_wp_post("not-a-dict"))
+
+    def test_wpjson_sync_stores_rows(self):
+        fixture = json.dumps([
+            {"slug": "sinners-2025-hindi", "title": {"rendered": "Sinners (2025)"},
+             "content": {"rendered": "<p>hi</p>"}, "date": "2026-12-01T10:00:00", "categories": []},
+            {"slug": "dark-s1-hindi", "title": {"rendered": "Dark S1 Hindi"},
+             "content": {"rendered": "<p>hi</p>"}, "date": "2026-12-01T09:00:00", "categories": []},
+        ])
+        calls = []
+
+        def fake_get_text(self, url, headers=None, timeout=15, retries=3):
+            calls.append(url)
+            return 200, {}, fixture
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            db_path = Path(tmp.name) / "katmoviehd.db"
+            orig = import_katmoviehd.KatMovieHDClient.get_text
+            import_katmoviehd.KatMovieHDClient.get_text = fake_get_text
+            try:
+                total = import_katmoviehd.sync_wpjson_api_to_db(db_path, max_pages=1)
+            finally:
+                import_katmoviehd.KatMovieHDClient.get_text = orig
+            self.assertEqual(total, 2)
+            self.assertTrue(all("/wp-json/wp/v2/posts" in u for u in calls))
+            with sqlite3.connect(str(db_path)) as conn:
+                rows = conn.execute(
+                    "SELECT slug, site FROM sitemap_cache ORDER BY slug").fetchall()
+            self.assertEqual(rows, [("dark-s1-hindi", "katmoviehd"),
+                                    ("sinners-2025-hindi", "katmoviehd")])
+        finally:
+            tmp.cleanup()
+
+
+class SveltekitHostTests(unittest.TestCase):
+    """__data.json is fetched from the SvelteKit host, never the registry base."""
+
+    def test_sveltekit_api_base_is_the_top_host(self):
+        self.assertEqual(import_katmoviehd.SVELTEKIT_API_BASE, "https://new.katmoviehd.top")
+        self.assertNotEqual(import_katmoviehd.SVELTEKIT_API_BASE,
+                            "https://katmoviehd.mom")
+
+    def test_sveltekit_sync_queries_the_top_host(self):
+        chunk_line = json.dumps({
+            "type": "chunk", "id": 1,
+            "data": [
+                {"success": 1, "data": 2}, True,
+                {"items": 3, "page": 10, "perPage": 11, "totalItems": 12, "totalPages": 12},
+                [4],
+                {"categories": 5, "created": 7, "id": 8, "post_status": 9,
+                 "post_title": 10, "slug": 11, "thumbnail_image": 12},
+                [6], "action", "2026-10-18T12:00:00Z", "12345", "publish",
+                "Test Movie (2026)", "test-movie-2026",
+                "https://image.tmdb.org/t/p/w500/test.jpg",
+            ],
+        })
+        calls = []
+
+        def fake_get_text(self, url, headers=None, timeout=15, retries=3):
+            calls.append(url)
+            return 200, {}, chunk_line
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            db_path = Path(tmp.name) / "katmoviehd.db"
+            orig = import_katmoviehd.KatMovieHDClient.get_text
+            import_katmoviehd.KatMovieHDClient.get_text = fake_get_text
+            try:
+                total = import_katmoviehd.sync_sveltekit_api_to_db(db_path, max_pages=1)
+            finally:
+                import_katmoviehd.KatMovieHDClient.get_text = orig
+            self.assertEqual(total, 1)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].startswith("https://new.katmoviehd.top/__data.json?page=1"))
+        finally:
+            tmp.cleanup()
+
+
+class DetailExtractorLibraryTests(unittest.TestCase):
+    """The detail extractor reads metadata from the chunk and links from the page."""
+
+    def test_sinners_detail_uses_chunk_for_info_and_page_for_links(self):
+        chunk_line = json.dumps({
+            "type": "chunk", "id": 1,
+            "data": [{}, True, {}, SINNERS_CHUNK_CONTENT],
+        })
+
+        class StubClient:
+            def get_text(self, url, headers=None, timeout=15, retries=3):
+                if "__data.json" in url:
+                    self.chunk_url = url
+                    return 200, {}, chunk_line
+                self.page_url = url
+                return 200, {}, SINNERS_DL_LIB_HTML
+
+        client = StubClient()
+        cached = {
+            "post_title": "Sinners (2025) Hindi Dubbed (Studio Dub 5.1) & English "
+                          "[Dual Audio] BluRay 4k 2160p 1080p 720p 480p HD [Full Movie]",
+            "thumbnail_image": "https://image.tmdb.org/t/p/w500/sinners.jpg",
+            "categories": ["dubbed-movie"],
+        }
+        data, cause = import_katmoviehd.extract_post_data_katmoviehd_detailed(
+            client, "https://katmoviehd.mom/sinners-2025-hindi",
+            "sinners-2025-hindi", cached, resolve_direct=False)
+        self.assertEqual(cause, "ok", data)
+        self.assertIsNotNone(data)
+        self.assertEqual(data["title"], "Sinners")
+        self.assertEqual(data["year"], 2025)
+        self.assertEqual(data["rating"], 7.5)
+        self.assertEqual(data["director"], "Ryan Coogler")
+        # The chunk carries no /go/ links; the page library supplies all six.
+        self.assertEqual(len(data["releases"]), 6)
+        self.assertTrue(all(r["sources"][0]["service"] == "vidxone"
+                            for r in data["releases"]))
+        self.assertEqual(data["releases"][1]["size_bytes"], 647 * 1024 ** 2)
+        # The chunk — not the registry base — was fetched from the SvelteKit host.
+        self.assertTrue(client.chunk_url.startswith("https://new.katmoviehd.top/"))
+        self.assertTrue(client.page_url.startswith("https://katmoviehd.mom/"))
+
+
 if __name__ == "__main__":
     unittest.main()
