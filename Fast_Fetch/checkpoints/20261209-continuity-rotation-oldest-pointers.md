@@ -239,3 +239,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** Auto-quality bandwidth fallback sample (A4) — `checkpoints/20261209-auto-quality-bandwidth-fallback.md`.
 - **2026-12-09:** Download ledger parse off the main thread (G9 / A-17) — `checkpoints/20261209-download-ledger-off-main-thread.md`.
 - **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the mfdl.store → Pixeldrain resolver session (stacked onto pmfiles tip 0dfde63f), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** fastxmp4 resolver (mp4moviez domain rotation) — `checkpoints/20261209-fastxmp4-resolver.md`.
+- **2026-12-09:** ssrmovies linkszilla Watch + GDrive sets — `checkpoints/20261209-ssrmovies-linkszilla.md`.
+- **2026-12-09:** linkshub resolver (url.php → continue.php → server list) — `checkpoints/20261209-linkshub-resolver.md`.

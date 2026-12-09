@@ -1362,6 +1362,13 @@ jobs:
       # mimicking both measured chains.
       - name: 🧪 test_unwrap_pagalmovies.py
         run: python3 -S Fast_Fetch/importers/test_unwrap_pagalmovies.py
+      # Exhaustive site trace §6 (2026-12-09): moviesflix mfdl.store ->
+      # Pixeldrain resolver — download page /go/ tokens -> pixeldrain.dev
+      # /u/<id> -> /api/file/<id>. Offline - loopback server mimicking
+      # the measured chain (incl. ?v= variant select, ?ep= episodes and
+      # the "not added yet" post -> [] case).
+      - name: 🧪 test_unwrap_mfdl.py
+        run: python3 -S Fast_Fetch/importers/test_unwrap_mfdl.py
       # API-03 (Phase 4, 2026-11-24): bank expiry at resolve time for
       # every signed host — parsed off the fresh URL (R2 SigV4, s+e,
       # absolute e/exp) or the measured window for a token-bound origin
