@@ -4130,7 +4130,17 @@ class V2CachingTests(V2WireFixture):
                              api_v2.feed_playlist_seed(rows, work_id=None), 1))
 
     def test_etag_moves_with_the_revision_not_with_the_query_shape(self):
-        """Two spellings, one payload ⇒ one validator (§16.2's whole point)."""
+        """Two spellings, one payload ⇒ one validator (§16.2's whole point).
+
+        The clock is frozen for the whole test: art handles mint
+        `expires_at` per second (`redact.mint_token`), so two back-to-back
+        GETs straddling a second boundary carry different `poster.src`
+        bytes and the raw-body comparison below fails even though the
+        validators agree (the etag blanks the tokens). Freezing time makes
+        the two spellings byte-identical, which is what this test asserts.
+        """
+        self.enterContext(unittest.mock.patch(
+            "time.time", return_value=time.time()))
         plain = self.get("/api/v2/browse")
         spelled = self.get("/api/v2/browse", {"sort": "trending", "order": "desc"})
         self.assertEqual(plain.json, spelled.json)
