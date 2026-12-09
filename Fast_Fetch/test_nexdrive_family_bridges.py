@@ -208,6 +208,35 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
                 s["source_url"].split("/")[2], "joya9links.com",
                 "no self-link may survive as a source")
 
+    def test_mdrive_fans_out_all_six_hosts(self):
+        self._unwrap_mocks()
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(200, MDISK_URL, mdisk_page())):
+            sources = fast_fetch.unwrap_mdrive(MDISK_URL)
+        self.assertEqual(len(sources), 6)
+        by_service = {}
+        for s in sources:
+            by_service.setdefault(s["service"], []).append(s)
+        self.assertEqual(by_service["fastdl"][0]["final_url"],
+                         "https://video-downloads.googleusercontent.com/file/fd1")
+        self.assertEqual(by_service["fastdl"][0]["resource_id"], "tokFast1")
+        self.assertEqual(by_service["fastdl"][0]["is_temporary"], 1)
+        self.assertEqual(by_service["fsl_r2"][0]["final_url"],
+                         "https://r2.dev/vc1")
+        self.assertEqual(by_service["vegadrive"][0]["final_url"],
+                         "https://one.vegadrive.me/d/vdDrive1/skyd")
+        self.assertEqual(by_service["filepress"][0]["final_url"],
+                         "https://filebee.live/file/fpFile1")
+        self.assertEqual(by_service["google_cdn"][0]["final_url"],
+                         "https://video-downloads.googleusercontent.com/file/hc1")
+        self.assertEqual(by_service["gdflix"][0]["final_url"],
+                         "https://video-downloads.googleusercontent.com/file/gd1")
+        for s in sources:
+            self.assertNotEqual(
+                s["source_url"].split("/")[2], "mdrive.sbs",
+                "no self-link may survive as a source")
+
     def test_vegacity_fastdl_shape_twin_and_vglist_redirect(self):
         self._unwrap_mocks()
         anchors = fast_fetch.extract_bridge_mirror_anchors(
@@ -286,6 +315,17 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
         self.assertEqual(sources[0]["final_url"], JOYA_LINKS_URL)
         self.assertEqual(sources[0]["is_temporary"], 0)
 
+    def test_mdrive_dead_page_returns_bridge_fallback(self):
+        self._unwrap_mocks()
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(0, MDISK_URL, "")):
+            sources = fast_fetch.unwrap_mdrive(MDISK_URL)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "mdrive")
+        self.assertEqual(sources[0]["final_url"], MDISK_URL)
+        self.assertEqual(sources[0]["is_temporary"], 0)
+
     def test_vegacity_empty_mirror_list_returns_bridge_fallback(self):
         self._unwrap_mocks()
         with mock.patch.object(
@@ -307,6 +347,17 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
         self.assertEqual(len(sources), 1)
         self.assertEqual(sources[0]["service"], "joya9links")
         self.assertEqual(sources[0]["final_url"], JOYA_LINKS_URL)
+
+    def test_mdrive_empty_mirror_list_returns_bridge_fallback(self):
+        self._unwrap_mocks()
+        with mock.patch.object(
+                fast_fetch, "http_get",
+                return_value=(200, MDISK_URL,
+                              "<html><body>no mirrors here</body></html>")):
+            sources = fast_fetch.unwrap_mdrive(MDISK_URL)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["service"], "mdrive")
+        self.assertEqual(sources[0]["final_url"], MDISK_URL)
 
     def test_pixeldrain_anchor_unwraps(self):
         self._unwrap_mocks()
@@ -331,9 +382,13 @@ class NexdriveFamilyBridgeTests(unittest.TestCase):
         self.assertFalse(fast_fetch.is_bridge_url(
             "https://video-downloads.googleusercontent.com/file/fd1"))
 
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    def test_mdrive_and_dotflix_are_bridge_urls(self):
+        self.assertTrue(fast_fetch.is_bridge_url(
+            "https://mdrive.sbs/mdisk/103727"))
+        self.assertTrue(fast_fetch.is_bridge_url(
+            "https://dt2.dotflix.website/share/B4950725"))
+        self.assertFalse(fast_fetch.is_bridge_url(
+            "https://video-downloads.googleusercontent.com/file/fd1"))
 
 
 if __name__ == "__main__":

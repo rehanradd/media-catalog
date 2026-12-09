@@ -645,3 +645,22 @@ index back under its 12,000-byte budget.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
 - **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
 - **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+
+---
+
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the mdrive.sbs mdisk bridge session, to bring the
+index back under its 12,000-byte budget.
+
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-prepare-timeout-15s.md`.
+- **2026-12-07 — rotated out:** the oldest session entry (Prepare timeout 9 s → 15 s) — verbatim in `checkpoints/20261207-continuity-rotation-autogrow-dub-status.md`.
+- **2026-12-05 — rotated out:** the three oldest rotation pointers — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
+---
+
+The three oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the mdrive.sbs mdisk bridge session, to bring the index back under its 12,000-byte budget.
+
+- **2026-12-09:** EarnVids + StreamHG: one VidHide packed-table decoder serves both hosts — `checkpoints/20261209-earnvid-streamhg-urlset-decode.md`.
+- **2026-12-09:** hdhed POST search client — `checkpoints/20261209-hdhed-post-search.md`.
+- **2026-12-09:** Enumeration supplements: sitemap / llms.txt / RSS parsers — `checkpoints/20261209-enumeration-supplements.md`.

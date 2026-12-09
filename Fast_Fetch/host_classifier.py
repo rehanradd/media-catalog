@@ -231,6 +231,14 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     # joya9links.com — Joya9tv's mirror-list bridge (/links/<id>/ 301s
     # to /view/<id>), verified live 2026-12-09.
     ("joya9links", CATEGORY_BRIDGE, "joya9links"),
+
+    # mdrive.sbs — Movies4U's NexDrive-family bridge (mdisk pages fan out
+    # to fastdl / filebee / vcloud / vegadrive / hubcloud / gdflix),
+    # verified live 2026-12-09. dotflix — EonMovies' share host: no
+    # headless resolver (Turnstile-gated mint), but a stored share URL is
+    # still a landing page, never a stream.
+    ("mdrive", CATEGORY_BRIDGE, "mdrive"),
+    ("dotflix", CATEGORY_BRIDGE, "dotflix"),
     ("mobilejsr", CATEGORY_BRIDGE, "mobilejsr"),
     ("linkszilla", CATEGORY_BRIDGE, "linkszilla"),
     ("greenmotors", CATEGORY_BRIDGE, "greenmotors"),

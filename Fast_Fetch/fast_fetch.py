@@ -5755,8 +5755,13 @@ _DIRECT_MEDIA_MARKERS = ("pixeldrain.com/api/file/",)
 #: hides. Returning one of these as a "stream" is what this pair of helpers is
 #: here to prevent.
 _BRIDGE_HOST_MARKERS = (
-    "nexdrive", "vega-city", "joya9links", "vcloud", "vegadrive", "linkszilla", "greenmotors",
+    "nexdrive", "vega-city", "joya9links", "mdrive", "vcloud", "vegadrive", "linkszilla", "greenmotors",
     "mobilejsr", "10moviesz",
+    # dotflix (EonMovies chain, 2026-12-09): the share page is a Next.js
+    # app whose download mint needs a Turnstile solve, so no resolver
+    # exists — but a stored share URL is still a landing page, never a
+    # stream, so it is a bridge here too.
+    "dotflix",
     # Both packer hosts answer with an HTML page that holds a signed media URL;
     # only `importers/host_resolvers.py` may turn one into a stream, and a failed
     # attempt must therefore be refused in the v1 contract too.
@@ -8750,6 +8755,19 @@ def unwrap_joya9links(links_url: str, timeout: int = 10) -> list[dict]:
     the bridge itself, never an exception.
     """
     return _unwrap_nexdrive_family_page(links_url, "joya9links", timeout)
+
+def unwrap_mdrive(mdisk_url: str, timeout: int = 10) -> list[dict]:
+    """mdrive.sbs ``/mdisk/<id>`` page (Movies4U bridge) -> mirror sources.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, Movies4U Bigg
+    Boss S20E01 post, mdisk 103727): GET the mdisk page (200, ~176 KB)
+    and fan its mirror list out through
+    :func:`resolve_nexdrive_family_anchors` — fastdl / filebee / vcloud /
+    vegadrive / hubcloud / gdflix, everything else as-is. A dead page
+    answers with the bridge itself, never an exception.
+    """
+    return _unwrap_nexdrive_family_page(mdisk_url, "mdrive", timeout)
+
 
 # ---------------------------------------------------------------------------
 # multiup (Phase C, 2026-11-20) — multi-host mirror hub.
