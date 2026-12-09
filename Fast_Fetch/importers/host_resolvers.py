@@ -590,6 +590,7 @@ SERVICE_BFDL = "bfdl"
 SERVICE_ARGON = "argon"
 SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
+SERVICE_VSEMBED = "vsembed"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -1984,6 +1985,48 @@ def cineverse_parse_url(url: str) -> dict | None:
 
 def is_cineverse_embed(url: str) -> bool:
     return cineverse_parse_url(url) is not None
+
+
+def vsembed_parse_url(url: str) -> dict | None:
+    """
+    Parse a vsembed URL: returns {"code": str} or None.
+
+    Two shapes carry the code: the bare page ``vsembed.com/<code>`` and the
+    Cineverse proxy hop ``proxy.php?p=vsembed&c=<code>`` (the proxy hop is
+    skippable — the bare page answers the same code — but it is the shape
+    the multimovies Cineverse embed actually links, so it routes here too).
+    """
+    clean = (url or "").strip()
+    parts = urllib.parse.urlsplit(clean if "://" in clean else f"https:{clean}")
+    host = (parts.hostname or "").lower()
+    params = urllib.parse.parse_qs(parts.query)
+    if ((parts.path or "").rsplit("/", 1)[-1] == "proxy.php"
+            and params.get("p", [""])[0] == "vsembed"
+            and params.get("c", [""])[0]):
+        return {"code": params["c"][0]}
+    if host in ("vsembed.com", "www.vsembed.com"):
+        code = (parts.path or "/").strip("/")
+        if code and "/" not in code:
+            return {"code": code}
+    return None
+
+
+def is_vsembed_embed(url: str) -> bool:
+    return vsembed_parse_url(url) is not None
+
+
+def _vsembed_expiry_from_url(url: str) -> tuple[int | None, int | None]:
+    """
+    (expires_at, seconds-from-now) for a minted vsembed file URL.
+
+    The mint carries the expiry as a path epoch: ``/e/<epoch>/…`` — the
+    2026-12-09 live mint read 1796795887, ~5 h ahead of the probe clock.
+    """
+    match = re.search(r"/e/(\d{9,11})(?:/|$)", url or "")
+    if not match:
+        return None, None
+    expires_at = int(match.group(1))
+    return expires_at, expires_at - int(time.time())
 
 
 # HubCloud's drive page — and its /video/<id> twin. The TLD is not pinned:
@@ -3688,6 +3731,98 @@ def unwrap_cineverse(url: str, fetch=None, verify: bool = True,
     result["notes"].append("cineverse proxy page carries no vidrift stream, vidrift "
                            "embed, or supported fallback embed")
     return result
+
+
+def unwrap_vsembed(url: str, fetch=None, verify: bool = True,
+                   referer: str | None = None) -> dict:
+    """
+    vsembed code -> {final_url, service, is_temporary, expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09, Multimovies §2.6, movie code ``zl1it``
+    and episode code ``skugn``): ``GET vsembed.com/api/download/tiers?s=<code>``
+    answers 200 JSON ``{"data": {"tiers": [{"file": "1080p", "size_bytes": …},
+    …]}}``; ``GET vsembed.com/api/download/get?s=<code>&t=<tier>`` answers
+    302 to a bare-IP mp4 (``/e/<epoch>/…``, epoch ≈ now + 5 h). No auth.
+    The 1080p size 2,338,305,997 B matched the known value exactly, and a
+    Range probe of the minted file answers 206 video/mp4.
+
+    Cache the CODE, never the file URL: the mint expires in ~5 h, so a
+    banked URL is stale by the next play while the code re-mints. The
+    resolver picks the tallest tier and records the other tiers in `notes`.
+    """
+    fetch = fetch or http_request
+    clean_url = (url or "").strip()
+    result = _new_result(SERVICE_VSEMBED, clean_url)
+    _withheld_referrer(result, referer)
+    parsed = vsembed_parse_url(clean_url)
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("not a vsembed URL")
+        return result
+
+    code = parsed["code"]
+    page_url = f"https://vsembed.com/{code}"
+    tiers_url = ("https://vsembed.com/api/download/tiers?s="
+                 + urllib.parse.quote(code))
+    status, body, _headers, _final = fetch(
+        tiers_url, headers={"Referer": page_url})
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"vsembed tiers HTTP {status}")
+        return result
+    try:
+        payload = json.loads(_page_text(body))
+    except Exception as e:
+        result["status"] = "unknown"
+        result["notes"].append(f"vsembed tiers JSON parse error: {e}")
+        return result
+    tiers = ((payload or {}).get("data") or {}).get("tiers") or []
+    ranked = []
+    for tier in tiers:
+        label = str((tier or {}).get("file") or "").strip()
+        match = re.fullmatch(r"(\d+)p", label)
+        if not match:
+            continue
+        ranked.append((int(match.group(1)), label,
+                       (tier or {}).get("size_bytes")))
+    if not ranked:
+        result["status"] = "dead"
+        result["notes"].append("vsembed tiers lists no file for this code")
+        return result
+    ranked.sort(reverse=True)
+    height, label, size_bytes = ranked[0]
+    result["notes"].append(
+        "tiers: " + ", ".join(
+            f"{name} ({size} B)" if isinstance(size, int) else name
+            for _h, name, size in ranked))
+
+    get_url = ("https://vsembed.com/api/download/get?s="
+               + urllib.parse.quote(code) + "&t=" + urllib.parse.quote(label))
+    status, _body, headers, _final = fetch(
+        get_url, headers={"Referer": page_url}, follow=False)
+    if status not in (301, 302, 303, 307, 308):
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"vsembed get HTTP {status} (no redirect to a file)")
+        return result
+    location = ((headers or {}).get("location") or "").strip()
+    if not location:
+        result["status"] = "unknown"
+        result["notes"].append("vsembed get answered without a redirect Location")
+        return result
+    final_url = urllib.parse.urljoin(get_url, location)
+    result["final_url"] = final_url
+    result["sources"] = [{"url": final_url, "mime": "video/mp4",
+                          "label": label, "size_bytes": size_bytes}]
+    result["quality"] = label
+    _expires_at, result["expires_in"] = _vsembed_expiry_from_url(final_url)
+    result["signed_params"] = sorted(signature_params(final_url))
+    result["notes"].append(
+        "re-mint per play: cache the code, never the file URL (5h expiry)")
+    return _finish_media(result, fetch, verify)
 
 
 def _gofile_website_token(account_token: str, window_offset: int = 0) -> str:
@@ -7086,6 +7221,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_IQSMART, is_iqsmart_embed, unwrap_iqsmart),
     (SERVICE_FILMU, is_filmu_embed, unwrap_filmu),
     (SERVICE_CINEVERSE, is_cineverse_embed, unwrap_cineverse),
+    (SERVICE_VSEMBED, is_vsembed_embed, unwrap_vsembed),
     (SERVICE_DOODSTREAM, is_doodstream_url, unwrap_doodstream),
     (SERVICE_GDRIVE, is_gdrive_link, unwrap_gdrive),
     (SERVICE_ANIMAHD, is_animahd_player, unwrap_animahd),
@@ -7138,6 +7274,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_IQSMART: unwrap_iqsmart,
     SERVICE_FILMU: unwrap_filmu,
     SERVICE_CINEVERSE: unwrap_cineverse,
+    SERVICE_VSEMBED: unwrap_vsembed,
     SERVICE_DOODSTREAM: unwrap_doodstream,
     SERVICE_VIDOUT: unwrap_vidout,
     # Phase 5 (2026-11-29): direct-media identity rows — the stored URL

@@ -251,3 +251,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** fastxmp4 resolver (mp4moviez domain rotation) — `checkpoints/20261209-fastxmp4-resolver.md`.
 - **2026-12-09:** ssrmovies linkszilla Watch + GDrive sets — `checkpoints/20261209-ssrmovies-linkszilla.md`.
 - **2026-12-09:** linkshub resolver (url.php → continue.php → server list) — `checkpoints/20261209-linkshub-resolver.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the vsembed resolver session (stacked onto fzsdl tip 659427cc), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** rogmovies nexdrive 8-server fan-out — `checkpoints/20261209-rogmovies-nexdrive-fanout.md`.
+- **2026-12-09:** 5movierulz magnets + stream hrefs — `checkpoints/20261209-5movierulz-magnets-streams.md`.
+- **2026-12-09:** Vidmoly via trembed — `checkpoints/20261209-vidmoly-trembed.md`.

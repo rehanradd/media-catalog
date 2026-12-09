@@ -3643,6 +3643,7 @@ class TestDispatcher(unittest.TestCase):
             "cineverse": hr.unwrap_cineverse,
             "vidout": hr.unwrap_vidout,
             "doodstream": hr.unwrap_doodstream,
+            "vsembed": hr.unwrap_vsembed,
         }
         for service, fn in expected.items():
             self.assertIs(hr.resolver_for_service(service), fn, service)
@@ -5023,6 +5024,185 @@ class TestUnwrapArgon(unittest.TestCase):
         self.assertEqual(verdict["service"], "argon")
         self.assertEqual(verdict["status"], "active")
         self.assertEqual(verdict["final_url"], ARGON_MASTER_URL)
+
+# ---------------------------------------------------------------------------
+# vsembed: tiers -> get 302 -> bare-IP mp4 (Multimovies §2.6)
+#
+# Fixtures are the live answers measured 2026-12-09 from the VM: the tiers
+# JSON for movie code zl1it (1080p 2,338,305,997 B) and episode code skugn
+# (1080p 676,609,880 B), and a get 302 whose Location is the minted
+# bare-IP file URL (epoch = now + 5 h, built at test time so the expiry
+# assertion stays time-stable).
+# ---------------------------------------------------------------------------
+
+VSEMBED_TIERS_ZL1IT = json.dumps({
+    "data": {
+        "allow_adblock": True,
+        "tiers": [
+            {"file": "1080p", "label": "1080p", "size_bytes": 2338305997},
+            {"file": "720p", "label": "720p", "size_bytes": 1334370420},
+            {"file": "540p", "label": "540p", "size_bytes": 904320188},
+        ],
+        "title": "How.to.Rob.a.Bank.2026.1080p.AMZN.WEB-DL.Hindi-English.DDP5.1.H.265",
+    },
+})
+
+VSEMBED_TIERS_SKUGN = json.dumps({
+    "data": {
+        "allow_adblock": True,
+        "tiers": [
+            {"file": "1080p", "label": "1080p", "size_bytes": 676609880},
+            {"file": "720p", "label": "720p", "size_bytes": 433139064},
+            {"file": "540p", "label": "540p", "size_bytes": 350463506},
+        ],
+        "title": "The.Substitute.S01E01.Episode.1.1080p.AMZN.WEB-DL.MULTi.DDP.2.0.H265-Multimovies",
+    },
+})
+
+
+def _vsembed_file_url(epoch):
+    return (
+        "https://217.147.172.109/e/%d/Z-6pG5fOpmw129L3YG4pRA/t5nokut6/dl/wbbd4/1080p"
+        "?n=How.to.Rob.a.Bank.2026.1080p.AMZN.WEB-DL.Hindi-English.DDP5.1.H.265%%20-%%201080p.mp4"
+        % epoch
+    )
+
+
+class TestVsembedRecognition(unittest.TestCase):
+    def test_bare_page_parses(self):
+        self.assertEqual(hr.vsembed_parse_url("https://vsembed.com/zl1it"),
+                         {"code": "zl1it"})
+
+    def test_proxy_hop_parses(self):
+        self.assertEqual(
+            hr.vsembed_parse_url(
+                "https://rozgarlelo.modiplay.xyz/proxy.php?p=vsembed&c=zl1it"
+                "&title=How+to+Rob+a+Bank&site_ref=&noredirect=1"),
+            {"code": "zl1it"})
+
+    def test_other_hosts_and_paths_rejected(self):
+        self.assertIsNone(hr.vsembed_parse_url("https://vsembed.ru/embed/movie/tt1234567"))
+        self.assertIsNone(hr.vsembed_parse_url("https://vsembed.com/"))
+        self.assertIsNone(hr.vsembed_parse_url("https://vsembed.com/a/b"))
+        self.assertIsNone(hr.vsembed_parse_url(
+            "https://example.com/proxy.php?p=vidrift&c=1%3Amovie%3A0%3A0"))
+        self.assertFalse(hr.is_vsembed_embed("https://example.com/zl1it"))
+        self.assertTrue(hr.is_vsembed_embed("https://vsembed.com/skugn"))
+
+    def test_expiry_reads_path_epoch(self):
+        epoch = int(time.time()) + 5 * 3600
+        expires_at, expires_in = hr._vsembed_expiry_from_url(_vsembed_file_url(epoch))
+        self.assertEqual(expires_at, epoch)
+        self.assertLessEqual(expires_in, 5 * 3600)
+        self.assertGreater(expires_in, 4 * 3600)
+        self.assertEqual(hr._vsembed_expiry_from_url(
+            "https://vsembed.com/api/download/get?s=zl1it&t=1080p"), (None, None))
+
+
+class TestUnwrapVsembed(unittest.TestCase):
+    def _fetch(self, tiers_body, epoch=None):
+        if epoch is None:
+            epoch = int(time.time()) + 5 * 3600
+        return scripted_fetch({
+            "api/download/tiers": (200, tiers_body, {"content-type": "application/json"}),
+            "api/download/get": (302, b"", {
+                "content-type": "text/html",
+                "location": _vsembed_file_url(epoch),
+            }),
+            "217.147.172.109": (206, b"", {
+                "content-type": "video/mp4",
+                "content-range": "bytes 0-1023/2338305997",
+            }),
+        })
+
+    def test_movie_1080p_active(self):
+        epoch = int(time.time()) + 5 * 3600
+        fetch = self._fetch(VSEMBED_TIERS_ZL1IT, epoch)
+        verdict = hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["service"], "vsembed")
+        self.assertEqual(verdict["final_url"], _vsembed_file_url(epoch))
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertEqual(verdict["size_bytes"], 2338305997)
+        self.assertLessEqual(verdict["expires_in"], 5 * 3600)
+        self.assertGreater(verdict["expires_in"], 4 * 3600)
+        self.assertIn("re-mint per play", json.dumps(verdict["notes"]))
+        self.assertIn("720p", json.dumps(verdict["notes"]))
+        tiers_call = [c for c in fetch.calls if "tiers" in c[0]][0]
+        self.assertEqual(tiers_call[1].get("Referer"), "https://vsembed.com/zl1it")
+
+    def test_episode_code_resolves(self):
+        epoch = int(time.time()) + 5 * 3600
+        fetch = scripted_fetch({
+            "api/download/tiers": (200, VSEMBED_TIERS_SKUGN, {"content-type": "application/json"}),
+            "api/download/get": (302, b"", {
+                "content-type": "text/html",
+                "location": _vsembed_file_url(epoch),
+            }),
+            "217.147.172.109": (206, b"", {
+                "content-type": "video/mp4",
+                "content-range": "bytes 0-1023/676609880",
+            }),
+        })
+        verdict = hr.unwrap_vsembed("https://vsembed.com/skugn", fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["quality"], "1080p")
+
+    def test_proxy_hop_shape_resolves_the_same_code(self):
+        epoch = int(time.time()) + 5 * 3600
+        fetch = self._fetch(VSEMBED_TIERS_ZL1IT, epoch)
+        verdict = hr.unwrap_vsembed(
+            "https://rozgarlelo.modiplay.xyz/proxy.php?p=vsembed&c=zl1it",
+            fetch=fetch)
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], _vsembed_file_url(epoch))
+
+    def test_verify_false_returns_unverified_with_final_url(self):
+        epoch = int(time.time()) + 5 * 3600
+        fetch = self._fetch(VSEMBED_TIERS_ZL1IT, epoch)
+        verdict = hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch,
+                                    verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], _vsembed_file_url(epoch))
+        self.assertEqual(verdict["quality"], "1080p")
+
+    def test_tiers_404_is_dead_and_403_is_blocked(self):
+        fetch = scripted_fetch({
+            "api/download/tiers": (404, b"not found", {"content-type": "text/html"}),
+        })
+        self.assertEqual(
+            hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch)["status"],
+            "dead")
+        fetch = scripted_fetch({
+            "api/download/tiers": (403, b"forbidden", {"content-type": "text/html"}),
+        })
+        self.assertEqual(
+            hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch)["status"],
+            "blocked")
+
+    def test_empty_tiers_is_dead(self):
+        fetch = scripted_fetch({
+            "api/download/tiers": (200, json.dumps({"data": {"tiers": []}}),
+                                   {"content-type": "application/json"}),
+        })
+        verdict = hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+        self.assertIn("no file for this code", json.dumps(verdict["notes"]))
+
+    def test_get_without_redirect_is_unknown(self):
+        fetch = scripted_fetch({
+            "api/download/tiers": (200, VSEMBED_TIERS_ZL1IT,
+                                   {"content-type": "application/json"}),
+            "api/download/get": (200, b"{}", {"content-type": "application/json"}),
+        })
+        verdict = hr.unwrap_vsembed("https://vsembed.com/zl1it", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+
+    def test_not_a_vsembed_url_is_unknown(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_vsembed("https://example.com/zl1it", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertEqual(fetch.calls, [])
 
 
 if __name__ == "__main__":

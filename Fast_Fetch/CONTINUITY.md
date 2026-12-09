@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 386 session files (383 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 387 session files (384 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** vsembed resolver — `checkpoints/20261209-vsembed-resolver.md`.
 - **2026-12-09:** fzsdl.xyz → R2 + fffast → Google Drive resolvers (filmyzilla) — `checkpoints/20261209-fzsdl-r2-resolver.md`.
 - **2026-12-09:** mfdl.store → Pixeldrain resolver (moviesflix) — `checkpoints/20261209-mfdl-pixeldrain-resolver.md`.
 - **2026-12-09:** pmfiles + VidCloud resolvers (pagalmovies) — `checkpoints/20261209-pmfiles-vidcloud-resolvers.md`.
@@ -78,9 +79,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** xprimehub fastdl → GDrive resolver — `checkpoints/20261209-xprimehub-fastdl-gdrive.md`.
 - **2026-12-09:** xprimehub nexdrive bridge resolver — `checkpoints/20261209-xprimehub-nexdrive-bridge.md`.
 - **2026-12-09:** multimovies hubcloud.ist /download/ mirrors + trailers — `checkpoints/20261209-multimovies-hubcloud-downloads.md`.
-- **2026-12-09:** rogmovies nexdrive 8-server fan-out — `checkpoints/20261209-rogmovies-nexdrive-fanout.md`.
-- **2026-12-09:** 5movierulz magnets + stream hrefs — `checkpoints/20261209-5movierulz-magnets-streams.md`.
-- **2026-12-09:** Vidmoly via trembed — `checkpoints/20261209-vidmoly-trembed.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
