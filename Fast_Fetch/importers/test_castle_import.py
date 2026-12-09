@@ -31,6 +31,7 @@ fact each one exists because of:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import tempfile
@@ -53,6 +54,66 @@ MOVIES_SITEMAP_2 = """<?xml version="1.0" encoding="UTF-8"?>
 <url><loc>https://www.bulwik.com/movie/scene/10270907647639352</loc></url>
 <url><loc>https://www.bulwik.com/series/marshals-season-2/10290779789781498</loc></url>
 </urlset>"""
+
+# Series sitemaps (robots re-check 2026-12-09, §2 F12): excerpts shaped
+# from the live captures — /series/sitemap/1.xml (100 locs) +
+# /movies/sitemap/1.xml (100 locs) in lane-B raw. Season-page pattern:
+# /series/<slug>-season-N/<19-digit id>.
+SERIES_SITEMAP_1 = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url>
+<loc>https://www.bulwik.com/series/bhedh-sach-ki-keemat-season-1/10373138324514525</loc>
+<lastmod>2026-12-08T22:49:45.932Z</lastmod>
+<changefreq>monthly</changefreq>
+<priority>0.8</priority>
+</url>
+<url>
+<loc>https://www.bulwik.com/series/the-mentalist-season-7/10373086749222750</loc>
+<lastmod>2026-12-08T22:49:45.932Z</lastmod>
+<changefreq>monthly</changefreq>
+<priority>0.8</priority>
+</url>
+</urlset>"""
+
+SERIES_SITEMAP_2 = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url>
+<loc>https://www.bulwik.com/series/the-chosen-season-6/10372225918690982</loc>
+<lastmod>2026-12-08T22:49:45.932Z</lastmod>
+<changefreq>monthly</changefreq>
+<priority>0.8</priority>
+</url>
+<url>
+<loc>https://www.bulwik.com/movie/how-to-rob-a-bank/10373097360582593</loc>
+<lastmod>2026-12-08T20:48:33.449Z</lastmod>
+<changefreq>monthly</changefreq>
+<priority>0.8</priority>
+</url>
+</urlset>"""
+
+SITEMAP_INDEX = """<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap>
+    <loc>https://www.bulwik.com/sitemap/0.xml</loc>
+    <lastmod>2026-05-23T09:59:27.105Z</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.bulwik.com/genre/sitemap.xml</loc>
+    <lastmod>2026-05-23T09:59:27.105Z</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.bulwik.com/movies/sitemap/1.xml</loc>
+    <lastmod>2026-05-23T09:59:27.105Z</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.bulwik.com/series/sitemap/1.xml</loc>
+    <lastmod>2026-05-23T09:59:27.105Z</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.bulwik.com/series/sitemap/2.xml</loc>
+    <lastmod>2026-05-23T09:59:27.105Z</lastmod>
+  </sitemap>
+</sitemapindex>"""
 
 # expire=1893456000000 -> 2030-01-01, safely in the future for the test.
 MOVIE_HTML = """<!DOCTYPE html><html><head>
@@ -366,6 +427,151 @@ class TestExportAndSync(unittest.TestCase):
         self.assertIn(
             "https://www.bulwik.com/movie/romanchakam/10114448992266374",
             fetched)
+
+
+class TestCastleSitemapEnumeration(unittest.TestCase):
+    """Robots re-check 2026-12-09 (§2 F12): series sitemap enumeration
+    as discovery-only inventory. Season-page locs land in sitemap_cache
+    with raw_json kind="series"; no series post is staged — the verify
+    gate (no per-episode stream) still holds. Movies keep their existing
+    sync path; the enumerator only counts them here."""
+
+    def _tmp_db(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        return tmp.name
+
+    def _series_fetch(self, files):
+        def fake_fetch(url):
+            for name, body in files.items():
+                if name in url:
+                    return (200, body)
+            return (404, "")
+        return fake_fetch
+
+    def test_parse_sitemap_index_groups_children(self):
+        grouped = ct.parse_sitemap_index(SITEMAP_INDEX)
+        self.assertEqual(grouped["series"], [
+            "https://www.bulwik.com/series/sitemap/1.xml",
+            "https://www.bulwik.com/series/sitemap/2.xml",
+        ])
+        self.assertEqual(grouped["movies"],
+                         ["https://www.bulwik.com/movies/sitemap/1.xml"])
+        self.assertEqual(grouped["other"], [
+            "https://www.bulwik.com/sitemap/0.xml",
+            "https://www.bulwik.com/genre/sitemap.xml",
+        ])
+
+    def test_enumerate_series_walks_files_in_order(self):
+        fetch = self._series_fetch({
+            "series/sitemap/1.xml": SERIES_SITEMAP_1,
+            "series/sitemap/2.xml": SERIES_SITEMAP_2,
+        })
+        locs, files = ct.enumerate_sitemap_urls(
+            fetch, "https://www.bulwik.com", "series", delay=0)
+        # 2 season pages from file 1 + 1 from file 2; the /movie/ loc in
+        # file 2 is not a series loc and is dropped.
+        self.assertEqual(files, 2)
+        self.assertEqual([loc for loc, _ in locs], [
+            "https://www.bulwik.com/series/bhedh-sach-ki-keemat-season-1/10373138324514525",
+            "https://www.bulwik.com/series/the-mentalist-season-7/10373086749222750",
+            "https://www.bulwik.com/series/the-chosen-season-6/10372225918690982",
+        ])
+        self.assertEqual(locs[0][1], "2026-12-08T22:49:45.932Z")
+
+    def test_enumerate_stops_at_first_empty_file(self):
+        fetch = self._series_fetch({
+            "series/sitemap/1.xml": SERIES_SITEMAP_1,
+            "series/sitemap/2.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset></urlset>",
+        })
+        locs, files = ct.enumerate_sitemap_urls(
+            fetch, "https://www.bulwik.com", "series", delay=0)
+        self.assertEqual(files, 1)
+        self.assertEqual(len(locs), 2)
+
+    def test_enumerate_movies_keeps_only_movie_locs(self):
+        fetch = self._series_fetch({
+            "movies/sitemap/1.xml": MOVIES_SITEMAP_1,
+            "movies/sitemap/2.xml": MOVIES_SITEMAP_2,
+        })
+        locs, files = ct.enumerate_sitemap_urls(
+            fetch, "https://www.bulwik.com", "movies", delay=0)
+        self.assertEqual(files, 2)
+        # The /series/ loc in file 2 is dropped; 3 + 1 movie locs remain.
+        self.assertEqual(len(locs), 4)
+        self.assertTrue(all("/movie/" in loc for loc, _ in locs))
+
+    def test_sync_series_index_stores_discovery_rows_only(self):
+        db = self._tmp_db()
+        fetch = self._series_fetch({
+            "series/sitemap/1.xml": SERIES_SITEMAP_1,
+            "series/sitemap/2.xml": SERIES_SITEMAP_2,
+        })
+        res = ct.sync_series_index(db_path=db, fetcher=fetch, delay=0)
+        self.assertEqual(res["series_files"], 2)
+        self.assertEqual(res["series_urls"], 3)
+        self.assertEqual(res["stored"], 3)
+        conn = sqlite3.connect(db)
+        rows = conn.execute(
+            "SELECT loc, lastmod, slug, scraped, raw_json FROM sitemap_cache"
+        ).fetchall()
+        self.assertEqual(len(rows), 3)
+        for loc, lastmod, slug, scraped, raw_json in rows:
+            self.assertTrue(loc.startswith("https://www.bulwik.com/series/"))
+            self.assertEqual(scraped, 0)
+            self.assertEqual(json.loads(raw_json)["kind"], "series")
+            self.assertEqual(json.loads(raw_json)["source"], "sitemap")
+            self.assertTrue(slug.endswith("-season-1") or slug.endswith("-season-7")
+                            or slug.endswith("-season-6"))
+        # Discovery only: no post, release or source was staged.
+        self.assertEqual(ct.stats(db)["posts"], 0)
+        self.assertEqual(ct.stats(db)["releases"], 0)
+        conn.close()
+
+    def test_sync_series_index_is_idempotent(self):
+        db = self._tmp_db()
+        fetch = self._series_fetch({
+            "series/sitemap/1.xml": SERIES_SITEMAP_1,
+            "series/sitemap/2.xml": SERIES_SITEMAP_2,
+        })
+        first = ct.sync_series_index(db_path=db, fetcher=fetch, delay=0)
+        second = ct.sync_series_index(db_path=db, fetcher=fetch, delay=0)
+        self.assertEqual(first["stored"], 3)
+        self.assertEqual(second["stored"], 0)
+        conn = sqlite3.connect(db)
+        self.assertEqual(
+            conn.execute("SELECT count(*) FROM sitemap_cache").fetchone()[0], 3)
+        conn.close()
+
+    def test_enumerate_catalog_reports_both_kinds_and_stores_series(self):
+        db = self._tmp_db()
+
+        def fake_fetch(url):
+            if url.endswith("/sitemap.xml"):
+                return (200, SITEMAP_INDEX)
+            if "series/sitemap/1.xml" in url:
+                return (200, SERIES_SITEMAP_1)
+            if "series/sitemap/2.xml" in url:
+                return (200, SERIES_SITEMAP_2)
+            if "movies/sitemap/1.xml" in url:
+                return (200, MOVIES_SITEMAP_1)
+            if "movies/sitemap/2.xml" in url:
+                return (200, MOVIES_SITEMAP_2)
+            return (404, "")
+
+        res = ct.enumerate_catalog(fetcher=fake_fetch, delay=0, db_path=db)
+        self.assertEqual(res["index"], {"series": 2, "movies": 1, "other": 2})
+        self.assertEqual(res["series_files"], 2)
+        self.assertEqual(res["series_urls"], 3)
+        self.assertEqual(res["movies_files"], 2)
+        self.assertEqual(res["movies_urls"], 4)
+        self.assertEqual(res["series_stored"], 3)
+        conn = sqlite3.connect(db)
+        # Only series locs are stored; movies are counted, not stored.
+        self.assertEqual(
+            conn.execute("SELECT count(*) FROM sitemap_cache").fetchone()[0], 3)
+        self.assertEqual(ct.stats(db)["posts"], 0)
+        conn.close()
 
 
 if __name__ == "__main__":

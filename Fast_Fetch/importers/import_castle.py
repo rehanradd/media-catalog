@@ -12,6 +12,10 @@ Measured live 2026-11-10 from the Oracle VM:
     ``/movies/sitemap/1..100.xml`` (100 locs each, ~10,000 movies) and
     ``/series/sitemap/1..100.xml`` (100 locs each, ~10,000 series season
     pages). The "1 lakh+ titles" claim is inflated; ~20,000 is measured.
+    Re-check 2026-12-09 (§2 F12) re-confirmed the 204-child index and
+    sampled /series/sitemap/11.xml + /movies/sitemap/12.xml at 100 locs
+    each — the report's "~1,000 series + ~1,100 movies" sampled only the
+    first files and undercounts; the index lists 100 files per kind.
   * A movie page (``/movie/<slug>/<id>``) ships JSON-LD ``Movie`` (name,
     image poster, description, genre, datePublished, duration ``PT123M``,
     contentRating) and a signed HLS master on one of two tlnob hosts:
@@ -689,6 +693,188 @@ def sync(db_path: Path | str = DEFAULT_DB_PATH, limit: int | None = None,
 
 
 # ---------------------------------------------------------------------------
+# Sitemap enumeration (robots re-check 2026-12-09, §2 F12)
+# ---------------------------------------------------------------------------
+#
+# The movies side already exists: sync() walks /movies/sitemap/N.xml and
+# stages movies. The series side was deliberately NOT staged — a season
+# page carries no per-episode stream URL anywhere (the one signed .m3u8
+# is the trailer; episode play is an encrypted handoff to an external
+# player), so staging a series post with no playable source would violate
+# the verify gate. What was missing is series DISCOVERY: the
+# /series/sitemap/N.xml files enumerate every season page (~10,000).
+# sync_series_index() inventories those locs in sitemap_cache as
+# discovery-only rows (raw_json kind="series", scraped=0) — it creates
+# no posts, releases or sources, so verify_db is unaffected, and a future
+# series resolver can pick the inventory up. Episode URLs remain JS-only
+# on the series page (0 in the series sitemap); nothing here enumerates
+# episodes.
+
+SITEMAP_URL_RE = re.compile(
+    r"""<loc>\s*(.*?)\s*</loc>(?:\s*<lastmod>\s*(.*?)\s*</lastmod>)?""",
+    re.I | re.S)
+# Sitemap-file path segment per kind, and the loc marker that proves a
+# loc belongs to that kind (the files are "movies" but the locs "/movie/").
+SITEMAP_KINDS = {"series": ("series", "/series/"),
+                 "movies": ("movies", "/movie/")}
+
+
+def parse_sitemap_index(xml: str) -> dict:
+    """Child sitemap locs of /sitemap.xml, grouped by kind.
+
+    Returns {"series": [...], "movies": [...], "other": [...]} — "other"
+    is /sitemap/N.xml + /genre/sitemap.xml. A child whose loc matches
+    neither kind lands in "other", never silently in a kind bucket.
+    """
+    out = {"series": [], "movies": [], "other": []}
+    for loc in SITEMAP_LOC_RE.findall(xml or ""):
+        loc = clean_sitemap_loc(loc)
+        if "/series/sitemap/" in loc:
+            out["series"].append(loc)
+        elif "/movies/sitemap/" in loc:
+            out["movies"].append(loc)
+        else:
+            out["other"].append(loc)
+    return out
+
+
+def enumerate_sitemap_urls(fetch, base_url: str, kind: str,
+                           limit: int | None = None,
+                           delay: float = DEFAULT_DELAY) -> tuple:
+    """Walk /<kind>/sitemap/N.xml in order, collecting (loc, lastmod).
+
+    Same walk discipline as sync()'s _run_once: stop at the first
+    non-200 or empty file. ``fetch(url)`` returns (status, text).
+    ``kind`` is "series" or "movies". Locs are sanitized the same way
+    (zero-width space) and only locs carrying the kind's marker are kept.
+    Returns (locs, files_visited).
+    """
+    segment, marker = SITEMAP_KINDS[kind]
+    picked: list = []
+    files = 0
+    n = 1
+    while limit is None or len(picked) < limit:
+        url = "%s/%s/sitemap/%d.xml" % (base_url.rstrip("/"), segment, n)
+        status, xml = fetch(url)
+        if status != 200 or not xml:
+            break
+        locs = [(clean_sitemap_loc(loc), lastmod)
+                for loc, lastmod in SITEMAP_URL_RE.findall(xml)
+                if marker in loc]
+        if not locs:
+            break
+        files += 1
+        picked.extend((loc.rstrip("/"), (lastmod or "").strip() or None)
+                      for loc, lastmod in locs)
+        n += 1
+        time.sleep(delay)
+    if limit is not None:
+        picked = picked[:limit]
+    return picked, files
+
+
+def sync_series_index(db_path: Path | str = DEFAULT_DB_PATH,
+                      base_url: str | None = None,
+                      fetcher=None, delay: float = DEFAULT_DELAY,
+                      registry_path: str | Path | None = None,
+                      series: list | None = None,
+                      series_files: int | None = None) -> dict:
+    """Inventory every /series/sitemap/N.xml loc in sitemap_cache.
+
+    Discovery-only: rows carry raw_json {"kind": "series", "source":
+    "sitemap"} and scraped=0; no posts/releases/sources are created, so
+    the verify gate is untouched. ``series`` (a pre-enumerated
+    [(loc, lastmod)] list, as enumerate_catalog passes) skips the walk.
+    On a 0-url sync, ``resolve_if_dead`` runs the domain-tracker chain
+    once and the walk is retried on the verified base only (mirrors
+    sync()). Returns {"series_files", "series_urls", "stored"}.
+    """
+    fetch = fetcher or (lambda url: http_get(url, timeout=SITEMAP_TIMEOUT)[0:2])
+    base = (base_url or get_active_base_url(SITE_NAME, DEFAULT_BASE_URL,
+                                            registry_path)).rstrip("/")
+
+    def _run_once(base_url_: str) -> tuple:
+        return enumerate_sitemap_urls(fetch, base_url_, "series", delay=delay)
+
+    if series is None:
+        series, files = _run_once(base)
+        if not series and fetcher is None:
+            fresh = resolve_if_dead(SITE_NAME, registry_path)
+            if fresh and fresh.rstrip("/") != base:
+                log("[i] tracker moved %s -> %s; retrying once" % (base, fresh))
+                base = fresh.rstrip("/")
+                series, files = _run_once(base)
+    else:
+        files = series_files if series_files is not None else 0
+    stored = 0
+    if series:
+        db_path = Path(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, timeout=60)
+        try:
+            ensure_schema(conn)
+            now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            records = [
+                (loc, lastmod,
+                 loc.rstrip("/").split("/")[-2] if "/" in loc.rstrip("/") else loc,
+                 0, json.dumps({"kind": "series", "source": "sitemap",
+                                "enumerated": now}, ensure_ascii=False))
+                for loc, lastmod in series
+            ]
+            for start in range(0, len(records), 2000):
+                cur = conn.executemany(
+                    "INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, raw_json)"
+                    " VALUES (?, ?, ?, ?, ?)"
+                    " ON CONFLICT(loc) DO NOTHING",
+                    records[start:start + 2000])
+                stored += cur.rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    # Files walked is the count the walk actually visited, not an
+    # estimate from the url count (the last file may be partial).
+    return {"series_files": files,
+            "series_urls": len(series), "stored": stored,
+            "base_url": base}
+
+
+def enumerate_catalog(base_url: str | None = None, fetcher=None,
+                      delay: float = DEFAULT_DELAY,
+                      db_path: Path | str | None = None,
+                      store_series: bool = True,
+                      registry_path: str | Path | None = None) -> dict:
+    """Enumerate both sitemap kinds and report counts (no staging).
+
+    Fetches /sitemap.xml for the index's child counts, walks
+    /series/sitemap/N.xml + /movies/sitemap/N.xml, and — unless
+    ``store_series`` is False — inventories the series locs via
+    sync_series_index(). Movies are counted, not stored: sync() already
+    stages them as posts. Returns {"index": {...counts...},
+    "series_urls", "movies_urls", "series_stored"}.
+    """
+    fetch = fetcher or (lambda url: http_get(url, timeout=SITEMAP_TIMEOUT)[0:2])
+    base = (base_url or get_active_base_url(SITE_NAME, DEFAULT_BASE_URL,
+                                            registry_path)).rstrip("/")
+    index_counts = {"series": 0, "movies": 0, "other": 0}
+    status, index_xml = fetch("%s/sitemap.xml" % base)
+    if status == 200 and index_xml:
+        grouped = parse_sitemap_index(index_xml)
+        index_counts = {k: len(v) for k, v in grouped.items()}
+    series, series_files = enumerate_sitemap_urls(fetch, base, "series", delay=delay)
+    movies, movies_files = enumerate_sitemap_urls(fetch, base, "movies", delay=delay)
+    stored = 0
+    if store_series and db_path is not None and series:
+        res = sync_series_index(db_path, base_url=base, fetcher=fetcher,
+                                delay=delay, registry_path=registry_path,
+                                series=series, series_files=series_files)
+        stored = res["stored"]
+    return {"index": index_counts, "series_files": series_files,
+            "series_urls": len(series), "movies_files": movies_files,
+            "movies_urls": len(movies), "series_stored": stored,
+            "base_url": base}
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -702,6 +888,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sync_cmd.add_argument("--base-url", default=None)
     sync_cmd.add_argument("--delay", type=float, default=DEFAULT_DELAY)
     sync_cmd.add_argument("--registry", default=None)
+
+    enum_cmd = sub.add_parser("enumerate", help="enumerate series + movies sitemaps (series locs inventoried, nothing staged)")
+    enum_cmd.add_argument("--db", default=str(DEFAULT_DB_PATH))
+    enum_cmd.add_argument("--base-url", default=None)
+    enum_cmd.add_argument("--delay", type=float, default=DEFAULT_DELAY)
+    enum_cmd.add_argument("--registry", default=None)
+    enum_cmd.add_argument("--no-store", action="store_true", help="report counts only; do not store the series index")
 
     verify_cmd = sub.add_parser("verify", help="gate-audit a staging database")
     verify_cmd.add_argument("--db", default=str(DEFAULT_DB_PATH))
@@ -717,6 +910,13 @@ def main(argv: list[str] | None = None) -> int:
         totals = sync(db_path=args.db, limit=args.limit,
                       base_url=args.base_url, delay=args.delay,
                       registry_path=args.registry)
+        print(json.dumps(totals, indent=2, ensure_ascii=False))
+        return 0
+    if args.command == "enumerate":
+        totals = enumerate_catalog(base_url=args.base_url, delay=args.delay,
+                                   db_path=args.db,
+                                   store_series=not args.no_store,
+                                   registry_path=args.registry)
         print(json.dumps(totals, indent=2, ensure_ascii=False))
         return 0
     if args.command == "verify":

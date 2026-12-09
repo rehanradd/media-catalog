@@ -287,3 +287,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** mfdl.store → Pixeldrain resolver (moviesflix) — `checkpoints/20261209-mfdl-pixeldrain-resolver.md`.
 - **2026-12-09:** pmfiles + VidCloud resolvers (pagalmovies) — `checkpoints/20261209-pmfiles-vidcloud-resolvers.md`.
 - **2026-12-09:** ToonWorld4All harvest — `checkpoints/20261209-toonworld4all-harvest.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the castle sitemap enumeration session (stacked onto 18plus tip 62bbd149), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Multimovies watchConfig parse — `checkpoints/20261209-multimovies-watchconfig-parse.md`.
+- **2026-12-09:** vsembed resolver — `checkpoints/20261209-vsembed-resolver.md` (double-verify corrections in the same log: ~1.6 s timing, per-title server parse with vsembed-first fallback in `unwrap_cineverse`).
+- **2026-12-09:** fzsdl.xyz → R2 + fffast → Google Drive resolvers (filmyzilla) — `checkpoints/20261209-fzsdl-r2-resolver.md`.
