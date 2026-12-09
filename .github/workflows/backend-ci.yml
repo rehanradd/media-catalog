@@ -1265,6 +1265,13 @@ jobs:
       - name: 🧪 test_config_data_dir.py
         run: python3 -S Fast_Fetch/test_config_data_dir.py
 
+      # Mover staging rotation (2026-12-10): keep the latest 2
+      # launch-v3.autogrow-*.db staging DBs, delete older ones; live DB,
+      # pool source, rollback and gate backups are never candidates.
+      # Dry-run is the default; --apply deletes. Offline — temp dirs only.
+      - name: 🧪 test_cleanup_mover_staging.py
+        run: python3 -S Fast_Fetch/test_cleanup_mover_staging.py
+
       # Prod-leak audit (2026-11-20): the exclusion reason ("owner not yet
       # verified offline") is stale — the suite is offline (temp dirs only,
       # mode=ro connections), so it is registered like any other suite.
