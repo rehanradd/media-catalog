@@ -62,6 +62,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
@@ -1015,6 +1016,64 @@ private fun QuickFilterChip(
     )
 }
 
+/**
+ * 2027 Search fix: Surprise me with press feedback — the button scales
+ * to 0.96 and gains a jade ring plus a jade wash while pressed, on the
+ * expressive effects spring, and springs back on release. A tap with no
+ * answer reads as a dead button; this one answers in the same frame.
+ * Reduce-motion holds the scale at 1 (the ring and wash still confirm
+ * the press). Shared by the discovery page and the no-results state,
+ * so the same action feels the same in both places.
+ */
+@Composable
+private fun SurpriseMeButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduceMotion = rememberReduceMotion()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 0.96f else 1f,
+        animationSpec = RaddMotion.defaultEffects(),
+        label = "surpriseMePressScale",
+    )
+    OutlinedButton(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RaddTokens.Shape.Pill,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (pressed) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            } else {
+                Color.Transparent
+            },
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .then(
+                if (pressed) {
+                    Modifier.border(
+                        width = 1.5.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RaddTokens.Shape.Pill,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_action_shuffle),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("Surprise me", style = MaterialTheme.typography.labelLarge)
+    }
+}
+
 @Composable
 internal fun CategoryTabs(
     state: SearchUiState,
@@ -1849,18 +1908,10 @@ internal fun SearchDiscoveryContent(
         // pick from; a dead route hides the button instead of promising
         // a pick it cannot make.
         if (onSurpriseMe != null && (state.visibleTrending.isNotEmpty() || state.visibleRecommended.isNotEmpty())) {
-            OutlinedButton(
+            SurpriseMeButton(
                 onClick = onSurpriseMe,
-                modifier = Modifier.padding(top = 4.dp).heightIn(min = 48.dp),
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_action_shuffle),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Surprise me", style = MaterialTheme.typography.labelLarge)
-            }
+                modifier = Modifier.padding(top = 4.dp),
+            )
             Spacer(Modifier.height(8.dp))
         }
         // P1-12 (Nov 2026): the discovery page is four sections, top to
@@ -1891,7 +1942,7 @@ internal fun SearchDiscoveryContent(
             // The outer column already pads 16dp: the rail starts at 0 and
             // keeps 16dp at the end, so the last card never sits flush
             // against the screen edge when fully scrolled.
-            MediaRail(items = state.visibleTrending, key = { it.id }, contentPadding = PaddingValues(start = 0.dp, end = 16.dp), itemWidthDp = cardWidthDp) { post ->
+            MediaRail(items = state.visibleTrending, key = { it.id }, contentPadding = PaddingValues(start = 0.dp, end = 16.dp), itemWidthDp = cardWidthDp, edgeFade = true) { post ->
                 // Design direction (Nov 2026): a card shows poster + title
                 // + language only — the rating lives in the rich result
                 // rows and on Detail, not on cards.
@@ -2192,6 +2243,10 @@ internal fun SearchNoResultsContent(
     onRunSuggestion: (String) -> Unit,
     onPostClick: (Post) -> Unit,
     onSeeAllTrending: () -> Unit = {},
+    // 2027 Search fix: a miss is not a dead end — Surprise me offers a
+    // random pick from the discovery pool, so a viewer who mistyped still
+    // lands on a title in one tap. Null hides it (callers without a pool).
+    onSurpriseMe: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Design direction (Nov 2026): one poster-card size on this screen —
@@ -2306,6 +2361,13 @@ internal fun SearchNoResultsContent(
                 }
             }
         }
+        // 2027 Search fix: a miss is not a dead end — Surprise me offers
+        // a random pick from the discovery pool, so a viewer who mistyped
+        // still lands on a title in one tap.
+        if (onSurpriseMe != null) {
+            Spacer(Modifier.height(16.dp))
+            SurpriseMeButton(onClick = onSurpriseMe)
+        }
         if (state.visibleTrending.isNotEmpty()) {
             SectionHeader(
                 title = "Trending now",
@@ -2313,7 +2375,7 @@ internal fun SearchNoResultsContent(
                 action = { SeeAllButton(onClick = onSeeAllTrending, tag = SeeAllTrendingTag) },
                 titleStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             )
-            MediaRail(items = state.visibleTrending, key = { it.id }, contentPadding = PaddingValues(start = 0.dp, end = 16.dp), itemWidthDp = cardWidthDp) { post ->
+            MediaRail(items = state.visibleTrending, key = { it.id }, contentPadding = PaddingValues(start = 0.dp, end = 16.dp), itemWidthDp = cardWidthDp, edgeFade = true) { post ->
                 PosterCard(post = post, onClick = { onPostClick(post) })
             }
         } else {
@@ -2465,6 +2527,7 @@ internal fun SearchContent(
             onRunSuggestion = onRunSuggestion,
             onPostClick = onPostClick,
             onSeeAllTrending = onSeeAllTrending,
+            onSurpriseMe = onSurpriseMe,
         )
         state.isFuzzy && state.showExactOnly -> EmptyState(
             // Exact-only on a fuzzy page is the empty state: every row the

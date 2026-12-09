@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -165,6 +166,19 @@ fun HeroCarousel(
     // interval, so a viewer always gets the whole interval on the slide
     // they are looking at.
     var lastChangeMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    // 2027 Home fix: a press-and-hold pauses the advance too — a drag
+    // already holds it (isScrollInProgress), but a finger resting on the
+    // hero without moving is not a scroll, so the slide could still be
+    // yanked away under a held touch. The observer on the hero Box only
+    // watches (it never consumes), so the pager still gets every drag.
+    var isPressed by remember { mutableStateOf(false) }
+    // A release restarts the full interval, like a drag or a dot tap:
+    // without it the tick after the release would advance at once on the
+    // stale clock, and the viewer would get no dwell on the slide they
+    // were holding.
+    LaunchedEffect(isPressed) {
+        if (!isPressed) lastChangeMs = SystemClock.uptimeMillis()
+    }
     // A drag that snaps back to the same page changes no page, so the
     // page effect below would not see it — the scroll flag is the record
     // that the viewer is handling the banner right now.
@@ -221,6 +235,8 @@ fun HeroCarousel(
             // had already fired. The tick is the only cost; the decision —
             // and its test — lives in [shouldAdvanceHero].
             delay(HERO_ADVANCE_TICK_MS)
+            // 2027 Home fix: a held press pauses the advance, like a drag.
+            if (isPressed) continue
             if (!shouldAdvanceHero(
                     nowMs = SystemClock.uptimeMillis(),
                     lastChangeMs = lastChangeMs,
@@ -254,9 +270,25 @@ fun HeroCarousel(
     // LaunchedEffect that evidently never fired on a real device, so the
     // hero occupied no space. The Box below is the hero itself, always laid
     // out at full height from the first frame.
-    Box(Modifier.fillMaxWidth().height(heroHeight())) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(heroHeight())
+            // 2027 Home fix: the press-hold observer — it watches the
+            // hero's pointer events and records whether a finger is down,
+            // without consuming anything, so the pager's own drag handling
+            // is untouched. See [isPressed] above.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.any { it.pressed }
+                        if (pressed != isPressed) isPressed = pressed
+                    }
+                }
+            },
+    ) {
         HeroAmbientGlow(
-            currentPage = pagerState.currentPage,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -482,34 +514,33 @@ fun HeroSkeleton(modifier: Modifier = Modifier) {
 }
 
 /**
- * Two soft radial blooms behind the banner, tinted from the theme's accent trio and
- * cross-fading to the next hue as the pager moves. The banner is full-bleed now (P1-5),
- * so the blooms show through the scrim's bottom blend into the canvas, not around a
- * card's margins — the depth without a single extra image.
+ * Two soft radial blooms behind the banner — the depth without a single
+ * extra image. The banner is full-bleed now (P1-5), so the blooms show
+ * through the scrim's bottom blend into the canvas, not around a card's
+ * margins.
+ *
+ * 2027 Home fix: the glow is jade-only — the brand colour, low opacity,
+ * behind the hero art. The old per-page accent cycle
+ * (primary/secondary/tertiary) read as a colour show; the hero's job is
+ * to frame the art, not to compete with it. Two radial blooms at
+ * different positions and alphas keep the depth without the hue shift.
+ * No animation remains, so reduced motion needs no special case here.
  */
 @Composable
-private fun HeroAmbientGlow(currentPage: Int, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val accents = remember(scheme.primary, scheme.secondary, scheme.tertiary) {
-        listOf(scheme.primary, scheme.secondary, scheme.tertiary)
-    }
-    val reduceMotion = rememberReduceMotion()
-    val fade = if (reduceMotion) snap<Color>() else RaddMotion.slowEffects()
-    val leading by animateColorAsState(accents[currentPage % accents.size], fade, label = "heroGlowLeading")
-    val trailing by animateColorAsState(accents[(currentPage + 1) % accents.size], fade, label = "heroGlowTrailing")
-
+private fun HeroAmbientGlow(modifier: Modifier = Modifier) {
+    val jade = MaterialTheme.colorScheme.primary
     Box(
         modifier.drawBehind {
             drawRect(
                 Brush.radialGradient(
-                    colors = listOf(leading.copy(alpha = 0.34f), leading.copy(alpha = 0f)),
+                    colors = listOf(jade.copy(alpha = 0.22f), jade.copy(alpha = 0f)),
                     center = Offset(size.width * 0.30f, size.height * 0.20f),
                     radius = size.maxDimension * 0.72f,
                 ),
             )
             drawRect(
                 Brush.radialGradient(
-                    colors = listOf(trailing.copy(alpha = 0.24f), trailing.copy(alpha = 0f)),
+                    colors = listOf(jade.copy(alpha = 0.16f), jade.copy(alpha = 0f)),
                     center = Offset(size.width * 0.84f, size.height * 0.66f),
                     radius = size.maxDimension * 0.58f,
                 ),

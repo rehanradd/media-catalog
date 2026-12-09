@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -500,15 +504,37 @@ private fun PosterCellTextSkeleton() {
  * 6dp-spaced Column [PosterCard] draws — the one shape every rail cell,
  * grid cell, discovery cell and load-more row stands in for, so a
  * placeholder and its card are the same height on every screen.
+ *
+ * 2027 Home fix ([showRatingPill]): the gold rating pill the real
+ * posterOnly tile carries (top-left, 5dp radius, ~44x18dp for "★ 6.5")
+ * — a poster skeleton without it reads as a tile with no rating, and
+ * the pill pops in when the card lands. Home rails pass true; grids
+ * and Search rails keep the default, because their cards carry no pill.
  */
 @Composable
-fun PosterCellSkeleton(modifier: Modifier = Modifier) {
+fun PosterCellSkeleton(
+    modifier: Modifier = Modifier,
+    showRatingPill: Boolean = false,
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SkeletonBox(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(CardGeometry.POSTER_ASPECT),
-        )
+        Box {
+            SkeletonBox(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(CardGeometry.POSTER_ASPECT),
+            )
+            if (showRatingPill) {
+                // The real pill's own geometry (PosterCard): 4dp from the
+                // top-start corner, 5dp radius, ~44x18dp for "★ 6.5".
+                SkeletonBox(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(RaddTokens.Space.Xs)
+                        .size(width = 44.dp, height = 18.dp),
+                    shape = RoundedCornerShape(5.dp),
+                )
+            }
+        }
         PosterCellTextSkeleton()
     }
 }
@@ -626,6 +652,12 @@ fun PosterGridSkeleton(
 fun PosterRailSkeleton(
     modifier: Modifier = Modifier,
     cells: Int = 4,
+    /**
+     * 2027 Home fix: the gold rating pill on each cell (see
+     * [PosterCellSkeleton]) — Home rails pass true, because their tiles
+     * carry the pill; Search rails keep the default.
+     */
+    showRatingPill: Boolean = false,
 ) {
     Row(
         modifier = modifier.padding(horizontal = 16.dp).testTag("posterRailSkeleton"),
@@ -640,6 +672,7 @@ fun PosterRailSkeleton(
                     // at window height, so the Row itself reports the screen
                     // height — the cell is the unit that must match the card.
                     .then(if (index == 0) Modifier.testTag("posterRailCell") else Modifier),
+                showRatingPill = showRatingPill,
             )
         }
     }
@@ -1279,18 +1312,55 @@ fun <T> MediaRail(
      *  this rail with wider cells for its remove ×, but it is full-width rows
      *  now (mockup, Nov 2026), so no rail passes anything else. */
     itemWidthDp: Int = CardGeometry.RAIL_CARD_WIDTH_DP,
+    /**
+     * 2027 Home/Search fix: a soft fade at the rail's trailing scroll
+     * edge — the last visible card melts into the page background instead
+     * of cutting off hard, so the rail reads as scrollable. Only when the
+     * rail can actually scroll further; a rail that fits shows no fade.
+     * Default off: Detail's rails keep their current edge.
+     */
+    edgeFade: Boolean = false,
     itemContent: @Composable (T) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    LazyRow(
-        state = listState,
-        flingBehavior = rememberSnapFlingBehavior(listState),
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(items, key = key) { item ->
-            Box(Modifier.width(itemWidthDp.dp)) { itemContent(item) }
+    // The fade reads the scroll state, so it is a derived state — the
+    // overlay appears and disappears as the rail reaches its end.
+    val canScrollForward by remember {
+        derivedStateOf { listState.canScrollForward }
+    }
+    Box(Modifier.fillMaxWidth()) {
+        LazyRow(
+            state = listState,
+            flingBehavior = rememberSnapFlingBehavior(listState),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(items, key = key) { item ->
+                Box(Modifier.width(itemWidthDp.dp)) { itemContent(item) }
+            }
+        }
+        if (edgeFade && canScrollForward) {
+            // Plain Box, no click handler: touches pass through to the
+            // LazyRow below, so the fade never eats a swipe or a tap.
+            // The gradient runs transparent-toward-content to
+            // background-at-the-edge; in RTL the trailing edge is the
+            // left side, so the stops flip with the layout direction.
+            val background = MaterialTheme.colorScheme.background
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val fadeColors = if (isRtl) {
+                listOf(background, Color.Transparent)
+            } else {
+                listOf(Color.Transparent, background)
+            }
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(32.dp)
+                    .background(Brush.horizontalGradient(fadeColors))
+                    .clearAndSetSemantics { },
+            )
         }
     }
 }
