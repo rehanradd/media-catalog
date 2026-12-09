@@ -839,7 +839,12 @@ BAND_OK=0
 PREV_BYTES=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   rm -f /tmp/ui.xml
-  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+  # Run 18 (48429264485) died here: this dump is the ONLY unguarded one in
+  # the script — under set -e a single flaky dump exits the whole script
+  # silently (exit 1, no FAIL line) 9 s after the tap, although the
+  # download had started (notification posted 1 s after the tap). The
+  # pull's || { sleep 5; continue; } is the retry path; let it run.
+  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1 || true
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { sleep 5; continue; }
   if grep -qi "text=\"Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
   if grep -qi 'text="Downloading ' /tmp/ui.xml; then
@@ -910,7 +915,9 @@ screenshot "10-reopened-home.png"
 # Home must have rendered real app content (not a crash dialog, not the
 # launcher): at least one app text node in a fresh dump.
 rm -f /tmp/ui.xml
-timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+# Same guard as the band-confirm loop (run 18): an unguarded dump under
+# set -e kills the script silently when the dump flakes mid-transition.
+timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1 || true
 adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || true
 HOME_NODES=$(python3 - "$APP_PKG" <<'PY' 2>/dev/null
 import sys, xml.etree.ElementTree as ET
