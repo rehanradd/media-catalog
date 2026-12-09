@@ -91,7 +91,10 @@ PATTERNS = (
     ("vcloud_token", r"vcloud\.[a-z]+/([A-Za-z0-9_-]+)"),
     ("fastdl_reurl", r"fastdl\.[a-z]+/dl\.php\?link=([^\"'\s]+)"),
     ("fastdl_embed", r"fastdl\.[a-z]+/embed\.php\?download=([A-Za-z0-9_-]+)"),
-    ("linkszilla_view", r"linkszilla\.[a-z]+/view/([A-Za-z0-9_-]+)"),
+    # Live 2026-12-09 (re-verify §5 item 14): the bridge moved to the
+    # secure host — bare linkszilla.top is DNS-dead (no address), so the
+    # pattern pins secure.linkszilla.top instead of matching any TLD.
+    ("linkszilla_view", r"secure\.linkszilla\.top/view/([A-Za-z0-9_-]+)"),
     ("nexdrive_genxfm", r"nexdrive\.[a-z]+/genxfm/([A-Za-z0-9_-]+)"),
     ("vegadrive_share", r"vegadrive\.[a-z]+/s/([A-Za-z0-9_-]+)"),
     ("filepress_file", r"filepress\.[a-z]+/file/([A-Za-z0-9_-]+)"),

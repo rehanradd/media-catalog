@@ -462,6 +462,32 @@ class BridgeTracerTests(unittest.TestCase):
         self.assertEqual(result["hop_chain"][0]["host"], "")
         self.assertFalse(result["blocked"])
 
+    def test_linkszilla_secure_host_is_recognised(self):
+        # Live 2026-12-09 (re-verify §5 item 14): secure.linkszilla.top
+        # serves view pages with a 16-host mirror set.
+        hits = bridge_tracer.detect_patterns(
+            "https://secure.linkszilla.top/view/79-GqRg1A6"
+        )
+        names = [h["pattern"] for h in hits]
+        self.assertIn("linkszilla_view", names)
+        self.assertEqual(
+            [h for h in hits if h["pattern"] == "linkszilla_view"][0]["value"],
+            "79-GqRg1A6",
+        )
+
+    def test_linkszilla_dead_bare_domain_is_not_recognised(self):
+        # Bare linkszilla.top is DNS-dead (no address, live probe
+        # 2026-12-09) and linkszilla.com was never the bridge host: a
+        # view URL on either must not match the live-domain pattern.
+        for url in (
+            "https://linkszilla.top/view/79-GqRg1A6",
+            "https://linkszilla.com/view/79-GqRg1A6",
+        ):
+            hits = bridge_tracer.detect_patterns(url)
+            self.assertNotIn(
+                "linkszilla_view", [h["pattern"] for h in hits], url
+            )
+
     def test_local_greenmotors_decode(self):
         import base64 as _b64
         import codecs as _codecs

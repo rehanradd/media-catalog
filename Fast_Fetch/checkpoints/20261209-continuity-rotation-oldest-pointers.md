@@ -311,3 +311,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** castle sitemap enumeration — `checkpoints/20261209-castle-sitemap-enumeration.md`.
 - **2026-12-09:** ssrmovies 18+ category enumeration — `checkpoints/20261209-ssrmovies-18plus-enumeration.md`.
 - **2026-12-09:** GD mirror / insertunit HLS — `checkpoints/20261209-gd-mirror-insertunit-hls.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the linkszilla domain move session (stacked onto vidxone tip 10e55b17), to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** theneozen HLS — `checkpoints/20261209-theneozen-hls.md`.
+- **2026-12-09:** HarPal Geo via AMP — `checkpoints/20261209-harpalgeo-amp-hls.md`.
+- **2026-12-09:** animeworld WP-JSON / llms.txt guide-only harvest — `checkpoints/20261209-animeworld-wpjson-guide.md`.

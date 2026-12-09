@@ -448,6 +448,14 @@ jobs:
       - name: 🧪 test_link_health.py
         run: python3 -S Fast_Fetch/test_link_health.py
 
+      # linkszilla domain move (re-verify §5 item 14, 2026-12-09): the
+      # bridge lives on secure.linkszilla.top (bare linkszilla.top is
+      # DNS-dead). Pins the registry value, the unwrapper on the secure
+      # host, the dead host's fallback-only shape, and the ssrmovies
+      # button regex requiring the secure host. Offline — mocked http_get.
+      - name: 🧪 test_linkszilla_domain.py
+        run: python3 -S Fast_Fetch/test_linkszilla_domain.py
+
       - name: 🧪 test_link_state.py
         run: python3 -S Fast_Fetch/test_link_state.py
 
