@@ -1395,6 +1395,13 @@ jobs:
       # anchor, which must be ignored).
       - name: 🧪 test_unwrap_fzsdl.py
         run: python3 -S Fast_Fetch/importers/test_unwrap_fzsdl.py
+      # Filmyzilla /verified/ -> Workers (repo-learnings item 3,
+      # 2026-12-09): server page /verified/ buttons redirect live to a
+      # rotating workers.dev file (206, 486 MB traced); the hop is
+      # followed no-follow so no file bytes are read. Offline — canned
+      # pages via the fetch seam, no live socket.
+      - name: 🧪 test_filmyzilla_workers_unwrap.py
+        run: python3 -S Fast_Fetch/test_filmyzilla_workers_unwrap.py
       # API-03 (Phase 4, 2026-11-24): bank expiry at resolve time for
       # every signed host — parsed off the fresh URL (R2 SigV4, s+e,
       # absolute e/exp) or the measured window for a token-bound origin

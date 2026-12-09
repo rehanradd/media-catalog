@@ -285,6 +285,7 @@ from datetime import datetime, timezone
 import functools
 import gzip
 import hashlib
+import html as html_lib
 import http.client
 import json
 from pathlib import Path
@@ -594,6 +595,12 @@ SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
 SERVICE_LPLAYGO = "lplaygo"
+# filmyzilla (repo-learnings item 3, 2026-12-09): the label the filmyzilla
+# extractor stamps on its /server/ rows. Its /verified/ hop resolves to a
+# rotating Cloudflare Workers file — a DIFFERENT path from the fzsdl
+# resolver (mfilmyzilla template -> fzsdl cloud -> R2 / Google Drive),
+# whose rows carry service "fzsdl" / "gdrive" and never reach this label.
+SERVICE_FILMYZILLA = "filmyzilla"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -7693,6 +7700,255 @@ def unwrap_hubcloud(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# filmyzilla /verified/ -> rotating Cloudflare Workers file
+# ---------------------------------------------------------------------------
+#
+# Chain (verified live 2026-12-09, host-recrack investigation §3.6,
+# "How to Rob a Bank" 2026, 480p): a filmyzilla server page
+# (/server/<id>/<filename>.html, the address the filmyzilla extractor
+# stores per quality) offers "Start Download Now" buttons, each a
+# /verified/<token>/server_<n>/ hop; following the hop redirects
+# straight to the file on a rotating Cloudflare Workers subdomain
+# (<random-words>.<random-words>.workers.dev/<n>/<token>/<filename>),
+# Range 206, 485,969,328 B. The subdomain and the first path number
+# rotate per request — the long token does not — so the /verified/ URL
+# is followed live on every press and the Workers URL is never stored
+# or hardcoded. The row is temporary and re-resolved per press.
+#
+# This is a DIFFERENT path from unwrap_fzsdl (importers/unwrap_fzsdl.py):
+# that resolver serves the mfilmyzilla template's fzsdl.xyz cloud links
+# (Cloud Direct R2 / fffast Google Drive) and explicitly does not cover
+# /verified/. The two never share an input shape.
+#
+# The /verified/ hop IS the file, so it is followed WITHOUT following
+# redirects: a normal GET would stream the whole file body (the fetch
+# layer caps the read, but 200 KB of a 486 MB file is still waste).
+# The Location header of the no-follow hop is the answer.
+
+#: A filmyzilla host: the site rotates its number (filmyzilla74.com
+#: today, filmyzilla95.com at the trace), so the match is the label
+#: stem on any host that carries it, never one literal domain.
+_FILMYZILLA_HOST_RE = re.compile(r"filmyzilla", re.I)
+#: A /verified/ hop: /verified/<token>/server_<n>/ — the token is short
+#: (5ru on the traced post); the server number picks one of the page's
+#: download buttons.
+_FILMYZILLA_VERIFIED_RE = re.compile(
+    r"^/verified/[A-Za-z0-9_-]+/server_\d+/?(?:[?#].*)?$", re.I)
+#: A filmyzilla server page: /server/<id>/<filename>.html.
+_FILMYZILLA_SERVER_RE = re.compile(r"^/server/\d+/[^/?#]+\.html?$", re.I)
+#: Any /verified/ href on a server page, absolute or relative.
+_FILMYZILLA_VERIFIED_HREF_RE = re.compile(
+    r"""href\s*=\s*["'](?P<href>[^"'\s]*?/verified/[A-Za-z0-9_-]+/server_\d+/?[^"'\s]*)["']""",
+    re.I)
+#: The final file host: a rotating Cloudflare Workers subdomain. It is
+#: NEVER hardcoded — it comes from the /verified/ hop's own redirect,
+#: live, per request — and it is the only host accepted as a file.
+_FILMYZILLA_WORKERS_SUFFIX = ".workers.dev"
+#: The /verified/ hop is followed at most this many redirects; the trace
+#: shows one (hop -> Workers file), the budget covers a Workers-side
+#: re-point without chasing an open-redirect loop.
+_FILMYZILLA_MAX_HOPS = 5
+#: A server page offers at most this many /verified/ buttons (4 on the
+#: traced post); each is tried in page order until one probes active.
+_FILMYZILLA_MAX_BUTTONS = 8
+
+
+def is_filmyzilla_verified_url(url: str) -> bool:
+    """True for a /verified/<token>/server_<n>/ URL on a filmyzilla host."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    host = (parts.netloc or "").lower()
+    return bool(_FILMYZILLA_HOST_RE.search(host)
+                and _FILMYZILLA_VERIFIED_RE.match(parts.path))
+
+
+def is_filmyzilla_server_page(url: str) -> bool:
+    """True for a filmyzilla /server/<id>/<file>.html page."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    host = (parts.netloc or "").lower()
+    return bool(_FILMYZILLA_HOST_RE.search(host)
+                and _FILMYZILLA_SERVER_RE.match(parts.path))
+
+
+def _is_filmyzilla_resolvable(url: str) -> bool:
+    """Shape routing: a /verified/ hop or a server page on a filmyzilla host."""
+    return (is_filmyzilla_verified_url(url)
+            or is_filmyzilla_server_page(url))
+
+
+def filmyzilla_verified_links(page_html: str, page_url: str) -> list[str]:
+    """The /verified/ hrefs of a server page, in page order, deduped.
+
+    Hrefs are HTML-unescaped and resolved against the page URL when
+    relative; anything that is not a /verified/ hop after resolving is
+    dropped, so an ad anchor can never smuggle its own destination in.
+    """
+    links: list[str] = []
+    seen: set[str] = set()
+    for match in _FILMYZILLA_VERIFIED_HREF_RE.finditer(page_html or ""):
+        href = html_lib.unescape(match.group("href")).strip()
+        href = urllib.parse.urljoin(page_url, href)
+        if href in seen:
+            continue
+        seen.add(href)
+        if is_filmyzilla_verified_url(href):
+            links.append(href)
+    return links[:_FILMYZILLA_MAX_BUTTONS]
+
+
+def _filmyzilla_location(headers) -> str:
+    """The Location of a no-follow answer, whatever the header casing."""
+    if not headers:
+        return ""
+    try:
+        value = headers.get("location") or headers.get("Location")
+    except (AttributeError, TypeError):
+        return ""
+    return (value or "").strip()
+
+
+def _filmyzilla_follow_verified(fetch, verified_url: str):
+    """Follow one /verified/ hop to its file URL without downloading it.
+
+    Returns ``(file_url, hop_status, note)``. ``file_url`` is the address
+    the redirect chain ends at — the probe's job, not this hop's, is to
+    decide whether that address serves media, so a 404/403 on the last
+    hop still returns the address (with its status) instead of "". Only
+    a hop with no address to probe — no Location, a transport failure,
+    a redirect loop — returns "" with a note. Each hop is a no-follow
+    GET, so the Location header IS the answer: following the redirect
+    with a normal GET would stream the file body. The chain stops the
+    moment a hop points at a Workers file — that address is the file
+    (the trace shows one hop, hop -> Workers 206), so fetching it here
+    would pull file bytes for no reason; the Range probe proves it.
+    """
+    url = verified_url
+    for _hop in range(_FILMYZILLA_MAX_HOPS):
+        status, _body, headers, _final = fetch(url, follow=False)
+        if status in (301, 302, 303, 307, 308):
+            location = _filmyzilla_location(headers)
+            if not location:
+                return "", 0, "verified hop redirects with no Location"
+            nxt = urllib.parse.urljoin(url, location)
+            nhost = (urllib.parse.urlsplit(nxt).hostname or "").lower()
+            if nhost.endswith(_FILMYZILLA_WORKERS_SUFFIX):
+                return nxt, status, ""
+            url = nxt
+            continue
+        if status == 0:
+            return "", 0, "verified hop transport failure"
+        return url, status, ""
+    return "", 0, "verified hop exceeded the redirect budget"
+
+
+def unwrap_filmyzilla_workers(url: str, fetch=None,
+                              verify: bool = True) -> dict:
+    """
+    filmyzilla server page or /verified/ hop -> {final_url, service,
+    is_temporary, expires_in, status, notes, …}.
+
+    Two inputs: a server page (its /verified/ buttons are tried in page
+    order until one Range-probes active) or a /verified/ URL directly.
+    The final URL must be a *.workers.dev host — the rotating subdomain
+    the hop itself names — and the Range probe must prove media; a hop
+    that lands anywhere else, or a probe that fails, is "unknown", never
+    a dressed-up bridge URL. The Workers URL carries no parsable expiry
+    and rotates per request, so the row is temporary and re-resolved per
+    press; the durable identifier is the server page / /verified/ URL.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_FILMYZILLA, url)
+    if is_filmyzilla_verified_url(url):
+        verified = [url]
+    elif is_filmyzilla_server_page(url):
+        status, body, _headers, final_url = fetch(result["embed_url"])
+        if status != 200:
+            result["status"] = ("dead" if status in (404, 410)
+                                else "blocked" if status in (401, 403, 429)
+                                else "unknown")
+            result["notes"].append(f"server page HTTP {status}")
+            return result
+        verified = filmyzilla_verified_links(_page_text(body),
+                                             final_url or result["embed_url"])
+        if not verified:
+            result["status"] = "unknown"
+            result["notes"].append(
+                "server page carries no /verified/ download buttons")
+            return result
+    else:
+        result["status"] = "unknown"
+        result["notes"].append(
+            "not a filmyzilla server page or /verified/ URL")
+        return result
+    first_probe = None
+    probe_statuses: list[str] = []
+    for hop_url in verified:
+        file_url, hop_status, note = _filmyzilla_follow_verified(fetch, hop_url)
+        if note:
+            result["notes"].append(f"{hop_url}: {note}")
+            continue
+        host = (urllib.parse.urlsplit(file_url).hostname or "").lower()
+        if not host.endswith(_FILMYZILLA_WORKERS_SUFFIX):
+            if hop_status in (404, 410):
+                # The hop itself is gone (dead token), not a file that
+                # moved: the button is dead, and the probe never runs.
+                probe_statuses.append("dead")
+                result["notes"].append(
+                    f"{hop_url}: verified hop HTTP {hop_status}")
+            else:
+                result["notes"].append(
+                    f"{hop_url}: hop lands off Workers "
+                    f"({host or 'no host'})")
+            continue
+        if not verify:
+            result["final_url"] = file_url
+            result["sources"] = [{"url": file_url, "mime": "", "label": ""}]
+            result["notes"].append(
+                "unpacked only; the byte endpoint was not probed")
+            return result
+        probe = probe_range(file_url, fetch=fetch)
+        probe_statuses.append(probe["status"])
+        if first_probe is None:
+            first_probe = probe
+        if probe["status"] == "active":
+            result["final_url"] = file_url
+            result["sources"] = [{"url": file_url, "mime": "",
+                                  "label": "workers"}]
+            result["http_status"] = probe["http_status"]
+            result["content_type"] = probe["content_type"]
+            result["size_bytes"] = probe["size_bytes"]
+            result["status"] = "active"
+            if probe["reason"]:
+                result["notes"].append(probe["reason"])
+            _expires_at, result["expires_in"] = expiry_from_url(file_url)
+            if result["expires_in"] is None:
+                result["notes"].append(
+                    "signed query carries no parsable expiry")
+            result["signed_params"] = sorted(signature_params(file_url))
+            return result
+        result["notes"].append(
+            f"{hop_url}: {probe['reason'] or probe['status']}")
+    if first_probe is not None:
+        result["http_status"] = first_probe["http_status"]
+        result["content_type"] = first_probe["content_type"]
+        result["size_bytes"] = first_probe["size_bytes"]
+    # Every button gone is dead; any other failure flaps and stays unknown.
+    result["status"] = ("dead" if probe_statuses
+                        and all(s == "dead" for s in probe_statuses)
+                        else "unknown")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Central dispatcher (Phase C item 4)
 #
 # The single source of truth for "which unwrapper handles this service or
@@ -7729,6 +7985,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_FILMU, is_filmu_embed, unwrap_filmu),
     (SERVICE_CINEVERSE, is_cineverse_embed, unwrap_cineverse),
     (SERVICE_VSEMBED, is_vsembed_embed, unwrap_vsembed),
+    (SERVICE_FILMYZILLA, _is_filmyzilla_resolvable, unwrap_filmyzilla_workers),
     (SERVICE_DOODSTREAM, is_doodstream_url, unwrap_doodstream),
     (SERVICE_GDRIVE, is_gdrive_link, unwrap_gdrive),
     (SERVICE_ANIMAHD, is_animahd_player, unwrap_animahd),
@@ -7787,6 +8044,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_FILMU: unwrap_filmu,
     SERVICE_CINEVERSE: unwrap_cineverse,
     SERVICE_VSEMBED: unwrap_vsembed,
+    SERVICE_FILMYZILLA: unwrap_filmyzilla_workers,
     SERVICE_DOODSTREAM: unwrap_doodstream,
     SERVICE_VIDOUT: unwrap_vidout,
     SERVICE_INSERTUNIT: unwrap_insertunit,

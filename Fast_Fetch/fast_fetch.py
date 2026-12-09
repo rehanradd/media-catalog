@@ -15164,6 +15164,30 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                             fresh_temp = _item.get("is_temporary",
                                                    fresh_temp)
                             break
+            elif hr and (service == hr.SERVICE_FILMYZILLA
+                         or "filmyzilla" in source_u.lower()
+                         or "filmyzilla" in cached_u.lower()
+                         or "/verified/" in source_u.lower()
+                         or "/verified/" in cached_u.lower()):
+                # Filmyzilla /verified/ (repo-learnings item 3, 2026-12-09):
+                # the stored /server/ page's "Start Download Now" buttons
+                # are /verified/<token>/server_<n>/ hops, each redirecting
+                # straight to the file on a rotating Workers subdomain
+                # (traced live: 206, 485,969,328 B). The unwrapper follows
+                # the hop live per press — the Workers URL is never stored
+                # — and its Range probe IS the gate evidence. The fzsdl
+                # path (mfilmyzilla -> R2 / Google Drive) is a different
+                # resolver and never reaches this branch: its rows carry
+                # service "fzsdl" / "gdrive", not "filmyzilla".
+                _unwrap_branch_taken = True
+                verdict = hr.unwrap_filmyzilla_workers(
+                    hoster_input("filmyzilla"), verify=True)
+                direct_u = embed_from_verdict(verdict)
+                if direct_u:
+                    fresh_url = direct_u
+                    fresh_temp = 1
+                    embed_verdict = verdict
+                    _gate_from_verdict = True
         except urllib.error.HTTPError as exc:
             # The endpoint ANSWERED, with a status we can name — this is evidence
             # about their link, and the circuit may strike on it.
