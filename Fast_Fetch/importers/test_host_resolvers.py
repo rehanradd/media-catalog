@@ -2503,6 +2503,122 @@ class TestUnwrapBfdl(unittest.TestCase):
             for _svc, pred, fn in hr.SERVICE_RESOLVERS))
 
 
+FILESDL_PAGE = "https://new6.filesdl.top/cloud/3jwaZ6JStR"
+FILESDL_API_1 = "https://pixeldrain.dev/api/file/dVxS7fAr"
+FILESDL_API_2 = "https://pixeldrain.dev/api/file/YWwy8Fft"
+FILESDL_PAGE_HTML = (
+    "<html><body>"
+    '<a href="https://aws_amzdlbuket.iwebp.store/u/dVxS7fAr?download">Pixeldrain -1</a>'
+    '<a href="https://aws_amzdlbuket.iwebp.store/u/YWwy8Fft?download">Pixeldrain -2</a>'
+    '<a href="https://hubcloud.mov/drive/abc123">HubCloud</a>'
+    '<a href="https://gofile.io/d/xyz789">GoFile</a>'
+    '<a href="https://gdflix.filesdl.in/file/qqq">GDFLIX</a>'
+    '<a href="https://fffast.filesdl.in/zdownload.php">Direct Download (10Gbps)</a>'
+    '<a href="https://t.me/filesdlb_bot">Telegram</a>'
+    '<a href="https://new6.filesdl.top/cloud/3jwaZ6JStR">self</a>'
+    "</body></html>"
+)
+
+
+class TestUnwrapFilesdl(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "new6.filesdl.top/cloud/": (200, FILESDL_PAGE_HTML, {}),
+            "pixeldrain.dev/api/file/dVxS7fAr": (
+                206, b"\x1a\x45\xdf\xa3",
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/652015503"}),
+            "pixeldrain.dev/api/file/YWwy8Fft": (
+                206, b"\x1a\x45\xdf\xa3",
+                {"content-type": "video/x-matroska",
+                 "content-range": "bytes 0-511/652015503"}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_active_pixeldrain_first(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_filesdl(FILESDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "filesdl")
+        self.assertEqual(verdict["final_url"], FILESDL_API_1)
+        self.assertEqual(verdict["size_bytes"], 652015503)
+        self.assertTrue(verdict["is_temporary"])
+        # The verified Pixeldrain URL leads the mirror set; the unprobed
+        # mirrors follow, in page order, minus the page's own host.
+        urls = [s["url"] for s in verdict["sources"]]
+        self.assertEqual(urls[0], FILESDL_API_1)
+        self.assertIn("https://hubcloud.mov/drive/abc123", urls)
+        self.assertIn("https://gofile.io/d/xyz789", urls)
+        self.assertIn("https://gdflix.filesdl.in/file/qqq", urls)
+        self.assertIn("https://fffast.filesdl.in/zdownload.php", urls)
+        self.assertNotIn(FILESDL_PAGE, urls)
+
+    def test_first_pixeldrain_dead_falls_through_to_second(self):
+        fetch = self.scripted(**{
+            "pixeldrain.dev/api/file/dVxS7fAr": (404, b"", {})})
+        verdict = hr.unwrap_filesdl(FILESDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["final_url"], FILESDL_API_2)
+
+    def test_no_pixeldrain_mirror_is_unknown_with_mirror_set(self):
+        page = ("<html><body>"
+                '<a href="https://hubcloud.mov/drive/abc123">HubCloud</a>'
+                '<a href="https://gofile.io/d/xyz789">GoFile</a>'
+                "</body></html>")
+        fetch = self.scripted(**{"new6.filesdl.top/cloud/": (200, page, {})})
+        verdict = hr.unwrap_filesdl(FILESDL_PAGE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no Pixeldrain mirror", json.dumps(verdict["notes"]))
+        self.assertEqual(len(verdict["sources"]), 2)
+
+    def test_mirror_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (410, "dead"), (403, "blocked"),
+                                 (429, "blocked"), (500, "unknown")):
+            fetch = self.scripted(**{
+                "new6.filesdl.top/cloud/": (status, b"", {})})
+            verdict = hr.unwrap_filesdl(FILESDL_PAGE, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"mirror page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_before_the_probe(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_filesdl(FILESDL_PAGE, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], "")
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+        self.assertTrue(any("hubcloud.mov" in s["url"]
+                            for s in verdict["sources"]))
+        # Page fetch only — no Pixeldrain probe call.
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_a_non_filesdl_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_filesdl("https://example.com/cloud/x", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a filesdl URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_front_variants_accepted(self):
+        for url in ("https://new1.filesdl.co/cloud/abc",
+                    "https://new2.filesdl.in/cloud/abc",
+                    "https://new5.filesdl.site/drive/abc",
+                    "https://new6.filesdl.top/cloud/abc",
+                    "https://botdrivea.filesdl.in/xfile.php?id=abc"):
+            self.assertTrue(hr.is_filesdl_url(url), url)
+        for url in ("https://new6.filesdl.top/",
+                    "https://filesdl.example.com/cloud/abc",
+                    "https://example.com/cloud/abc"):
+            self.assertFalse(hr.is_filesdl_url(url), url)
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("filesdl"), hr.unwrap_filesdl)
+        self.assertTrue(any(
+            pred(FILESDL_PAGE) and fn is hr.unwrap_filesdl
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
 # ---------------------------------------------------------------------------
 # Direct media (Phase 5, 2026-11-29): the stored URL IS the media
 #

@@ -588,6 +588,7 @@ SERVICE_PHOTOJIN = "photojin"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
 SERVICE_ARGON = "argon"
+SERVICE_FILESDL = "filesdl"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -5747,6 +5748,156 @@ def unwrap_bfdl(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# filesdl — filmiyin / moviecok bridge: mirror page -> Pixeldrain (verified)
+# ---------------------------------------------------------------------------
+
+#: A filesdl front: any new<N>.filesdl.<tld> (fronts rotate new1/2/5/6 x
+#: .co/.in/.site/.top — never hardcode one) plus botdrivea.filesdl.in,
+#: which 302s to a new<N>.filesdl.top/cloud/<id> mirror page.
+FILESDL_HOST_RE = re.compile(
+    r"""(?:^|\.)filesdl\.(?:co|in|site|top)$""", re.I)
+#: Pixeldrain mirror on a filesdl mirror page: the page carries the
+#: iwebp.store indirection (aws_amzdlbuket.iwebp.store/u/<id> 302s to
+#: pixeldrain.dev/u/<id>), never the /api/file/ URL itself.
+FILESDL_IWEBP_RE = re.compile(
+    r"""aws_amzdlbuket\.iwebp\.store/u/([A-Za-z0-9_-]+)""")
+#: A Pixeldrain file id already in pixeldrain form, if a page ever carries it.
+FILESDL_PIXELDRAIN_RE = re.compile(
+    r"""pixeldrain\.dev/(?:u|api/file)/([A-Za-z0-9_-]+)""")
+#: Every href on the mirror page, for the unprobed mirror set.
+FILESDL_HREF_RE = re.compile(r"""href=["']([^"']+)["']""", re.I)
+
+
+def is_filesdl_url(url: str) -> bool:
+    """True for a filesdl mirror-page URL on any rotating front."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except Exception:
+        return False
+    if not FILESDL_HOST_RE.search(parts.hostname or ""):
+        return False
+    path = parts.path or ""
+    return (path.startswith("/cloud/") or path.startswith("/drive/")
+            or path.startswith("/xfile.php"))
+
+
+def _filesdl_mirrors(page: str, base_url: str) -> tuple[list[str], list[dict]]:
+    """(pixeldrain api URLs, mirror source rows) parsed from a mirror page.
+
+    Pixeldrain ids come from the iwebp.store indirection first, then from
+    any pixeldrain.dev link already on the page. Every other http(s) href
+    that is not the filesdl page itself is kept as an unprobed mirror row,
+    in page order, deduped — HubCloud and GoFile among them, for the
+    downstream unwrappers that know those hosts.
+    """
+    pixeldrain_ids: list[str] = []
+    for pid in FILESDL_IWEBP_RE.findall(page or ""):
+        if pid not in pixeldrain_ids:
+            pixeldrain_ids.append(pid)
+    for pid in FILESDL_PIXELDRAIN_RE.findall(page or ""):
+        if pid not in pixeldrain_ids:
+            pixeldrain_ids.append(pid)
+    api_urls = [f"https://pixeldrain.dev/api/file/{pid}"
+                for pid in pixeldrain_ids]
+
+    sources: list[dict] = []
+    seen: set[str] = set()
+    try:
+        page_host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    except Exception:
+        page_host = ""
+    for href in FILESDL_HREF_RE.findall(page or ""):
+        href = href.strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        abs_url = urllib.parse.urljoin(base_url, href)
+        try:
+            host = (urllib.parse.urlsplit(abs_url).hostname or "").lower()
+        except Exception:
+            continue
+        if not abs_url.startswith(("http://", "https://")):
+            continue
+        if host == page_host:
+            # The mirror page's own host (navigation / self links) — but
+            # other filesdl subdomains ARE mirrors (fffast, gdflix, bmf),
+            # so only the page host itself is skipped.
+            continue
+        if "pixeldrain.dev" in host or "iwebp.store" in host:
+            continue
+        if abs_url in seen:
+            continue
+        seen.add(abs_url)
+        sources.append({"url": abs_url, "mime": "", "label": ""})
+    return api_urls, sources
+
+
+def unwrap_filesdl(url: str, fetch=None, verify: bool = True,
+                   referer: str | None = None) -> dict:
+    """
+    filesdl mirror-page URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the VM, filmiyin sample
+    new6.filesdl.top/cloud/3jwaZ6JStR): GET the mirror page — the entry
+    front 302s to the .top mirror page, so the fetch follows redirects —
+    read the mirror list, then prefer Pixeldrain: the page carries
+    aws_amzdlbuket.iwebp.store/u/<id>, whose id mints
+    pixeldrain.dev/api/file/<id>; a Range probe of that URL answers
+    206 video/x-matroska (652,015,503 B for the traced id). The iwebp hop
+    itself is not followed — from the VM it answers 0 while the api URL
+    built from its id answers 206. HubCloud / GoFile / the rest of the
+    mirror list are returned unprobed in `sources`, for the unwrappers
+    that know those hosts. The fffast "Direct Download (10Gbps)" mirror
+    answered 000 from the VM in the trace and is never preferred.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_FILESDL, url)
+    _withheld_referrer(result, referer)
+    if not is_filesdl_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a filesdl URL")
+        return result
+    status, body, _headers, final_url = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"mirror page HTTP {status}")
+        return result
+    page = _page_text(body)
+    api_urls, sources = _filesdl_mirrors(page, final_url or result["embed_url"])
+    result["sources"] = sources
+    if not api_urls:
+        result["status"] = "unknown"
+        result["notes"].append(
+            "mirror page carries no Pixeldrain mirror; the unprobed "
+            "mirror set is in sources")
+        return result
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    for api_url in api_urls:
+        probe = probe_range(api_url, fetch=fetch)
+        result["http_status"] = probe["http_status"]
+        result["content_type"] = probe["content_type"]
+        result["size_bytes"] = probe["size_bytes"]
+        result["status"] = probe["status"]
+        if probe["status"] == "active":
+            result["final_url"] = api_url
+            result["sources"] = ([{"url": api_url, "mime": "", "label": ""}]
+                                 + sources)
+            if probe["reason"]:
+                result["notes"].append(probe["reason"])
+            return result
+        result["notes"].append(
+            f"pixeldrain {api_url.split('/')[-1]} probed {probe['status']}: "
+            f"{probe['reason'] or probe['http_status']}")
+    result["status"] = "unknown"
+    result["notes"].append("no Pixeldrain mirror resolved to a live file")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # argon — _juicycodes payload decoder -> groovy.monster HLS master
 # ---------------------------------------------------------------------------
 
@@ -6837,6 +6988,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
+    (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
@@ -6868,6 +7020,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
     SERVICE_ARGON: unwrap_argon,
+    SERVICE_FILESDL: unwrap_filesdl,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

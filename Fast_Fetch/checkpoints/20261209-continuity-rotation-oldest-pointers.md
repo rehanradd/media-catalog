@@ -109,3 +109,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** harpalgeo Google sitemaps enumeration — `checkpoints/20261209-harpalgeo-google-sitemaps.md`.
 - **2026-12-09:** Host-priority table — `checkpoints/20261209-host-priority-table.md`.
 - **2026-12-09:** mzgserver bridge (.sbs host + vikingfile mirror) — `checkpoints/20261209-mzgserver-bridge.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — three oldest session entries
+
+The three oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the filesdl resolver session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-09:** Multimovies /download/ page parser + /api/auto_heal probe — `checkpoints/20261209-multimovies-download-parser.md`.
+- **2026-12-09:** argon _juicycodes decoder — `checkpoints/20261209-argon-juicycodes-decoder.md`.
+- **2026-12-09:** mzgserver /dl/ → Drive confirm+uuid — `checkpoints/20261209-mzgserver-dl-drive.md`.
