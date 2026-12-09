@@ -335,3 +335,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** lplaygo P.A.C.K.E.R. unpack — `checkpoints/20261209-lplaygo-packer-unpack.md`.
 - **2026-12-09:** linkszilla domain move — `checkpoints/20261209-linkszilla-domain-move.md`.
 - **2026-12-09:** vidxone server-list poll — `checkpoints/20261209-vidxone-server-list.md`.
+
+---
+
+# CONTINUITY.md rotation (2026-12-09) — two oldest session entries
+
+The two oldest session entries rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the ToonWorld4All .me re-add session (stacked onto photolinx tip c5d49069), to bring the index
+back under its 12,000-byte budget. Only two session entries remained in the list, so the usual three-at-a-time
+rotation was not possible.
+
+- **2026-12-09:** ToonWorld4All .me re-add — `checkpoints/20261209-toonworld4all-readd-live.md`.
+- **2026-12-09:** photolinx /action envelope — `checkpoints/20261209-photolinx-action-envelope.md`.
