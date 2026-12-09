@@ -740,3 +740,71 @@ internal const val PLAY_V2_TIMEOUT_MS: Long = 6_000L
  * download available", never a button that waits forever.
  */
 internal const val DOWNLOAD_PREPARE_TIMEOUT_MS: Long = 20_000L
+
+/**
+ * Season-scope prepare (Dec 2026): how many further episodes the
+ * season fallback probes after the next episode fails to verify.
+ * Four extra probes plus the next episode is five prepare calls at
+ * most, inside the same 20 s ceiling — cheap by construction, and
+ * enough to cover a whole short season (Peaky Blinders: 6 episodes
+ * a season). A long season (CID) proves itself on its first
+ * episodes; a season whose first five episodes all fail to verify
+ * still answers None honestly rather than probing hundreds of
+ * releases. The fallback never re-probes the next episode, and it
+ * never re-fetches the layout — the episode prints are already on
+ * the page.
+ */
+internal const val SEASON_PREPARE_MAX_PROBES: Int = 4
+
+/**
+ * Season-scope prepare (Dec 2026): the best keepable print of ONE
+ * episode the prepare may verify — the episode-scoped twin of the
+ * next-episode path in [downloadPreparePrint]. The picked band wins
+ * when the episode has a keepable print in it, else the episode's
+ * best keepable print. Null when the episode has nothing the viewer
+ * may take at all (no keepable print, or every print locked for a
+ * free viewer) — such an episode is skipped, never probed.
+ */
+internal fun seasonEpisodePreparePrint(
+    episode: EpisodeGroup,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+    band: String? = null,
+): RankedPrint? {
+    resolutionForBand(band)?.let { wanted ->
+        bestEpisodePrintForDownload(
+            episode.prints.filter { it.resolution == wanted },
+            premiumAccess,
+            freeQualityCap,
+        )?.let { return it }
+    }
+    return bestEpisodePrintForDownload(episode.prints, premiumAccess, freeQualityCap)
+}
+
+/**
+ * Season-scope prepare (Dec 2026): the fallback probe list — the
+ * season's episodes in order, each with the print the prepare would
+ * verify, skipping the next episode (already tried), packed-only
+ * episodes (their file is the season pack, not an episode file) and
+ * episodes with no keepable print. Capped at [maxProbes] so a long
+ * season never turns one prepare into hundreds of calls. Pure, so a
+ * test can pin the order, the skips and the cap without a repository.
+ * The caller passes the next episode's own season.
+ */
+internal fun seasonFallbackPrints(
+    season: SeasonGroup,
+    nextEpisode: Pair<Int, Int>,
+    premiumAccess: Boolean,
+    freeQualityCap: String,
+    band: String? = null,
+    maxProbes: Int = SEASON_PREPARE_MAX_PROBES,
+): List<Pair<Pair<Int, Int>, RankedPrint>> =
+    season.episodes.asSequence()
+        .filter { it.numberWithinSeason != nextEpisode.second }
+        .filter { !it.onlyPacked }
+        .mapNotNull { episode ->
+            seasonEpisodePreparePrint(episode, premiumAccess, freeQualityCap, band)
+                ?.let { print -> (season.number to episode.numberWithinSeason) to print }
+        }
+        .take(maxProbes)
+        .toList()
