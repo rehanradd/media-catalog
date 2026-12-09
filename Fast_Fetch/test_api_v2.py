@@ -2040,6 +2040,10 @@ class V2DownloadPrepareTests(V2WireFixture):
             "filename": "Dune Protocol 1080p.mp4",
             "stream_id": payload["qualities"][0]["stream_id"],
             "size_bytes": 294036824,
+            # App fix #1 (server half): every quality carries the
+            # per-URL headers the player must send for the file — {}
+            # here, because the DUNE-CDN fixture host needs none.
+            "http_headers": {},
         }])
         # The handle names the verified row, not the print: parsing it
         # back must land on the banked ledger id (minting twice can

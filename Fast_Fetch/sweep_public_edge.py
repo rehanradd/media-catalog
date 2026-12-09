@@ -45,6 +45,39 @@ OUR_HOSTS = {"localhost", "127.0.0.1", "www.w3.org", "img.youtube.com",
              "i.ytimg.com", "fonts.googleapis.com", "fonts.gstatic.com"}
 
 
+def _without_http_headers(body: str) -> str:
+    """A route body with every ``http_headers`` value removed.
+
+    App fix #1 (server half) deliberately publishes per-URL request
+    headers (``Referer`` / ``Origin``) whose VALUES name an upstream
+    page — the player cannot request a header-gated file without them,
+    and no client is sent to that page. The sweep's job is to catch
+    every OTHER upstream host, so the scan runs on the body with
+    exactly this one deliberate publication removed: a ``Referer``
+    naming ``embed.vidrift.net`` passes, while the same host named
+    anywhere else in the body still flags. A body that is not JSON
+    (an export file) is returned unchanged — exports carry no bundle
+    headers. Never raises: an unserialisable body scans as-is.
+    """
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return body
+
+    def _strip(obj):
+        if isinstance(obj, dict):
+            return {key: ({} if key == "http_headers" else _strip(value))
+                    for key, value in obj.items()}
+        if isinstance(obj, list):
+            return [_strip(value) for value in obj]
+        return obj
+
+    try:
+        return json.dumps(_strip(data))
+    except (TypeError, ValueError):
+        return body
+
+
 class Sweep:
     def __init__(self, public: int, operator: int):
         self.public = public
@@ -122,19 +155,26 @@ class Sweep:
     # ── the four questions every route gets asked ────────────────────────────
     def assert_clean(self, label: str, body: str) -> None:
         """The leak assertions, independent of transport: a live route body and a
-        pre-rendered export file get asked the exact same questions."""
-        for match in self.brand_re.finditer(body):
-            self.report(label, match.group(0), body)
-        for match in self.plain_re.finditer(body):
-            self.note_plain_word(label, match.group(0), body)
-        for match in re.finditer(r"https?://([A-Za-z0-9._-]+)", body):
+        pre-rendered export file get asked the exact same questions.
+
+        The scan runs on the body with the deliberately-published
+        ``http_headers`` values removed (see ``_without_http_headers``):
+        a Referer value is an upstream host the server means to publish,
+        and scanning it would flag the fix itself while hiding any real
+        leak beside it."""
+        scanned = _without_http_headers(body)
+        for match in self.brand_re.finditer(scanned):
+            self.report(label, match.group(0), scanned)
+        for match in self.plain_re.finditer(scanned):
+            self.note_plain_word(label, match.group(0), scanned)
+        for match in re.finditer(r"https?://([A-Za-z0-9._-]+)", scanned):
             host = match.group(1).lower()
             self.url_hosts.add(host)
             if host not in OUR_HOSTS and not host.startswith("127."):
                 self.flag(f"{label}: hands out upstream host {host}")
         import redact
         try:
-            keys = redact.provenance_keys(json.loads(body))
+            keys = redact.provenance_keys(json.loads(scanned))
         except (json.JSONDecodeError, ValueError):
             return
         if keys:

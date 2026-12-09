@@ -710,6 +710,16 @@ jobs:
       - name: 🧪 test_host_clearance.py
         run: python3 -S Fast_Fetch/test_host_clearance.py
 
+      # App fix #1, server half (per-URL headers): the header table
+      # (Referer/Origin per gated host, Cookie only with a live value),
+      # the `http_headers` on every link view (play candidates, tiers,
+      # download options), the download descriptor's embed lookup, and
+      # the provenance sweep's carve-out for the one deliberate
+      # publication. Offline, stdlib, in-memory/scratch fixtures,
+      # no network.
+      - name: 🧪 test_per_url_headers.py
+        run: python3 -S Fast_Fetch/test_per_url_headers.py
+
       # H4 R9 (resolver probes): the serve-time re-probe of an aging banked
       # row before it is 302'd — fresh rows serve unprobed, a verifying
       # probe refreshes the row, an endpoint-answered failure reads as a

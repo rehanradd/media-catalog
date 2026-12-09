@@ -58,6 +58,7 @@ import unicodedata
 import catalog_v2
 import did_you_mean
 import mood_search
+import per_url_headers
 import redact
 import release_descriptor
 import subtitle_tracks
@@ -1214,6 +1215,22 @@ def _link_view(row, evidence: dict | None, secret: str = "") -> dict:
         "score_range": tiers.score_range({"measured": measured_flag}),
         "last_evidence_at": measured.get("probed_at") if measured else link.get("last_evidence_at"),
         "probe_error": measured.get("error") if measured else None,
+        # App fix #1 (server half): the per-URL request headers the player
+        # must send for this copy's file (`Referer` / `Origin` / `Cookie`).
+        # `{}` when the copy's host needs none, so the key is present on
+        # every candidate and the app reads it unconditionally — and the
+        # same dict object rides `tiers[].link` (the ladder keeps the view
+        # itself, never a copy). Derived from the row's own embed page +
+        # service, never from a live resolve: no Cookie is ever present
+        # here (no live session value exists at bundle time), and the
+        # Referer names the embed page, never the file itself. Deliberate
+        # publication — the value names an upstream page — see
+        # `per_url_headers.py`; the same headers cover the link's subtitle
+        # tracks, which the app fetches with the active rendition's
+        # headers, so no per-track field is served.
+        "http_headers": per_url_headers.headers_for_link(
+            service=link.get("service"), embed_url=link.get("url"),
+            final_url=link.get("final_url")),
     }
     if str(link.get("service") or "").strip().lower() == "mega":
         # Client-side decrypt (mega): the only marker the app needs to know

@@ -52,6 +52,7 @@ import catalog_api
 import catalog_v2
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
 import panel_feed  # the operator's tuning knobs (candidate_cap)
+import per_url_headers
 import redact
 import release_descriptor
 import serve_verify
@@ -4404,6 +4405,37 @@ def _prepare_host_key(url):
     return host
 
 
+def _prepare_embed_rows(conn, ledger_ids):
+    """``{ledger_id: (service, source_url)}`` for a batch of ledger rows.
+
+    App fix #1 (server half): the download descriptor carries the same
+    per-URL ``http_headers`` the play candidates do, and the header rule
+    needs the SERVING row's embed page (its ``source_url``) beside the
+    resolved file URL — the row that actually served, which may be a
+    failover winner rather than the pressed copy. One SELECT for the
+    verified set, never per quality; an unreadable row is "unknown"
+    (``(None, None)`` — the header helper then answers ``{}``), never
+    an error, so a header lookup can never break a download answer.
+    """
+    out = {}
+    ids = sorted({int(ledger_id) for ledger_id in (ledger_ids or [])})
+    if not ids:
+        return out
+    try:
+        placeholders = ",".join("?" * len(ids))
+        rows = conn.execute(
+            "SELECT id, service, source_url FROM download_sources"
+            f" WHERE id IN ({placeholders})", tuple(ids)).fetchall()
+    except Exception:  # noqa: BLE001 — an unreadable embed is "unknown"
+        return out
+    for row in rows:
+        try:
+            out[int(row[0])] = (row[1], row[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
 #: Resolve failure reasons that name the HOST, not the file (Phase 2,
 #: 2026-12-08): the host answered wrong, refused, or never answered,
 #: so another copy on the same host in this call would fail the same
@@ -5125,6 +5157,14 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
             # finishes on its own thread (and banks what it proved).
             executor.shutdown(wait=False, cancel_futures=True)
     band_of_quality = {quality: band for quality, band, _c, _t in slots}
+    # App fix #1 (server half): the serving rows' embed pages, read once
+    # for the verified set — the download descriptor carries the same
+    # per-URL `http_headers` the play candidates do (the app's download
+    # descriptor parses the key), derived from the serving row's embed
+    # page and the resolved file URL it verified. A row with no readable
+    # embed serves `{}` — the download still works, exactly as before.
+    embed_by_ledger = _prepare_embed_rows(
+        conn, [value[0] for value in verified.values()])
     qualities = []
     for quality in sorted(verified,
                           key=lambda q: tiers.band_rank(band_of_quality.get(q, ""))):
@@ -5135,11 +5175,14 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
             size_value = None
         stream_id = (redact.mint_token(int(ledger_id), secret) if secret
                      else str(int(ledger_id)))
+        service, embed_url = embed_by_ledger.get(ledger_id, (None, None))
         qualities.append({
             "quality": quality,
             "filename": _prepare_filename(title, quality, mime, url),
             "stream_id": stream_id,
             "size_bytes": size_value,
+            "http_headers": per_url_headers.headers_for_link(
+                service=service, embed_url=embed_url, final_url=url),
         })
     echo_release = release_id
     if echo_release is None and print_ids:

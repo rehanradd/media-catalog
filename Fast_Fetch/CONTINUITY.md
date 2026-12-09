@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 355 session files (352 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 356 session files (353 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
 - **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
 - **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
 - **2026-12-09:** Multimovies /download/ page parser + /api/auto_heal probe — `checkpoints/20261209-multimovies-download-parser.md`.
