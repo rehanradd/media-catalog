@@ -94,6 +94,21 @@ def is_adult_content(text: str) -> bool:
 
 
 # --- HTTP Client & Google CDN Resolver ---
+def _hidden_input(html_text: str, name: str) -> str | None:
+    """Value of a hidden <input name="<name>">, either attribute order."""
+    m = re.search(
+        rf"""name=["']{re.escape(name)}["']\s+value=["']([^"']+)["']""",
+        html_text,
+    )
+    if m:
+        return m.group(1)
+    m = re.search(
+        rf"""value=["']([^"']+)["']\s+name=["']{re.escape(name)}["']""",
+        html_text,
+    )
+    return m.group(1) if m else None
+
+
 class MoviezGuruClient:
     """HTTP client with rate limiting and direct mzgserver -> Google Drive unwrap."""
 
@@ -138,6 +153,80 @@ class MoviezGuruClient:
         except Exception:
             return 0, url, "", {}
 
+    def get_text_capped(
+        self, url: str, referer: str = BASE_URL, timeout: float = 12.0,
+        cap: int = 65536,
+    ) -> tuple[int, str, str, dict]:
+        """GET returning at most ``cap`` bytes of body (status, final URL, text, headers).
+
+        Google Drive file bodies IGNORE the Range header and return the
+        full file (a probe read 940 MB into memory once) — so a
+        googleusercontent URL is NEVER fetched with the unbounded
+        ``get_text``. The usercontent warning page is ~2.5 KB of HTML, so
+        a 64 KB cap always holds the whole form and can never swallow a
+        file body.
+        """
+        self._rate_limit()
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Referer": referer,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        try:
+            with self.opener.open(req, timeout=timeout) as resp:
+                status = resp.status
+                final_url = resp.geturl()
+                content = resp.read(cap).decode("utf-8", errors="ignore")
+                headers = dict(resp.headers)
+                return status, final_url, content, headers
+        except urllib.error.HTTPError as e:
+            err_content = e.read(cap).decode("utf-8", errors="ignore") if e.fp else ""
+            return e.code, e.geturl(), err_content, dict(e.headers)
+        except Exception:
+            return 0, url, "", {}
+
+    def _drive_confirmed_url(self, gdrive_id: str, referer: str) -> str | None:
+        """Return the confirm+uuid download URL for a Drive file, or None.
+
+        For large files the plain usercontent ``download?id=...`` URL
+        answers the virus-scan warning page (200 text/html), NOT the file.
+        That page carries a ``download-form`` with hidden ``confirm=t`` and
+        ``uuid=<uuid>`` inputs; appending them gives the URL that serves
+        the file (live-proven 2026-12-09: capped Range GET on it returns
+        206 application/octet-stream with the EBML/Matroska magic). Small
+        files are served directly with no warning page, so a non-HTML
+        answer (or a form without both inputs) means "no confirm needed"
+        and this returns None — the caller keeps the plain URL.
+        """
+        uc_url = (
+            "https://drive.usercontent.google.com/download"
+            f"?id={gdrive_id}&export=download"
+        )
+        try:
+            status, _, html_text, headers = self.get_text_capped(
+                uc_url, referer=referer, timeout=12.0
+            )
+        except Exception:
+            return None
+        if status != 200 or not html_text:
+            return None
+        ctype = str(headers.get("Content-Type", "")).lower()
+        if "text/html" not in ctype:
+            return None
+        confirm = _hidden_input(html_text, "confirm")
+        uuid = _hidden_input(html_text, "uuid")
+        if not confirm or not uuid:
+            return None
+        file_id = _hidden_input(html_text, "id") or gdrive_id
+        return (
+            "https://drive.usercontent.google.com/download"
+            f"?id={file_id}&export=download&confirm={confirm}&uuid={uuid}"
+        )
+
     def get_json(
         self, url: str, referer: str = BASE_URL, timeout: float = 15.0
     ) -> tuple[int, any, dict]:
@@ -157,6 +246,9 @@ class MoviezGuruClient:
         2. GET /dl/<TOKEN> on the SAME host the file page landed on -> follow
            redirect to drive.usercontent.google.com
         3. Extract Google Drive file ID
+        4. Resolve the Drive virus-scan warning page (capped read) into the
+           confirm+uuid download URL — the plain usercontent URL serves the
+           warning page, not the file. Small files skip step 4 (no warning).
         The bridge host rotates TLDs (live: .sbs, 2026-12-09; the old .shop
         front is gone from live posts), so the /dl/ base is derived from the
         fetched final URL, never hardcoded. The download page also carries a
@@ -201,13 +293,25 @@ class MoviezGuruClient:
                 g_m = re.search(r"""[?&]id=([A-Za-z0-9_-]{20,})""", redirect_url)
                 if g_m:
                     gdrive_id = g_m.group(1)
+                    # The plain usercontent URL is the warning page for
+                    # large files; the confirm+uuid URL is the real file
+                    # (live-proven 206 Matroska). It is minted per play —
+                    # never banked beyond this row — and re-minted next
+                    # time because the uuid is per-request.
+                    confirmed = self._drive_confirmed_url(
+                        gdrive_id, referer=final_url
+                    )
+                    direct_url = (
+                        confirmed
+                        or f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download"
+                    )
                     sources.append(
                         {
                             "source_name": "⚡ Google CDN 10Gbps Direct",
                             "service": "google_drive",
                             "resource_id": gdrive_id,
-                            "source_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
-                            "final_url": f"https://drive.usercontent.google.com/download?id={gdrive_id}&export=download",
+                            "source_url": direct_url,
+                            "final_url": direct_url,
                             "is_temporary": 0,
                         }
                     )

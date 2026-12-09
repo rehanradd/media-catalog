@@ -335,15 +335,26 @@ class TestUnwrapMzgserver(unittest.TestCase):
     drive.usercontent.google.com/download?id=<id>.
     """
 
-    def _client(self, pages):
+    def _client(self, pages, capped=None):
         class FakeClient(import_moviezguru.MoviezGuruClient):
             def __init__(self):
                 self.requested = []
+                self.capped_requested = []
                 self._pages = pages
+                self._capped = capped or {}
 
             def get_text(self, url, referer=None, timeout=12.0):
                 self.requested.append(url)
                 return self._pages[url]
+
+            def get_text_capped(self, url, referer=None, timeout=12.0,
+                                cap=65536):
+                # Default: the file is served directly (small file, no
+                # warning page), so the plain usercontent URL stands.
+                self.capped_requested.append((url, cap))
+                if url in self._capped:
+                    return self._capped[url]
+                return 200, url, "", {"Content-Type": "application/octet-stream"}
 
         return FakeClient()
 
@@ -433,6 +444,126 @@ class TestUnwrapMzgserver(unittest.TestCase):
         self.assertEqual(
             client.unwrap_mzgserver("https://mzgserver.sbs/file/7TADevk9dFnb0uh"), []
         )
+
+
+class TestUnwrapMzgserverDlDrive(unittest.TestCase):
+    """Drive confirm+uuid step (re-verify §2.2 / Lane D, live 2026-12-09).
+
+    The plain usercontent URL answers the virus-scan warning page
+    (200 text/html, ~2.5 KB) for large files, NOT the file. The page's
+    download-form carries hidden confirm=t + uuid inputs; the confirmed
+    URL serves the file (capped Range GET: 206, EBML/Matroska magic).
+    The warning page is read with a capped fetch only — a googleusercontent
+    URL must never be read unbounded (Range is ignored, full body streams).
+    Fixture uuid/ids are expired probe values, kept only as parse fixtures.
+    """
+
+    WARN_HTML = (
+        '<html><body><form id="download-form" '
+        'action="https://drive.usercontent.google.com/download">'
+        '<input type="hidden" name="id" '
+        'value="17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ">'
+        '<input type="hidden" name="confirm" value="t">'
+        '<input type="hidden" name="uuid" '
+        'value="8ae86ddd-d40e-480b-a82d-d6db5c4c9a7e">'
+        "</form></body></html>"
+    )
+
+    def _client(self, pages, capped):
+        outer = TestUnwrapMzgserver()
+        return outer._client(pages, capped=capped)
+
+    def _chain(self, hex32, gdrive, warn_html=None, warn_ctype="text/html"):
+        pages = {
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh": (
+                200,
+                f"https://mzgserver.sbs/download/?id={hex32}",
+                f'<a href="../dl/{hex32}">Drive Download</a> '
+                '<a href="https://vikingfile.com/f/G4WM5Yeow2">VikingFile</a>',
+                {},
+            ),
+            f"https://mzgserver.sbs/dl/{hex32}": (
+                200,
+                f"https://drive.usercontent.google.com/download?id={gdrive}&export=download",
+                "",
+                {},
+            ),
+        }
+        uc = (
+            "https://drive.usercontent.google.com/download"
+            f"?id={gdrive}&export=download"
+        )
+        capped = {}
+        if warn_html is not None:
+            capped[uc] = (200, uc, warn_html, {"Content-Type": warn_ctype})
+        return pages, capped
+
+    def test_confirmed_url_is_the_first_drive_row(self):
+        hex32 = "53ef716a69c49edc77411b4d756cebb1"
+        gdrive = "17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ"
+        pages, capped = self._chain(hex32, gdrive, warn_html=self.WARN_HTML)
+        client = self._client(pages, capped)
+        sources = client.unwrap_mzgserver(
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh"
+        )
+        self.assertEqual(
+            sources[0]["final_url"],
+            "https://drive.usercontent.google.com/download"
+            "?id=17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ&export=download"
+            "&confirm=t&uuid=8ae86ddd-d40e-480b-a82d-d6db5c4c9a7e",
+        )
+        self.assertEqual(sources[0]["service"], "google_drive")
+        # The warning page was fetched capped, never unbounded.
+        self.assertEqual(len(client.capped_requested), 1)
+        url, cap = client.capped_requested[0]
+        self.assertIn("drive.usercontent.google.com", url)
+        self.assertLessEqual(cap, 65536)
+        self.assertNotIn(url, client.requested)
+        # vikingfile row still last.
+        self.assertEqual(sources[-1]["service"], "vikingfile")
+
+    def test_no_warning_page_keeps_plain_url(self):
+        # Small file: usercontent serves the file directly (non-HTML).
+        hex32 = "53ef716a69c49edc77411b4d756cebb1"
+        gdrive = "17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ"
+        pages, capped = self._chain(
+            hex32, gdrive, warn_html="",
+            warn_ctype="application/octet-stream",
+        )
+        client = self._client(pages, capped)
+        sources = client.unwrap_mzgserver(
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh"
+        )
+        self.assertEqual(
+            sources[0]["final_url"],
+            "https://drive.usercontent.google.com/download"
+            "?id=17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ&export=download",
+        )
+
+    def test_warning_without_uuid_falls_back_to_plain_url(self):
+        hex32 = "53ef716a69c49edc77411b4d756cebb1"
+        gdrive = "17VLajHmoJuCrNdVxTCedppzuAnGIeUfQ"
+        html = (
+            '<html><body><form id="download-form">'
+            '<input type="hidden" name="confirm" value="t">'
+            "</form></body></html>"
+        )
+        pages, capped = self._chain(hex32, gdrive, warn_html=html)
+        client = self._client(pages, capped)
+        sources = client.unwrap_mzgserver(
+            "https://mzgserver.sbs/file/7TADevk9dFnb0uh"
+        )
+        self.assertNotIn("confirm=", sources[0]["final_url"])
+        self.assertIn("download?id=", sources[0]["final_url"])
+
+    def test_hidden_input_accepts_either_attribute_order(self):
+        html = (
+            '<input type="hidden" value="t" name="confirm">'
+            '<input type="hidden" value="u-u-i-d" name="uuid">'
+        )
+        self.assertEqual(import_moviezguru._hidden_input(html, "confirm"), "t")
+        self.assertEqual(import_moviezguru._hidden_input(html, "uuid"), "u-u-i-d")
+        self.assertIsNone(import_moviezguru._hidden_input(html, "id"))
 
 
 if __name__ == "__main__":
