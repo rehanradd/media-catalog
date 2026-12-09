@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backfill_hubcdn as bh
 
 CLOUD = "https://hubcdn.io/cloud/{}"
+FILE = "https://hubcdn.club/file/{}"
 R2 = "https://pub-x123.r2.dev/{}"
 GOOGLE = "https://video-downloads.googleusercontent.com/{}"
 
@@ -61,6 +62,8 @@ FIXTURE = [
      "active", 0, None, None, None, None, None, None, None, None),
     (11, "hubcdn", CLOUD.format("KKK"), CLOUD.format("KKK"),
      "active", 0, None, None, None, None, None, None, None, None),
+    (12, "hubcdn", FILE.format("LLL"), FILE.format("LLL"),
+     "active", 0, None, None, None, None, None, None, None, None),
 ]
 
 
@@ -90,6 +93,9 @@ def fake_unwrap(url, timeout=8):
         return {"ok": True,
                 "r2_url": "https://pub-5703108c07374cf4bf82a6a6e2041364.r2.dev/k",
                 "google_url": GOOGLE.format("k")}
+    if key == "LLL":
+        return {"ok": True, "r2_url": R2.format("l"),
+                "google_url": GOOGLE.format("l")}
     raise AssertionError(f"unexpected unwrap of {url}")
 
 
@@ -141,7 +147,7 @@ class BackfillHubcdnTests(unittest.TestCase):
         stats = bh.backfill(self.db, apply=False, delay=0.0,
                             unwrap=counting_unwrap, probe=fake_probe)
         self.assertEqual(calls, [])
-        self.assertEqual(stats["scanned"], 8)  # rows 1, 2, 3, 4, 8, 9, 10, 11
+        self.assertEqual(stats["scanned"], 9)  # rows 1, 2, 3, 4, 8, 9, 10, 11, 12
         self.assertEqual(stats["rewritten"], 0)
         self.assertEqual(stats["skipped_direct"], 1)  # row 5 only
         self.assertEqual(self.row(1)["final_url"], CLOUD.format("AAA"))
@@ -150,7 +156,7 @@ class BackfillHubcdnTests(unittest.TestCase):
         stats = bh.backfill(self.db, apply=True, delay=0.0,
                             unwrap=fake_unwrap, probe=fake_probe)
         self.assertEqual(stats, {
-            "scanned": 8, "rewritten": 3, "google_only": 1,
+            "scanned": 9, "rewritten": 4, "google_only": 1,
             "unwrap_failed": 2, "probe_failed": 1, "preparing": 1,
             "skipped_direct": 1, "projection_mirrored": 0})
         first = self.row(1)
@@ -171,6 +177,12 @@ class BackfillHubcdnTests(unittest.TestCase):
             eleventh["final_url"],
             "https://pub-5703108c07374cf4bf82a6a6e2041364.r2.dev/k")
         self.assertEqual(eleventh["is_temporary"], 0)
+        # Row 12 is a hubcdn.club/file bridge: selected by the extended
+        # LIKE arms and cracked the same way; its bucket (pub-x123) is
+        # unproven, so it banks temporary.
+        twelfth = self.row(12)
+        self.assertEqual(twelfth["final_url"], R2.format("l"))
+        self.assertEqual(twelfth["is_temporary"], 1)
 
     def test_apply_banks_fresh_bucket_temporary_and_proven_permanent(self):
         bh.backfill(self.db, apply=True, delay=0.0,

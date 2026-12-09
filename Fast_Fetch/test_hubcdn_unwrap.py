@@ -16,6 +16,7 @@ they go red.
 """
 from __future__ import annotations
 
+import base64
 import re
 import sys
 import unittest
@@ -83,6 +84,15 @@ class BridgeRecognitionTests(unittest.TestCase):
     def test_hubcdn_cloud_page_is_a_bridge(self):
         self.assertTrue(fast_fetch.is_bridge_url("https://hubcdn.io/cloud/abc123"))
 
+    def test_hubcdn_club_and_wiki_file_pages_are_bridges(self):
+        # The second gateway front: a cached hubcdn.club/file final_url
+        # must refresh, never serve as a stream.
+        for url in ("https://hubcdn.club/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+                    "https://hubcdn.wiki/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+                    "https://hubcdn.club/dl/?link=https://pub-abc.r2.dev/x"):
+            with self.subTest(url=url):
+                self.assertTrue(fast_fetch.is_bridge_url(url))
+
     def test_hubcdn_cloud_page_with_query_is_a_bridge(self):
         self.assertTrue(fast_fetch.is_bridge_url("https://hubcdn.io/cloud/abc?x=1"))
 
@@ -110,6 +120,97 @@ class PagePredicateTests(unittest.TestCase):
         self.assertTrue(hc.is_hubcdn_cloud_page("https://hubcdn.io/cloud/abc"))
         self.assertFalse(hc.is_hubcdn_cloud_page("https://hubcdn.io/file/abc"))
         self.assertFalse(hc.is_hubcdn_cloud_page("https://hubcdn.io/"))
+
+    def test_file_page_is_the_club_and_wiki_front_shape(self):
+        self.assertTrue(hc.is_hubcdn_file_page(
+            "https://hubcdn.club/file/hrlJxEiYfHSeA43BmcPbN46LZ"))
+        self.assertTrue(hc.is_hubcdn_file_page(
+            "https://hubcdn.wiki/file/hrlJxEiYfHSeA43BmcPbN46LZ"))
+        self.assertTrue(hc.is_hubcdn_file_page(
+            "https://www.hubcdn.club/file/abc"))
+
+    def test_file_page_predicate_refuses_the_cloud_host_and_other_paths(self):
+        # hubcdn.io/file/<id> has no chain: the unwrap tests refuse it
+        # even when hops would succeed, and this predicate must not
+        # reopen it. /dl/ is the decode's redirect target, not a page.
+        for url in ("https://hubcdn.io/file/abc",
+                    "https://hubcdn.club/",
+                    "https://hubcdn.club/dl/",
+                    "https://hubcdn.wiki/dl/?link=https://pub-abc.r2.dev/x",
+                    "https://example.com/file/abc",
+                    "https://hubcdn.club.evil.cn/file/abc"):
+            with self.subTest(url=url):
+                self.assertFalse(hc.is_hubcdn_file_page(url))
+
+
+def _inventoryidea_shell(link_url: str,
+                         base: str = "https://hubcdn.club/dl/") -> str:
+    """A hubcdn.wiki redirect shell, built the way the live page is.
+
+    ``?r=<seg1>/<seg2>`` with URL-safe base64, padding stripped — the
+    first segment decodes to the ``/dl/`` base, the second to
+    ``link=<file URL>``. Synthetic values only: no live token or file
+    URL is stored in this file.
+    """
+    def _seg(text: str) -> str:
+        return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+    r_value = f"{_seg(base)}/{_seg('link=' + link_url)}"
+    return ('<html><head><title>Redirecting ..</title></head><body>'
+            '<p>Redirecting ..</p>'
+            f'<a href="https://inventoryidea.com/?r={r_value}">'
+            'Click here if you are not redirected</a></body></html>')
+
+
+class InventoryideaTests(unittest.TestCase):
+    """The hubcdn.club/wiki redirect shell's ?r= mint (2026-12-09)."""
+
+    def test_decode_yields_the_r2_file(self):
+        self.assertEqual(
+            hc.hubcdn_inventoryidea_url(_inventoryidea_shell(R2_ASSET)),
+            R2_ASSET)
+
+    def test_decode_accepts_padded_segments(self):
+        # Padding is optional on the wire; a padded ?r= must decode too.
+        def _seg(text: str) -> str:
+            return base64.urlsafe_b64encode(text.encode()).decode()
+
+        r_value = (f"{_seg('https://hubcdn.club/dl/')}/"
+                   f"{_seg('link=' + R2_ASSET)}")
+        page = (f'<html><body><a href="https://inventoryidea.com/?r='
+                f'{r_value}">x</a></body></html>')
+        self.assertEqual(hc.hubcdn_inventoryidea_url(page), R2_ASSET)
+
+    def test_decode_refuses_a_non_r2_link(self):
+        # The mint is trusted only as a public R2 stream: a link to any
+        # other host buys nothing, even when the base64 is well-formed.
+        for hostile in ("https://example.com/movie.mkv",
+                        "https://video-downloads.googleusercontent.com/x",
+                        "https://gofile.io/d/FAKE"):
+            with self.subTest(hostile=hostile):
+                self.assertIsNone(
+                    hc.hubcdn_inventoryidea_url(_inventoryidea_shell(hostile)))
+
+    def test_decode_refuses_r2_lookalikes(self):
+        for hostile in ("https://pub-abc.r2.dev.evil.cn/y.mkv",
+                        "https://abc.r2.dev/a.mkv"):
+            with self.subTest(hostile=hostile):
+                self.assertIsNone(
+                    hc.hubcdn_inventoryidea_url(_inventoryidea_shell(hostile)))
+
+    def test_decode_returns_none_without_a_param_or_with_bad_base64(self):
+        self.assertIsNone(hc.hubcdn_inventoryidea_url(
+            "<html><body>No redirect here</body></html>"))
+        self.assertIsNone(hc.hubcdn_inventoryidea_url(""))
+        self.assertIsNone(hc.hubcdn_inventoryidea_url(
+            '<a href="https://inventoryidea.com/?r=!!!/@@@">x</a>'))
+        # A well-formed ?r= whose second segment carries no link=.
+        def _seg(text: str) -> str:
+            return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+        page = ('<a href="https://inventoryidea.com/?r='
+                f"{_seg('https://hubcdn.club/dl/')}/{_seg('nothing here')}\">x</a>")
+        self.assertIsNone(hc.hubcdn_inventoryidea_url(page))
 
 
 class TrustGateTests(unittest.TestCase):
@@ -273,6 +374,63 @@ class UnwrapTests(unittest.TestCase):
         self.assertEqual(res["error"], "not_a_hubcdn_cloud_page")
         self.assertFalse(res["ok"])
 
+    def test_club_file_page_decodes_to_the_r2_asset(self):
+        # The hdhub4u front (measured live 2026-12-09): hubcdn.club/file
+        # 302s to hubcdn.wiki, whose shell decodes to the public R2
+        # file. No l.php hop is involved — the decode IS the mint — so
+        # the hop recorder must stay untouched.
+        page = _inventoryidea_shell(R2_ASSET)
+        recorder = HopRecorder({})
+        res = fast_fetch.unwrap_hubcdn(
+            "https://hubcdn.club/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+            _fetch=lambda u: (page, ""), _hop=recorder,
+            _pacer=fast_fetch.HubcdnPacer(sleep=lambda s: None))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["r2_url"], R2_ASSET)
+        self.assertEqual(res["r2_bucket"], "abc123")
+        self.assertIsNone(res["google_url"])
+        self.assertEqual(recorder.urls, [])
+
+    def test_wiki_file_page_decodes_the_same_way(self):
+        page = _inventoryidea_shell(R2_ASSET)
+        res = fast_fetch.unwrap_hubcdn(
+            "https://hubcdn.wiki/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+            _fetch=lambda u: (page, ""), _hop=HopRecorder({}),
+            _pacer=fast_fetch.HubcdnPacer(sleep=lambda s: None))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["r2_url"], R2_ASSET)
+
+    def test_buttonless_cloud_page_with_a_redirect_mint_decodes(self):
+        # The decode is a page shape, not an input shape: a cloud page
+        # carrying ?r= instead of buttons decodes the same way.
+        page = _inventoryidea_shell(R2_ASSET)
+        res = fast_fetch.unwrap_hubcdn(
+            "https://hubcdn.io/cloud/abc",
+            _fetch=lambda u: (page, ""), _hop=HopRecorder({}),
+            _pacer=fast_fetch.HubcdnPacer(sleep=lambda s: None))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["r2_url"], R2_ASSET)
+
+    def test_file_page_without_a_mint_reports_no_buttons(self):
+        res = fast_fetch.unwrap_hubcdn(
+            "https://hubcdn.club/file/abc",
+            _fetch=lambda u: ("<html><body>Redirecting ..</body></html>", ""),
+            _hop=HopRecorder({}),
+            _pacer=fast_fetch.HubcdnPacer(sleep=lambda s: None))
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(res["error"], "no_dl_trigger_buttons")
+
+    def test_file_page_with_a_hostile_mint_reports_no_buttons(self):
+        # A ?r= that decodes to a non-R2 link is refused by the
+        # classifier, so the page has no mint and no buttons.
+        page = _inventoryidea_shell("https://example.com/movie.mkv")
+        res = fast_fetch.unwrap_hubcdn(
+            "https://hubcdn.club/file/abc",
+            _fetch=lambda u: (page, ""), _hop=HopRecorder({}),
+            _pacer=fast_fetch.HubcdnPacer(sleep=lambda s: None))
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(res["error"], "no_dl_trigger_buttons")
+
     def test_buttonless_page_reports_no_buttons(self):
         res, _rec = self.unwrap(happy_hops(), buttons=[])
         self.assertEqual(res["error"], "no_dl_trigger_buttons")
@@ -351,6 +509,21 @@ class BucketTests(unittest.TestCase):
         self.assertFalse(hc.hubcdn_r2_bucket_is_proven(FRESH_R2))
         self.assertFalse(hc.hubcdn_r2_bucket_is_proven(R2_ASSET))
         self.assertFalse(hc.hubcdn_r2_bucket_is_proven(GOOGLE_ASSET))
+
+    def test_the_rotating_r2_bucket_is_not_proven(self):
+        # Rotation handling (exhaustive trace §1.4 + §4 item 22): the
+        # hubcdn.club/wiki mint on 2026-12-09 uses bucket
+        # 49bc80d5bfe4414dade93b4212e38c77 — a different bucket from the
+        # hdtvb cf_route one, on the same day. One Range probe proves a
+        # bucket readable now, not permanent: it banks temporary until
+        # a lane measures it proven and adds it to the set with the
+        # measurement note. This test is the tripwire for that addition.
+        rotating = ("https://pub-49bc80d5bfe4414dade93b4212e38c77.r2.dev/"
+                    "20f2a8f93631e2bc39acde5af7534a92")
+        self.assertEqual(
+            hc.hubcdn_r2_bucket(rotating), "49bc80d5bfe4414dade93b4212e38c77")
+        self.assertFalse(hc.hubcdn_r2_bucket_is_proven(rotating))
+        self.assertFalse(fast_fetch.hubcdn_r2_is_permanent(rotating))
 
     def test_permanence_verdict_follows_the_bucket(self):
         self.assertTrue(fast_fetch.hubcdn_r2_is_permanent(PROVEN_R2))

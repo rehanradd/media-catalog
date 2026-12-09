@@ -5473,6 +5473,13 @@ def is_bridge_url(url: str) -> bool:
         # byte endpoint. host_classifier._HOST_TABLE calls every hubcdn.io
         # URL a bridge; this function must not disagree with the authority.
         return True
+    if host in ("hubcdn.club", "hubcdn.wiki") or host.endswith(
+            (".hubcdn.club", ".hubcdn.wiki")):
+        # The same gateway's other fronts (measured live 2026-12-09):
+        # `/file/<id>` is the redirect shell `unwrap_hubcdn` decodes,
+        # `/dl/` is its redirect target — neither serves bytes, so every
+        # URL on either host is a bridge, as the authority table says.
+        return True
     return any(marker in host for marker in _BRIDGE_HOST_MARKERS)
 
 
@@ -6255,7 +6262,20 @@ def _hubcdn_hop(url: str, headers: dict, timeout: int) -> tuple:
 
 def unwrap_hubcdn(cloud_url: str, timeout: int = 8, *, _fetch=None,
                   _hop=None, clearance=None, _pacer=None) -> dict:
-    """Unwrap a ``hubcdn.io/cloud/<id>`` gateway page to its direct assets.
+    """Unwrap a HubCDN gateway page to its direct assets.
+
+    Two gateway shapes (same result dict). ``hubcdn.io/cloud/<id>`` is
+    the button page: 8 buttons for 4 distinct ``l.php`` hrefs, one per
+    route param (plain = Google Drive, ``cf_route`` = public R2,
+    ``go_route`` = Gofile, ``tg_route`` = Telegram — measured live
+    2026-12-09, exhaustive trace §1.1.2 lane C §2.3: each distinct href
+    is hopped once and the role is judged by the hop's Location, never
+    by the button's label, so the route map needs no special case).
+    ``hubcdn.club/file/<id>`` (302s to the same path on hubcdn.wiki)
+    is the redirect shell: no buttons, its ``inventoryidea.com/?r=``
+    decodes to the public R2 file (measured live 2026-12-09, lane E
+    §1.2 + §6). The R2 bucket rotates per file and is minted fresh
+    from the page on every press — never hardcoded, never cached.
 
     Returns ``{ok, r2_url, google_url, gofile_url, telegram_url,
     r2_bucket, title, size_str}`` plus ``error`` on any failure.
@@ -6310,7 +6330,8 @@ def unwrap_hubcdn(cloud_url: str, timeout: int = 8, *, _fetch=None,
     if _hc is None:
         out["error"] = "host_authority_absent"
         return out
-    if not _hc.is_hubcdn_cloud_page(cloud_url):
+    if not (_hc.is_hubcdn_cloud_page(cloud_url)
+            or _hc.is_hubcdn_file_page(cloud_url)):
         out["error"] = "not_a_hubcdn_cloud_page"
         return out
 
@@ -6333,6 +6354,21 @@ def unwrap_hubcdn(cloud_url: str, timeout: int = 8, *, _fetch=None,
 
     buttons = _hc.hubcdn_page_buttons(page)
     if not buttons:
+        # Third gateway shape (measured live 2026-12-09, exhaustive
+        # trace lane E §1.2): the hubcdn.club/wiki redirect shell has no
+        # buttons — its inventoryidea ?r= decodes to the public R2 file.
+        # The decode is the mint (fresh per press, bucket rotates), and
+        # the classifier already refused any non-R2 link inside it, so
+        # the decoded URL is banked as the stream copy directly.
+        minted_r2 = _hc.hubcdn_inventoryidea_url(page)
+        if minted_r2:
+            out["r2_url"] = minted_r2
+            try:
+                out["r2_bucket"] = _hc.hubcdn_r2_bucket(minted_r2)
+            except Exception:  # noqa: BLE001 — an unparsed bucket is None
+                out["r2_bucket"] = None
+            out["ok"] = True
+            return out
         # Second gateway shape (measured live 2026-11-20): a "Preparing
         # Download" countdown page whose asset lives on filesdl, not on
         # R2/Google. Name it, with its target as evidence — a generic
@@ -12336,7 +12372,11 @@ def resolve_live_source(source_id: int, *, v2: bool = False,
                                 except (TypeError, ValueError):
                                     _hubcloud_signed_ttl = None
             elif (service == "hubcdn" or "hubcdn.io/cloud" in source_u.lower()
-                  or "hubcdn.io/cloud" in cached_u.lower()):
+                  or "hubcdn.io/cloud" in cached_u.lower()
+                  or "hubcdn.club/file" in source_u.lower()
+                  or "hubcdn.club/file" in cached_u.lower()
+                  or "hubcdn.wiki/file" in source_u.lower()
+                  or "hubcdn.wiki/file" in cached_u.lower()):
                 _unwrap_branch_taken = True
                 res = unwrap_hubcdn(hoster_input("hubcdn"), clearance=_clearance)
                 if res.get("ok"):

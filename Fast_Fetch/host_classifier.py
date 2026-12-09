@@ -74,6 +74,7 @@ prepares headers, it never fetches.
 
 from __future__ import annotations
 
+import base64
 import html
 import re
 import urllib.parse
@@ -188,6 +189,15 @@ _HOST_TABLE: Tuple[Tuple[str, str, str], ...] = (
     # gets the strict dotted marker — not the bare-label treatment the
     # documented TLD-rotating families get.
     ("hubcdn.io", CATEGORY_BRIDGE, "hubcdn"),
+    # hubcdn.club / hubcdn.wiki are the SAME gateway's other fronts
+    # (measured live 2026-12-09, exhaustive trace §1.1.2 + lane E §1.2:
+    # hdhub4u posts link hubcdn.club/file/<id>, which 302s to
+    # hubcdn.wiki/file/<id> — a redirect shell, not a cloud page — whose
+    # inventoryidea ?r= decodes to the public R2 file). Same strict
+    # dotted marker: the front moved once (club -> wiki), the label
+    # never rotates, and no other path on either host serves bytes.
+    ("hubcdn.club", CATEGORY_BRIDGE, "hubcdn"),
+    ("hubcdn.wiki", CATEGORY_BRIDGE, "hubcdn"),
     # download.bbupload.to is the bbupload file-page host: a stable
     # registered domain (every catalog row uses it, no TLD rotation
     # proven), so it gets the strict dotted marker — the bridge page
@@ -335,6 +345,13 @@ _HUBCDN_R2_SHAPE = re.compile(r"^pub-[a-z0-9_-]+\.r2\.dev$", re.I)
 #: The Google Cloud front that serves GCS objects as bytes at full speed.
 _HUBCDN_GOOGLE_HOST = "video-downloads.googleusercontent.com"
 
+#: The redirect shell's mint: ``inventoryidea.com/?r=<seg1>/<seg2>`` —
+#: two URL-safe base64 segments (padding optional on the wire). The
+#: pattern stops at the first quote/space so a trailing query or HTML
+#: attribute cannot smuggle a longer value in.
+_HUBCDN_INVENTORYIDEA_RE = re.compile(
+    r"""inventoryidea\.com/\?r=([A-Za-z0-9_\-=]+)/([A-Za-z0-9_\-=]+)""", re.I)
+
 
 def is_hubcdn_cloud_page(url: str) -> bool:
     """True for a hubcdn gateway page — a bridge, never a playable address."""
@@ -342,6 +359,29 @@ def is_hubcdn_cloud_page(url: str) -> bool:
     if not (host == "hubcdn.io" or host.endswith(".hubcdn.io")):
         return False
     return HUBCDN_CLOUD_PATH in (urllib.parse.urlsplit(str(url or "")).path or "")
+
+
+#: The second gateway front's page shape: ``hubcdn.club/file/<id>``
+#: (302s to the same path on hubcdn.wiki). It is NOT a cloud page — it
+#: carries no ``dl-trigger`` buttons — so it gets its own predicate:
+#: widening ``is_hubcdn_cloud_page`` to ``/file/`` would also admit
+#: ``hubcdn.io/file/<id>``, which the unwrap tests deliberately refuse
+#: (a hubcdn row on /file/ must never be walked as if it were a cloud
+#: page). Only the club/wiki fronts have a /file/ chain.
+HUBCDN_FILE_PATH = "/file/"
+HUBCDN_FILE_HOSTS = ("hubcdn.club", "hubcdn.wiki")
+
+
+def is_hubcdn_file_page(url: str) -> bool:
+    """True for a hubcdn.club / hubcdn.wiki file page — a bridge whose
+    asset is minted by the inventoryidea decode, never a playable
+    address. False for hubcdn.io/file/<id> (no chain there) and for
+    any other path on the club/wiki fronts."""
+    host = _hostname(url)
+    if not (host in HUBCDN_FILE_HOSTS
+            or host.endswith(tuple("." + h for h in HUBCDN_FILE_HOSTS))):
+        return False
+    return HUBCDN_FILE_PATH in (urllib.parse.urlsplit(str(url or "")).path or "")
 
 
 def hubcdn_asset_role(location: str) -> Optional[str]:
@@ -463,6 +503,39 @@ def hubcdn_preparing_target(html: str) -> Optional[str]:
         return None
     target = _html_unescape(match.group(1)).strip()
     return target or None
+
+
+def hubcdn_inventoryidea_url(html_text: str) -> Optional[str]:
+    """The R2 file a hubcdn.club/wiki redirect shell mints, or None.
+
+    The shell page (measured live 2026-12-09, exhaustive trace lane E
+    §1.2 + §6) holds ``inventoryidea.com/?r=<seg1>/<seg2>``: two
+    URL-safe base64 segments, the first decoding to the ``/dl/`` base
+    (``https://hubcdn.club/dl/``), the second to
+    ``link=https://pub-<bucket>.r2.dev/<hex>``. The segments are joined
+    after decoding and the ``link=`` value is extracted — the bucket
+    ROTATES per file (``pub-49bc80d5…`` here, ``pub-5703108c…`` on the
+    hdtvb cf_route), so the URL is always minted fresh from the page,
+    never hardcoded and never cached. The mint is trusted only when
+    :func:`hubcdn_asset_role` calls it a stream (public R2 bucket):
+    a ``link=`` to any other host buys nothing, and bad base64 decodes
+    to nothing at all.
+    """
+    match = _HUBCDN_INVENTORYIDEA_RE.search(str(html_text or ""))
+    if not match:
+        return None
+    try:
+        decoded = []
+        for segment in match.groups():
+            padded = segment + "=" * (-len(segment) % 4)
+            decoded.append(base64.urlsafe_b64decode(padded).decode("utf-8"))
+    except Exception:
+        return None
+    link_m = re.search(r"""link=(https?://[^\s"'<>]+)""", "".join(decoded))
+    if not link_m:
+        return None
+    url = link_m.group(1).strip()
+    return url if hubcdn_asset_role(url) == "stream" else None
 
 
 def hubcdn_resolve_href(href: str, base: str = HUBCDN_BASE) -> str:

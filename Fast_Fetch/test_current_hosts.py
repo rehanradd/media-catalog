@@ -71,6 +71,7 @@ measured live capture (/tmp/warp-vb-resolve2.json, Oracle VM).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -1213,6 +1214,23 @@ def _hc_fetch(hops=None, page=HC_PAGE, status=200):
     return StubFetch(mapping)
 
 
+HC_FILE = "https://hubcdn.club/file/fixture-token-480p"
+
+
+def _hc_file_shell(link_url):
+    """A hubcdn.wiki redirect shell, built the way the live page is:
+    ``?r=<seg1>/<seg2>``, URL-safe base64, padding stripped — the first
+    segment decodes to the ``/dl/`` base, the second to ``link=<file>``.
+    Synthetic values only."""
+    def _seg(text):
+        return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+    r_value = f"{_seg('https://hubcdn.club/dl/')}/{_seg('link=' + link_url)}"
+    return ('<html><head><title>Redirecting ..</title></head><body>'
+            f'<a href="https://inventoryidea.com/?r={r_value}">x</a>'
+            '</body></html>')
+
+
 def _hc_unwrap(fetch, cloud=HC_CLOUD):
     return current_hosts._unwrap_hubcdn(cloud, fetch, sleep=lambda s: None)
 
@@ -1300,6 +1318,28 @@ class HubcdnUnwrapTests(unittest.TestCase):
             self.assertEqual(failure, "unverified", url)
         self.assertEqual(fetch.calls, [])
 
+    def test_file_page_decodes_to_r2_candidate(self):
+        # The hdhub4u front (measured live 2026-12-09): the club/file
+        # page 302s to wiki and its ?r= decodes to the public R2 file —
+        # no l.php hop, so the only fetch is the page itself.
+        fetch = StubFetch({HC_FILE: _html(_hc_file_shell(HC_R2))})
+        backend, candidates, failure = _hc_unwrap(fetch, cloud=HC_FILE)
+        self.assertEqual(backend, "hubcdn")
+        self.assertIsNone(failure)
+        self.assertEqual([c["url"] for c in candidates], [HC_R2])
+        self.assertEqual(candidates[0]["kind_hint"], "file")
+        self.assertEqual(candidates[0]["referer"], HC_FILE)
+        self.assertEqual(candidates[0]["mirrors"], {"r2": HC_R2})
+        self.assertEqual([c[0] for c in fetch.calls], [HC_FILE])
+
+    def test_file_page_with_hostile_mint_is_unverified(self):
+        fetch = StubFetch(
+            {HC_FILE: _html(_hc_file_shell("https://example.com/x.mkv"))})
+        backend, candidates, failure = _hc_unwrap(fetch, cloud=HC_FILE)
+        self.assertEqual(backend, "hubcdn")
+        self.assertEqual(candidates, [])
+        self.assertEqual(failure, "unverified")
+
     def test_cloud_page_403_is_blocked(self):
         _b, _c, failure = _hc_unwrap(_hc_fetch(status=403))
         self.assertEqual(failure, "blocked")
@@ -1355,6 +1395,18 @@ class HubcdnRegistryTests(unittest.TestCase):
         self.assertEqual(current_hosts.classify_backend(
             "https://www.hubcdn.io/cloud/abc123"), "hubcdn")
 
+    def test_classify_file_pages(self):
+        for url in ("https://hubcdn.club/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+                    "https://hubcdn.wiki/file/hrlJxEiYfHSeA43BmcPbN46LZ",
+                    "https://www.hubcdn.club/file/abc"):
+            self.assertEqual(current_hosts.classify_backend(url), "hubcdn",
+                             url)
+        for url in ("https://hubcdn.club/dl/?link=https://pub-abc.r2.dev/x",
+                    "https://hubcdn.club/",
+                    "https://hubcdn.club.evil.cn/file/abc"):
+            self.assertEqual(current_hosts.classify_backend(url), "unknown",
+                             url)
+
     def test_classify_lookalikes_are_unknown(self):
         for url in ("https://hubcdn.io.evil.com/cloud/abc",
                     "https://hubcdnio.attacker.tld/cloud/abc",
@@ -1399,6 +1451,20 @@ class HubcdnRegistryTests(unittest.TestCase):
         self.assertEqual(res["url"], HC_GOOGLE)
         # Google links are minted per request: the win stays temporary.
         self.assertTrue(res["temporary"])
+
+    def test_resolve_copy_file_page_decodes_to_r2(self):
+        # The prober routes a stored hubcdn.club/file row to the same
+        # unwrap — the decode is the whole resolve, no l.php hop.
+        fetch = StubFetch({HC_FILE: _html(_hc_file_shell(HC_R2))})
+        with mock.patch("time.sleep"):
+            res = current_hosts.resolve_copy(HC_FILE, fetch=fetch,
+                                             probe=_ok_file_probe)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["backend"], "hubcdn")
+        self.assertEqual(res["group"], "hubcdn")
+        self.assertEqual(res["kind"], "file")
+        self.assertEqual(res["url"], HC_R2)
+        self.assertEqual(res["mirrors"], {"r2": HC_R2})
 
     def test_resolve_copy_cloud_429_is_rate_limited(self):
         fetch = _hc_fetch(status=429)

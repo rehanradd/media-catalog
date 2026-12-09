@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Crack the stored hubcdn.io/cloud bridges into their direct R2 assets.
+"""Crack the stored hubcdn.io/cloud bridges — and hubcdn.club/wiki file
+bridges — into their direct R2 assets.
 
 Why this file exists (Phase C lane E, 2026-11-20): the hubcdn unwrapper
 (:func:`fast_fetch.unwrap_hubcdn`) already works, is already wired into
@@ -67,11 +68,17 @@ import fast_fetch  # noqa: E402
 
 #: A stored hubcdn bridge: the gateway page as both addresses, never yet
 #: unwrapped. The ``service`` term is what the resolver's own branch matches
-#: on; the ``LIKE`` term is what makes an already-cracked row (R2
-#: ``final_url``) fall out of the set on a re-run.
+#: on; the ``LIKE`` terms are what make an already-cracked row (R2
+#: ``final_url``) fall out of the set on a re-run. The club/wiki arms cover
+#: the second gateway front (measured live 2026-12-09): hdhub4u posts link
+#: ``hubcdn.club/file/<id>`` (302s to hubcdn.wiki), whose inventoryidea
+#: ``?r=`` decodes to the R2 file — the unwrapper cracks those the same
+#: way, and an unproven bucket still banks temporary.
 BRIDGE_SELECT = """
     SELECT id, source_url, final_url FROM download_sources
-    WHERE service = 'hubcdn' AND final_url LIKE '%hubcdn.io/cloud/%'
+    WHERE service = 'hubcdn' AND (final_url LIKE '%hubcdn.io/cloud/%'
+        OR final_url LIKE '%hubcdn.club/file/%'
+        OR final_url LIKE '%hubcdn.wiki/file/%')
     ORDER BY id
 """
 
@@ -156,6 +163,8 @@ def backfill(db_path, *, apply: bool = False, limit: int | None = None,
         stats["skipped_direct"] = conn.execute(
             "SELECT COUNT(*) FROM download_sources WHERE service = 'hubcdn'"
             " AND final_url NOT LIKE '%hubcdn.io/cloud/%'"
+            " AND final_url NOT LIKE '%hubcdn.club/file/%'"
+            " AND final_url NOT LIKE '%hubcdn.wiki/file/%'"
             " AND final_url IS NOT NULL").fetchone()[0]
         if not apply:
             # Report mode counts the bridges and touches nothing — no

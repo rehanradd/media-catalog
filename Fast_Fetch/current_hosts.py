@@ -547,11 +547,19 @@ def classify_backend(url_a: str = "", url_b: str = "") -> str:
             return "vidrift"
         if host == "vidbolt.xyz":
             return "vidbolt"
-        # hubcdn: the hdhubs4u.pro gateway. Only /cloud/<token> pages unwrap;
-        # an /l.php hop URL on its own is not a saved shape (the importer
-        # banks the cloud link), so it stays unknown rather than guessed.
+        # hubcdn: the hdhub4u/hdtvb gateway. Only /cloud/<token> pages
+        # unwrap on hubcdn.io; an /l.php hop URL on its own is not a
+        # saved shape (the importer banks the cloud link), so it stays
+        # unknown rather than guessed. The club/wiki fronts unwrap on
+        # /file/<id> instead (measured live 2026-12-09: the file page
+        # 302s club -> wiki and its inventoryidea ?r= decodes to the
+        # public R2 file) — same backend, different page shape.
         if host == "hubcdn.io" or host.endswith(".hubcdn.io"):
             if "/cloud/" in path:
+                return "hubcdn"
+        if host in ("hubcdn.club", "hubcdn.wiki") or host.endswith(
+                (".hubcdn.club", ".hubcdn.wiki")):
+            if "/file/" in path:
                 return "hubcdn"
         if host in ("embed.filmu.in", "vidly.pro") or host.endswith(".vidly.pro"):
             return "vidly"
@@ -1214,7 +1222,8 @@ def _hubcdn_mirror_kind(location: str) -> str | None:
 
 
 def _unwrap_hubcdn(saved_url: str, fetch, sleep=None) -> tuple:
-    """hubcdn.io/cloud/<token> gateway -> its mirrors, R2 first.
+    """hubcdn.io/cloud/<token> gateway — or hubcdn.club/wiki file page —
+    -> its mirrors, R2 first.
 
     Measured live from Oracle egress 2026-11-23 (The Raid 2026, 720p-HEVC,
     id 44259): the cloud page renders 8 ``/l.php`` buttons (4 routes x 2
@@ -1232,11 +1241,15 @@ def _unwrap_hubcdn(saved_url: str, fetch, sleep=None) -> tuple:
     (R2 first — a proven-bucket permanent beats minted). Gofile/Telegram ride on each
     candidate as ``mirrors`` so the caller can bank all four destinations
     from one resolve. A page with no buttons and a filesdl countdown is
-    the "Preparing Download" shape: reported, never served.
+    the "Preparing Download" shape: reported, never served. A
+    hubcdn.club/wiki file page has no buttons either — its
+    ``inventoryidea.com/?r=`` decodes to the public R2 file (measured
+    live 2026-12-09), which becomes the single R2 candidate.
     """
     if sleep is None:
         sleep = time.sleep
-    if not _hc.is_hubcdn_cloud_page(saved_url):
+    if not (_hc.is_hubcdn_cloud_page(saved_url)
+            or _hc.is_hubcdn_file_page(saved_url)):
         return "hubcdn", [], "unverified"
     _hubcdn_pace(sleep)
     page = fetch(saved_url, referer=saved_url)
@@ -1248,6 +1261,15 @@ def _unwrap_hubcdn(saved_url: str, fetch, sleep=None) -> tuple:
     html = page.text()
     buttons = _hc.hubcdn_page_buttons(html)
     if not buttons:
+        # The hubcdn.club/wiki redirect shell (measured live 2026-12-09):
+        # no buttons — its inventoryidea ?r= decodes to the public R2
+        # file. The decode mints fresh per press (bucket rotates), and
+        # the classifier already refused any non-R2 link inside it.
+        minted_r2 = _hc.hubcdn_inventoryidea_url(html)
+        if minted_r2:
+            mirrors = {"r2": minted_r2}
+            return "hubcdn", [{"url": minted_r2, "referer": saved_url,
+                               "kind_hint": "file", "mirrors": mirrors}], None
         if _hc.hubcdn_preparing_target(html):
             return "hubcdn", [], "preparing_download"
         return "hubcdn", [], "unverified"
