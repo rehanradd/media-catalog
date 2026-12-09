@@ -37,11 +37,15 @@ Measured on 2026-10-29 before this file existed:
   no post lacks links. Series posts either repeat the title in the heading
   (`Download Bigg Boss (2026) S20E48 ... Links`) or use a bare range
   (`Download S01E01T05 Links`, meaning episodes 1 through 5).
-* The linkshub URL is a 30-second countdown followed by a "click to prove you
-  are not a robot" gate whose unlock target is assembled by page script. This
-  importer stores that bridge as an **unverified** download source, does not
-  follow it, does not run the page's script and does not attempt the gate; the
-  bridge URL stays on the release as the durable route for a later resolver.
+* The linkshub URL is a plain two-hop GET chain, traced live 2026-12-09:
+  `url.php?id=<7-hex>` -> `continue.php?id=<numeric>` -> the server list
+  (frdl, katfile, luluvdo, megaup, mixdrop, send.now, vikingfile, vinovo,
+  voe). No captcha headlessly, no countdown, no page script — the old
+  "30-second countdown + robot check" verdict was wrong. This importer
+  still stores that bridge as an **unverified** download source and does
+  not follow it; `unwrap_linkshub` in `host_resolvers.py` is the resolver
+  that follows the chain, and the bridge URL stays on the release as the
+  durable route to it.
 
 Each release therefore carries `season_number` / `episode_number` (range start)
 and keeps the range end and heading text in `raw_meta`. Failures are recorded
@@ -499,15 +503,17 @@ def releases_from_content(content: str, title: str, title_season: int | None,
                 "label_text": text,
                 "episode_end": end,
                 "bridge_host": "linkshub.website",
-                "bridge_gate": ("30s countdown + robot check; not followed"),
+                "bridge_gate": ("plain GET chain url.php -> continue.php; "
+                                "resolved by unwrap_linkshub"),
             },
             "sources": [{
                 "source_name": SITE,
                 "service": SERVICE_BRIDGE,
                 "resource_id": bridge.group("id"),
                 "source_url": href,
-                # Not followed: the unlock target is assembled by the gate's
-                # page script and the gate is a human check.
+                # Not followed here: unwrap_linkshub (host_resolvers.py)
+                # follows the url.php -> continue.php chain; the importer
+                # keeps the bridge URL as the durable route to it.
                 "final_url": None,
                 "playback_type": PLAYBACK_DOWNLOAD,
                 "status": DEFAULT_SOURCE_STATUS,

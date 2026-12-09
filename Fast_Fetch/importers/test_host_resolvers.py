@@ -3995,6 +3995,107 @@ class TestUnwrapCastle(unittest.TestCase):
         self.assertNotIn("expire=", verdict["final_url"])
 
 
+LINKSHUB_URL = "https://linkshub.website/url.php?id=54595ed"
+LINKSHUB_CONTINUE = "https://linkshub.website/continue.php?id=2324"
+LINKSHUB_URL_HTML = (
+    "<html><body>"
+    '<a href="https://linkshub.website/continue.php?id=2324">Continue</a>'
+    "</body></html>"
+)
+LINKSHUB_CONTINUE_HTML = (
+    "<html><body>"
+    '<a href="https://arapln.org/file/aaa">Arapln</a>'
+    '<a href="https://frdl.io/f/bbb">Frdl</a>'
+    '<a href="https://katfile.biz/ccc">Katfile</a>'
+    '<a href="https://luluvdoo.com/e/ddd">Luluvdo</a>'
+    '<a href="https://megaup.net/4lzF7r26HzM">Megaup</a>'
+    '<a href="https://mixdrop.top/e/eee">MixDrop</a>'
+    '<a href="https://send.now/fff">Send.now</a>'
+    '<a href="https://vikingfile.com/f/ggg">VikingFile</a>'
+    '<a href="https://vinovo.to/hhh">Vinovo</a>'
+    '<a href="https://voe.sx/e/iii">Voe</a>'
+    '<a href="https://linkshub.website/url.php?id=54595ed">back</a>'
+    "</body></html>"
+)
+
+
+class TestUnwrapLinkshub(unittest.TestCase):
+    def scripted(self, **over):
+        script = {
+            "linkshub.website/url.php": (200, LINKSHUB_URL_HTML, {}),
+            "linkshub.website/continue.php": (200, LINKSHUB_CONTINUE_HTML, {}),
+        }
+        script.update(over)
+        return scripted_fetch(script)
+
+    def test_full_chain_returns_server_set(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_linkshub(LINKSHUB_URL, fetch=fetch)
+        # Page-level set: unprobed, no single final_url — downstream
+        # resolution follows each host's own unwrapper.
+        self.assertEqual(verdict["status"], "unverified", verdict["notes"])
+        self.assertEqual(verdict["service"], "linkshub")
+        self.assertEqual(verdict["final_url"], "")
+        hosts = [urllib.parse.urlsplit(s["url"]).hostname
+                 for s in verdict["sources"]]
+        for host in ("arapln.org", "frdl.io", "katfile.biz", "luluvdoo.com",
+                     "megaup.net", "mixdrop.top", "send.now",
+                     "vikingfile.com", "vinovo.to", "voe.sx"):
+            self.assertIn(host, hosts, hosts)
+        self.assertNotIn("linkshub.website", hosts)
+        self.assertEqual(len(fetch.calls), 2)
+        labels = [s["label"] for s in verdict["sources"]]
+        self.assertIn("Megaup", labels)
+
+    def test_continue_url_skips_first_fetch(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_linkshub(LINKSHUB_CONTINUE, fetch=fetch)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(len(verdict["sources"]), 10)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertFalse(any("url.php" in u for u, _h, _m in fetch.calls))
+
+    def test_url_page_without_continue_is_unknown(self):
+        fetch = self.scripted(**{
+            "linkshub.website/url.php": (200, "<html><body>no link</body></html>", {})})
+        verdict = hr.unwrap_linkshub(LINKSHUB_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no continue.php link", json.dumps(verdict["notes"]))
+
+    def test_page_failure_shapes(self):
+        for page_key, status, expected in (
+                ("linkshub.website/url.php", 404, "dead"),
+                ("linkshub.website/url.php", 403, "blocked"),
+                ("linkshub.website/continue.php", 404, "dead"),
+                ("linkshub.website/continue.php", 429, "blocked"),
+                ("linkshub.website/continue.php", 500, "unknown")):
+            fetch = self.scripted(**{page_key: (status, b"", {})})
+            verdict = hr.unwrap_linkshub(LINKSHUB_URL, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, (page_key, status))
+
+    def test_empty_server_list_is_unknown(self):
+        fetch = self.scripted(**{
+            "linkshub.website/continue.php": (200, "<html><body>empty</body></html>", {})})
+        verdict = hr.unwrap_linkshub(LINKSHUB_URL, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no server link", json.dumps(verdict["notes"]))
+
+    def test_a_non_linkshub_url_is_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_linkshub("https://example.com/url.php?id=abc",
+                                     fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a linkshub.website URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("linkshub"), hr.unwrap_linkshub)
+        self.assertTrue(any(
+            pred(LINKSHUB_URL) and fn is hr.unwrap_linkshub
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+        self.assertTrue(hr.is_linkshub_url(LINKSHUB_CONTINUE))
+
+
 # ---------------------------------------------------------------------------
 # HubCloud
 # ---------------------------------------------------------------------------

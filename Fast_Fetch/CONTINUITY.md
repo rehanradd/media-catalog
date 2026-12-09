@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 373 session files (370 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 374 session files (371 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** linkshub resolver (url.php → continue.php → server list) — `checkpoints/20261209-linkshub-resolver.md`.
 - **2026-12-09:** Auto-quality bandwidth fallback sample (A4) — `checkpoints/20261209-auto-quality-bandwidth-fallback.md`.
 - **2026-12-09:** Download ledger parse off the main thread (G9 / A-17) — `checkpoints/20261209-download-ledger-off-main-thread.md`.
 - **2026-12-09:** G5 auto-start authoritative — `checkpoints/20261209-auto-start-authoritative-g5.md`.
@@ -86,9 +87,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-09:** HubCDN l.php routes + club/wiki inventoryidea chain — `checkpoints/20261209-hubcdn-lphp-routes.md`.
 - **2026-12-09:** moviesdl gap — bfdl.link relative /go/ tokens — `checkpoints/20261209-moviesdl-gap.md`.
 - **2026-12-09:** Server half — mid-play / mid-download re-mint — `checkpoints/20261209-server-remint-redirector.md`.
-- **2026-12-09:** Server half of app fix #1 (per-URL headers + cookie session) — `checkpoints/20261209-server-per-url-headers-bundle.md`.
-- **2026-12-09:** Language table ru/uk (+ pt/de/ar/tr) — `checkpoints/20261209-lang-table-ru-uk.md`.
-- **2026-12-09:** MultiMovies /api/search client — `checkpoints/20261209-multimovies-api-search.md`.
+- **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-09 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 - **2026-12-08 — rotated out:** the three oldest session entries — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)

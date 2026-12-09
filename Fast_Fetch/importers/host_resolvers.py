@@ -589,6 +589,7 @@ SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
 SERVICE_ARGON = "argon"
 SERVICE_FILESDL = "filesdl"
+SERVICE_LINKSHUB = "linkshub"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -6578,6 +6579,112 @@ def unwrap_castle(url: str, fetch=None, verify: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# linkshub — kuttymovies bridge: url.php -> continue.php -> server list
+# ---------------------------------------------------------------------------
+
+#: The continue hop on a linkshub url.php page: continue.php?id=<numeric>.
+LINKSHUB_CONTINUE_RE = re.compile(r"""continue\.php\?id=(\d+)""")
+#: Server anchors on a linkshub continue.php page, with their labels.
+LINKSHUB_ANCHOR_RE = re.compile(
+    r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", re.I | re.S)
+
+
+def is_linkshub_url(url: str) -> bool:
+    """True for a linkshub.website url.php or continue.php page."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except Exception:
+        return False
+    if (parts.hostname or "").lower() != "linkshub.website":
+        return False
+    return (parts.path or "") in ("/url.php", "/continue.php")
+
+
+def unwrap_linkshub(url: str, fetch=None, verify: bool = True,
+                    referer: str | None = None) -> dict:
+    """
+    linkshub bridge URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the VM, kuttymovies Monty Bubly
+    1080p): GET url.php?id=<7-hex> -> read continue.php?id=<numeric> ->
+    GET it -> the server list, in page order: frdl, katfile, luluvdo,
+    megaup, mixdrop, send.now, vikingfile, vinovo, voe (plus araplhn).
+    No captcha headlessly, no countdown, no page script — the old
+    "30-second countdown + robot check" verdict was wrong. This resolver
+    is page-level only: it returns the server set in `sources` and leaves
+    `final_url` empty, because downstream resolution follows each host's
+    own unwrapper (`verify` therefore probes nothing here). The megaup
+    link on a fresh hop connection-resets from the VM (not a 404) — its
+    liveness is unproven from the VM, not dead, and the resolver never
+    treats a reset as a verdict: the link is returned unprobed like the
+    rest. A continue.php URL given directly skips the first fetch.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_LINKSHUB, url)
+    _withheld_referrer(result, referer)
+    if not is_linkshub_url(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not a linkshub.website URL")
+        return result
+    path = urllib.parse.urlsplit(result["embed_url"]).path or ""
+    page_url = result["embed_url"]
+    if path == "/url.php":
+        status, body, _headers, _final = fetch(page_url)
+        if status != 200:
+            result["status"] = ("dead" if status in (404, 410)
+                                else "blocked" if status in (401, 403, 429)
+                                else "unknown")
+            result["notes"].append(f"url.php HTTP {status}")
+            return result
+        cont_m = LINKSHUB_CONTINUE_RE.search(_page_text(body))
+        if not cont_m:
+            result["status"] = "unknown"
+            result["notes"].append("url.php carries no continue.php link")
+            return result
+        page_url = urllib.parse.urljoin(
+            page_url, f"/continue.php?id={cont_m.group(1)}")
+    status, body, _headers, _final = fetch(page_url)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"continue.php HTTP {status}")
+        return result
+    sources: list[dict] = []
+    seen: set[str] = set()
+    for href, label in LINKSHUB_ANCHOR_RE.findall(_page_text(body)):
+        href = (href or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        abs_url = urllib.parse.urljoin(page_url, href)
+        if not abs_url.startswith(("http://", "https://")):
+            continue
+        try:
+            host = (urllib.parse.urlsplit(abs_url).hostname or "").lower()
+        except Exception:
+            continue
+        if host == "linkshub.website":
+            continue
+        if abs_url in seen:
+            continue
+        seen.add(abs_url)
+        plain = re.sub(r"<[^>]+>", "", label or "")
+        plain = re.sub(r"\s+", " ", plain).strip()
+        sources.append({"url": abs_url, "mime": "",
+                        "label": plain[:80]})
+    if not sources:
+        result["status"] = "unknown"
+        result["notes"].append("continue.php carries no server link")
+        return result
+    result["sources"] = sources
+    result["notes"].append(
+        "server set is unprobed; each host resolves through its own "
+        "unwrapper")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # hubcloud (drive pages -> gamerxyt -> R2)
 # ---------------------------------------------------------------------------
 
@@ -6983,6 +7090,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_GDRIVE, is_gdrive_link, unwrap_gdrive),
     (SERVICE_ANIMAHD, is_animahd_player, unwrap_animahd),
     (SERVICE_CASTLE, is_castle_page, unwrap_castle),
+    (SERVICE_LINKSHUB, is_linkshub_url, unwrap_linkshub),
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
@@ -7016,6 +7124,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_1XPLAYER: unwrap_1xplayer,
     SERVICE_MOVIEBOX: unwrap_moviebox,
     SERVICE_CASTLE: unwrap_castle,
+    SERVICE_LINKSHUB: unwrap_linkshub,
     SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
