@@ -206,4 +206,16 @@ Run 2026-12-09 ~09:30–09:45 PKT, from HATCH via `https://radd-stream.ccwu.cc`
 
 ## Backend CI
 
-TODO — run id + conclusion after dispatch (workflow 398476976).
+- Run **48231465041** (workflow 398476976, `workflow_dispatch` on
+  `fix/server-remint-redirector`, head `d45a5f39`): **SUCCESS**, completed
+  2026-12-09 04:59:11Z. Job "python3 -S offline suites" success (231
+  steps); job "admin-v2 panel suites (stdlib)" success (24 steps).
+  Steps checked firsthand: 🧪 test_server_remint.py success (new suite),
+  🧪 test_bank_defects.py success, 🧪 test_bundle_handles.py success,
+  🧪 test_redact.py success — the hosted runner green-lights the suite
+  that flakes locally, confirming the local failures were box flake.
+- The push itself also triggered run 48231445809, which was cancelled
+  (concurrency cancel-in-progress) when the dispatch landed; the dispatch
+  run above is the verdict that counts.
+- A docs-only follow-up commit records this verdict in this file; it
+  changes no code or tests.
