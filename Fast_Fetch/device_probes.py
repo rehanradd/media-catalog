@@ -87,8 +87,13 @@ PROBE_PROTOCOLS = ("hls", "dash", "progressive", "embed", "html_page",
 
 #: How many candidates the queue query pulls before policy filtering.
 #: Bounded: the assign call is per-device and must stay cheap on a
-#: 645k-link catalog.
-PROBE_CANDIDATE_POOL = 500
+#: 645k-link catalog. 5000 is still one SELECT with a LIMIT, and the
+#: assign still hands out at most 50 per call — but a 500-row pool
+#: ordered by tier can fill entirely with already-reported links
+#: pending fold, so the assign filters them all out and returns
+#: empty while 62k unchecked links sit below the cutoff. 5000 lets
+#: the assign reach the truly-unchecked links immediately.
+PROBE_CANDIDATE_POOL = 5000
 
 #: How many unfolded journal rows one folding job drains at most.
 PROBE_FOLD_BATCH = 500
