@@ -221,13 +221,40 @@ class DownloadService : Service() {
         }
     }
 
+    /**
+     * G9 / A-17 (9 Dec 2026): every ledger touch in this entry point runs
+     * on the service's IO scope, never on the main thread that delivers
+     * the intent. `onStartCommand` runs on the main thread, and the
+     * ledger parse (SharedPreferences read + Gson parse of the whole
+     * download ledger) was the only main-thread I/O the download path
+     * had left — the download itself was already `Dispatchers.IO`. What
+     * stays on the main thread is in-memory only: the queue add/remove
+     * (which is also the duplicate guard — a second start for the same
+     * id sees it in the queue synchronously and is dropped) and, for a
+     * cancel, the call/job cancel that stops bytes at once. Everything
+     * that reads or writes the ledger — `ensureForeground` (it reads
+     * the entry to build the notification), `pump`, the pause stamp,
+     * the cancel cleanup, the redelivered-intent resume — runs in
+     * `scope`, in the same order it ran synchronously before.
+     *
+     * Ordering the pause keeps: the USER stamp lands before the job is
+     * cancelled, so the cancelled job's own catch re-marks with the
+     * exact byte count while preserving USER (see `downloadSingle`'s
+     * catch) — cancelling first and stamping after would let the catch
+     * stamp STOPPED with the exact count and the handler then
+     * overwrite it with the throttled snapshot, losing the resume
+     * offset. That is why the call cancel moves into the launch too,
+     * after the stamp, instead of staying on the main thread.
+     */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(EXTRA_ID).orEmpty()
         when (intent?.action) {
             ACTION_START -> if (id.isNotBlank()) {
                 if (activeId != id && !queue.contains(id)) queue.addLast(id)
-                ensureForeground(id)
-                pump()
+                scope.launch {
+                    ensureForeground(id)
+                    pump()
+                }
             }
 
             // Data Saver mode (Dec 2026): tap-to-override — the viewer
@@ -239,11 +266,35 @@ class DownloadService : Service() {
                 deferredIds = deferredIds - id
                 scope.launch { serverSettingsRepository.clearDownloadDeferral(id) }
                 if (activeId != id && !queue.contains(id)) queue.addLast(id)
-                ensureForeground(id)
-                pump()
+                scope.launch {
+                    ensureForeground(id)
+                    pump()
+                }
             }
 
             ACTION_PAUSE -> if (id.isNotBlank()) {
+                queue.remove(id)
+                scope.launch {
+                    val current = repo.entity(id)
+                    if (current != null) {
+                        // Screenshot pass 2 (30 Nov 2026): this is the user's
+                        // own Pause tap (notification action) — the cause is
+                        // USER. The cancelled job's catch re-marks the row a
+                        // moment later and preserves it (see markPaused).
+                        repo.markPaused(id, current.bytesDownloaded, DeviceDownloadPauseKind.USER)
+                        notifyPaused(current)
+                    }
+                    // 3 Dec 2026: cancelling the job alone does NOT abort a
+                    // blocked socket read — the fetchers block in OkHttp, not
+                    // in a suspend point. Cancel the in-flight calls first so
+                    // the read throws at once, then cancel the job.
+                    cancelActiveCalls(id)
+                    if (activeId == id) job?.cancel()
+                    finishIfIdle()
+                }
+            }
+
+            ACTION_CANCEL -> if (id.isNotBlank()) {
                 queue.remove(id)
                 // 3 Dec 2026: cancelling the job alone does NOT abort a
                 // blocked socket read — the fetchers block in OkHttp, not
@@ -251,37 +302,25 @@ class DownloadService : Service() {
                 // the read throws at once, then cancel the job.
                 cancelActiveCalls(id)
                 if (activeId == id) job?.cancel()
-                val current = repo.entity(id)
-                if (current != null) {
-                    // Screenshot pass 2 (30 Nov 2026): this is the user's
-                    // own Pause tap (notification action) — the cause is
-                    // USER. The cancelled job's catch re-marks the row a
-                    // moment later and preserves it (see markPaused).
-                    repo.markPaused(id, current.bytesDownloaded, DeviceDownloadPauseKind.USER)
-                    notifyPaused(current)
+                scope.launch {
+                    repo.entity(id)?.let { repo.deleteOutput(it) }
+                    deleteSegmentTemp(id)
+                    repo.removeEntry(id)
+                    // Data Saver mode (Dec 2026): a cancelled download stops
+                    // being deferred — a stale id would wake the service for
+                    // nothing on the next Wi-Fi arrival.
+                    serverSettingsRepository.clearDownloadDeferral(id)
+                    finishIfIdle()
                 }
-                finishIfIdle()
-            }
-
-            ACTION_CANCEL -> if (id.isNotBlank()) {
-                queue.remove(id)
-                cancelActiveCalls(id)
-                if (activeId == id) job?.cancel()
-                repo.entity(id)?.let { repo.deleteOutput(it) }
-                deleteSegmentTemp(id)
-                repo.removeEntry(id)
-                // Data Saver mode (Dec 2026): a cancelled download stops
-                // being deferred — a stale id would wake the service for
-                // nothing on the next Wi-Fi arrival.
-                scope.launch { serverSettingsRepository.clearDownloadDeferral(id) }
-                finishIfIdle()
             }
 
             null -> {
                 // A restart by the system with redelivered state: recover unfinished tasks and pump.
-                repo.autoResumeInterrupted()
-                repo.nextQueued()?.let { queue.addLast(it.id) }
-                pump()
+                scope.launch {
+                    repo.autoResumeInterrupted()
+                    repo.nextQueued()?.let { queue.addLast(it.id) }
+                    pump()
+                }
             }
         }
         return START_REDELIVER_INTENT
