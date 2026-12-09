@@ -321,7 +321,6 @@ class PlayerDefaultsTest {
             resolveStartBandDetailed(null, true, "auto", listOf("1080p", "720p")).source,
         )
     }
-    }
 
     // ── Session 153: the player waits out the slow resolve ───────────────
 
