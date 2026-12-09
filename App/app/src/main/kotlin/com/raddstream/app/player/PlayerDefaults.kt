@@ -121,3 +121,60 @@ fun resolveStartBand(
         else -> (stagedStartBand ?: defaultBand) to stagedAuto
     }
 }
+
+/**
+ * A1 (9 Dec 2026, player-universality): the video height a manual band pins
+ * inside the manifest. A rung names a *source*; the master behind it still
+ * carries several variants, and Media3 drops between them on bandwidth —
+ * so picking "1080p" must also cap the variant height at 1080, or a slow
+ * link silently plays 480p under a 1080p label. The ladder's own vocabulary
+ * (2160p / 1080p / 720p / 480p / sd, see [AdaptiveQuality]) is the table;
+ * any other "<n>p" band parses to its number, and anything unrecognised
+ * returns null — an unknown band pins nothing rather than guessing a size.
+ */
+fun maxVideoHeightForBand(band: String?): Int? {
+    val clean = band?.trim()?.lowercase() ?: return null
+    return when (clean) {
+        "2160p" -> 2160
+        "1080p" -> 1080
+        "720p" -> 720
+        "480p", "sd" -> 480
+        else -> clean.removeSuffix("p").toIntOrNull()?.takeIf { it in 144..4320 }
+    }
+}
+
+/**
+ * A1: the max video size a manual band pins — (maxWidth, maxHeight) for
+ * [androidx.media3.common.TrackSelectionParameters.Builder.setMaxVideoSize].
+ * The width is unconstrained: the "p" in a band names the height, and a
+ * wider-than-16:9 variant at that height is still that band. Null when
+ * the band is unknown, or when Auto owns the choice — null is "no pin".
+ */
+fun maxVideoSizeForBand(band: String?): Pair<Int, Int>? =
+    maxVideoHeightForBand(band)?.let { Int.MAX_VALUE to it }
+
+/**
+ * A1: the (width, height) cap a quality choice installs, or null for "no
+ * cap". A manual pick pins its band; Auto — and a band with no known
+ * height — pins nothing, so Media3 adapts freely inside the manifest.
+ * Pure so a JVM test can prove both halves without a player: a manual
+ * 1080p pick writes the cap, re-selecting Auto clears it.
+ */
+fun manualVideoConstraint(auto: Boolean, band: String?): Pair<Int, Int>? =
+    if (auto) null else maxVideoSizeForBand(band)
+
+/**
+ * A1: the live-variant label for the Quality sheet — "1080p · 5.8 Mbps",
+ * "720p" when the manifest names no bitrate, or null when the player has
+ * reported neither height nor bitrate yet. The sheet shows what is
+ * actually playing, not just which rung was picked.
+ */
+fun playingVideoVariantLabel(height: Int?, bitrate: Int?): String? {
+    val parts = listOfNotNull(
+        height?.takeIf { it > 0 }?.let { "${it}p" },
+        bitrate?.takeIf { it > 0 }?.let {
+            "%.1f Mbps".format(java.util.Locale.US, it / 1_000_000f)
+        },
+    )
+    return parts.joinToString(" · ").takeIf { it.isNotEmpty() }
+}

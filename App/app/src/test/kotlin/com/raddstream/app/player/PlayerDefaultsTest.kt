@@ -188,6 +188,47 @@ class PlayerDefaultsTest {
         )
     }
 
+    // ── A1 (9 Dec 2026): a manual rung pick pins the in-manifest variant ──
+
+    @Test
+    fun `a manual pick pins the variant at the band height`() {
+        // The ladder's own vocabulary maps to its height; the width stays
+        // unconstrained — the "p" names the height, and a wider variant at
+        // that height is still that band.
+        assertEquals(Int.MAX_VALUE to 1080, maxVideoSizeForBand("1080p"))
+        assertEquals(Int.MAX_VALUE to 720, maxVideoSizeForBand("720p"))
+        assertEquals(Int.MAX_VALUE to 480, maxVideoSizeForBand("480p"))
+        assertEquals(Int.MAX_VALUE to 2160, maxVideoSizeForBand("2160p"))
+        assertEquals(Int.MAX_VALUE to 480, maxVideoSizeForBand("sd"))
+    }
+
+    @Test
+    fun `an unrecognised band pins nothing rather than guessing a size`() {
+        assertEquals(null, maxVideoSizeForBand("unknown"))
+        assertEquals(null, maxVideoSizeForBand(""))
+        assertEquals(null, maxVideoSizeForBand(null))
+    }
+
+    @Test
+    fun `a manual pick writes the cap and re-selecting Auto clears it`() {
+        // The decision the ViewModel applies in selectQualityBand: a hand
+        // pick installs the cap, Auto installs none — even when a band is
+        // still named, so the re-select cannot leave a stale pin behind.
+        assertEquals(Int.MAX_VALUE to 1080, manualVideoConstraint(auto = false, band = "1080p"))
+        assertEquals(null, manualVideoConstraint(auto = true, band = "1080p"))
+        assertEquals(null, manualVideoConstraint(auto = true, band = null))
+        assertEquals(null, manualVideoConstraint(auto = false, band = "unknown"))
+    }
+
+    @Test
+    fun `the live variant label names height and bitrate`() {
+        assertEquals("1080p · 5.8 Mbps", playingVideoVariantLabel(1080, 5_800_000))
+        assertEquals("720p", playingVideoVariantLabel(720, null))
+        assertEquals("3.0 Mbps", playingVideoVariantLabel(null, 3_000_000))
+        assertEquals(null, playingVideoVariantLabel(null, null))
+        assertEquals(null, playingVideoVariantLabel(-1, 0))
+    }
+
     // ── Session 153: the player waits out the slow resolve ───────────────
 
     @Test

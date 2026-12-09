@@ -504,6 +504,15 @@ data class PlayerUiState(
     val qualityBand: String? = null,
     /** True while Auto owns the choice; a hand-picked rung sets this false. */
     val qualityAuto: Boolean = false,
+    /**
+     * A1 (9 Dec 2026): the height (px) of the video variant actually
+     * playing, read from the selected video Format on each tracks report —
+     * the rung names the source, this names the variant inside its master.
+     * Null until the first tracks report.
+     */
+    val playingVideoHeight: Int? = null,
+    /** A1: the bitrate (bps) of the video variant actually playing; null until the first tracks report. */
+    val playingVideoBitrate: Int? = null,
     // signature feature (watching → keeping)
     val keep: KeepUiState = KeepUiState.Unavailable,
     val keepRequested: Boolean = false,

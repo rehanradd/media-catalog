@@ -67,6 +67,7 @@ import com.raddstream.app.player.SubtitleColor
 import com.raddstream.app.player.SubtitleEdge
 import com.raddstream.app.player.SubtitleFont
 import com.raddstream.app.player.subtitles.SubtitleOffset
+import com.raddstream.app.player.playingVideoVariantLabel
 import com.raddstream.app.player.qualityCostPerHour
 import com.raddstream.app.ui.theme.RaddCurrent500
 import com.raddstream.app.ui.theme.RaddTokens
@@ -130,9 +131,18 @@ internal fun QualitySheet(state: PlayerUiState, vm: PlayerViewModel) {
                 .padding(bottom = 12.dp),
         ) {
             SheetTitle(stringResource(R.string.player_quality_title), onDismiss = { vm.hideQualitySheet() })
+            // A1: the live variant — what is actually playing inside the
+            // master's variants — rides on the row that owns the choice:
+            // the Auto row while Auto is on, the picked rung's row while
+            // manual. The "Playing" marker names the rung; this names the
+            // variant, so a 1080p rung playing its 480p variant says so.
+            val playingVariant = playingVideoVariantLabel(state.playingVideoHeight, state.playingVideoBitrate)
             QualityRow(
                 title = stringResource(R.string.player_quality_auto),
-                detail = if (state.qualityAuto) stringResource(R.string.player_quality_auto_detail) else null,
+                detail = listOfNotNull(
+                    if (state.qualityAuto) stringResource(R.string.player_quality_auto_detail) else null,
+                    if (state.qualityAuto) playingVariant else null,
+                ).joinToString(" · ").takeIf { it.isNotEmpty() },
                 selected = state.qualityAuto,
                 onClick = { vm.selectQualityBand("auto") },
             )
@@ -199,6 +209,9 @@ internal fun QualitySheet(state: PlayerUiState, vm: PlayerViewModel) {
                             null -> null
                         },
                         if (selected) stringResource(R.string.player_playing) else null,
+                        // A1: the variant actually playing, next to the
+                        // "Playing" marker — rung and variant named apart.
+                        if (selected) playingVariant else null,
                     ).joinToString(" · ").takeIf { it.isNotEmpty() },
                     selected = selected,
                     onClick = { vm.selectQualityBand(rung.band) },

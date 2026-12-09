@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -94,6 +95,8 @@ import com.raddstream.app.player.clampVideoPan
 import com.raddstream.app.player.isStuckBuffering
 import com.raddstream.app.player.loopTargetMs
 import com.raddstream.app.player.mergePostPlayPreviews
+import com.raddstream.app.player.manualVideoConstraint
+import com.raddstream.app.player.maxVideoSizeForBand
 import com.raddstream.app.player.resolveStartBand
 import com.raddstream.app.player.shouldAutoAdvance
 import com.raddstream.app.player.showInPlaybackNext
@@ -804,6 +807,9 @@ class PlayerViewModel @Inject constructor(
 
         override fun onTracksChanged(tracks: Tracks) {
             val audio = TrackMapper.options(tracks, C.TRACK_TYPE_AUDIO)
+            // A1: the variant actually playing — the rung names the source,
+            // the selected video Format names the variant inside its master.
+            val videoFormat = TrackMapper.selectedVideoFormat(tracks)
             _ui.update { state ->
                 // PL-15: one source for the checkmark. Media3's own
                 // selection is adopted only when the VM has none yet, or
@@ -821,8 +827,17 @@ class PlayerViewModel @Inject constructor(
                     subtitleTracks = TrackMapper.options(tracks, C.TRACK_TYPE_TEXT),
                     selectedAudioId = adoptedAudioId,
                     frameRate = TrackMapper.selectedVideoFrameRate(tracks) ?: state.frameRate,
+                    // A1: keep the last known variant when this report
+                    // names none, same as frameRate above — a report with
+                    // no selected video track must not blank the sheet.
+                    playingVideoHeight = videoFormat?.height?.takeIf { it > 0 } ?: state.playingVideoHeight,
+                    playingVideoBitrate = videoFormat?.bitrate?.takeIf { it > 0 } ?: state.playingVideoBitrate,
                 )
             }
+            // A1: same re-application path as the audio preference — a
+            // failover hop rebuilds the item, and a player rebuild resets
+            // the parameters, so the pin is re-asserted on every report.
+            applyManualVideoConstraint()
             // Tracks only become decidable now: the media item is prepared, so the audio
             // language the user set in Settings can be applied to the list the player just
             // reported. Also the first chance a fresh playback gets — a preference set before
@@ -856,6 +871,11 @@ class PlayerViewModel @Inject constructor(
                 // judges. A rung switch is the same bundle, so the guard
                 // inside applySavedSyncPrefs keeps it from re-reading.
                 applySavedSyncPrefs(b?.target?.workKey?.takeIf { it.isNotBlank() })
+                // A1: a new bundle is a new title — a manual pin from the
+                // last one must not leak into it. armQualityChoices below
+                // re-derives the pin from this title's own plan (or leaves
+                // it clear when the plan is Auto / unstaged).
+                manualVideoBand = null
                 armQualityChoices()
                 // A rung Auto moved to is the SAME episode in a different address, so the
                 // binge policy must not be re-armed by it; only a new file or a new episode
@@ -1690,6 +1710,13 @@ class PlayerViewModel @Inject constructor(
             autoBand = cappedAutoBand,
         )
         ladderPlan = plan
+        // A1: a non-Auto start band is a decision (explicit tap or standing
+        // default), so it pins the variant too; an Auto start clears any
+        // stale pin. Re-applied on every re-arm, so a failover hop onto a
+        // backup handle keeps the pin — the staged plan for the new handle
+        // carries the same auto flag selectQualityBand staged it with.
+        manualVideoBand = if (plan.auto) null else plan.startBand
+        applyVideoSizeConstraint(manualVideoConstraint(plan.auto, plan.startBand))
         if (plan.auto) autoRungHandle = staged.startBand?.let { band ->
             // The same cap as the start band above: Auto's first rung is the
             // capped one on mobile data, not the staged one above it.
@@ -1744,6 +1771,10 @@ class PlayerViewModel @Inject constructor(
         )
         ladderPlan = plan
         autoRungHandle = "local"
+        // A1: a local file is one variant under Auto — no pin, and any
+        // stale pin from the previous title is cleared.
+        manualVideoBand = null
+        applyVideoSizeConstraint(null)
         _ui.update {
             it.copy(
                 qualityRungs = plan.rungs,
@@ -1821,6 +1852,16 @@ class PlayerViewModel @Inject constructor(
         // clears any "Data Saver capped the start" note, since the viewer
         // has now chosen the rung themselves.
         _ui.update { it.copy(qualitySheetVisible = false, qualityBand = rung.band, qualityAuto = auto, dataSaverCappedStart = false) }
+        // A1: a manual pick pins the in-manifest variant at this band's
+        // height; re-selecting Auto clears the pin so Media3 adapts freely
+        // again. Applied before the same-rung early return below: picking
+        // the rung already playing still pins it — the old code returned
+        // silently there, which would have left the variant unpinned.
+        // The pin cannot fight Auto: a manual pick configures Auto off
+        // (store.autoQuality.configure above), and Auto re-arms only when
+        // the pin is cleared here.
+        manualVideoBand = if (auto) null else rung.band
+        applyVideoSizeConstraint(manualVideoConstraint(auto, rung.band))
         if (rung.streamId == active?.playback?.streamId) return
 
         val title = _ui.value.pendingTitle ?: active?.displayLabel() ?: Brand.name
@@ -3333,6 +3374,48 @@ class PlayerViewModel @Inject constructor(
     private var manualAudioLanguage: String? = null
 
     /**
+     * A1 (9 Dec 2026): the band the viewer picked by hand — the pin
+     * [applyManualVideoConstraint] re-asserts on every tracks report.
+     * Null while Auto owns the choice (or the title has no ladder): no
+     * pin, Media3 adapts freely inside the manifest. Set in
+     * [selectQualityBand] and [armQualityChoices], cleared on a new bundle
+     * and for a local file — a pin from one title never leaks into the next.
+     */
+    private var manualVideoBand: String? = null
+
+    /**
+     * A1: write a (maxWidth, maxHeight) cap into the controller's track
+     * selection parameters, or clear it (null). The write is skipped when
+     * the controller already carries exactly this cap, so the tracks
+     * report's re-application is a no-op instead of a re-selection.
+     * `buildUpon` preserves everything else on the parameters — the audio
+     * override, the audio-only toggle, the stereo cap — so the pin never
+     * fights those, and they never clear it.
+     */
+    private fun applyVideoSizeConstraint(size: Pair<Int, Int>?) {
+        val c = controller ?: return
+        val params = c.trackSelectionParameters
+        val wantWidth = size?.first ?: Format.NO_VALUE
+        val wantHeight = size?.second ?: Format.NO_VALUE
+        if (params.maxVideoWidth == wantWidth && params.maxVideoHeight == wantHeight) return
+        c.trackSelectionParameters = params.buildUpon()
+            .setMaxVideoSize(wantWidth, wantHeight)
+            .build()
+    }
+
+    /**
+     * A1: re-assert the manual band's pin from [manualVideoBand]. The
+     * controller's parameters are player-level, so a failover hop's
+     * setMediaItem keeps them — but a player rebuild (decoder-mode
+     * change) resets them, so this runs on every tracks report, the same
+     * re-application path as [applyPreferredAudioTrack]. No-op when Auto
+     * owns the choice: a null band clears any stale pin.
+     */
+    private fun applyManualVideoConstraint() {
+        applyVideoSizeConstraint(maxVideoSizeForBand(manualVideoBand))
+    }
+
+    /**
      * Apply the user's audio language to the tracks the player just reported.
      *
      * [AudioTrackPolicy.pickPreferred] returns null in the two cases where forcing a
@@ -4497,6 +4580,17 @@ internal object TrackMapper {
             }
         }
         return out
+    }
+
+    /** A1: the selected video track's Format — height/bitrate of the variant actually playing; null when no video track is selected. */
+    fun selectedVideoFormat(tracks: Tracks): Format? {
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                if (group.isTrackSelected(i)) return group.getTrackFormat(i)
+            }
+        }
+        return null
     }
 
     /** Selected video fps for frame-stepping math; null when unknown (Format.frameRate field). */
