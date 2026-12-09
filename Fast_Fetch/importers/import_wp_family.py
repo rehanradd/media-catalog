@@ -17,7 +17,7 @@ Measured on 2026-10-29 (see /tmp/new_site_candidates_20261028.json):
   so the anchor/iframe patterns accept quoted and bare values alike.
 * thebollyflix.gen.in — WP, X-WP-Total 17,827, one bflixcdn.xyz iframe per post;
   the family hops domains, so identity is title+year, never the host.
-* animeworld.live — WP, 820 posts (550 in Anime/Movies/Series/Cartoon;
+* animeworld.live — WP, 895 posts (550 in Anime/Movies/Series/Cartoon;
   Blog editorials excluded), Hindi-dub episode pages; the player is
   injected by page script, so only server-rendered iframes/anchors are stored.
   Measured live 2026-11-23: 34/34 sampled title pages (newest 30 + oldest 4)
@@ -25,6 +25,11 @@ Measured on 2026-10-29 (see /tmp/new_site_candidates_20261028.json):
   outbound Crunchyroll/Netflix "Watch" links — so the crawl declines every
   page as no-playable-object. The REST/sitemap enumeration works; staging
   playable animeworld rows needs a real-browser pass, not a parser tweak.
+  GUIDE-ONLY (robots re-check 2026-12-09, §2 F13): no downloads exist on
+  this site — the harvester is titles/metadata only, and that is recorded
+  as `"guide_only": True` in the site config. /llms.txt is a second
+  enumeration route: a 905-link markdown catalog dump (895 posts + 10
+  pages) with title + URL + synopsis per post; sync_llms() seeds it.
 
 Every source row is written `status='unverified'` with `is_temporary=0` unless
 the site itself says otherwise: nothing here probes or activates a link. The
@@ -192,8 +197,15 @@ SITES = {
         # WP REST proven live 2026-11-23 (X-WP-Total 820, clean pagination,
         # no edge cache). Categories: Anime 1, Movies 2, Series 3, Cartoon 5;
         # Blog 17 (270 editorials, no title entries) is excluded, leaving 550.
+        # Re-check 2026-12-09: X-WP-Total is now 895 (filtered 550 unchanged);
+        # /llms.txt lists the same 895 posts + 10 pages in one file.
         "rest": "https://animeworld.live/wp-json/wp/v2/posts",
         "rest_categories": "1,2,3,5",
+        # GUIDE-ONLY (re-check §2 F13): no downloads exist on this site —
+        # titles/metadata only. The crawl declines every page as
+        # no-playable-object; nothing here may add a download path.
+        "guide_only": True,
+        "llms": "https://animeworld.live/llms.txt",
         "display_names": ["Anime World"],
         "exclude": r"/(?:category|tag|author|page|genre|about|contact|dmca|"
                    r"privacy|disclaimer|request|how-to|feed|wp-json|sitemap)",
@@ -252,6 +264,9 @@ def _resolved_config(site: str, base_url: str | None = None,
     rest = cfg.get("rest")
     if rest and rest.startswith(old):
         cfg["rest"] = rest.replace(old, resolved, 1)
+    llms = cfg.get("llms")
+    if llms and llms.startswith(old):
+        cfg["llms"] = llms.replace(old, resolved, 1)
     return cfg
 
 SCHEMA = """
@@ -1068,6 +1083,103 @@ def sync_catalog(site: str, db_path: Path | str, config: dict | None = None,
     return len(fresh)
 
 
+# ---------------------------------------------------------------------------
+# llms.txt harvest (robots re-check 2026-12-09, §2 F13 — animeworld)
+# ---------------------------------------------------------------------------
+#
+# /llms.txt is a markdown catalog dump: "# Anime World", a "## Posts"
+# section of `- [title](url): synopsis` lines (895 — the same 895 posts
+# WP-JSON reports), then a "## Pages" section (10 site pages: polls,
+# watchlist, language landings, DMCA, home). Only the Posts section is
+# seeded: the Pages are site pages, not posts. Each seeded row carries
+# raw_json {"title", "synopsis", "source": "llms.txt"} so the
+# title/metadata harvest needs no page fetch. Guide-only sites stay
+# guide-only: this seeds locs, never a download path.
+
+_LLMS_ENTRY_RE = re.compile(
+    r"""^-\s*\[(.*?)\]\((https?://[^)\s]+)\)(?::\s*(.*))?$""")
+_LLMS_HEADING_RE = re.compile(r"""^##\s+(.*?)\s*$""")
+
+
+def parse_llms_txt(text: str) -> dict:
+    """Parse an llms.txt dump into {"posts": [...], "pages": [...]}.
+
+    Each entry is {"title", "url", "synopsis"} — synopsis "" when the
+    line carries none. Lines outside the Posts/Pages sections (title,
+    blockquote, generator comment) are ignored; a malformed list line
+    is dropped, never guessed at.
+    """
+    out = {"posts": [], "pages": []}
+    section = None
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        heading = _LLMS_HEADING_RE.match(line)
+        if heading:
+            name = heading.group(1).strip().lower()
+            section = "posts" if name == "posts" else (
+                "pages" if name == "pages" else None)
+            continue
+        if section is None or not line.startswith("- ["):
+            continue
+        m = _LLMS_ENTRY_RE.match(line)
+        if not m:
+            continue
+        out[section].append({
+            "title": html_mod.unescape(m.group(1)).strip(),
+            "url": m.group(2).strip(),
+            "synopsis": html_mod.unescape(m.group(3)).strip() if m.group(3) else "",
+        })
+    return out
+
+
+def sync_llms(site: str, db_path: Path | str, config: dict | None = None,
+              verbose: bool = True, base_url: str | None = None,
+              registry_path: str | Path | None = None) -> int:
+    """Seed sitemap_cache from a site's /llms.txt dump (Posts only).
+
+    Returns the number of NEW rows. A site with no "llms" config, or a
+    non-200 fetch, returns 0 — never a raise. A loc already queued keeps
+    its row; only its raw_json is backfilled when missing.
+    """
+    cfg = config or _resolved_config(site, base_url, registry_path)
+    llms_url = cfg.get("llms")
+    if not llms_url:
+        if verbose:
+            print(f"[!] [{site}] no llms.txt configured", flush=True)
+        return 0
+    status, _final, text = http_get(llms_url)
+    if status != 200 or not text:
+        if verbose:
+            print(f"[!] [{site}] llms.txt {llms_url} -> {status}", flush=True)
+        return 0
+    parsed = parse_llms_txt(text)
+    posts = parsed["posts"]
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=60)
+    try:
+        ensure_schema(conn)
+        known = {r[0] for r in conn.execute("SELECT loc FROM sitemap_cache")}
+        fresh = [(p["url"], None, _slug_of(p["url"]),
+                  json.dumps({"title": p["title"], "synopsis": p["synopsis"],
+                              "source": "llms.txt"}, ensure_ascii=False))
+                 for p in posts if p["url"] not in known]
+        conn.executemany(
+            "INSERT INTO sitemap_cache (loc, lastmod, slug, scraped, raw_json)"
+            " VALUES (?, ?, ?, 0, ?)"
+            " ON CONFLICT(loc) DO UPDATE SET"
+            " raw_json = COALESCE(excluded.raw_json, sitemap_cache.raw_json)",
+            fresh)
+        conn.commit()
+    finally:
+        conn.close()
+    if verbose:
+        print(f"[*] [{site}] llms.txt posts={len(posts)}"
+              f" pages_skipped={len(parsed['pages'])} new={len(fresh)}",
+              flush=True)
+    return len(fresh)
+
+
 def _seed_rest(cfg: dict, exclude: re.Pattern, seen: set[str],
                by_loc: dict[str, list], locs: list[list], site: str,
                verbose: bool) -> int:
@@ -1274,7 +1386,7 @@ def stats(site: str, db_path: Path | str) -> dict:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="WordPress-family staging importer")
     parser.add_argument("site", choices=sorted(SITES))
-    parser.add_argument("command", choices=("sync", "crawl", "stats"))
+    parser.add_argument("command", choices=("sync", "crawl", "stats", "llms"))
     parser.add_argument("--db", default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--delay", type=float, default=0.5)
@@ -1292,6 +1404,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sync":
         sync_catalog(args.site, db, verbose=not args.quiet,
                      base_url=args.base_url, registry_path=args.registry)
+    elif args.command == "llms":
+        sync_llms(args.site, db, verbose=not args.quiet,
+                  base_url=args.base_url, registry_path=args.registry)
     elif args.command == "crawl":
         crawl(args.site, db, limit=args.limit, delay=args.delay,
               verbose=not args.quiet, base_url=args.base_url,

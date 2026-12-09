@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 391 session files (388 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 392 session files (389 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** animeworld WP-JSON / llms.txt guide-only harvest — `checkpoints/20261209-animeworld-wpjson-guide.md`.
 - **2026-12-09:** castle sitemap enumeration — `checkpoints/20261209-castle-sitemap-enumeration.md`.
 - **2026-12-09:** ssrmovies 18+ category enumeration — `checkpoints/20261209-ssrmovies-18plus-enumeration.md`.
 - **2026-12-09:** GD mirror / insertunit HLS — `checkpoints/20261209-gd-mirror-insertunit-hls.md`.
