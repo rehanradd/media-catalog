@@ -798,7 +798,11 @@ sleep 4
 screenshot "08-download-sheet.png"
 # Either the download started at once (single keepable quality) or the
 # Download sheet opened with the verified quality rows.
-if ui_has_text "Downloading "; then
+# Anchor on text="Downloading — a bare "Downloading " also matches the
+# 1080p row's own subtitle ("Size shows once downloading ..."), which
+# run 16 (48420341779) misread as an auto-started download and then
+# failed as the wrong band, although no download had started at all.
+if ui_has_text 'text="Downloading '; then
   echo "Download auto-started after one tap" >&2
 elif tap_text "$QUALITY_ROW"; then
   echo "Download sheet: tapped $QUALITY_ROW" >&2
@@ -819,8 +823,8 @@ for _ in 1 2 3 4 5 6; do
   rm -f /tmp/ui.xml
   timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { sleep 5; continue; }
-  if grep -qi "Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
-  if grep -qi "Downloading " /tmp/ui.xml; then
+  if grep -qi "text=\"Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
+  if grep -qi 'text="Downloading ' /tmp/ui.xml; then
     fail "download started for the wrong band (wanted $QUALITY_ROW)"
   fi
   sleep 5
