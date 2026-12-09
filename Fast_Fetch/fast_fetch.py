@@ -5768,6 +5768,209 @@ def _filemoon_expiry_seconds(source_url: str, dec: dict) -> float | None:
     return None
 
 
+#: The embed-page fallback (2026-12-09, item 12): when the REST API
+#: fails, the unwrapper retries through the browser path — the embed
+#: page, its first iframe, and the packed player script inside. The
+#: fallback fetches as a browser would: a Firefox user agent plus the
+#: Sec-Fetch navigation headers a real navigation sends. No clearance
+#: cookie, no copied token: the page is fetched as an anonymous browser.
+_FILEMOON_FALLBACK_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
+    "Gecko/20100101 Firefox/133.0"
+)
+_FILEMOON_IFRAME_SRC_RE = re.compile(
+    r"""<iframe\b[^>]*?\bsrc=["']([^"']+)["']""", re.I)
+_FILEMOON_JW_SOURCES_RE = re.compile(r"""sources\s*:\s*\[(.*?)\]""", re.S)
+_FILEMOON_JW_TRACKS_RE = re.compile(r"""tracks\s*:\s*\[(.*?)\]""", re.S)
+_FILEMOON_JW_FILE_RE = re.compile(
+    r"""['"]?file['"]?\s*:\s*['"](https?://[^'"]+)['"]""")
+_FILEMOON_M3U8_RE = re.compile(r"""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
+
+
+def _filemoon_jwplayer_setup(js_text: str):
+    """(sources, subtitle tracks) out of a JWPlayer setup block.
+
+    Reads the `sources: [{file, label, type}, ...]` array the way the
+    vidmoly unwrapper reads its plain setup — a bare `file:` key when
+    the setup spells one rendition without an array, and any .m3u8 in
+    the text as a last resort — plus the `tracks: [{file, label, kind,
+    default}]` caption list, which rides the verdict as subtitles.
+    Only https file URLs are kept; anything else is not a stream.
+    Protocol-relative files are completed to https, the way the
+    host_resolvers absolutize helper does.
+    """
+    text = js_text or ""
+    sources: list[dict] = []
+    m = _FILEMOON_JW_SOURCES_RE.search(text)
+    if m:
+        for obj in re.finditer(r"""\{([^{}]*)\}""", m.group(1)):
+            body = obj.group(1)
+            file_m = re.search(r"""file\s*:\s*['"]([^'"]+)['"]""", body)
+            if not file_m:
+                continue
+            url = file_m.group(1).replace("\\/", "/").strip()
+            if url.startswith("//"):
+                url = "https:" + url
+            if not url.lower().startswith("https://"):
+                continue
+            label_m = re.search(r"""label\s*:\s*['"]([^'"]*)['"]""", body)
+            type_m = re.search(r"""type\s*:\s*['"]([^'"]*)['"]""", body)
+            sources.append({
+                "url": url,
+                "label": label_m.group(1) if label_m else "",
+                "type": type_m.group(1) if type_m else "",
+            })
+    if not sources:
+        file_m = _FILEMOON_JW_FILE_RE.search(text)
+        if file_m:
+            sources.append({"url": file_m.group(1).replace("\\/", "/"),
+                            "label": "", "type": ""})
+    if not sources:
+        m3u8_m = _FILEMOON_M3U8_RE.search(text)
+        if m3u8_m:
+            sources.append({"url": m3u8_m.group(0).replace("\\/", "/"),
+                            "label": "", "type": "hls"})
+    tracks: list[dict] = []
+    m = _FILEMOON_JW_TRACKS_RE.search(text)
+    if m:
+        for obj in re.finditer(r"""\{([^{}]*)\}""", m.group(1)):
+            body = obj.group(1)
+            file_m = re.search(r"""file\s*:\s*['"]([^'"]+)['"]""", body)
+            if not file_m:
+                continue
+            url = file_m.group(1).replace("\\/", "/").strip()
+            if url.startswith("//"):
+                url = "https:" + url
+            if not url.lower().startswith("https://"):
+                continue
+            label_m = re.search(r"""label\s*:\s*['"]([^'"]*)['"]""", body)
+            kind_m = re.search(r"""kind\s*:\s*['"]([^'"]*)['"]""", body)
+            default_m = re.search(r"""default\s*:\s*(true|false)""", body)
+            tracks.append({
+                "language": label_m.group(1) if label_m else "",
+                "url": url,
+                "kind": kind_m.group(1) if kind_m else "subtitles",
+                "default": default_m.group(1) == "true" if default_m else False,
+            })
+    return sources, tracks
+
+
+def _filemoon_pick_jwplayer_source(sources: list[dict]) -> dict | None:
+    """Best JWPlayer rendition: highest label height, HLS master first
+    on a tie — the same ranking the REST path applies to its decrypted
+    sources (height, then bitrate), with the master preferred where the
+    heights tie because it adapts instead of fixing one rendition."""
+    best = None
+    best_rank = None
+    for src in sources or []:
+        if not isinstance(src, dict):
+            continue
+        url = (src.get("url") or "").strip()
+        if not url.lower().startswith("https://"):
+            continue
+        height_m = re.search(r"""(\d{3,4})""", src.get("label") or "")
+        height = int(height_m.group(1)) if height_m else 0
+        is_hls = 1 if (url.lower().endswith(".m3u8")
+                       or (src.get("type") or "").lower() in (
+                           "hls", "application/vnd.apple.mpegurl")) else 0
+        rank = (height, is_hls)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = src, rank
+    return best
+
+
+def _filemoon_embed_fallback(code: str, embed_url: str, fetch=None):
+    """Embed-page fallback for a filemoon code whose REST API failed.
+
+    GET the embed page as a browser (Firefox UA + Sec-Fetch navigation
+    headers) -> first <iframe> src -> GET it -> unpack the packed
+    player script inside with the repo's own unpacker
+    (host_resolvers.find_packed_config) -> read the JWPlayer
+    sources/tracks out of the unpacked setup. When the embed page
+    carries no iframe, the packed script is unpacked on the embed page
+    itself. A plain JWPlayer setup on the fetched page (no packer at
+    all) is read the same way, mirroring the vidmoly unwrapper.
+
+    Returns the resolved-media dict the shared tail files (url,
+    sources, subtitles, quality, size_bytes, expires_in, referer,
+    mime), or None when any step finds nothing. Never raises for a
+    host answer: a missing page, a missing iframe, a missing packer
+    block and a missing source are all None, and the caller keeps its
+    REST verdict. The referer is the page the player came from (the
+    iframe page when there was one), because that is what the media
+    probe must carry.
+    """
+    resolvers = _embed_resolvers()
+    find_packed = (getattr(resolvers, "find_packed_config", None)
+                   if resolvers is not None else None)
+    if find_packed is None:
+        return None
+    page_headers = {
+        "User-Agent": _FILEMOON_FALLBACK_UA,
+        "Accept": ("text/html,application/xhtml+xml,application/xml;"
+                   "q=0.9,*/*;q=0.8"),
+        "Accept-Language": "en-US,en;q=0.5",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+    }
+    status, body, _ctype = _filemoon_api_request(
+        "GET", embed_url, page_headers, None, _request=fetch)
+    if status != 200:
+        return None
+    page = (body or b"").decode("utf-8", "replace")
+    player_url = embed_url
+    player_page = page
+    iframe = _FILEMOON_IFRAME_SRC_RE.search(page)
+    if iframe:
+        frame_url = iframe.group(1).replace("\\/", "/").strip()
+        frame_url = urllib.parse.urljoin(embed_url, frame_url)
+        frame_headers = dict(page_headers)
+        frame_headers.update({
+            "Referer": embed_url,
+            "Sec-Fetch-Dest": "iframe",
+            "Sec-Fetch-Site": (
+                "same-origin"
+                if (urllib.parse.urlsplit(frame_url).netloc
+                    == urllib.parse.urlsplit(embed_url).netloc)
+                else "cross-site"),
+        })
+        frame_headers.pop("Sec-Fetch-User", None)
+        fstatus, fbody, _fctype = _filemoon_api_request(
+            "GET", frame_url, frame_headers, None, _request=fetch)
+        if fstatus != 200:
+            return None
+        player_url = frame_url
+        player_page = (fbody or b"").decode("utf-8", "replace")
+    unpacked = find_packed(player_page)
+    sources, tracks = _filemoon_jwplayer_setup(unpacked or player_page)
+    if not sources:
+        return None
+    best = _filemoon_pick_jwplayer_source(sources)
+    if best is None:
+        return None
+    media_url = (best.get("url") or "").strip()
+    media_type = (best.get("type") or "").lower()
+    if media_type == "hls" or media_url.lower().endswith(".m3u8"):
+        mime = "application/vnd.apple.mpegurl"
+    elif media_type == "mp4" or media_url.lower().endswith(".mp4"):
+        mime = "video/mp4"
+    else:
+        mime = ""
+    return {
+        "url": media_url,
+        "sources": [{"url": media_url, "mime": mime,
+                     "label": best.get("label") or ""}],
+        "quality": best.get("label") or "",
+        "size_bytes": None,
+        "expires_in": _filemoon_expiry_seconds(media_url, {}),
+        "subtitles": tracks,
+        "referer": player_url,
+        "mime": mime,
+    }
+
+
 def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
                    pow_timeout_s: float = _FILEMOON_POW_TIMEOUT_S,
                    deadline: float | None = None,
@@ -5780,6 +5983,12 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
     else (allow_pow_solve=True only) mint one via filemoon_ensure_token
     -> retry playback with X-Captcha-Token -> AES-GCM decrypt
     -> best source -> Range/capped-GET probe of the master (verify=True).
+    When the REST API fails — a non-200 answer, or an error-shaped one —
+    the embed-page fallback runs before giving up (see
+    _filemoon_embed_fallback): the embed page -> its first iframe ->
+    the packed player script -> JWPlayer sources/tracks. The REST path
+    stays primary: it runs first, and the fallback only ever runs on a
+    REST failure.
     `fetch` is the test seam: (method, url, headers, data) ->
     (status, body_bytes, content_type). Never raises for a host answer:
     a dead file is "dead", a challenge/timeout is "unverified", a crypto
@@ -5828,6 +6037,70 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
         except (ValueError, UnicodeDecodeError):
             return {}
 
+    def finish(media_url, sources, quality, size_bytes, expires_in,
+               subtitles, referer, mime_type, via):
+        """Shared tail: file the resolved media, probe it, set the verdict.
+
+        `via` names the path that resolved the URL ("playback decrypted"
+        for the REST path, "embed fallback" for the fallback) and is
+        what the notes say; the probe carries Referer: the page the
+        player came from. The probe IS the gate evidence, the same as
+        the REST path's: a master that answers 200/206 with real media
+        bytes is "active", anything else stays "unverified".
+        """
+        result["final_url"] = media_url
+        result["sources"] = sources
+        result["quality"] = quality
+        if isinstance(size_bytes, int):
+            result["size_bytes"] = size_bytes
+        result["expires_in"] = expires_in
+        result["subtitles"] = subtitles
+        if not verify:
+            result["notes"].append(f"{via} without a media probe")
+            return result
+        # 5. verify the master itself: Range probe, capped read. A master
+        # answers 200 application/vnd.apple.mpegurl with a #EXTM3U body (the
+        # CDN ignores Range on the small text file); an mp4 answers 206
+        # video/*. Anything else is not proven media.
+        # Branch 2 (self-healing): the probe reads the first 4096 bytes and
+        # gates on the shared media-bytes checker, not on the Content-Type
+        # alone — an HTML shell served as application/octet-stream (or with
+        # a video-ish type) is refused, where the old type-only test passed
+        # it as "active". Real filemoon media (video/*, HLS master) still
+        # passes: the checker accepts EBML/ftyp/RIFF-AVI/#EXTM3U and
+        # video/* types.
+        _status, _body, _ctype = _filemoon_api_request(
+            "GET", media_url,
+            {"User-Agent": USER_AGENT, "Referer": referer,
+             "Range": "bytes=0-4095"},
+            None, _request=fetch)
+        ctype = (_ctype or "").split(";")[0].strip().lower()
+        if _status in (200, 206) and verify_media_bytes(_body or b"", _ctype):
+            result["status"] = "active"
+            result["http_status"] = _status
+            result["content_type"] = ctype or mime_type or ""
+            result["notes"].append(
+                f"{via} ({quality}), master probed HTTP {_status}")
+            return result
+        result["notes"].append(
+            f"{via} URL probed HTTP {_status} ({ctype or 'no content-type'})")
+        return result
+
+    def try_fallback(reason):
+        """REST failed for `reason`: try the embed-page path, and finish
+        through the shared tail when it resolves a source. Returns the
+        verdict dict when the fallback resolved, else None — the caller
+        then returns its own REST verdict, with a note that the fallback
+        found nothing."""
+        fb = _filemoon_embed_fallback(code, embed_url, fetch)
+        if fb is None:
+            result["notes"].append(
+                f"embed fallback found no source ({reason})")
+            return None
+        return finish(fb["url"], fb["sources"], fb["quality"],
+                      fb["size_bytes"], fb["expires_in"], fb["subtitles"],
+                      fb["referer"], fb["mime"], "embed fallback")
+
     # 1. details — the liveness proof (404 = dead file, per the live API).
     status, body, _ctype = api_call("GET", "/details")
     result["http_status"] = status
@@ -5836,12 +6109,30 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
         result["notes"].append(f"filemoon holds no file {code} (HTTP {status})")
         return result
     if status == 0:
+        done = try_fallback("details transport failure")
+        if done is not None:
+            return done
         result["notes"].append("details request failed at transport level")
         return result
     if status != 200:
+        done = try_fallback(f"details HTTP {status}")
+        if done is not None:
+            return done
         result["notes"].append(f"details HTTP {status}")
         return result
     details = parse_json(body)
+    if details.get("error"):
+        # A dead-shaped error body on a 200: the API says the file is
+        # gone without saying it in the status. The embed page may
+        # still serve the player, so the fallback runs before the
+        # verdict is written.
+        done = try_fallback("details error shape")
+        if done is not None:
+            return done
+        result["notes"].append(
+            "details answer is an error shape: "
+            f"{str(details['error'])[:80]}")
+        return result
     if details.get("poster_url"):
         result["poster_url"] = details["poster_url"]
     if details.get("title"):
@@ -5883,6 +6174,9 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
         # start a challenge we will not solve, never burn ~3 min of CPU
         # on a press. Background workers mint via filemoon_ensure_token.
         if not allow_pow_solve:
+            done = try_fallback("captcha required, no banked token")
+            if done is not None:
+                return done
             result["pow_required"] = True
             result["notes"].append(
                 "filemoon captcha required but no banked token: the PoW "
@@ -5897,19 +6191,31 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
             code, fetch=fetch, pow_timeout_s=pow_timeout_s,
             deadline=deadline)
         if token is None:
+            done = try_fallback("captcha mint failed")
+            if done is not None:
+                return done
             result["notes"].append(
                 f"filemoon captcha mint failed: {reason}")
             return result
         status, body, _ctype = playback_call(token)
     if status == 0:
+        done = try_fallback("playback transport failure")
+        if done is not None:
+            return done
         result["notes"].append("playback request failed at transport level")
         return result
     if status != 200:
+        done = try_fallback(f"playback HTTP {status}")
+        if done is not None:
+            return done
         result["notes"].append(f"playback HTTP {status}")
         return result
     envelope = parse_json(body)
     enc = envelope.get("playback")
     if not isinstance(enc, dict):
+        done = try_fallback("playback answer carries no encrypted object")
+        if done is not None:
+            return done
         result["status"] = "unknown"
         result["notes"].append("playback answer carries no encrypted object")
         return result
@@ -5925,53 +6231,24 @@ def unwrap_filemoon(url: str, verify: bool = True, fetch=None,
         result["notes"].append("decrypted playback carries no https source")
         return result
     media_url = src["url"]
-    result["final_url"] = media_url
-    result["sources"] = [{"url": media_url,
-                          "mime": src.get("mime_type") or "",
-                          "label": src.get("label") or ""}]
-    result["quality"] = src.get("label") or src.get("quality") or ""
-    if isinstance(src.get("size_bytes"), int):
-        result["size_bytes"] = src["size_bytes"]
-    result["expires_in"] = _filemoon_expiry_seconds(media_url, dec)
+    subtitles = []
     for track in dec.get("tracks") or []:
         if isinstance(track, dict) and (track.get("url") or "").startswith("https://"):
-            result["subtitles"].append({
+            subtitles.append({
                 "language": track.get("language") or "",
                 "url": track["url"],
                 "kind": track.get("kind") or "subtitles",
                 "default": bool(track.get("default", False)),
             })
-    if not verify:
-        result["notes"].append("playback decrypted without a media probe")
-        return result
-    # 5. verify the master itself: Range probe, capped read. A master
-    # answers 200 application/vnd.apple.mpegurl with a #EXTM3U body (the
-    # CDN ignores Range on the small text file); an mp4 answers 206
-    # video/*. Anything else is not proven media.
-    # Branch 2 (self-healing): the probe reads the first 4096 bytes and
-    # gates on the shared media-bytes checker, not on the Content-Type
-    # alone — an HTML shell served as application/octet-stream (or with
-    # a video-ish type) is refused, where the old type-only test passed
-    # it as "active". Real filemoon media (video/*, HLS master) still
-    # passes: the checker accepts EBML/ftyp/RIFF-AVI/#EXTM3U and
-    # video/* types.
-    _status, _body, _ctype = _filemoon_api_request(
-        "GET", media_url,
-        {"User-Agent": USER_AGENT, "Referer": embed_url,
-         "Range": "bytes=0-4095"},
-        None, _request=fetch)
-    ctype = (_ctype or "").split(";")[0].strip().lower()
-    if _status in (200, 206) and verify_media_bytes(_body or b"", _ctype):
-        result["status"] = "active"
-        result["http_status"] = _status
-        result["content_type"] = ctype or src.get("mime_type") or ""
-        result["notes"].append(
-            f"playback decrypted ({src.get('label') or src.get('quality')}), "
-            f"master probed HTTP {_status}")
-        return result
-    result["notes"].append(
-        f"decrypted URL probed HTTP {_status} ({ctype or 'no content-type'})")
-    return result
+    return finish(media_url,
+                  [{"url": media_url,
+                    "mime": src.get("mime_type") or "",
+                    "label": src.get("label") or ""}],
+                  src.get("label") or src.get("quality") or "",
+                  src.get("size_bytes"),
+                  _filemoon_expiry_seconds(media_url, dec),
+                  subtitles, embed_url, src.get("mime_type") or "",
+                  "playback decrypted")
 
 
 def unwrap_pixeldrain(pixeldrain_url: str) -> tuple[str, str, int]:

@@ -19,6 +19,7 @@ Run: python3 -m pytest test_filemoon_unwrap.py -q   (from Fast_Fetch/)
 import base64
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -94,6 +95,95 @@ SOURCES_1080 = [{"quality": "x", "label": "1080p",
 TRACKS = [{"language": "en", "title": "English",
            "url": "https://sub.test-cdn.example/en.vtt",
            "kind": "subtitles", "default": True}]
+
+
+# --- Embed-page fallback fixtures (item 12, 2026-12-09) ------------------
+# The fallback's media lives on the same test CDN shape as the REST
+# master: a signed HLS master with s=<epoch>&e=10800, so the expiry
+# math is the same on both paths.
+
+FB_MASTER_1080 = ("https://edge1.test-cdn.example/hls2/04/06796/testcode12_x/"
+                  "index-v1-a1.m3u8?s=%d&e=10800" % int(time.time()))
+FB_MASTER_720 = ("https://edge1.test-cdn.example/hls2/04/06796/testcode12_x/"
+                 "index-v1-a1-720.m3u8?s=%d&e=10800" % int(time.time()))
+FB_SUB = "https://sub.test-cdn.example/en.vtt"
+FB_IFRAME_URL = "https://player.test-cdn.example/e/testcode12"
+FB_EMBED_URL = "https://filemoon.sx/e/testcode12"
+
+
+def _pack_js(plain):
+    """Pack plain JS into an eval(function(p,a,c,k,e,d)...) block the
+    repo's own unpacker opens. Test-only: long words become indices, so
+    the packed form exercises find_packed_config end to end instead of
+    asserting against a hand-written unpacked string."""
+    words = []
+    for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", plain):
+        if word not in words:
+            words.append(word)
+    packed = plain
+    for index, word in enumerate(words):
+        packed = re.sub(r"\b%s\b" % re.escape(word), str(index), packed)
+    return ("eval(function(p,a,c,k,e,d){e=function(c){return c};"
+            "while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+e(c)+'\\\\b',"
+            "'g'),k[c]);return p}('%s',10,%d,'%s'.split('|'),0,{}))" % (
+                packed, len(words), "|".join(words)))
+
+
+class _FallbackFake:
+    """_FakeFilemoon with a broken REST API and a working embed page:
+    embed -> iframe -> packed JWPlayer setup -> HLS master. `iframe`
+    False serves the packed setup on the embed page itself (no iframe).
+    `embed_status` 404 makes the embed page missing, so the fallback
+    finds nothing and the REST verdict stands."""
+
+    def __init__(self, *, details_status=500, details_error=None,
+                 iframe=True, embed_status=200):
+        self.api = _FakeFilemoon()
+        self.details_status = details_status
+        self.details_error = details_error
+        self.iframe = iframe
+        self.embed_status = embed_status
+        self.calls = self.api.calls
+        self.headers_by_url = {}
+        setup = ('jwplayer("vplayer").setup({sources:[{file:"%s",'
+                 'label:"1080p",type:"hls"},{file:"%s",label:"720p",'
+                 'type:"hls"}],tracks:[{file:"%s",label:"English",'
+                 'kind:"captions",default:true}]});'
+                 % (FB_MASTER_1080, FB_MASTER_720, FB_SUB))
+        player_page = ("<html><head><title>player</title></head><body>"
+                       "<script>%s</script></body></html>" % _pack_js(setup))
+        if iframe:
+            self.embed_page = ("<html><body><iframe src=\"%s\"></iframe>"
+                               "</body></html>" % FB_IFRAME_URL)
+            self.iframe_page = player_page
+        else:
+            self.embed_page = player_page
+            self.iframe_page = ""
+
+    def __call__(self, method, url, headers, data, timeout_s=15,
+                 _request=None):
+        if url == FB_EMBED_URL:
+            self.calls.append((method, url))
+            self.headers_by_url[url] = dict(headers or {})
+            if self.embed_status != 200:
+                return (self.embed_status, b"not found", "text/html")
+            return (200, self.embed_page.encode(), "text/html")
+        if url == FB_IFRAME_URL:
+            self.calls.append((method, url))
+            self.headers_by_url[url] = dict(headers or {})
+            return (200, self.iframe_page.encode(), "text/html")
+        if url == FB_MASTER_1080:
+            self.calls.append((method, url))
+            return (200, MASTER_BODY, "application/vnd.apple.mpegurl")
+        if url.endswith("/embed/details"):
+            self.calls.append((method, url))
+            if self.details_error is not None:
+                return (200, json.dumps(self.details_error).encode(),
+                        "application/json")
+            return (self.details_status,
+                    b'{"error":"upstream unavailable"}',
+                    "application/json")
+        return self.api(method, url, headers, data, timeout_s, _request)
 
 
 def _token_bank_env():
@@ -409,6 +499,96 @@ class UnwrapTests(unittest.TestCase):
         self.assertEqual(verdict["status"], "unverified")
         self.assertEqual(verdict["final_url"], MASTER_URL)
         self.assertNotIn(MASTER_URL, [u for _m, u in fake.calls])
+
+
+class FallbackTests(unittest.TestCase):
+    """Item 12: the embed-page fallback runs only when the REST API
+    fails, and returns the same verdict shape as the REST path (final
+    URL + subtitles + probed status)."""
+
+    def setUp(self):
+        self._orig = ff._filemoon_api_request
+        self._bank_path, self._bank_old = _token_bank_env()
+        _clear_token_state(ff)
+
+    def tearDown(self):
+        ff._filemoon_api_request = self._orig
+        _clear_token_state(ff)
+        _restore_token_bank_env(self._bank_path, self._bank_old)
+
+    def test_non200_details_triggers_embed_iframe_unpack_fallback(self):
+        fake = _FallbackFake(details_status=500)
+        ff._filemoon_api_request = fake
+        verdict = ff.unwrap_filemoon("https://filemoon.sx/e/testcode12")
+        self.assertEqual(verdict["status"], "active")
+        # Best rendition wins (1080p over 720p), with the signed s+e
+        # window read off the master URL.
+        self.assertEqual(verdict["final_url"], FB_MASTER_1080)
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertIsNotNone(verdict["expires_in"])
+        self.assertGreater(verdict["expires_in"], 0)
+        self.assertLessEqual(verdict["expires_in"], 10800)
+        # Subtitle tracks ride the verdict, as on the REST path.
+        self.assertEqual(len(verdict["subtitles"]), 1)
+        self.assertEqual(verdict["subtitles"][0]["language"], "English")
+        self.assertEqual(verdict["subtitles"][0]["url"], FB_SUB)
+        # Chain: details failed, then embed -> iframe -> master probe.
+        urls = [u for _m, u in fake.calls]
+        self.assertIn(FB_EMBED_URL, urls)
+        self.assertIn(FB_IFRAME_URL, urls)
+        self.assertIn(FB_MASTER_1080, urls)
+        # The fallback fetches as a browser: Firefox UA plus Sec-Fetch
+        # navigation headers, Referer on the iframe hop.
+        embed_headers = fake.headers_by_url[FB_EMBED_URL]
+        self.assertIn("Firefox", embed_headers.get("User-Agent", ""))
+        self.assertEqual(embed_headers.get("Sec-Fetch-Dest"), "document")
+        self.assertEqual(embed_headers.get("Sec-Fetch-Mode"), "navigate")
+        iframe_headers = fake.headers_by_url[FB_IFRAME_URL]
+        self.assertEqual(iframe_headers.get("Sec-Fetch-Dest"), "iframe")
+        self.assertEqual(iframe_headers.get("Referer"), FB_EMBED_URL)
+
+    def test_dead_shaped_error_body_triggers_fallback(self):
+        # A 200 whose body is an error shape ("video not found") is a
+        # REST failure too: the embed page may still serve the player.
+        fake = _FallbackFake(details_error={"error": "video not found"})
+        ff._filemoon_api_request = fake
+        verdict = ff.unwrap_filemoon("https://filemoon.sx/e/testcode12")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], FB_MASTER_1080)
+        self.assertIn(FB_IFRAME_URL, [u for _m, u in fake.calls])
+
+    def test_no_iframe_unpacks_embed_page_itself(self):
+        # No iframe on the embed page: the packed script on the initial
+        # page is unpacked instead, and the verdict is the same shape.
+        fake = _FallbackFake(details_status=502, iframe=False)
+        ff._filemoon_api_request = fake
+        verdict = ff.unwrap_filemoon("https://filemoon.sx/e/testcode12")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], FB_MASTER_1080)
+        self.assertEqual(len(verdict["subtitles"]), 1)
+        self.assertNotIn(FB_IFRAME_URL, [u for _m, u in fake.calls])
+
+    def test_rest_success_never_touches_embed_page(self):
+        # The REST path stays primary: a successful details/playback
+        # never fetches the embed page, so no fallback request is made.
+        fake = _FakeFilemoon()
+        ff._filemoon_api_request = fake
+        verdict = ff.unwrap_filemoon("https://filemoon.sx/e/testcode12")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], MASTER_URL)
+        self.assertNotIn(FB_EMBED_URL, [u for _m, u in fake.calls])
+
+    def test_fallback_with_no_source_keeps_rest_verdict(self):
+        # REST fails AND the embed page is missing: the fallback finds
+        # nothing, so the REST verdict stands (unverified, no final
+        # URL) with a note saying the fallback found nothing.
+        fake = _FallbackFake(details_status=500, embed_status=404)
+        ff._filemoon_api_request = fake
+        verdict = ff.unwrap_filemoon("https://filemoon.sx/e/testcode12")
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], "")
+        self.assertIn("embed fallback found no source",
+                      " ".join(verdict["notes"]))
 
 
 class PowOffPathTests(unittest.TestCase):
