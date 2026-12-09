@@ -4888,6 +4888,7 @@ class V2RateBucketTests(V2WireFixture):
             "POST /api/v2/episodes": ("POST", "/api/v2/episodes/7/offset", "reports"),
             "POST /api/v2/enrich": ("POST", "/api/v2/enrich", "reports"),
             "POST /api/v2/download": ("POST", "/api/v2/download/prepare", "play"),
+            "POST /api/v2/recipe": ("POST", "/api/v2/recipe/report", "reports"),
         }
         for name, (method, path, bucket) in routes.items():
             with self.subTest(route=name):
@@ -4903,7 +4904,7 @@ class V2RateBucketTests(V2WireFixture):
         # A head only `route_post` answers is still a mapped route: each one has an
         # explicit entry in the table above, and the bucket it pays into exists.
         post_only = handled_heads(api_v2.route_post) - handled_heads(api_v2.route_get)
-        self.assertEqual(post_only, {"links", "play", "enrich", "download"},
+        self.assertEqual(post_only, {"links", "play", "enrich", "download", "recipe"},
                          "the POST surface changed; §12 and this suite must change with it")
         mapped_heads = {path.split("/")[3] for method, path, _ in routes.values()
                         if method == "POST"}
@@ -5044,7 +5045,7 @@ class V2SurfaceTests(V2WireFixture):
              "health", "probes", "frankfurt"},
             "the GET surface changed; §12 and this suite must change with it")
         self.assertEqual(
-            post_heads - get_heads, {"play", "links", "enrich", "download"},
+            post_heads - get_heads, {"play", "links", "enrich", "download", "recipe"},
             "the POST surface changed; §12 and this suite must change with it")
         self.assertIn("play", post_heads)
         self.assertIn("episodes", post_heads)
@@ -5589,7 +5590,97 @@ ROUTE_TESTS = {
                "test_assign_returns_leased_links_and_report_folds_them"),
     "frankfurt": ("V2FrankfurtTests",
                   "test_assign_with_the_right_token_returns_real_rows"),
+    "recipe": ("V2RecipeReportTests",
+               "test_valid_report_is_acknowledged_and_journalled"),
 }
+
+class V2RecipeReportTests(V2WireFixture):
+    """POST /api/v2/recipe/report (wire spec §3) and the /play attach (§2).
+
+    A report is telemetry: the answer is always ``{"ok": true}`` and
+    nothing else, and the row lands in the ops journal, never the
+    ledger. The /play attach is additive — a bundle whose candidates
+    carry no proven transcribable link answers ``recipes: []`` with
+    the server time and the report endpoint still present.
+    """
+
+    def _report(self, **overrides):
+        body = {
+            "device_id": "d_9a41f0c2e7b8",
+            "app_version": "3381",
+            "recipe_id": "r_8f2c1a",
+            "release_id": self.public_release_id,
+            "band": "1080p",
+            "outcome": "failed",
+            "error_class": "extract_failed",
+            "failed_step": 2,
+            "http_status": 200,
+            "elapsed_ms": 1840,
+            "attempted_at": int(time.time()),
+            "minted_ok": False,
+        }
+        body.update(overrides)
+        return body
+
+    def test_valid_report_is_acknowledged_and_journalled(self):
+        reply = self.post("/api/v2/recipe/report", self._report())
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.json, {"ok": True})
+        row = self._ops_fetchone(
+            "SELECT * FROM client_recipe_reports"
+            " ORDER BY id DESC LIMIT 1")
+        self.assertIsNotNone(row, "the report never reached the ops journal")
+        row = dict(row)
+        self.assertEqual(row["recipe_id"], "r_8f2c1a")
+        self.assertEqual(row["outcome"], "failed")
+        self.assertEqual(row["error_class"], "extract_failed")
+        self.assertEqual(row["device_id"], "d_9a41f0c2e7b8")
+        self.assertEqual(row["minted_ok"], 0)
+
+    def test_played_report_is_acknowledged_too(self):
+        reply = self.post("/api/v2/recipe/report",
+                          self._report(outcome="played", error_class=None,
+                                       failed_step=None, http_status=None,
+                                       minted_ok=True))
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.json, {"ok": True})
+
+    def test_invalid_error_class_is_400(self):
+        self.assert_problem(self.post("/api/v2/recipe/report",
+                                      self._report(error_class="nope")),
+                            code="invalid_params", status=400,
+                            instance="/api/v2/recipe/report")
+
+    def test_bad_recipe_id_shape_is_400(self):
+        self.assert_problem(self.post("/api/v2/recipe/report",
+                                      self._report(recipe_id="hubcloud")),
+                            code="invalid_params", status=400,
+                            instance="/api/v2/recipe/report")
+
+    def test_report_with_a_raw_url_is_400(self):
+        # The report carries ids and error classes only — never a URL.
+        body = self._report()
+        body["url"] = "https://hubcloud.example/d/abc"
+        self.assert_problem(self.post("/api/v2/recipe/report", body),
+                            code="invalid_params", status=400,
+                            instance="/api/v2/recipe/report")
+
+    def test_play_carries_recipe_keys_and_no_recipe_without_proof(self):
+        reply = self.post("/api/v2/play",
+                          {"release_id": self.public_release_id,
+                           "prefer": "quality"})
+        self.assertEqual(reply.status, 200)
+        bundle = reply.json
+        # The corpus holds only a dead pixeldrain link: nothing the
+        # server probed ok, so no recipe attaches — but the keys do.
+        self.assertEqual(bundle["recipes"], [])
+        self.assertIsNone(bundle["recommended_recipe_id"])
+        self.assertEqual(bundle["report_endpoint"], "/api/v2/recipe/report")
+        self.assertIsInstance(bundle["server_time"], int)
+        self.assertLessEqual(abs(bundle["server_time"] - int(time.time())), 5)
+        # With no recipe attached the bundle stays clean at the edge.
+        self.assert_clean(bundle, label="play with recipes")
+
 
 class V2PlayMegaDecryptTests(V2WireFixture):
     """Client-side decrypt (mega): POST /api/v2/play serves a mega-only

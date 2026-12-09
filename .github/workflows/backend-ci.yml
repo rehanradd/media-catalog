@@ -537,6 +537,14 @@ jobs:
       - name: 🧪 test_api_v2.py
         run: python3 -S Fast_Fetch/test_api_v2.py
 
+      # Hybrid recipe engine, server half (wire spec v1): schema validation,
+      # the deterministic recipe id, pixeldrain/vidmoly transcription, the
+      # server-side step executor (fake opener — no socket is opened), the
+      # stale-skip/selection rules, the §3 report validation, and the
+      # distinct-device demotion contract on an in-memory ops journal.
+      - name: 🧪 test_recipe_engine.py
+        run: python3 -S Fast_Fetch/test_recipe_engine.py
+
       # Device-probe server (design device-probe-ranking-design-20261208):
       # the pure prober logic — token hashing, config clamps, result
       # validation, the assignment queue, the two-token quorum.

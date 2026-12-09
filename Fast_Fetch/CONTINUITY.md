@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 449 session files (446 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 450 session files (447 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,17 +71,10 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-10 — rotated out:** the oldest session entries (B4 hdtvb hdhed repoint, B2 stale bases/counts, B2 subtitles) — verbatim in `checkpoints/20261210-continuity-rotation-cm7-ingest.md`.
-- **2026-12-10 — rotated out:** the oldest Dec 9 resolver entries (protector filename-match, fastilinks, mdrive-mdisk, joya9tv unprobed hosts, theneozen file-index API, upbolt HLS) — verbatim in `checkpoints/20261210-continuity-rotation-mover-cleanup.md`.
-- **2026-12-09:** Dooplay doo_player_ajax resolver — `checkpoints/20261209-dooplay-player-ajax.md`.
-- **2026-12-09:** Dooplay doo_player_ajax resolver — `checkpoints/20261209-dooplay-player-ajax.md`.
-- **2026-12-09:** modlist.in / mmodlist.org hub parser + ?type= redirect resolver — `checkpoints/20261209-modlist-hubs.md`.
-- **2026-12-09:** moviezzwaphd direct MP4 resolver — `checkpoints/20261209-moviezzwaphd-direct-mp4.md`.
-- **2026-12-09:** joya9links.com view mirror-list resolver — `checkpoints/20261209-joya9links-view-mirrors.md`.
-- **2026-12-09:** vega-city.vip genxfm bridge resolver — `checkpoints/20261209-vegacity-genxfm-bridge.md`.
-- **2026-12-09:** URLFlix link-protector unwrapper — `checkpoints/20261209-urlflix-protector.md`.
+- **2026-12-10 — rotated out:** the two oldest rotation pointers plus the oldest Dec 9 resolver entries (dooplay, modlist, moviezzwaphd, joya9links, vega-city, urlflix) — verbatim in `checkpoints/20261210-continuity-rotation-hybrid-recipe.md`.
 - **2026-12-10:** cm7 ingest gap fixed — `import_bolly4u.parse_bolly4u_content` dropped `cm7.online/download/*` links at ingest (neither gateway allowlist named cm7); added `"cm7."` to both allowlists (section + fallback). 2 new tests (`Cm7IngestTests`); bolly4u suite 20/20, classifier 89/89, invariants OK. Branch `fix/cm7-ingest-allowlist`.
 - **2026-12-10:** Mover staging cleanup — new `Fast_Fetch/cleanup_mover_staging.py` keeps the latest 2 `launch-v3.autogrow-*.db` staging DBs (dry-run default, `--apply` deletes + sidecars); live DB, pool source, rollback and gate backups never candidates; files <1h old skipped. 16 tests, wired into Backend CI (274 suites). Branch `fix/mover-staging-cleanup`. Scheduling after each mover run is a deploy-time decision.
+- **2026-12-10:** Hybrid recipe engine, server half (wire spec v1) — new `Fast_Fetch/recipe_engine.py` (validate / transcribe / verify / select / report / demote), `POST /api/v2/recipe/report` answering `{"ok": true}` into ops-journal `client_recipe_reports` (demote 3 / retire 5 distinct devices), and the /play attach (`recipes` max 3, `server_time`, `recommended_recipe_id`, `report_endpoint`, no file URLs). v1 transcribers: pixeldrain + vidmoly only; hubcloud/streamtape/xCloud untranscribable (spec gaps, need extensions). 47 engine tests + 6 API tests, `test_api_v2.py` 202 OK, CI step added (274→275 suites). Branch `fix/hybrid-recipe-server`. Owed: public-edge sweep exception for recipe entry URLs (parent decision); app half is a separate build.
 - **2026-12-09 — rotated out:** the oldest session entries (most recently: ModPro/LeechPro archives bridge resolver, movieshub session-bound resolve, MovieBox /subject/play, xprimehub fastdl hop-skip, imostatic not-dead, VidBolt resolve resolver, Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
 ## Moved out (reference prose, verbatim)
 

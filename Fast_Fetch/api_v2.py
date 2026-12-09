@@ -53,6 +53,7 @@ import catalog_v2
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
 import panel_feed  # the operator's tuning knobs (candidate_cap)
 import per_url_headers
+import recipe_engine
 import redact
 import release_descriptor
 import serve_verify
@@ -271,7 +272,8 @@ ROUTE_ARITY = {
             "works": (2, 4), "episodes": (2,), "releases": (2,), "resolve": (2,),
             "collections": (1, 2), "probes": (2,), "frankfurt": (2,)},
     "POST": {"play": (1,), "links": (3,), "episodes": (3,), "enrich": (1,),
-             "download": (2,), "probes": (2,), "frankfurt": (2,)},
+             "download": (2,), "probes": (2,), "frankfurt": (2,),
+             "recipe": (2,)},
 }
 
 
@@ -2388,6 +2390,8 @@ def bucket_for(path: str, method: str = "GET", warm: bool = False) -> str:
             return ROUTE_BUCKETS["download"]
         if head == "links" and len(segments) == 3 and segments[2] == "report":
             return ROUTE_BUCKETS["report"]
+        if head == "recipe" and len(segments) == 2 and segments[1] == "report":
+            return ROUTE_BUCKETS["report"]
         if head == "episodes" and len(segments) == 3 and segments[2] == "offset":
             return ROUTE_BUCKETS["offset"]
         if head == "enrich":
@@ -2848,6 +2852,11 @@ def route_post(handler, path: str, query: dict, *, db_path, operator: bool,
         if head == "download" and len(segments) == 2 and segments[1] == "prepare":
             route_download_prepare(handler, conn, body, rid=rid, path=path,
                                    operator=operator, query=query, secret=secret)
+            return True
+
+        if head == "recipe" and len(segments) == 2 and segments[1] == "report":
+            route_recipe_report(handler, conn, body, rid=rid, path=path,
+                                operator=operator)
             return True
 
         if head == "links" and len(segments) == 3 and segments[2] == "report":
@@ -5205,6 +5214,113 @@ def route_download_prepare(handler, conn, body: dict, *, rid: str, path: str,
     }, rid=rid, cache=CACHE_NO_STORE, operator=operator)
 
 
+def _recipes_for_bundle(conn, bundle: dict) -> list:
+    """Ranked proven recipes for one playable /play bundle (spec §2).
+
+    Reads the bundle's top stream candidates' raw ledger rows (service
+    + final URL + latest ok-probe time), transcribes them, and keeps
+    only the ones the server already probed ok inside their recipe TTL
+    — ``proven_at`` is real evidence time, never "now". Demotion from
+    the ops journal applies (retired recipes drop, demoted sort last);
+    an unreadable ops file means "no demotion", never "no recipes".
+    Additive only: any failure here returns [] and the play itself is
+    untouched.
+    """
+    try:
+        band = (bundle.get("auto") or {}).get("band")
+        if not band:
+            playable = [tier for tier in (bundle.get("tiers") or [])
+                        if tier.get("playable") and tier.get("band")]
+            band = playable[0]["band"] if playable else None
+        if not band:
+            return []
+        candidate_ids = []
+        for link in (bundle.get("stream_candidates") or []):
+            link_id = link.get("link_id")
+            if link_id is None:
+                continue
+            candidate_ids.append(int(link_id))
+            if len(candidate_ids) >= 5:
+                break
+        if not candidate_ids:
+            return []
+        placeholders = ",".join("?" for _ in candidate_ids)
+        rows = conn.execute(
+            f"""SELECT l.id, l.service, l.final_url,
+                       MAX(e.probed_at) AS proven_at
+                FROM cat_links l
+                LEFT JOIN cat_link_evidence e
+                  ON e.link_id = l.id AND e.ok = 1
+                WHERE l.id IN ({placeholders})
+                GROUP BY l.id""",
+            candidate_ids).fetchall()
+        order = {cid: index for index, cid in enumerate(candidate_ids)}
+        rows = sorted(rows, key=lambda row: order.get(int(row["id"]), 99))
+        candidates = [{
+            "service": row["service"],
+            "final_url": row["final_url"],
+            "proven_at": int(row["proven_at"]) if row["proven_at"] else None,
+        } for row in rows]
+        health = {}
+        try:
+            import ops_db
+            with ops_db.ops_read(ledger_conn=conn) as ops_conn:
+                health = recipe_engine.health_for_candidates(
+                    ops_conn, candidates, int(time.time()))
+        except Exception:  # noqa: BLE001 — no ops read, no demotion
+            health = {}
+        return recipe_engine.recipes_for_play(
+            candidates, band, health=health)
+    except Exception:  # noqa: BLE001 — recipes are additive, never fatal
+        return []
+
+
+def route_recipe_report(handler, conn, body: dict, *, rid: str, path: str,
+                        operator: bool) -> None:
+    """POST /api/v2/recipe/report — one hybrid-recipe report (wire spec §3).
+
+    One report per recipe attempt that fails, and one per play that
+    starts. Fire-and-forget from the app's side: the answer is always
+    ``{"ok": true}`` (HTTP 200) and nothing else. The body carries ids
+    and error classes only — never raw URLs, headers or token values —
+    and the validation enforces that shape before anything is stored.
+
+    The report lands in the OPS file (``client_recipe_reports``), never
+    the ledger — the same rule as ``record_link_report`` — and the
+    demotion it feeds is a score change from distinct devices
+    (``recipe_engine.demotion_for``), never one report alone. A report
+    is telemetry: an ops lock that does not free inside the tap-time
+    budget answers 503 with Retry-After so the client retries, exactly
+    as the link-report route degrades.
+    """
+    errors = recipe_engine.validate_report(body)
+    if errors:
+        problem(handler, code="invalid_params", rid=rid, instance=path,
+                detail="The recipe report failed validation.",
+                extra={"errors": errors})
+        return
+    try:
+        import ops_db
+        with ops_db.ops_write(
+                ledger_conn=conn,
+                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+            recipe_engine.record_recipe_report(ops_conn, body)
+    except ops_db.OpsLockBusy:
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    except sqlite3.OperationalError as error:
+        if "locked" not in str(error).lower():
+            raise
+        problem(handler, code="unavailable", rid=rid, instance=path,
+                detail="The report could not be recorded right now.",
+                headers=[("Retry-After", "60")])
+        return
+    json_response(handler, {"ok": True}, rid=rid, cache=CACHE_NO_STORE,
+                  operator=operator)
+
+
 def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool,
                query=None, secret: str = "") -> None:
     """POST /play — one PlayBundle for a work, a print or an episode (§8.1, §9, S11).
@@ -5549,6 +5665,23 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
                        "candidate_count": bundle.get("candidate_count"),
                        "reason": "all_siblings_negative_cached"})
         return
+    # Hybrid recipes (wire spec §2): the ranked proven recipes for this
+    # bundle's band, plus the server time the app judges staleness
+    # against and the report endpoint. Present only on a playable
+    # answer — gated, download-only and 409 paths returned above, and
+    # a bundle with no transcribable proven candidate answers
+    # ``recipes: []``. No file URLs anywhere in the response: a recipe
+    # carries entry URLs and mint steps; the file URL is minted at play
+    # time and never stored. Privacy note (see recipe_engine module
+    # docstring): the entry URLs intentionally name their host — the
+    # app must fetch them — which is a deliberate, spec-mandated
+    # exception to the no-upstream-host public-edge rule, to be
+    # recorded at the sweep before recipes go live.
+    bundle["recipes"] = _recipes_for_bundle(conn, bundle)
+    bundle["server_time"] = int(time.time())
+    bundle["recommended_recipe_id"] = (
+        bundle["recipes"][0]["recipe_id"] if bundle["recipes"] else None)
+    bundle["report_endpoint"] = recipe_engine.REPORT_ENDPOINT
     json_response(handler, bundle, rid=rid, cache=CACHE_NO_STORE, operator=operator)
 
 
