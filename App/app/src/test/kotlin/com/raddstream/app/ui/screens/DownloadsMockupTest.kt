@@ -193,7 +193,7 @@ class DownloadsMockupTest {
     }
 
     @Test
-    fun downloadingDeviceRowWithUnknownTotalShowsBytesAlone() {
+    fun downloadingDeviceRowWithUnknownTotalNamesTheUnknownSize() {
         compose.setContent {
             RaddStreamTheme {
                 DeviceDownloadRow(
@@ -212,9 +212,10 @@ class DownloadsMockupTest {
                 )
             }
         }
-        // No percent without a total — the bytes-so-far stand alone, never
-        // "X / unknown size" (Phase 4, Downloads #1). Two lines now.
-        compose.onNodeWithText("450 MB").assertIsDisplayed()
+        // No percent without a total — the bytes-so-far stand with the
+        // words "size unknown" (9 Dec 2026, G6), never "X / unknown
+        // size" as a fraction (Phase 4, Downloads #1). Two lines now.
+        compose.onNodeWithText("450 MB · size unknown").assertIsDisplayed()
         compose.onNodeWithText("calculating…").assertIsDisplayed()
     }
 
@@ -829,7 +830,7 @@ class DownloadsMockupTest {
             bytesDownloaded = 450_000_000L,
             bytesTotal = 0L,
         )
-        assertEquals("450 MB", deviceProgressBytesLine(unknownTotal))
+        assertEquals("450 MB · size unknown", deviceProgressBytesLine(unknownTotal))
         assertEquals("calculating…", deviceProgressSpeedLine(unknownTotal))
     }
 

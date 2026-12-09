@@ -1111,8 +1111,9 @@ internal fun reusedLine(reusedBytes: Long): String? =
  * "calculating" until the second tick, never a guessed number. Phase 4
  * (Downloads #1): mirrors [keepProgressLine] exactly — the device row was
  * the only one missing its bytes. "Starting…" while nothing has arrived and
- * the total is unknown; bytes-alone when the total is unknown, never
- * "X / unknown size".
+ * the total is unknown; bytes + "size unknown" when the total is unknown
+ * (9 Dec 2026, G6 — the bytes are moving, the total is what is unknown),
+ * never "X / unknown size" as a fraction.
  *
  * Screenshot pass 2 (30 Nov 2026): this used to be ONE string ("2% · 66 MB
  * / 2.3 GB · 174 KB/s · 3 hr left") in one Text, and the narrow column
@@ -1126,7 +1127,11 @@ internal fun deviceProgressBytesLine(item: DeviceDownload): String {
     return if (item.bytesTotal > 0) {
         "$percent${formatMiB(item.bytesDownloaded)} / ${formatMiB(item.bytesTotal)}"
     } else {
-        "$percent${formatMiB(item.bytesDownloaded)}"
+        // 9 Dec 2026 (unknown-size completion, G6): the bytes are moving
+        // but no total was ever reported — say so in words, so the row
+        // never reads as a download stuck at a share it cannot show.
+        // The bar above this line is already indeterminate for this row.
+        "$percent${formatMiB(item.bytesDownloaded)} · size unknown"
     }
 }
 

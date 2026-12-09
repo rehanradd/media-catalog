@@ -1268,10 +1268,15 @@ class DownloadService : Service() {
             // (see singlePathGateFailure) judges what actually arrived, in order: byte-count /
             // content-type, then the container sniff, then the saved length the segmented merge
             // already checked (1-18 / 1-20). Any failure deletes the output so a resume starts
-            // clean; an unknown total cannot prove coverage, so it fails too.
+            // clean. 9 Dec 2026 (unknown-size completion, G6): reaching here means the read
+            // loop ended on a clean EOF — a dropped connection or truncated body throws into
+            // the catch below instead — so a total-less transfer proves completeness here
+            // (clean end + playable type + video container + saved length == bytes written)
+            // and may land READY with its final size set to the actual bytes.
             val gateFailure = singlePathGateFailure(
                 downloaded, total, contentType, entry.fileName,
                 readHeadBytes(target.uri), outputLength(target),
+                streamEndedCleanly = true,
             )
             if (gateFailure != null) {
                 repo.markFailed(id, downloaded, total, gateFailure.message, errorKind = gateFailure.kind)
@@ -1874,11 +1879,31 @@ class DownloadService : Service() {
         ): Boolean =
             !fellBack && bytesDownloaded > 0L && backupHandles.isNotEmpty()
 
-        /** Null when the transfer provably completed as video; otherwise the failure reason. */
-        internal fun completionDefect(downloaded: Long, total: Long, contentType: String, fileName: String = ""): String? =
+        /**
+         * Null when the transfer provably completed as video; otherwise the failure reason.
+         *
+         * 9 Dec 2026 (unknown-size completion, G6): a host that never
+         * reports a size can still prove a complete download — when the
+         * transfer's read loop reached a clean end of stream. The loop
+         * only exits on EOF (`read < 0`); a dropped connection or a
+         * truncated body throws into the catch instead, so reaching
+         * this gate after the loop IS the completeness proof, together
+         * with the playable content type and the container sniff the
+         * gate already runs. [streamEndedCleanly] is false for every
+         * caller that cannot prove a clean EOF (the segmented merge
+         * always knows its total), so the old refusal is unchanged
+         * there. Pure, so a unit test pins it.
+         */
+        internal fun completionDefect(
+            downloaded: Long,
+            total: Long,
+            contentType: String,
+            fileName: String = "",
+            streamEndedCleanly: Boolean = false,
+        ): String? =
             when {
                 downloaded <= 0L -> "Downloaded nothing."
-                total <= 0L -> "Server did not report a size, so completeness cannot be verified."
+                total <= 0L && !streamEndedCleanly -> "Server did not report a size, so completeness cannot be verified."
                 downloaded < total -> "Incomplete: $downloaded of $total bytes."
                 !isPlayableContentType(contentType, fileName) ->
                     "Unexpected content type: ${contentType.ifBlank { "none" }}."
@@ -1966,15 +1991,21 @@ class DownloadService : Service() {
             fileName: String,
             headBytes: ByteArray,
             savedLength: Long,
+            streamEndedCleanly: Boolean = false,
         ): SinglePathGateFailure? {
-            completionDefect(downloaded, total, contentType, fileName)?.let {
+            completionDefect(downloaded, total, contentType, fileName, streamEndedCleanly)?.let {
                 return SinglePathGateFailure(it, DeviceDownloadErrorKind.INCOMPLETE_FILE)
             }
             if (!containerHeadLooksLikeVideo(headBytes)) {
                 return SinglePathGateFailure("Saved file is not a playable video.", DeviceDownloadErrorKind.INCOMPLETE_FILE)
             }
-            if (savedLengthMismatch(savedLength, total)) {
-                return SinglePathGateFailure("Saved file is $savedLength of $total bytes.", DeviceDownloadErrorKind.SAVE_FAILED)
+            // 9 Dec 2026 (unknown-size completion, G6): with no declared
+            // total the file on disk must match the bytes the transfer
+            // actually wrote — there is no total to match against, and
+            // comparing against 0 would fail every unknown-size save.
+            val expectedLength = if (total > 0) total else downloaded
+            if (savedLengthMismatch(savedLength, expectedLength)) {
+                return SinglePathGateFailure("Saved file is $savedLength of $expectedLength bytes.", DeviceDownloadErrorKind.SAVE_FAILED)
             }
             return null
         }

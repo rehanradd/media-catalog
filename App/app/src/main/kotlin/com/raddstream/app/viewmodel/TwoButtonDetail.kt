@@ -1024,7 +1024,10 @@ const val DOWNLOAD_PROGRESS_THROTTLE_MS: Long = 100L
  * throttle. A percent-only change publishes only once the throttle
  * gap has passed since the last publish; anything else (bytes moving
  * inside one percent, a repeated tick) stays quiet until the next
- * candidate that does qualify. Pure, so the throttle pins in tests.
+ * candidate that does qualify — except a total-less download, whose
+ * percent is always null: bytes moving is its only progress signal,
+ * so it publishes on the same throttle. Pure, so the throttle pins
+ * in tests.
  */
 fun shouldPublishDownloadProgress(
     last: DetailDownloadProgress?,
@@ -1041,6 +1044,15 @@ fun shouldPublishDownloadProgress(
     if (prev.stalled != next.stalled) return true
     if (prev.failureReason != next.failureReason) return true
     if (prev.percent != next.percent) {
+        return nowMs - lastPublishMs >= DOWNLOAD_PROGRESS_THROTTLE_MS
+    }
+    // 9 Dec 2026 (unknown-size completion, G6): a download with no total
+    // has no percent at all — null from the first byte to the last — so
+    // the percent branch above can never fire for it, and the Detail row
+    // would freeze at the first bytes value for the whole download.
+    // Bytes moving IS the progress signal here: publish it on the same
+    // throttle as a percent tick. Unchanged bytes still stay quiet.
+    if (next.percent == null && prev.bytesDownloaded != next.bytesDownloaded) {
         return nowMs - lastPublishMs >= DOWNLOAD_PROGRESS_THROTTLE_MS
     }
     return false

@@ -1178,6 +1178,24 @@ class TwoButtonDetailTest {
         assertFalse(shouldPublishDownloadProgress(at58, at58.copy(), lastPublishMs = 1_000L, nowMs = 5_000L))
     }
 
+    @Test
+    fun `the throttle publishes bytes moving on a total-less download and holds them inside the gap`() {
+        // 9 Dec 2026 (unknown-size completion, G6): a download with no
+        // total has no percent at all — null from the first byte to the
+        // last — so bytes moving is its only progress signal, and the
+        // Detail row would otherwise freeze at the first bytes value.
+        val at376 = progress(percent = null).copy(
+            progress = null, bytesDownloaded = 376_000_000L, bytesTotal = 0L,
+        )
+        val at400 = at376.copy(bytesDownloaded = 400_000_000L)
+        // 50 ms after the last publish: a bytes tick waits, like a percent tick.
+        assertFalse(shouldPublishDownloadProgress(at376, at400, lastPublishMs = 1_000L, nowMs = 1_050L))
+        // 100 ms after: it publishes.
+        assertTrue(shouldPublishDownloadProgress(at376, at400, lastPublishMs = 1_000L, nowMs = 1_100L))
+        // Unchanged bytes never publish, however late the tick.
+        assertFalse(shouldPublishDownloadProgress(at376, at376.copy(), lastPublishMs = 1_000L, nowMs = 5_000L))
+    }
+
     // ── Season quality switch (Dec 2026): one band per episode ──
 
     /** A ladder of direct files only (no HLS), Auto pointing at 720p. */

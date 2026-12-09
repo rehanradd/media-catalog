@@ -337,4 +337,131 @@ class DownloadCompletionGateTest {
         assertEquals(DeviceDownloadErrorKind.INCOMPLETE_FILE, failure?.kind)
         assertEquals("Saved file is not a playable video.", failure?.message)
     }
+
+    // ── 9 Dec 2026 (unknown-size completion, G6) ──
+    //
+    // A host that never reports a size used to fail the gate forever:
+    // "Server did not report a size, so completeness cannot be
+    // verified." — bytes moving at 0% until the viewer gave up. A
+    // transfer whose read loop reached a clean end of stream proves
+    // completeness without a declared total (a dropped connection or
+    // truncated body throws instead of ending cleanly), together with
+    // the playable content type and the container sniff the gate
+    // already runs. The sized-download guards below do not move: a
+    // download WITH a size still goes through them unchanged.
+
+    @Test
+    fun `an unknown total that ended cleanly passes the gate as video`() {
+        assertNull(
+            DownloadService.completionDefect(
+                450_000_000L, 0L, "video/mp4",
+                streamEndedCleanly = true,
+            ),
+        )
+        assertNull(
+            DownloadService.completionDefect(
+                450_000_000L, -1L, "application/octet-stream", "Title [720p].mkv",
+                streamEndedCleanly = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `an unknown total without a clean end is still refused`() {
+        // The default call — no clean-EOF proof — keeps the old refusal
+        // word for word, so every caller that cannot prove a clean end
+        // (the segmented merge, a mid-transfer check) behaves as before.
+        assertEquals(
+            "Server did not report a size, so completeness cannot be verified.",
+            DownloadService.completionDefect(400, 0, "video/mp4"),
+        )
+        assertEquals(
+            "Server did not report a size, so completeness cannot be verified.",
+            DownloadService.completionDefect(400, 0, "video/mp4", streamEndedCleanly = false),
+        )
+    }
+
+    @Test
+    fun `a clean end does not rescue an empty download or a non-video type`() {
+        assertEquals(
+            "Downloaded nothing.",
+            DownloadService.completionDefect(0, 0, "video/mp4", streamEndedCleanly = true),
+        )
+        assertEquals(
+            "Unexpected content type: text/html.",
+            DownloadService.completionDefect(450_000_000L, 0, "text/html", streamEndedCleanly = true),
+        )
+    }
+
+    @Test
+    fun `the single path gate passes an unknown total whose saved length matches the bytes written`() {
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        val downloaded = 450_000_000L
+        assertNull(
+            DownloadService.singlePathGateFailure(
+                downloaded = downloaded, total = 0L, contentType = "video/mp4",
+                fileName = "Title [720p].mp4", headBytes = ebml, savedLength = downloaded,
+                streamEndedCleanly = true,
+            ),
+        )
+        // An unmeasurable saved length is trusted, as with a known total.
+        assertNull(
+            DownloadService.singlePathGateFailure(
+                downloaded = downloaded, total = 0L, contentType = "video/mp4",
+                fileName = "Title [720p].mp4", headBytes = ebml, savedLength = -1L,
+                streamEndedCleanly = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `the single path gate fails an unknown total whose saved length disagrees with the bytes written`() {
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        val failure = DownloadService.singlePathGateFailure(
+            downloaded = 450_000_000L, total = 0L, contentType = "video/mp4",
+            fileName = "Title [720p].mp4", headBytes = ebml, savedLength = 1_000L,
+            streamEndedCleanly = true,
+        )
+        assertNotNull(failure)
+        assertEquals(DeviceDownloadErrorKind.SAVE_FAILED, failure?.kind)
+        assertEquals("Saved file is 1000 of 450000000 bytes.", failure?.message)
+    }
+
+    @Test
+    fun `a download WITH a size still goes through the existing guards unchanged`() {
+        // Partial: refused with the shortfall named.
+        assertEquals(
+            "Incomplete: 400 of 1000 bytes.",
+            DownloadService.completionDefect(400, 1_000, "video/mp4"),
+        )
+        // Descriptor total still wins over the transport total.
+        assertEquals(
+            1_045_590_762L,
+            DownloadService.effectiveDownloadTotal(1_045_590_762L, 27_500_000_000L),
+        )
+        // A transport total that disagrees with the descriptor still
+        // means a different file.
+        assertTrue(DownloadService.transportTotalMismatch(1_045_590_762L, 27_500_000_000L))
+        // The single-path gate still fails a sized download whose saved
+        // length disagrees with the total.
+        val ebml = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
+            0x42, 0x82.toByte(), 0x84.toByte(), 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        val failure = DownloadService.singlePathGateFailure(
+            downloaded = 1_045_590_762L, total = 1_045_590_762L, contentType = "video/mp4",
+            fileName = "Title [720p].mp4", headBytes = ebml, savedLength = 1_000L,
+        )
+        assertNotNull(failure)
+        assertEquals(DeviceDownloadErrorKind.SAVE_FAILED, failure?.kind)
+    }
 }

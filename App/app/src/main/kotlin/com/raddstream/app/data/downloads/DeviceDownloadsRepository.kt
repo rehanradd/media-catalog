@@ -1346,7 +1346,12 @@ class DeviceDownloadsRepository @Inject constructor(
             it.copy(
                 state = DeviceDownloadState.READY,
                 bytesDownloaded = downloaded,
-                bytesTotal = if (total > 0) total else it.bytesTotal,
+                // 9 Dec 2026 (unknown-size completion, G6): a download
+                // that completed with no declared total lands with its
+                // final size set to the actual bytes — the AirFlix shape —
+                // so the row reads "450 MB · 100%" instead of "0 / 0".
+                // A known total still wins, exactly as before.
+                bytesTotal = if (total > 0) total else downloaded,
                 localUri = localUri,
                 error = null,
                 errorKind = null,

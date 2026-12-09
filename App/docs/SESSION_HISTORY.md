@@ -5119,3 +5119,23 @@ One-subtitle-at-a-time discipline: an explicit native pick (sheet) retires the o
 Files: player/PlaybackMediaItemFactory.kt (language on configs), player/BundleSubtitles.kt (new: rows + cache), player/SubtitleHeaderProvider.kt (new: seam), player/PlayerUiState.kt (bundleSubtitleTracks), viewmodel/PlayerViewModel.kt (publish all rows, selectBundleSubtitle, header wiring), ui/screens/PlayerSheets.kt (bundle rows in the Subtitles sheet). Tests: player/MultiSubtitlePickerTest.kt (Robolectric) — native tracks attach to one MediaItem with languages set; all bundle languages offered; switching reuses the cached file (no re-fetch, no rebuild by construction); a failed load is not cached.
 
 **Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI (workflow 398476977) on the pushed tip; run id + conclusion go in the parent's merge report. This branch is NOT merged by this lane — merging is the parent's gate call.
+## Unknown-size completion (G6, fix #5) — 9 Dec 2026, ~07:00 PKT
+
+Branch `fix/unknown-size-completion` (base main `6496fba5`). User order 06:48 PKT — item 5 after #1 (headers) and #3 (re-mint), which run in parallel lanes. Read first: airflix-vs-raddstream-comparison §6 item 5, player-downloader-capability §7 G6 / §3 row 13 / §6, hybrid-resolve-design (context only).
+
+**What was broken:** a host that never reports a size could never complete a device-file download — the completion gate refused READY when total ≤ 0 ("Server did not report a size, so completeness cannot be verified"), so bytes moved forever at an indeterminate bar. The Detail throttle made it worse: percent is null for a total-less download, so `shouldPublishDownloadProgress` never republished while bytes moved — the Detail row froze at the first bytes value.
+
+**Fix (app only, no server change — the wire already carries `file_size_bytes` via `StreamResponse`, and `effectiveDownloadTotal` already prefers the descriptor total):**
+- `DownloadService.completionDefect` gains `streamEndedCleanly: Boolean = false`. Total ≤ 0 refuses only without a clean EOF. Reaching the gate after the read loop IS the proof: the loop exits only on EOF; a dropped connection or truncated body throws into the catch instead. Playable content type + container sniff still apply.
+- `DownloadService.singlePathGateFailure` passes the flag through; the saved-length check now compares against `downloaded` when the total is unknown (comparing against 0 would fail every unknown-size save). Segmented merge is untouched — it always knows its total.
+- `DeviceDownloadsRepository.markReady`: final size = actual bytes when the total is unknown (AirFlix shape); a known total still wins.
+- `DownloadsScreen.deviceProgressBytesLine`: unknown-total rows read "450 MB · size unknown" instead of bare bytes.
+- `TwoButtonDetail.shouldPublishDownloadProgress`: bytes moving publishes (same 100 ms throttle) when percent is null.
+
+**Guards NOT weakened:** `effectiveDownloadTotal` (descriptor wins) and `transportTotalMismatch` (≠ descriptor fails as `link_expired`) are untouched; every sized-download path behaves exactly as before — pinned by the new test `a download WITH a size still goes through the existing guards unchanged`.
+
+**Tests:** 6 new gate tests in `DownloadCompletionGateTest` (clean-EOF pass, no-clean-EOF refusal, empty/non-video still refused, gate pass/fail on saved length, sized guards unchanged); new `DownloadUnknownSizeCompletionTest` (Robolectric: total-less `markReady` lands READY with `bytesTotal == downloaded`; sized control unchanged); throttle test in `TwoButtonDetailTest` (bytes publish after the gap, hold inside it, quiet when unchanged); `DownloadsMockupTest` expectations updated to "450 MB · size unknown" (unit + compose).
+
+**NOT built (other lanes / out of scope):** recipe engine, full on-device resolver, per-URL headers (#1), re-mint (#3), HLS-to-file (#2), multi-subtitle picker (#4), DASH routing (G4), stall watchdog. HLS keeps are untouched — this gate is the single-connection device-file path only.
+
+**Local runs:** none — CI is the gate (no local Gradle on this VM, owner order). Verification is Android CI on the exact tip (workflow 398476977). Parent merges; this lane does not merge or publish.
