@@ -587,6 +587,7 @@ SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
+SERVICE_ARGON = "argon"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -5629,6 +5630,284 @@ def unwrap_bfdl(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# argon — _juicycodes payload decoder -> groovy.monster HLS master
+# ---------------------------------------------------------------------------
+
+#: The embed host. The subdomain of the stream host rotates per mint, so it
+#: is never matched here — only the embed page's own host is.
+ARGON_HOST_RE = re.compile(r"(?:^|\.)argon\.razorshell\.space$", re.I)
+ARGON_EMBED_PATH_RE = re.compile(r"^/embed/[A-Za-z0-9_-]+/?$", re.I)
+
+#: The ten symbols the decoded payload is written in, in digit order.
+#: The payload's own player bundle names this list `symbolMap`.
+JUICYCODE_SYMBOLS = ("`", "%", "-", "+", "*", "$", "!", "_", "^", "=")
+_JUICYCODE_INDEX = {sym: str(i) for i, sym in enumerate(JUICYCODE_SYMBOLS)}
+
+#: `var config = {...}` in the decoded player script.
+_JUICYCODE_CONFIG_RE = re.compile(r"var\s+config\s*=\s*\{", re.S)
+
+
+def is_argon_embed(url: str) -> bool:
+    """True for an argon embed page URL."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if not ARGON_HOST_RE.match(host):
+        return False
+    return bool(ARGON_EMBED_PATH_RE.match(parts.path or ""))
+
+
+def decode_juicycodes(payload: str) -> str:
+    """Decode a `_juicycodes` payload to the player script it hides.
+
+    The transform, as the page's own player bundle performs it (rebuilt
+    here in our own code from the observed behaviour, never copied):
+
+    1. the last three characters are the salt: each one's code point
+       minus 100, concatenated as decimal text (``"hgj"`` -> ``"436"``);
+    2. the rest is URL-safe base64; decoding it yields a string written
+       only in the ten ``JUICYCODE_SYMBOLS`` (the bundle's ROT13 step
+       around this point is an identity on that alphabet — it holds no
+       letters — so it is not replayed);
+    3. each symbol becomes its index digit, the digits are read in
+       groups of four, and each group gives one character:
+       ``chr(int(group) % 1000 - salt)``.
+
+    Verified against two independent live payloads (2026-12-09,
+    re-verify Lanes B + C): the 7,811-char Wistoria S01E01 payload
+    decodes byte-for-byte to the 1,464-char player script (title,
+    360/720/1080 labels, groovy.monster master URL), and the 8,267-char
+    S01E11 payload decodes to its own setup (same title/file/labels).
+    Anything that does not fit the shape raises ValueError — a
+    half-decoded config is worse than none.
+    """
+    if not isinstance(payload, str) or len(payload) <= 3:
+        raise ValueError("juicycodes payload is too short")
+    try:
+        salt = int("".join(str(ord(ch) - 100) for ch in payload[-3:]))
+    except ValueError:
+        raise ValueError("juicycodes salt is not numeric") from None
+    body = payload[:-3]
+    padded = body + "=" * (-len(body) % 4)
+    try:
+        symbols = base64.urlsafe_b64decode(padded.encode("ascii")).decode("latin-1")
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("juicycodes payload is not URL-safe base64") from None
+    try:
+        digits = "".join(_JUICYCODE_INDEX[ch] for ch in symbols)
+    except KeyError as exc:
+        raise ValueError(
+            "base64-decoded payload holds a character outside the symbol map"
+        ) from exc
+    if len(digits) % 4:
+        raise ValueError("symbol digits do not divide into groups of four")
+    out = []
+    for start in range(0, len(digits), 4):
+        code = int(digits[start:start + 4]) % 1000 - salt
+        if code < 0 or code > 0x10FFFF:
+            raise ValueError("decoded character code is out of range")
+        out.append(chr(code))
+    return "".join(out)
+
+
+def _extract_juicycodes_payload(page: str) -> str:
+    """The `_juicycodes(...)` argument of an embed page, or "".
+
+    The argument is one quoted string, or several quoted chunks joined
+    with ``+`` (the S01E11 page carries 170 of them); both spellings
+    join to the same payload. A call whose argument is not a string
+    literal is not a payload this decoder understands.
+    """
+    text = page or ""
+    call = text.find("_juicycodes")
+    if call < 0:
+        return ""
+    pos = text.find("(", call)
+    if pos < 0:
+        return ""
+    pos += 1
+    parts: list[str] = []
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(text) or text[pos] not in ("'", '"'):
+            return ""
+        quote = text[pos]
+        pos += 1
+        buf: list[str] = []
+        while pos < len(text):
+            ch = text[pos]
+            if ch == "\\" and pos + 1 < len(text):
+                buf.append(text[pos + 1])
+                pos += 2
+                continue
+            if ch == quote:
+                break
+            buf.append(ch)
+            pos += 1
+        if pos >= len(text):
+            return ""
+        parts.append("".join(buf))
+        pos += 1
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        if pos < len(text) and text[pos] == "+":
+            pos += 1
+            continue
+        if pos < len(text) and text[pos] == ")":
+            return "".join(parts)
+        return ""
+
+
+def _parse_juicycodes_config(decoded: str) -> dict:
+    """The `var config = {...}` object of a decoded player script."""
+    match = _JUICYCODE_CONFIG_RE.search(decoded or "")
+    if not match:
+        raise ValueError("decoded script carries no player config")
+    start = match.end() - 1
+    depth = 0
+    pos = start
+    in_string = False
+    escaped = False
+    while pos < len(decoded):
+        ch = decoded[pos]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+        pos += 1
+    if depth != 0:
+        raise ValueError("player config braces do not balance")
+    try:
+        config = json.loads(decoded[start:pos + 1])
+    except json.JSONDecodeError:
+        raise ValueError("player config is not valid JSON") from None
+    if not isinstance(config, dict):
+        raise ValueError("player config is not an object")
+    return config
+
+
+def _argon_config_file(config: dict) -> tuple[str, dict]:
+    """(master .m3u8 URL, {height: label}) from a decoded player config.
+
+    The live shape is a `sources` object with a `file` and a `labels`
+    map (``{"1080": "1080P FHD", ...}``); a `sources` list keeps the
+    same reading, first file wins.
+    """
+    sources = config.get("sources") or {}
+    labels: dict = {}
+    file_url = ""
+    if isinstance(sources, dict):
+        file_url = sources.get("file") or ""
+        raw_labels = sources.get("labels") or {}
+        if isinstance(raw_labels, dict):
+            labels = {str(k): str(v) for k, v in raw_labels.items()}
+    elif isinstance(sources, list):
+        for item in sources:
+            if isinstance(item, dict) and item.get("file"):
+                file_url = item["file"]
+                raw_labels = item.get("labels") or {}
+                if isinstance(raw_labels, dict):
+                    labels = {str(k): str(v) for k, v in raw_labels.items()}
+                break
+    return str(file_url), labels
+
+
+def unwrap_argon(embed_url: str, fetch=None, verify: bool = True,
+                 referer: str | None = None) -> dict:
+    """
+    argon embed URL -> {final_url, service, is_temporary, expires_in,
+    status, notes, …}.
+
+    Chain (decoded live 2026-12-09, re-verify Lanes B + C, two
+    independent payloads): GET the embed page, read its `_juicycodes`
+    payload, decode it with `decode_juicycodes` to the jwplayer setup,
+    and take the HLS master out of `sources.file` — a groovy.monster
+    ``.m3u8`` with 360/720/1080 labels and ``application/x-mpegURL``
+    type. The master URL is minted per load (a long token in its path),
+    so it is a result, never stored durably; the resolver re-unwraps
+    on every press.
+
+    PLAY PROOF OWED: the decoded master could not be fetched from any
+    headless egress (VM direct 000, WARP 000/502, text-fetch failed) —
+    the decode is proven, playback is not. Do not ship this resolver
+    as "plays" until a browser opens the master and it plays.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_ARGON, embed_url)
+    _withheld_referrer(result, referer)
+    if not is_argon_embed(result["embed_url"]):
+        result["status"] = "unknown"
+        result["notes"].append("not an argon embed URL")
+        return result
+    status, body, _headers, _final = fetch(result["embed_url"])
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"embed page HTTP {status}")
+        return result
+    payload = _extract_juicycodes_payload(_page_text(body))
+    if not payload:
+        result["status"] = "unknown"
+        result["notes"].append("embed page carries no _juicycodes payload")
+        return result
+    try:
+        decoded = decode_juicycodes(payload)
+    except ValueError as exc:
+        result["status"] = "unknown"
+        result["notes"].append(f"undecodable _juicycodes payload: {exc}")
+        return result
+    try:
+        config = _parse_juicycodes_config(decoded)
+    except ValueError as exc:
+        result["status"] = "unknown"
+        result["notes"].append(f"decoded script is not a player config: {exc}")
+        return result
+    file_url, labels = _argon_config_file(config)
+    if not file_url or not urllib.parse.urlsplit(file_url).path.endswith(".m3u8"):
+        result["status"] = "unknown"
+        result["notes"].append("decoded config carries no .m3u8 file")
+        return result
+    result["final_url"] = file_url
+    title = config.get("title") or ""
+    if title:
+        result["notes"].append(f"title: {title}")
+    if labels:
+        ordered = sorted(labels.items(), key=lambda item: int(item[0])
+                         if item[0].isdigit() else 0)
+        result["notes"].append("labels: " + " / ".join(
+            label for _height, label in ordered))
+    result["sources"] = [{"url": file_url, "mime": "application/x-mpegURL",
+                          "label": "hls"}]
+    if not verify:
+        result["notes"].append("decoded only; the master was not probed")
+        return result
+    probe = _probe_playlist_or_file(file_url, fetch, result["embed_url"])
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 1xplayer — playlist POST + CSRF key
 # ---------------------------------------------------------------------------
 
@@ -6440,6 +6719,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
+    (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
 )
@@ -6470,6 +6750,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_PHOTOJIN: unwrap_photojin,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
+    SERVICE_ARGON: unwrap_argon,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,

@@ -4215,5 +4215,336 @@ class TestMegaVerify(unittest.TestCase):
                          {"ok": False, "reason": "network"})
 
 
+
+# ---------------------------------------------------------------------------
+# argon — _juicycodes decoder (re-verify 2026-12-09, Lanes B + C)
+# ---------------------------------------------------------------------------
+
+#: The live Wistoria S01E01 payload exactly as served on the argon embed
+#: page 2026-12-09 (7,811 chars; salt tail "hgj" -> 436). It decodes to
+#: the 1,464-char player script whose config carries the groovy.monster
+#: master URL below. The second live payload (S01E11, 8,267 chars, salt
+#: 115) was verified against the shipped decoder during development and
+#: is recorded in the session log, not duplicated here.
+ARGON_PAYLOAD_SAMPLE = (
+    "PSQkKiokKyskJCRgKyohXl8kKyRfJCpfKiQqIV8kK14hJColPSQrPSoqIV4tKj1fJSohXi0kJD0qKl9gISQkJCUkKiUrJCshPSQk"
+    "LSUkKmAhKl9gXyo9KioqX2AhKl4kLSpeKl4qXio9Kl8rKipfYF4qXmAlKl9gXyQqJSskKiQqJCsrLSQrPSskK18rKl9gXyo9Ki0q"
+    "X2AhJCpgXiQkLV8kJC1eJCpeXiQkJV8qPSolJC1eKypeKy0kLV5eKl4rLSQrKyEkJGBfJCs9JCQqXyokKiElKl4tLSQkYC0kKysl"
+    "JCReXiQqXz0kJGAhJCQlKyQqYCskK18lJCoqKiQqKiQqXi0hJCQlKiQqXl8kKyslJCskKiQrXyokLV5fKl4rJCQrISskK18hJCte"
+    "JSQrKyskJCstJCoqXyQkLSEkKyVfJCQtISQqYD0kJCskJCokISQrKi0qXi1eJCpeJCQqIT0kKz0qKl9gXipeYCUqX2ArJCpeKiQq"
+    "JSokKl5fJGA9LSQrJF8kKl8rJCohLSpfYCUqPSotJC1fISpfYCUkK189JCohXiQrKyskKyorJCoqXyQrXyUkKyFfKl9gJCpeYF4q"
+    "X2AtJCshISQqJSskJCUtJCsrXyQrKl8kKipeJCtfKyQrIT0qX2BeJC09XypeYC0qX2A9JCsrXyQkJV4kKl4hJCtfLSQrJCQkJC1f"
+    "JCRgJCQrKz0kJC0kJColLSQqXyQqX2AkKj0qPSpfYCUqXiQ9Kj1gISo9KiEqPSshKl9gKipeYD0qX2AqJCsrPSQkKz0kJC1fJCpf"
+    "KyQkJSskJC0lJCsrISQkYCQkJC0hKl9gXyo9KiUkJC0hJCRgISQkKyokK18hKl5gLSpfYCQkJC09JColKiQkLS0kKipfJCtfXipf"
+    "YD0qPSolKl9gJSQtKyokKiUrJCQlLSQkLSokKl9eJCRgISQqJSQkKyslKiFeLSohXl4kLSskJCsrLSQqIV8kKyEkKiFeISQrK14k"
+    "KiEhJCshJCohXl4kJT09JCQkLSQqXy0kJGAtJCshXyohXl4kJT0kKl4qKipeJF8kYCQkKl4qLSpeJCEqIV5fJC1fXyQlXj0kKysq"
+    "JCRgJCQrXyEkLWBfJCpfXyQqX18kKiEkJCQlKiRgPV4kKiElJCshKyQqJSskKyteJC09XipfYCoqXmAlKl9gKyQrISEkKiUkJCQl"
+    "KyQqXiQkKiolJCsrISQkXyEkJC1fJColKyQkLSUkKiotJCtfXypfYF4qPSpfJCQtKyQkYCskJCskJCtfJSpeYCsqX2AqJCQtPSQk"
+    "YCskKysrJCskKyQqKz0kJCUlKl9gISo9Kl8kLV8rJCQ9KypfYCUkKisrJColJCQqIS0kKyErKl9gPSo9KiEqX2AtJCQtJCQqYF4k"
+    "JCs9JCokPSQrKl8kKiEkJCsrKyQqJV8kKioqJCQlXipfYCoqXmAlKl9gISQrXiQkKiUkJCoqPSQrXyUqX2AhKj0qKypfYF4kKmA9"
+    "JCQtKiQkLT0kKl4lJCQlISo9KiQkLV5fKl4rJCQtXiUqXitfJCQkPSQrXiEkKyorJCRgPSQrJCskKl4hJCs9PSQrJD0kKz0kJCsk"
+    "JCQkJCUkKi0qJCRgKiQqPS0kKmAlKl4tJCQrPSskJGBfJCpfLSQqXyskJColJCRfXipeLSQkKiQkJCpfLSQqIT0kJCVeJCQtLSQr"
+    "XyskJGAqJC1eLSpeKyQkKiUtJCokJCQrKyEkKz1fJCtfXyQkJT0kLV4lKl4rLSRgJT0kJWAtJCVeISQqLT0kJSsrJCQkLSRgXi0k"
+    "KiQ9JC0hXyQkXiskYF49Kl4kKiQlLSEkJWAlJC0hPSpeKj0kJSs9JCQkLSQkIS0qXl4rJCUrXyQlXyskYF4hKl4kLSQlK14kJF5e"
+    "JCUtKypePV4kLSFeJCVfKyQlKiUqXiQ9JCUtISQlYD0kLSE9Kl5fKyRgJT0kLWA9JGAlXiQkX14kYCU9JGBfKiQlJD0kJCpfJC0h"
+    "PSQlYD0kJS0hKl5eJSRgJSskKiReJCUtLSpeX18kJS09JCReKyRgKiEkKi1eJC0hISQkXi0kLSFfKl4kLSQlKyQkJWAtJGBeXiQq"
+    "JF8kYCUlJCReXyRgXi0qXj0hJGAlXyQlXy0kKl49JCotKiQtISEkJWBeJC0tKiQqJCUkJS1fJCRePSQlXiQkKipeJGAlKyQtYCok"
+    "YCoqKl4hLSRgJSUkJSEqKl49XyQlX18kYCUtKl4qJSQrJCEkYCQrJC0hJSQkXyEkYCUhJC0rXyRgXl8kLWBfKj0rISQrXiQkYF4q"
+    "JGBfLSRgPSoqXiQhJGAqJSQlYC0qXiQhJGAlXiRgXiEkJWAhJCUrPSRgLSQkJWBeJCVeXiQtKyEkJSQ9JC0kXyQrK14kKj0lJC1g"
+    "LSQtJC0kYD1eJCRfPSQqKiUkYD0kJCU9LSQlJF4kJCQhJCo9KiQkISskYCUlJCUhXiRgX18kJSUrJCUtISpeXl8kYC0lJC1gKyQq"
+    "KyEqXiErJCpfLSQkISskYCQqJCoqPSRgLV8kJWArJC0hXiQrPSokJWArJGA9KiRgJCUkKiteJCo9JSQkXiUkJCtfJCUhXyQlKyEk"
+    "LSUlJGAlJSQtJCUkLSEqKl5fLSQkXyEqXiQqJGBeXipeKi0kKz0qJCQrJSRgXyQkJV49JCQhXypeJF4kYCQlJCRfKyQlPSQqXiok"
+    "JCpfJSRgXiUkK14kKl4kXiRgIV4kJF8rKj0rKiQqLSQkYF4lKl4qJSpePSUkJCshJGAkJSQtJV8kKl4tJCoqXyRgJCUkJT09JCpe"
+    "XypeISokYF4kJCU9XiRgPV8kYF5fJCpeKiRgXiUkKi0rJC1eXypeKyEkYC0qJCVgLSRgJSokJCRfJGAlXyRgXyQkKl4lKl49XyQt"
+    "IT0kJCQtJCQhISpeIS0kYCUhJCVfKyQqPSEkJF5fJGAlISQlX14kJC09JCokJSRgJSskJF5fJC0hXyQqKz0kJSstJGBfKiQqXj0k"
+    "Ki0hJGAtKyQlYCokJS09JCokLSQlK14kLWArJC0hKipeJCEkYCUkJCVfLSQlLT0kKiorJCUtKyQqJCEkKl5fJCoqXyRgLSskJWAh"
+    "JCUrKyQkXi0kLSEhJCokJSQtLSUqXiElJGAlISQkJCskJSQ9JCQqISRgJT0kKiQqJCUqISQqLSQkYCUlJCQkKyQlPSQkJCo9JCUr"
+    "XiRgX18kJCErJCotLSRgLSokYF8lJCQtXipeXyUkJS1eJCokPSQtKy0kJCslJCUrXyQlYCEkJS0tKl49KiQlLSEkKiQtJCVeJCpe"
+    "X14kYCU9JCUhXypeXisqXiE9JGAkJSQqJD0kJT0tJCteXiRgXiQkKyteJGAkXyQqYCQkYCUhJC1gLSQtISEqXl8hJGA9PSQkXyQk"
+    "YCUrKl5fKyQtISskJCEkJGAkXyQlXz0kLSEkJCU9ISRgJSUkYC0lJGAtISQlXyskJCslKl5fJSQtJCQkKystJCQrKiQkJF8kKl89"
+    "JCRfPSQlJCskK19fJGBeXyQlYF8kLSs9JCVfKyQtISokJV4lKl49JSQrISokYCErJGBeKyRgPV4kLSsqJCpfKyQkIV8qXiQ9JC0q"
+    "JSRgXyUkYF9fJGA9ISQlXl8kYCQlJCsrXiQlPSUkJT1eJGBeISpeXz0kJSteKl5eXiRgPSskJCFeJCUrJCQlYC0kJSUhJCokJSQk"
+    "K18kJCFeJCUrXyQtYCokYD0lJCohJCRgJD0kJV4qJCRfPSQtKyUkYCFfJC1gKiQlKyEkJCoqJGA9JCQlJSUkJSokKl4hXiQlLSEk"
+    "JSUqJCUrXyQlPSokJS0hJCQhLSo9KyUkKiElJCo9JCQlXy0kYD1eJCskKyQqISUkJV4hJGAkJSQlJCUkJGBeJC1gKiQkISQkKio9"
+    "JCpfLSQqJCUkJSQhJCQrISQqXyQkJF9fJCVePSQtXiQqXis9JCQlKiQqXiskJGA9JColXiQkLSUkK19eKl4tXyQkKiEkJC1fJCQt"
+    "ISpfYC0kISU9JC09KipeYC0qX2ArJCQlXyQqXyskJCslJCRgISQrJCQkK18kJCQlKipfYCsqPSpfJCQ9KipfYC0kKl8kJCRgJSQr"
+    "ISUkK18rJCRgXypfYF4qPSokKl9gPSQrKyEkJCVfJCskJCpfYCUqXmAhKl9gXiQqKl4kKyslJCsqKyQrXy0kKiotJCQlKipfYC0q"
+    "PSotJCQ9KypfYCsqXiQtKl4qLSo9LV8qXiorKl9gKyo9KisqX2ArKl4kJSpeKiUqPS0rKl4qXiQlIT0qIV5fJGAhKyRgXl8kYCo9"
+    "Kl9gLSpeYCoqX2BfKj0lISpeISUqXioqKl9gJSo9KisqX2AtKj0lLSpeISEqXiohJCUhKiohXi0kYF5fJGAqXipfYCoqXmA9Kl9g"
+    "KipeXyEqPWAhKl4qXipfYCoqPSorKl9gXypeXysqPWArKl4qKyQlIV8qIV5fJCU9JSRgKl8qX2AtJCElXipeYC0qX2AqJCQtXiQk"
+    "Xz0kKl49JCtfKypfYC0qPSotKl9gLSQrK18kKl4hJCpeKyQqKj0kKiUrJCskKiQrKz0kJC0kJColLSQqXyskKiEhJC1eISpeKz0k"
+    "JCEhKl4lXyQqJF8kKl5eJCtfLSQrPSskLSUkJCVeJCQlLV8qX2BeKl5gXipfYCQkK14rJColISQqKj0kK19fKl9gKio9Kj0qX2A9"
+    "JCpgJCQkLSEkJC0hJCpeLSQkJSUqPSo9JC1eKypeKyQkLV4lKl4rLSQkJF4kK15eJCsqKyQkYF4kKyQlJCpeJSQrPSokKyQtJCs9"
+    "JCQrJCskJCQrJCotLSQkYCUkKj0hJCpgXipeLV8kKz0rJCRgXyQqXyQkKl89JCQqJCQkXyUqXi1eJCokPSQqXyEkKiEhJCQlISQk"
+    "LSskK19fJCRgXiQtXioqXishJCQlKiQkLV4kJGBeJCtfJCQrK18kKiRfJC1eXypeKyUkYCUqJGBfKiQlLSskKiQrJGAtXyQtYC0k"
+    "YCorJCokKyQlKyQkYF8rJGAlJSQkK14kYCUkJGBfJCQkLSUqXl4qJC0hKyQkJCokLSEkKl5fKiQtISUkJV8rJCUkXyQkXz0kJSsq"
+    "JCReJCQtLSsqXiErJCUtKyRgXyskJF8tJCRfLSQlKyUkJF49JC0tLSpeXyQkJS0kJCReKiRgJF4kJF5eJC0hPSRgXyUkYCpeKl4h"
+    "PSQtISokKiQkJGBeLSQqKj0kYCU9JCReXyQtISskKiRfJC0hKyQtYCskLS09JCoqPSQlK14kYF8qJCUkLSQkKz0kLSElJGBfKyQl"
+    "KyEkJF8rJGAtISQlYF8kJV4qKl5eXiQlLSskJWAhJCUrKyQkJCUkYCUqJCokKiQlKi0kKisrJGAtXiQtYCokLS0hJCoqKyQtISUk"
+    "JV89JCpeXypeXyskYC0qJCUhXypePSokYC0qJGAlKypeISEkJS09Kl49LSRgLSskJSEqKl4qPSQrPS0kYCU9JCokJSQlKyEkJF9f"
+    "JGAhJCQlPSskKj1fJCoqJCQqISQkJT0hJCUkKyRgJC0kKl8rJGBeISQlKyUkYCorJGAtXiQlXyQkLSskKl5fJCQtJF8kJCElKl49"
+    "LSQqKiQkJS0kJCQhKiQlPT0kLSQhJCo9JCQlPSskJT0rJCVfXyQkYCQkLWBfJCskJCRgXyokYD09JCVgISQtKyUkJWArJCo9JSQl"
+    "Xz0kJCFfKl4qKyQlYCEkJF9eJGAlISQtJS0kJSsqJCQhKyRgPSQkJCEhJCVgJSQkIV8kKz0lJCs9KiQlLV4kYD0tJCUkXyQkX18k"
+    "YF9eJC1gXyRgPSEkJF8qJGAhISpeX14kYD0hKl49JCQqXyEqXiorKj0rJSQtKyEkYD0hJC0lPSQqPSskYCQhJCpfJSQqJF4kKj0t"
+    "Kl5eJSRgIT0kJF9eJCQrXiQlJCskKl8lJGBeXyQkKyQkK149JCo9XipeJF8kYCQhJCotPSQqXiokJCEqKl49ISRgLSskYCUlJGBe"
+    "XyQlPSokKiskJGBeXyQtJSEkKj0qJCVeKyRgXyUkYD0lJCpeJCQtXj0qXislJCUtPSQqJCUkKj09JCReXiRgJSQkJCQqJCUqXype"
+    "IT0kLSEqJCQkXyQlKl4qXj1eJC0hKiQkJCUkJSolJCorJCQtISskYF8rJC0tLSQqLV4kYCUkJGBfPSQlKyskJF8lJGAtPSQtYCsk"
+    "JT0hJCQqLSQlLSQkJF49JGBeLSpePV8kYC0hJCVgKyQtKyQkJCo9JCUrJSQkXiskJS09Kl49ISRgLV8kJV8qJCUkJSQkXyQkYC0r"
+    "JCVgKyQlKyokJF4lJCUtJCQqJCokLSE9Kl4qISRgJSEkJWArJGAlXiQkK14kYCVfJCVfLSQtKyskJCsqJGAtKiQlXz0kJF8lJCQr"
+    "JCRgJSEkLWAlJGAkKyQkK18kLSEqJGBfLSRgJCEkJCstJCUrPSQlXyQkJCshJCRfJCRgJSEkJV8lJCRfISQkISEkJSteJGBfXiQk"
+    "KyokJF8tJCUtKyQqKiUqXj0tKj1gXiQlYCUkJV89JCRfLSQlYCQkYCpeJGA9JCQrJCskYCRfJGAhXyQlYCEkKj0lJCskPSQtISQk"
+    "KiReJCUkJSQkXl4kKj0qKl4hPSQrJCQkKmA9JCUtLSpeISEqXj0kKj1gLSRgJCskJCohKl4kKiQrKz0kLSQlJCReJSQqK14kK19e"
+    "JGAtPSRgXl4kJT1eJCUlKyQtIT0kJSUlJC0tJCQqKiEkYCElJGBfJSQqPSUkK18qJCUrPSQkISskYD0rKl5eKyQqXiskLSVfJCRf"
+    "KipePSQkYF9eJCU9KiQrKi0kKi0tJCohJCQrKyokJCsqKl49XiQtISUkYF8tJC0rLSQlXiEkJSskJCoqXypeKiokKisrJCpeXyQl"
+    "YF4qXiQhKl4qJCRgJCEkJT0lJCo9KyQrK18kYCoqJCReXiQqKyskJV4rJGA9JCQlPSQkKyQlJGA9JCQqXyokJF4qJCs9JSRgLS0k"
+    "JGAlJCQhISQrJCEkYCU9JCUlXipeJCEkYCUlJCskKyRgXiskLWAqJCs9KiQtLSEkKl4kJC1gKiQlK14kJSEhJGBePSpeISEkKisq"
+    "JC0hLSRgPV8kJSVfJCskJCpePV8kKj0tKl5fLSRgXi0qXi0hJCokJCpeX14kJCs9Kj0tKipfYCQkISUlJCElXyo9JCUkKi0rJCQk"
+    "PSQqXl8kKio9JCsrJSQkX18kK18lJCRgLSpeLV8kKitfJCtfXyQkXyUqIV4rKj1fJSohXl8qXyQrKl5fISQlPV8kLSReJCUtLSQr"
+    "Kl4kJV49JCpfJSo9YCUkJSshJCUqJCpePS0kKyQrJGAtPSRgKi0kJCEtJCQkLSQqXiEkLSEtJCpgXipeXyokKyFeJCoqJCpeJCQk"
+    "Kz0hJCsqLSpeKl8kKipfJCUrJSQtYCUkLSUkJCUkJCQqXyokJCVfKl5fXypeJCokJSteKl49PSQqYCokKl8rJGAlISQqKl4kK14t"
+    "Kl5eJCo9XyUqXyReKj0kXyQkKiEkKys9JCRgLSohXiskKl4lJCoqJSQrKyskJF9eJCtfJCQkYD0qIV4rKj1fKyohXiQkJWAhJCQr"
+    "LSQqJSokKyQtJCRfKiRgKz0kKl8lJCshLSQrXz0kJCU9Kl4tJSQlYF8kLStfJCUhKiQqKl4kKyslJCRfKiQrX14kJGAhKl8hJSpf"
+    "JCUkKi0hJCskXypeJS0kKl4hJCoqXiQrKyskJF8hJCtfXyQkYD0qXyQhKl5gJSohXiEkKyQqJCpfISQqIT0kK149JColPSQrPSoq"
+    "X18qKj0khgj"
+)
+
+ARGON_DECODED_TITLE = "Wistoria  Wand and Sword S01E01 [RareToonsIndia]"
+ARGON_MASTER_URL = "https://wfbrcpgcgcwjrqh.groovy.monster/stream/AGLmBTDmMGAuAGt4ZwZ3ZQOyMzV2LGyyMzV3LzEzZGD2ZmHlAzZmZTVlMGOuZGMyBJR4LJMwAmNkBTVlZQp3BP5BA2L5BP0gAmMyFSqlnSOEoHMDBQW3Yx5lLxSYqSSQrTcGIJWJqQx0JyAUMxIxJxggLIOyGTIyF3I5o09WIUqEomq4FyuOoHufq1Ejpx5BAHSkHUqRGIp/LmqzAwN2ZwN5ZwNkZGVjAGMyBTSvLzH5BJWvMzL5BQOyBJMzLmZ0AJAuAQWuBQyuATEuZGEuMQuyAQyxMGuyLl56JQyJDIcEFJqcZmOzq2chL256Ev1aYzkeBHSKZKVlFGqeMxI4pUy5GSbjnau5ZGWRMl0kpJ10ESqaDzkRIScIozgBrxcAK1AcHTgVpTMPH2kZIKc5q3H.m3u8"
+ARGON_EMBED = "https://argon.razorshell.space/embed/A0ycGpEsyHLKsrj"
+
+
+def _argon_encode(js_text, salt_chars="hgj"):
+    """The inverse of `decode_juicycodes`, for small synthetic fixtures.
+
+    Salt chars must have code points above 100 (so each contributes a
+    positive decimal piece) and the salt must keep every char code +
+    salt below 1000, or the 4-digit groups wrap — the same bound the
+    live encoder obeys (salt 436, largest config char well under 564).
+    """
+    salt = int("".join(str(ord(c) - 100) for c in salt_chars))
+    digits = ""
+    for ch in js_text:
+        code = ord(ch) + salt
+        assert code < 1000, "fixture char too large for the salt"
+        digits += f"{code:04d}"
+    symbols = "".join(hr.JUICYCODE_SYMBOLS[int(d)] for d in digits)
+    b64 = base64.urlsafe_b64encode(symbols.encode("latin-1")).decode("ascii")
+    return b64.rstrip("=") + salt_chars
+
+
+def _argon_page(payload, wrapped=True):
+    """An embed page carrying one `_juicycodes` call."""
+    if wrapped:
+        mid = len(payload) // 2
+        arg = f'"{payload[:mid]}" + "{payload[mid:]}"'
+    else:
+        arg = f'"{payload}"'
+    return ("<html><head><title>argon</title></head><body>"
+            f"<script>window._juicycodes({arg});</script></body></html>")
+
+
+def _argon_config_js(title="Test Title", file_url=None, labels=None):
+    config = {"title": title,
+              "sources": {"type": "application/x-mpegURL",
+                          "labels": labels or {"360": "360P SD",
+                                               "720": "720P HD"},
+                          "file": file_url or ARGON_MASTER_URL}}
+    return "var config = " + json.dumps(config) + ";"
+
+
+ARGON_MASTER_PLAYLIST = ("#EXTM3U\n"
+                         "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n"
+                         "index-v1-a1.m3u8\n")
+
+
+class TestDecodeJuicycodes(unittest.TestCase):
+    def test_round_trip_on_a_small_synthetic_payload(self):
+        js = _argon_config_js()
+        self.assertEqual(hr.decode_juicycodes(_argon_encode(js)), js)
+
+    def test_real_live_payload_decodes_to_the_known_player_script(self):
+        decoded = hr.decode_juicycodes(ARGON_PAYLOAD_SAMPLE)
+        self.assertEqual(len(decoded), 1464)
+        self.assertTrue(decoded.startswith('var config = {"width":"100%"'),
+                        decoded[:80])
+        self.assertTrue(decoded.endswith(
+            "JuicyCodes.JWPlayer('jc-player', config);"), decoded[-80:])
+        self.assertIn(ARGON_DECODED_TITLE, decoded)
+        # The raw script escapes slashes (`\/`); the parsed config below
+        # asserts the plain URL.
+        self.assertIn(ARGON_MASTER_URL.replace("/", "\\/"), decoded)
+        config = hr._parse_juicycodes_config(decoded)
+        self.assertEqual(config["title"], ARGON_DECODED_TITLE)
+        self.assertEqual(config["sources"]["file"], ARGON_MASTER_URL)
+        self.assertEqual(config["sources"]["labels"],
+                         {"1080": "1080P FHD", "720": "720P HD",
+                          "360": "360P SD"})
+        self.assertEqual(config["sources"]["type"], "application/x-mpegURL")
+
+    def test_extractor_joins_concatenated_chunks(self):
+        js = _argon_config_js()
+        payload = _argon_encode(js)
+        page = _argon_page(payload, wrapped=True)
+        self.assertEqual(hr._extract_juicycodes_payload(page), payload)
+        page = _argon_page(payload, wrapped=False)
+        self.assertEqual(hr._extract_juicycodes_payload(page), payload)
+
+    def test_extractor_returns_empty_without_a_call(self):
+        self.assertEqual(hr._extract_juicycodes_payload(
+            "<html><body>no player here</body></html>"), "")
+        self.assertEqual(hr._extract_juicycodes_payload(
+            "<script>_juicycodes(someVar);</script>"), "")
+
+    def test_short_payload_raises(self):
+        for bad in ("", "ab", "hgj", 123, None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                hr.decode_juicycodes(bad)
+
+    def test_non_base64_payload_raises(self):
+        with self.assertRaises(ValueError):
+            hr.decode_juicycodes("!!!not-base64!!!hgj")
+
+    def test_decoded_text_outside_the_symbol_map_raises(self):
+        # "ABC" base64-decodes to letters, which are not symbols.
+        raw = base64.urlsafe_b64encode(b"ABC").decode("ascii").rstrip("=")
+        with self.assertRaises(ValueError):
+            hr.decode_juicycodes(raw + "hgj")
+
+    def test_digit_count_not_a_multiple_of_four_raises(self):
+        # Five symbols -> five digits -> no whole groups of four.
+        raw = base64.urlsafe_b64encode(b"$$$$$").decode("ascii").rstrip("=")
+        with self.assertRaises(ValueError):
+            hr.decode_juicycodes(raw + "hgj")
+
+    def test_config_parse_rejects_unbalanced_or_non_json(self):
+        with self.assertRaises(ValueError):
+            hr._parse_juicycodes_config("var config = {\"title\": \"x\";")
+        with self.assertRaises(ValueError):
+            hr._parse_juicycodes_config("var config = {not json};")
+        with self.assertRaises(ValueError):
+            hr._parse_juicycodes_config("no config here at all")
+
+    def test_config_parse_survives_braces_inside_strings(self):
+        js = 'var config = {"title": "A {B} C", "sources": {"file": "x.m3u8"}};'
+        self.assertEqual(hr._parse_juicycodes_config(js)["title"], "A {B} C")
+
+
+class TestUnwrapArgon(unittest.TestCase):
+    def scripted(self, page=None, master_status=200, master_body=None,
+                 page_status=200):
+        page = page if page is not None else _argon_page(
+            _argon_encode(_argon_config_js()))
+        master_body = (ARGON_MASTER_PLAYLIST if master_body is None
+                       else master_body)
+        master_bytes = (master_body if isinstance(master_body, bytes)
+                        else master_body.encode())
+        script = {
+            "argon.razorshell.space/embed/": (
+                page_status, page.encode() if isinstance(page, str) else page,
+                {"content-type": "text/html"}),
+            "groovy.monster": (
+                master_status, master_bytes,
+                {"content-type": "application/vnd.apple.mpegurl"}),
+        }
+        return scripted_fetch(script)
+
+    def test_full_chain_active(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["service"], "argon")
+        self.assertEqual(verdict["final_url"], ARGON_MASTER_URL)
+        self.assertEqual(verdict["http_status"], 200)
+        self.assertTrue(verdict["is_temporary"])
+        self.assertIn("Test Title", json.dumps(verdict["notes"]))
+        self.assertIn("360P SD / 720P HD", json.dumps(verdict["notes"]))
+        self.assertEqual(verdict["sources"],
+                         [{"url": ARGON_MASTER_URL,
+                           "mime": "application/x-mpegURL", "label": "hls"}])
+
+    def test_master_probe_carries_the_embed_page_as_referer(self):
+        fetch = self.scripted()
+        hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        master_calls = [c for c in fetch.calls if "groovy.monster" in c[0]]
+        self.assertEqual(len(master_calls), 1)
+        self.assertEqual(master_calls[0][1].get("Referer"), ARGON_EMBED)
+
+    def test_verify_off_decodes_only(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], ARGON_MASTER_URL)
+        self.assertEqual(len(fetch.calls), 1)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_page_failures_shape(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(page_status=status)
+            verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"embed page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_no_payload_is_unknown_never_dead(self):
+        fetch = self.scripted(page="<html><body>no player</body></html>")
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no _juicycodes payload", json.dumps(verdict["notes"]))
+
+    def test_undecodable_payload_is_unknown_never_dead(self):
+        fetch = self.scripted(page=_argon_page("!!!not-base64!!!hgj"))
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("undecodable", json.dumps(verdict["notes"]))
+
+    def test_config_without_an_m3u8_is_unknown(self):
+        js = _argon_config_js(file_url="https://example.com/video.mp4")
+        fetch = self.scripted(page=_argon_page(_argon_encode(js)))
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no .m3u8 file", json.dumps(verdict["notes"]))
+
+    def test_master_probe_failure_is_not_active(self):
+        # The live master 000/502s from every headless egress (play proof
+        # owed): the decode still stands, the verdict says so honestly.
+        fetch = self.scripted(master_status=502, master_body=b"")
+        verdict = hr.unwrap_argon(ARGON_EMBED, fetch=fetch)
+        self.assertNotEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], ARGON_MASTER_URL)
+
+    def test_non_argon_url_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_argon("https://example.com/embed/x", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not an argon embed URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_predicate(self):
+        self.assertTrue(hr.is_argon_embed(ARGON_EMBED))
+        self.assertTrue(hr.is_argon_embed(
+            "https://argon.razorshell.space/embed/udMdw8iEEQGnWlw"))
+        self.assertFalse(hr.is_argon_embed(
+            "https://argon.razorshell.space/player/x"))
+        self.assertFalse(hr.is_argon_embed(
+            "https://eviltargon.razorshell.space/embed/x"))
+        self.assertFalse(hr.is_argon_embed("https://example.com/embed/x"))
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertIs(hr.resolver_for_service("argon"), hr.unwrap_argon)
+        self.assertTrue(any(
+            pred(ARGON_EMBED) and fn is hr.unwrap_argon
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+    def test_resolve_url_routes_argon(self):
+        fetch = self.scripted()
+        with mock.patch.object(hr, "http_request", fetch):
+            verdict = hr.resolve_url(ARGON_EMBED)
+        self.assertEqual(verdict["service"], "argon")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], ARGON_MASTER_URL)
+
+
 if __name__ == "__main__":
     unittest.main()
