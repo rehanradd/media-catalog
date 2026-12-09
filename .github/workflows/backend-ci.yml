@@ -1369,6 +1369,13 @@ jobs:
       # the "not added yet" post -> [] case).
       - name: 🧪 test_unwrap_mfdl.py
         run: python3 -S Fast_Fetch/importers/test_unwrap_mfdl.py
+      # Exhaustive site trace §7 (2026-12-09): filmyzilla fzsdl.xyz ->
+      # R2 + fffast -> Google Drive resolvers — cloud page "Cloud Direct"
+      # R2 href and "Direct Download" fffast 301. Offline - loopback
+      # server mimicking both measured chains (incl. the HubCloud decoy
+      # anchor, which must be ignored).
+      - name: 🧪 test_unwrap_fzsdl.py
+        run: python3 -S Fast_Fetch/importers/test_unwrap_fzsdl.py
       # API-03 (Phase 4, 2026-11-24): bank expiry at resolve time for
       # every signed host — parsed off the fresh URL (R2 SigV4, s+e,
       # absolute e/exp) or the measured window for a token-bound origin

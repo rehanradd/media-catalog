@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 385 session files (382 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 386 session files (383 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,6 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-09:** fzsdl.xyz → R2 + fffast → Google Drive resolvers (filmyzilla) — `checkpoints/20261209-fzsdl-r2-resolver.md`.
 - **2026-12-09:** mfdl.store → Pixeldrain resolver (moviesflix) — `checkpoints/20261209-mfdl-pixeldrain-resolver.md`.
 - **2026-12-09:** pmfiles + VidCloud resolvers (pagalmovies) — `checkpoints/20261209-pmfiles-vidcloud-resolvers.md`.
 - **2026-12-09:** ToonWorld4All harvest — `checkpoints/20261209-toonworld4all-harvest.md`.
