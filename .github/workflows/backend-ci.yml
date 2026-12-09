@@ -1346,6 +1346,12 @@ jobs:
       # Offline — canned pages via the _http seam, stub resolvers.
       - name: 🧪 test_vegadrive_unwrap.py
         run: python3 -S Fast_Fetch/test_vegadrive_unwrap.py
+      # Megaup resolver (repo-learnings item 1, 2026-12-09): GET the file
+      # page, read the download.megaup.net/?url=<token> link from its
+      # static HTML, follow it (302 to the real file, or the file itself)
+      # and Range-probe it. Offline — canned pages via the fetch seam.
+      - name: 🧪 test_megaup_unwrap.py
+        run: python3 -S Fast_Fetch/test_megaup_unwrap.py
 
       # VCloud _cy-first (sweep H1, 2026-11-23): when the api page has no
       # atob(atob()), fetch the _cy page first and decode there; old
