@@ -853,7 +853,10 @@ GOFILE_VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".m3u8", ".mov", ".avi")
 # surgery. The raw `#ideoooolink` div is a decoy — its id is wrong and the
 # URL it names answers {"status":500}. The `#norobotlink` (and
 # `#captchalink`) rebuilds evaluate to the true signed get_video URL, which
-# answers 206 video/mp4 on a bare Range probe. Only those two are read.
+# answers 206 video/mp4 on a bare Range probe. Only those two are read,
+# plus the `#robotlink` rebuild as a last resort — a live page (2026-12-09)
+# carried only `#botlink`/`#robotlink` rebuilds and no norobotlink line, so
+# without the robotlink fallback the resolver finds nothing there.
 STREAMTAPE_LINK_RE = re.compile(
     r"""getElementById\('(\w+link)'\)\.innerHTML\s*=\s*'([^']*)'\s*\+\s*\(?'([^']*)'\)"""
     r"""\.substring\((\d+)\)(?:\.substring\((\d+)\))?""")
@@ -2219,14 +2222,20 @@ def _unpack_embed_page(fetch, result: dict, not_found_re=None) -> str:
 
 
 def _finish_media(result: dict, fetch, verify: bool,
-                  req_headers: dict | None = None) -> dict:
-    """Expiry + signature names, then the Range probe when the caller asked for one."""
+                  req_headers: dict | None = None,
+                  probe: dict | None = None) -> dict:
+    """Expiry + signature names, then the Range probe when the caller asked for one.
+
+    `probe` is a verdict the caller already took (streamtape's `&stream=1`
+    A/B): when given, it is reported instead of probing the same URL again.
+    """
     if result["expires_in"] is None:
         result["notes"].append("signed query carries no parsable expiry")
     if not verify:
         result["notes"].append("unpacked only; the byte endpoint was not probed")
         return result
-    probe = probe_range(result["final_url"], fetch=fetch, req_headers=req_headers)
+    if probe is None:
+        probe = probe_range(result["final_url"], fetch=fetch, req_headers=req_headers)
     result["http_status"] = probe["http_status"]
     result["content_type"] = probe["content_type"]
     result["size_bytes"] = probe["size_bytes"]
@@ -5038,7 +5047,10 @@ def _streamtape_rebuild_link(page: str) -> str:
     The page's script rebuilds `#norobotlink` (and `#captchalink`) with
     substring surgery; the raw `#ideoooolink` div is a decoy whose id is
     wrong and whose URL answers {"status":500}. Only the rebuilt links are
-    ever read, norobotlink first.
+    ever read, norobotlink first, captchalink second, and the `#robotlink`
+    rebuild last — the live page stopped publishing the first two on at
+    least one capture (2026-12-09), where only `#botlink`/`#robotlink`
+    rebuilds remained.
     """
     found = {}
     for match in STREAMTAPE_LINK_RE.finditer(page or ""):
@@ -5049,13 +5061,26 @@ def _streamtape_rebuild_link(page: str) -> str:
         if second:
             rebuilt = rebuilt[int(second):]
         found[name] = prefix + rebuilt
-    for name in ("norobotlink", "captchalink"):
+    for name in ("norobotlink", "captchalink", "robotlink"):
         url = found.get(name) or ""
         if url.startswith("//"):
             return "https:" + url
         if url.startswith("/"):
             return "https:/" + url
     return ""
+
+
+def _streamtape_stream_variant(link: str) -> str:
+    """
+    The same signed get_video URL with `&stream=1` appended.
+
+    The host serves the file on the plain signed URL or on the
+    stream-marked one, and only a Range probe says which — so the
+    resolver tries the marked form first and falls back to the plain
+    one. The separator follows the URL: the signed URL always carries
+    a query string, but a bare `?` keeps this honest if it ever does not.
+    """
+    return link + ("&stream=1" if "?" in link else "?stream=1")
 
 
 def unwrap_streamtape(embed_url: str, fetch=None, verify: bool = True) -> dict:
@@ -5067,6 +5092,12 @@ def unwrap_streamtape(embed_url: str, fetch=None, verify: bool = True) -> dict:
     get_video URL (206 video/mp4, no Referer needed). No wait, no captcha —
     the token is minted server-side into the page. The signed URL carries an
     `expires` timestamp, so it is used at once and never cached past expiry.
+
+    Two later refinements: the probe is an A/B — the `&stream=1` form is
+    tried first and the plain form is the fallback, so whichever form the
+    host answers 206 on is the one served (both 206ing prefers the
+    stream-marked form); and when the page carries no norobotlink or
+    captchalink rebuild, the `#robotlink` rebuild is read instead.
     """
     fetch = fetch or http_request
     result = _new_result(SERVICE_STREAMTAPE, embed_url)
@@ -5081,11 +5112,26 @@ def unwrap_streamtape(embed_url: str, fetch=None, verify: bool = True) -> dict:
         result["status"] = "unknown"
         result["notes"].append("embed page carries no rebuildable get_video link")
         return result
-    result["final_url"] = link
-    result["sources"] = [{"url": link, "mime": "", "label": ""}]
-    _expires_at, result["expires_in"] = expiry_from_url(link)
-    result["signed_params"] = sorted(signature_params(link))
-    return _finish_media(result, fetch, verify)
+    final = link
+    winning_probe = None
+    if verify:
+        stream_url = _streamtape_stream_variant(link)
+        stream_probe = probe_range(stream_url, fetch=fetch)
+        if stream_probe["status"] == "active":
+            final = stream_url
+            winning_probe = stream_probe
+        else:
+            plain_probe = probe_range(link, fetch=fetch)
+            winning_probe = plain_probe
+            if plain_probe["status"] == "active":
+                result["notes"].append(
+                    "stream=1 variant refused "
+                    f"(HTTP {stream_probe['http_status']}); plain form used")
+    result["final_url"] = final
+    result["sources"] = [{"url": final, "mime": "", "label": ""}]
+    _expires_at, result["expires_in"] = expiry_from_url(final)
+    result["signed_params"] = sorted(signature_params(final))
+    return _finish_media(result, fetch, verify, probe=winning_probe)
 
 
 # ---------------------------------------------------------------------------

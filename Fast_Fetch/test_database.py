@@ -3350,6 +3350,67 @@ class DatabaseSaveTests(unittest.TestCase):
         self.assertIn("id=aPg96YGjARfxkqX", verdict["final_url"])
         self.assertNotIn("aPgd96YGj", verdict["final_url"])
 
+    def test_streamtape_stream1_ab_picks_the_206ing_form(self):
+        """The `&stream=1` form is probed first and the plain form is the
+        fallback: whichever one 206s is the one served, and when both do
+        the stream-marked form wins. The fake host answers per form so
+        all three outcomes are pinned in one test."""
+        hr = fast_fetch._embed_resolvers()
+        page = """<div id="norobotlink" style="display:none;">/streamtape.to/get_video?id=aPg96YGjARfxkqX&expires=1794166028&ip=T1&token=T1</div><script> document.getElementById('norobotlink').innerHTML = '//streamtape.to/get_video?id=aP' + ('xcdg96YGjARfxkqX&expires=1794166028&ip=T1&token=T1').substring(1).substring(2);</script>"""
+        plain = ("https://streamtape.to/get_video?id=aPg96YGjARfxkqX"
+                 "&expires=1794166028&ip=T1&token=T1")
+        video = (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
+                 {"content-type": "video/mp4",
+                  "content-range": "bytes 0-511/1401038502"})
+        gone = (500, b"", {"content-type": "text/html"})
+
+        def _run(stream_ok, plain_ok):
+            def fake_fetch(url, headers=None, timeout=25, method="GET",
+                           follow=True):
+                if "get_video" in url:
+                    if "stream=1" in url:
+                        return video + (url,) if stream_ok else gone + (url,)
+                    return video + (url,) if plain_ok else gone + (url,)
+                return (200, page.encode(), {}, url)
+            return hr.unwrap_streamtape(
+                "https://streamtape.to/v/aPg96YGjARfxkqX", fetch=fake_fetch)
+
+        only_stream = _run(True, False)
+        self.assertEqual(only_stream["status"], "active", only_stream)
+        self.assertEqual(only_stream["final_url"], plain + "&stream=1")
+
+        only_plain = _run(False, True)
+        self.assertEqual(only_plain["status"], "active", only_plain)
+        self.assertEqual(only_plain["final_url"], plain)
+        self.assertTrue(any("stream=1" in n for n in only_plain["notes"]),
+                        only_plain["notes"])
+
+        both = _run(True, True)
+        self.assertEqual(both["status"], "active", both)
+        self.assertEqual(both["final_url"], plain + "&stream=1")
+
+    def test_streamtape_robotlink_fallback_when_norobotlink_missing(self):
+        """A live page (2026-12-09) carried no norobotlink/captchalink
+        rebuild at all — only `#botlink`/`#robotlink` lines. The robotlink
+        rebuild is read when the first two yield nothing, and the decoy
+        `#ideoooolink` div is still skipped."""
+        hr = fast_fetch._embed_resolvers()
+        page = """<div id="ideoooolink" style="display:none;">/streamtape.to/get_video?id=aPgd96YGjARfxkqX&expires=1794166028&ip=T1&token=T1</div><div id="robotlink" style="display:none;">/streamtape.com/get_video?id=aPg96YGjARfxkqX&expires=1794166028&ip=T1&token=T1</div><script> document.getElementById('robotlink').innerHTML = '//st'+ ('xcdreamtape.com/get_video?id=aPg96YGjARfxkqX&expires=1794166028&ip=T1&token=T1').substring(2).substring(1);</script>"""
+
+        def fake_fetch(url, headers=None, timeout=25, method="GET",
+                       follow=True):
+            if "get_video" in url:
+                return (206, b"\x00\x00\x00\x18ftypisom" + b"\x00" * 504,
+                        {"content-type": "video/mp4",
+                         "content-range": "bytes 0-511/1401038502"}, url)
+            return (200, page.encode(), {}, url)
+
+        verdict = hr.unwrap_streamtape(
+            "https://streamtape.to/v/aPg96YGjARfxkqX", fetch=fake_fetch)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertIn("id=aPg96YGjARfxkqX", verdict["final_url"])
+        self.assertNotIn("aPgd96YGj", verdict["final_url"])
+
     def test_packer_hls_unwrap_reads_hls2_and_accepts_the_playlist(self):
         """Session 103: one GET, unpack the P.A.C.K.E.R. block with the
         repo's own unpacker, read the hls2 master, Range-probe it with
