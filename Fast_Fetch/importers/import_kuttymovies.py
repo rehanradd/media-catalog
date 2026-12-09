@@ -13,26 +13,26 @@ Measured on 2026-10-29 before this file existed:
   `kutty-movie.com`, whose Rank Math index lists only `page-sitemap.xml`.
   `kuttymovies.wiki` is the live catalogue and the only surface this importer
   uses. No challenge was bypassed anywhere.
-* Its Yoast `post-sitemap.xml` carries 906 `<loc>` entries with lastmods: the
-  homepage plus 905 post permalinks. Every post slug ends in a resolution
-  token (`-1080p-720p-480p`, or a subset); the homepage is the only URL the
-  filter drops. The WordPress REST API reports `X-WP-Total: 905`, and the
-  sitemap slug set and the REST slug set are identical (verified on both
-  sides), so the queue is complete.
+* Its Yoast `post-sitemap.xml` carries 1,001 `<loc>` entries (the homepage
+  plus 1,000 post permalinks) and `post-sitemap2.xml` 808 more; the
+  WordPress REST API reports `X-WP-Total: 1,808` (both measured
+  2026-12-09), so the queue is both sitemaps, deduped. Every post slug
+  ends in a resolution token (`-1080p-720p-480p`, or a subset); the
+  homepage is the only URL the filter drops.
 * `wp-json/wp/v2/posts?slug=<slug>` returns the post with `content.rendered`
   and `yoast_head_json.og_image` in one small JSON body, which is what this
   importer reads. The HTML page carries the same content plus a Yoast
   `@graph`, so nothing is lost by using REST.
 * Post titles follow `Name (Year) [SxxEyy[Tzz]] Format Languages Type 1080p |
-  720p | 480p`. All 905 titles carry a parenthesised year (including
-  `WWE Monday Night Raw (26th October 2026)`); 444 are series-shaped
-  (`Sxx`, "Web Series", "TV Show", "Reality Show"). The body repeats the
-  metadata as labelled lines (`IMDB Ratings:`, `Directed:`, `Genres:`,
-  `Languages:`, `Film Stars:`, `Storyline :`, `Release date:`), absent on some
-  rows — measured presence across all 905: ratings/genres/languages 905,
-  stars/size 826, director 761, storyline 690.
+  720p | 480p`. All titles measured in October (905) carry a parenthesised
+  year (including `WWE Monday Night Raw (26th October 2026)`); 444 are
+  series-shaped (`Sxx`, "Web Series", "TV Show", "Reality Show"). The body
+  repeats the metadata as labelled lines (`IMDB Ratings:`, `Directed:`,
+  `Genres:`, `Languages:`, `Film Stars:`, `Storyline :`, `Release date:`),
+  absent on some rows — measured presence across the 905: ratings/genres/
+  languages 905, stars/size 826, director 761, storyline 690.
 * The download section is a sequence of `<h3>` headings, each followed by one
-  anchor per quality: `1080p [2.9GB]`. All 2,548 anchors on all 905 posts point
+  anchor per quality: `1080p [2.9GB]`. Every download anchor measured points
   at `linkshub.website/url.php?id=<7-hex>`; no other download host appears and
   no post lacks links. Series posts either repeat the title in the heading
   (`Download Bigg Boss (2026) S20E48 ... Links`) or use a bare range
@@ -41,11 +41,14 @@ Measured on 2026-10-29 before this file existed:
   `url.php?id=<7-hex>` -> `continue.php?id=<numeric>` -> the server list
   (frdl, katfile, luluvdo, megaup, mixdrop, send.now, vikingfile, vinovo,
   voe). No captcha headlessly, no countdown, no page script — the old
-  "30-second countdown + robot check" verdict was wrong. This importer
-  still stores that bridge as an **unverified** download source and does
-  not follow it; `unwrap_linkshub` in `host_resolvers.py` is the resolver
-  that follows the chain, and the bridge URL stays on the release as the
-  durable route to it.
+  "30-second countdown + robot check" verdict was wrong. The token is stable
+  across fetches and differs from the url.php id. The server set varies per
+  fetch, so the crawl follows the hop live (`_attach_unlocked_servers`) and
+  stores every unlocked server as an extra download source on the release,
+  keeping the bridge source too; ad hosts on the continue page
+  (`abscloud.org`, `araplhn.org`) and linkshub's own links are excluded.
+  A bridge that reaches play still unresolved is followed at resolve time by
+  `unwrap_linkshub` in `host_resolvers.py`, which follows the same chain.
 
 Each release therefore carries `season_number` / `episode_number` (range start)
 and keeps the range end and heading text in `raw_meta`. Failures are recorded
@@ -78,6 +81,9 @@ from pathlib import Path
 SITE = "kuttymovies"
 BASE_URL = "https://kuttymovies.wiki"
 SITEMAP_URL = f"{BASE_URL}/post-sitemap.xml"
+# The catalogue spans two Yoast sitemaps (1,001 + 808 locs, 1,808 posts);
+# sync_catalog fetches both and dedupes by loc.
+SITEMAP_URLS = (SITEMAP_URL, f"{BASE_URL}/post-sitemap2.xml")
 REST_URL = f"{BASE_URL}/wp-json/wp/v2/posts"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/kuttymovies.db")
 USER_AGENT = (
@@ -282,15 +288,26 @@ def slug_from(loc: str) -> str:
 
 def sync_catalog(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH,
                  verbose: bool = True) -> int:
-    status, _final, xml, _headers = http_get(SITEMAP_URL, timeout=SITEMAP_TIMEOUT)
-    if status != 200:
-        print(f"[!] [{SITE}] sitemap -> HTTP {status}", flush=True)
+    rows: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
+    for sitemap_url in SITEMAP_URLS:
+        status, _final, xml, _headers = http_get(sitemap_url, timeout=SITEMAP_TIMEOUT)
+        if status != 200:
+            print(f"[!] [{SITE}] sitemap {sitemap_url} -> HTTP {status}", flush=True)
+            continue
+        for loc, mod in parse_sitemap(xml):
+            if loc in seen:
+                continue
+            seen.add(loc)
+            rows.append((loc, mod))
+    if not rows:
+        print(f"[!] [{SITE}] no sitemap rows from {len(SITEMAP_URLS)} sitemaps",
+              flush=True)
         return 0
-    rows = parse_sitemap(xml)
     if limit:
         rows = rows[:limit]
     if verbose:
-        print(f"[*] [{SITE}] sitemap: {len(rows)} post URLs", flush=True)
+        print(f"[*] [{SITE}] sitemaps: {len(rows)} post URLs", flush=True)
 
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -503,17 +520,19 @@ def releases_from_content(content: str, title: str, title_season: int | None,
                 "label_text": text,
                 "episode_end": end,
                 "bridge_host": "linkshub.website",
-                "bridge_gate": ("plain GET chain url.php -> continue.php; "
-                                "resolved by unwrap_linkshub"),
+                # The gate is followed at crawl time by
+                # _attach_unlocked_servers (url.php -> continue.php);
+                # this text is replaced there with the unlock outcome.
+                "bridge_gate": "linkshub gate; unlocked at crawl time",
             },
             "sources": [{
                 "source_name": SITE,
                 "service": SERVICE_BRIDGE,
                 "resource_id": bridge.group("id"),
                 "source_url": href,
-                # Not followed here: unwrap_linkshub (host_resolvers.py)
-                # follows the url.php -> continue.php chain; the importer
-                # keeps the bridge URL as the durable route to it.
+                # Followed at crawl time by _attach_unlocked_servers; the
+                # bridge stays as the durable route beside the unlocked
+                # servers.
                 "final_url": None,
                 "playback_type": PLAYBACK_DOWNLOAD,
                 "status": DEFAULT_SOURCE_STATUS,
@@ -600,9 +619,119 @@ def build_record(loc: str, payload: dict) -> dict | None:
             "rest_title_suffix": rest or None,
             "episode_range_end": title_end,
             "link_source": ("post content anchors -> linkshub.website/url.php; "
-                            "stored unverified, gate not attempted"),
+                            "unlocked headlessly at crawl time (url.php -> "
+                            "continue.php -> servers), bridge kept"),
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Linkshub unlock (headless, measured 2026-12-09 on a real post)
+# ---------------------------------------------------------------------------
+
+LINKSHUB_BASE = "https://linkshub.website"
+CONTINUE_RE = re.compile(r"continue\.php\?id=([0-9A-Za-z_\-]+)", re.I)
+# Hosts on the continue page that are ads / the gate itself, never servers.
+LINKSHUB_AD_HOSTS = ("abscloud.org", "araplhn.org", "linkshub.website")
+
+
+def _linkshub_servers_from_html(html: str) -> list[str]:
+    """Every https anchor on a continue page that is not an ad host."""
+    urls: list[str] = []
+    for match in ANCHOR_RE.finditer(html or ""):
+        href = html_mod.unescape((match.group("href") or "").strip())
+        if not href.lower().startswith("https://"):
+            continue
+        host = urllib.parse.urlparse(href).netloc.lower()
+        if any(host == ad or host.endswith("." + ad)
+               for ad in LINKSHUB_AD_HOSTS):
+            continue
+        if href not in urls:
+            urls.append(href)
+    return urls
+
+
+def unlock_linkshub(bridge_id: str, fetch=None) -> list[str]:
+    """Follow one linkshub bridge headlessly and return its server URLs.
+
+    ``url.php?id=<id>`` -> ``continue.php?id=<token>`` -> server list. The
+    token is stable across fetches and differs from the url.php id; when
+    the token hop yields no servers the original id is retried on
+    continue.php. Any failure returns [] — the bridge source stays and the
+    post is never lost because the unlock failed. ``fetch`` is
+    ``(url) -> (status, body)``; the default wraps :func:`http_get`.
+    """
+    if fetch is None:
+        def fetch(url):
+            status, _final, body, _headers = http_get(
+                url, timeout=PAGE_TIMEOUT, retries=0)
+            return status, body
+    try:
+        status, body = fetch(f"{LINKSHUB_BASE}/url.php?id={bridge_id}")
+    except Exception:
+        return []
+    if status != 200 or not body:
+        return []
+    token_match = CONTINUE_RE.search(body)
+    token = token_match.group(1) if token_match else bridge_id
+    try:
+        status, body = fetch(f"{LINKSHUB_BASE}/continue.php?id={token}")
+    except Exception:
+        return []
+    if status == 200 and body:
+        servers = _linkshub_servers_from_html(body)
+        if servers:
+            return servers
+    if token != bridge_id:
+        try:
+            status, body = fetch(
+                f"{LINKSHUB_BASE}/continue.php?id={bridge_id}")
+        except Exception:
+            return []
+        if status == 200 and body:
+            return _linkshub_servers_from_html(body)
+    return []
+
+
+def _attach_unlocked_servers(record: dict, unlock=unlock_linkshub) -> None:
+    """Unlock every distinct linkshub bridge on the record and attach the
+    servers as extra download sources on the releases that carry it.
+
+    One unlock per unique bridge id (a pack repeats ids across qualities
+    only when the post repeats the same anchor — deduped here). The bridge
+    source stays first on each release; each unlocked server becomes one
+    extra source with the server host as its service, status unverified.
+    """
+    by_bridge: dict[str, list[dict]] = {}
+    for rel in record.get("releases") or []:
+        for src in rel.get("sources") or []:
+            if src.get("service") == SERVICE_BRIDGE and src.get("resource_id"):
+                by_bridge.setdefault(src["resource_id"], []).append(rel)
+    for bridge_id, rels in by_bridge.items():
+        servers = unlock(bridge_id)
+        gate = ("followed headlessly: url.php -> continue.php -> "
+                f"{len(servers)} server(s), no countdown, no captcha"
+                if servers else
+                "followed headlessly: url.php -> continue.php -> no servers")
+        for rel in rels:
+            rel.setdefault("raw_meta", {})["bridge_gate"] = gate
+            rel["raw_meta"]["unlocked_servers"] = servers
+            for url in servers:
+                host = urllib.parse.urlparse(url).netloc.lower()
+                service = host[4:] if host.startswith("www.") else host
+                rel["sources"].append({
+                    "source_name": SITE,
+                    "service": service,
+                    "resource_id": None,
+                    "source_url": url,
+                    "final_url": url,
+                    "playback_type": PLAYBACK_DOWNLOAD,
+                    "status": DEFAULT_SOURCE_STATUS,
+                    "is_temporary": 0,
+                    "quality": rel.get("quality"),
+                    "last_checked": None,
+                    "label": f"via linkshub ({service})",
+                })
 
 
 # ---------------------------------------------------------------------------
@@ -893,7 +1022,7 @@ def _bump_error(db_path: Path, loc: str, failure: dict, park_now: bool = False) 
 
 def crawl_pending(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PATH,
                   workers: int = 1, delay: float = 0.4, batch_size: int = 20,
-                  verbose: bool = True) -> dict:
+                  verbose: bool = True, unlocker=None) -> dict:
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=60)
@@ -961,6 +1090,12 @@ def crawl_pending(limit: int | None = None, db_path: Path | str = DEFAULT_DB_PAT
         if not record["releases"]:
             return None, _failure("no-links", status, final,
                                   "post content carries no linkshub anchor")
+        # Best-effort: an unlock failure must never lose the post — the
+        # bridge source stays and the row is written with zero servers.
+        try:
+            _attach_unlocked_servers(record, unlock=unlocker or unlock_linkshub)
+        except Exception:
+            pass
         return record, None
 
     batch: list[dict] = []

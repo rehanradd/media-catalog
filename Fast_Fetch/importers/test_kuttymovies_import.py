@@ -3,18 +3,21 @@
 test_kuttymovies_import.py — offline unit tests for the KuttyMovies importer.
 
 No test touches the network: the socket is replaced with a raiser for the whole
-module. Fixtures follow the shapes measured on 2026-10-29 across all 905 posts:
+module. Fixtures follow the shapes measured on 2026-10-29 across 905 posts
+and re-measured 2026-12-09 (1,808 posts across two sitemaps):
 
 * the Yoast `post-sitemap.xml` mixes the homepage with post permalinks whose
-  slugs end in a resolution token; only those permalinks are queued;
+  slugs end in a resolution token; only those permalinks are queued — and
+  `post-sitemap2.xml` holds the second half of the catalogue;
 * the WP REST record carries `title.rendered`, `content.rendered` and
   `yoast_head_json.og_image`; the body repeats metadata as labelled lines;
 * every download anchor is `linkshub.website/url.php?id=<7-hex>` with the
   quality and size in its label (`1080p [2.9GB]`), and every post has links;
 * series posts either repeat the title in the `<h3>` heading or use a bare
   `S01E01T05` range, so the heading — not the title alone — decides the range;
-* the bridge is a 30-second robot gate, so it is stored **unverified** and
-  never followed.
+* the linkshub gate is followed headlessly at crawl time (url.php ->
+  continue.php -> servers, no countdown, no captcha); the bridge source
+  stays beside the unlocked servers, all **unverified**.
 """
 
 from __future__ import annotations
@@ -72,6 +75,13 @@ SITEMAP = f"""<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>{PACK_URL}</loc></url>
   <url><loc>https://kuttymovies.wiki/contact/</loc></url>
   <url><loc>https://kuttymovies.wiki/privacy-policy/</loc></url>
+</urlset>"""
+
+
+SITEMAP2 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>{PACK_URL}</loc><lastmod>2026-08-29T03:17:49+00:00</lastmod></url>
+  <url><loc>{EP_URL}</loc></url>
 </urlset>"""
 
 
@@ -179,6 +189,43 @@ class SitemapTests(unittest.TestCase):
     def test_only_post_urls_and_deduped(self):
         rows = km.parse_sitemap(SITEMAP)
         self.assertEqual([loc for loc, _ in rows], [MOVIE_URL, PACK_URL])
+
+    def test_sync_queues_both_sitemaps_deduped(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        db = Path(tmp.name)
+        try:
+            def fake(url, **kwargs):
+                if "post-sitemap2.xml" in url:
+                    return 200, url, SITEMAP2, {}
+                return 200, url, SITEMAP, {}
+            with silenced(), mock.patch.object(km, "http_get", side_effect=fake):
+                count = km.sync_catalog(db_path=db)
+            self.assertEqual(count, 3)
+            conn = sqlite3.connect(db)
+            try:
+                locs = [r[0] for r in conn.execute(
+                    "SELECT loc FROM sitemap_cache ORDER BY loc").fetchall()]
+            finally:
+                conn.close()
+            self.assertEqual(locs, sorted([MOVIE_URL, PACK_URL, EP_URL]))
+        finally:
+            db.unlink(missing_ok=True)
+
+    def test_sync_survives_one_dead_sitemap(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        db = Path(tmp.name)
+        try:
+            def fake(url, **kwargs):
+                if "post-sitemap2.xml" in url:
+                    return 404, url, "", {}
+                return 200, url, SITEMAP, {}
+            with silenced(), mock.patch.object(km, "http_get", side_effect=fake):
+                count = km.sync_catalog(db_path=db)
+            self.assertEqual(count, 2)
+        finally:
+            db.unlink(missing_ok=True)
 
     def test_lastmod_is_kept(self):
         rows = dict(km.parse_sitemap(SITEMAP))
@@ -402,6 +449,87 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(record["title"], "C/O Sarangkot & Co")
 
 
+URL_PHP_BODY = (
+    '<a href="https://linkshub.website/continue.php?id=5965">Continue</a>')
+CONTINUE_BODY = (
+    '<a href="https://frdl.to/f/abc">frdl</a>'
+    '<a href="https://megaup.net/f1.mkv">megaup</a>'
+    '<a href="https://gofile.io/d/xyz">gofile</a>'
+    '<a href="https://abscloud.org/ad">ad</a>'
+    '<a href="https://araplhn.org/x">ad</a>'
+    '<a href="https://linkshub.website/url.php?id=deadbeef">self</a>')
+CONTINUE_ADS_ONLY = (
+    '<a href="https://abscloud.org/ad">ad</a>'
+    '<a href="https://linkshub.website/url.php?id=deadbeef">self</a>')
+
+
+class UnlockTests(unittest.TestCase):
+    def test_url_php_token_then_continue_returns_servers(self):
+        def fake(url):
+            if "url.php" in url:
+                return 200, URL_PHP_BODY
+            self.assertIn("continue.php?id=5965", url)
+            return 200, CONTINUE_BODY
+        servers = km.unlock_linkshub("04a24a2", fetch=fake)
+        self.assertEqual(servers, ["https://frdl.to/f/abc",
+                                   "https://megaup.net/f1.mkv",
+                                   "https://gofile.io/d/xyz"])
+
+    def test_token_hop_empty_falls_back_to_the_original_id(self):
+        seen = []
+
+        def fake(url):
+            seen.append(url)
+            if "url.php" in url:
+                return 200, URL_PHP_BODY
+            if "continue.php?id=5965" in url:
+                return 200, CONTINUE_ADS_ONLY
+            return 200, CONTINUE_BODY
+        servers = km.unlock_linkshub("04a24a2", fetch=fake)
+        self.assertEqual(servers, ["https://frdl.to/f/abc",
+                                   "https://megaup.net/f1.mkv",
+                                   "https://gofile.io/d/xyz"])
+        self.assertIn("https://linkshub.website/continue.php?id=04a24a2", seen)
+
+    def test_no_token_uses_the_original_id(self):
+        def fake(url):
+            if "url.php" in url:
+                return 200, "<p>no link here</p>"
+            self.assertIn("continue.php?id=04a24a2", url)
+            return 200, CONTINUE_BODY
+        self.assertEqual(len(km.unlock_linkshub("04a24a2", fetch=fake)), 3)
+
+    def test_dead_url_php_returns_no_servers(self):
+        self.assertEqual(km.unlock_linkshub("04a24a2",
+                                            fetch=lambda u: (404, "")), [])
+        self.assertEqual(km.unlock_linkshub("04a24a2",
+                                            fetch=lambda u: (200, "")), [])
+
+    def test_attach_adds_one_source_per_server_and_keeps_the_bridge(self):
+        calls = []
+
+        def unlock(bridge_id):
+            calls.append(bridge_id)
+            return ["https://megaup.net/f1.mkv", "https://gofile.io/d/xyz"]
+
+        record = km.build_record(MOVIE_URL, movie_payload())
+        km._attach_unlocked_servers(record, unlock=unlock)
+        self.assertEqual(sorted(calls), ["6b79806", "aafcf55", "f6f0f87"])
+        for rel in record["releases"]:
+            self.assertEqual(len(rel["sources"]), 3)
+            self.assertEqual(rel["sources"][0]["service"], "linkshub")
+            self.assertIsNone(rel["sources"][0]["final_url"])
+            self.assertEqual([s["service"] for s in rel["sources"][1:]],
+                             ["megaup.net", "gofile.io"])
+            self.assertTrue(all(s["status"] == "unverified"
+                                for s in rel["sources"]))
+            self.assertIn("followed headlessly",
+                          rel["raw_meta"]["bridge_gate"])
+            self.assertEqual(rel["raw_meta"]["unlocked_servers"],
+                             ["https://megaup.net/f1.mkv",
+                              "https://gofile.io/d/xyz"])
+
+
 class StagingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -574,6 +702,27 @@ class CrawlTests(unittest.TestCase):
             totals = km.crawl_pending(db_path=self.db, delay=0)
         self.assertEqual((totals["posts"], totals["releases"], totals["sources"]),
                          (1, 3, 3))
+
+    def test_crawl_unlocks_linkshub_and_writes_the_servers(self):
+        def fake(url, **kwargs):
+            if "linkshub.website/url.php" in url:
+                return 200, url, URL_PHP_BODY, {}
+            if "linkshub.website/continue.php" in url:
+                return 200, url, CONTINUE_BODY, {}
+            return 200, url, self.body(movie_payload()), {}
+        with silenced(), mock.patch.object(km, "http_get", side_effect=fake):
+            totals = km.crawl_pending(db_path=self.db, delay=0)
+        # 3 bridge sources + 3 releases x 3 unlocked servers.
+        self.assertEqual((totals["posts"], totals["releases"], totals["sources"]),
+                         (1, 3, 12))
+        conn = sqlite3.connect(self.db)
+        try:
+            services = [r[0] for r in conn.execute(
+                "SELECT DISTINCT service FROM sources ORDER BY service").fetchall()]
+            self.assertEqual(services, ["frdl.to", "gofile.io", "linkshub",
+                                        "megaup.net"])
+        finally:
+            conn.close()
 
     def test_rest_empty_parks_the_row(self):
         with silenced(), mock.patch.object(km, "http_get",
