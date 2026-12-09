@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import base64
 import gzip
+import hashlib
 import json
 import runpy
 import socket
@@ -2752,6 +2753,330 @@ class TestUnwrapHubcloud(unittest.TestCase):
                          hr.unwrap_hubcloud)
         self.assertTrue(any(
             pred(HUBCLOUD_DRIVE) and fn is hr.unwrap_hubcloud
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+
+# ---------------------------------------------------------------------------
+# Nexus (moviesnexus.fun) — PoW challenge -> /api/extract -> hex URLs
+#
+# Fixtures are synthetic: the decode key, the action id, the challenge
+# fields and every URL below are invented (no live token, no live file).
+# The one hardcoded hex literal pins the decoder against a value
+# computed independently of the code under test.
+# ---------------------------------------------------------------------------
+
+#: Synthetic decode key for the fixtures (invented; NOT the site's key).
+NEXUS_TEST_KEY = "test-decode-key-7"
+#: "https://example.workers.dev/bcdnxw/convert-h264/abc123.mp4?sign=test&t=1796800000"
+#: XORed with NEXUS_TEST_KEY per nexus_decode_hex, computed offline.
+NEXUS_HEX_MP4 = (
+    "1c1107045e5e4a4c0a1c04401b091c03401b1718115f174b070a124a4f08011755405b"
+    "061c1a5b011717420c571b5f4a184f544557405a4014515c1c0d024356111c5e4352114e"
+    "451a5d535b5f54551d5b")
+NEXUS_MP4_URL = ("https://example.workers.dev/bcdnxw/convert-h264/abc123.mp4"
+                 "?sign=test&t=1796800000")
+NEXUS_MASTER_1080P_URL = ("https://example.workers.dev/animesalt/master.m3u8"
+                          "?m=teneighty")
+NEXUS_MASTER_4K_URL = ("https://example4k.workers.dev/animesalt/master.m3u8"
+                       "?m=fourk")
+#: Synthetic 42-hex server-action id (invented; NOT the site's id —
+#: the live id is 42 hex chars, not 40).
+NEXUS_TEST_ACTION_ID = "a" * 42
+
+
+def _nx_hex(plain: str) -> str:
+    """Hex-encode `plain` with the fixture key (the site's XOR scheme)."""
+    key = NEXUS_TEST_KEY
+    return "".join(
+        f"{ord(ch) ^ ord(key[i % len(key)]):02x}"
+        for i, ch in enumerate(plain))
+
+
+NEXUS_PAGE_HTML = """<html><head><title>Movies Nexus</title></head><body>
+<script src="/_next/static/chunks/152-test.js" async=""></script>
+<script src="/_next/static/chunks/405-test.js" async=""></script>
+</body></html>"""
+
+#: First chunk carries neither the decoder nor the action id; the second
+#: carries both, so the scan loop is exercised.
+NEXUS_CHUNK_PLAIN = """(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push(
+[[152],{1234:(e,t,r)=>{"use strict";r.d(t,{x:()=>1})}}]);"""
+NEXUS_CHUNK_DECODE = (
+    """(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[405],{
+6405:(e,t,r)=>{"use strict";var H="test-decode-key-7";
+function q(e){if(!e)return e;try{let t="";for(let r=0;r<e.length;r+=2){
+let n=parseInt(e.substring(r,r+2),16)^H.charCodeAt(r/2%H.length);
+t+=String.fromCharCode(n)}return t}catch{return e}}
+6272:(e,t,r)=>{"use strict";var n=r(9339);
+let s=(0,n.createServerReference)("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+n.callServer,void 0,n.findSourceMapURL,"getSecureExtractionToken")}}}]);
+""")
+
+NEXUS_FLIGHT = (
+    '0:{"a":"$@1","q":"?sv=multi-audio","i":false}\n'
+    '1:{"token":"test-token","nonce":"test-nonce","timestamp":1796784304406,'
+    '"challengeSeed":"nexus-test-seed","difficulty":"00"}\n')
+
+
+def _nexus_extract_json():
+    return json.dumps({
+        "success": True, "mediaType": "movie", "tmdbId": "1582770",
+        "imdbId": None, "providers": ["Movy4K", "MovieBox", "VidLink"],
+        "servers": [
+            {"id": "multi-audio", "name": "Multi-Audio", "type": "mp4",
+             "quality": "1080p", "headers": {"Referer": "https://mzfi.me/"},
+             "url": NEXUS_HEX_MP4,
+             "audioTracks": [{"label": "Hindi (Original)",
+                              "url": _nx_hex("https://example.workers.dev/audio/hindi.mp4")}],
+             "subtitles": [{"label": "English", "lang": "en",
+                            "url": "https://subs5.strem.io/en/download/x.vtt"}]},
+            {"id": "server-4k", "name": "Server 4K (Ultra HD)", "type": "m3u8",
+             "quality": "4K", "headers": {"Referer": "https://www.movy.sx/"},
+             "url": _nx_hex(NEXUS_MASTER_4K_URL),
+             "subtitles": [{"label": "English", "lang": "en",
+                            "url": "https://example.workers.dev/eng.vtt"}]},
+            {"id": "server-1080p", "name": "Server 1080p (FHD)", "type": "m3u8",
+             "quality": "1080p", "headers": {"Referer": "https://www.movy.sx/"},
+             "url": _nx_hex(NEXUS_MASTER_1080P_URL),
+             "subtitles": [{"label": "English", "lang": "en",
+                            "url": "https://example.workers.dev/eng1080.vtt"}]},
+        ],
+    }).encode("utf-8")
+
+
+class TestNexusRecognition(unittest.TestCase):
+    def test_movie_url_is_recognized(self):
+        self.assertTrue(hr.is_nexus_embed("https://www.moviesnexus.fun/movie/1582770"))
+        self.assertTrue(hr.is_nexus_embed("https://www.moviesnexus.fun/movie/1582770?sv=multi-audio"))
+        self.assertTrue(hr.is_nexus_embed("https://moviesnexus.fun/movie/550"))
+
+    def test_tv_and_other_paths_are_rejected(self):
+        self.assertFalse(hr.is_nexus_embed("https://www.moviesnexus.fun/tv/1396/1/1"))
+        self.assertFalse(hr.is_nexus_embed("https://www.moviesnexus.fun/"))
+        self.assertFalse(hr.is_nexus_embed("https://www.moviesnexus.fun/movie/"))
+        self.assertFalse(hr.is_nexus_embed("https://www.moviesnexus.fun/movie/abc"))
+        self.assertFalse(hr.is_nexus_embed("https://evil-moviesnexus.fun/movie/550"))
+
+    def test_url_parser_extracts_tmdb_id(self):
+        self.assertEqual(hr.nexus_parse_url(
+            "https://www.moviesnexus.fun/movie/1582770?sv=multi-audio"),
+            {"tmdb_id": "1582770"})
+
+
+class TestNexusPow(unittest.TestCase):
+    def test_known_answers(self):
+        # Computed independently with hashlib before the tests were written.
+        self.assertEqual(hr.nexus_solve_pow("nexus-test-seed", "00"), "216")
+        self.assertEqual(hr.nexus_solve_pow("nexus-test-seed", "000"), "3338")
+
+    def test_answer_verifies_against_the_challenge(self):
+        answer = hr.nexus_solve_pow("nexus-test-seed", "00")
+        digest = hashlib.sha256(
+            f"nexus-test-seed:{answer}".encode("utf-8")).hexdigest()
+        self.assertTrue(digest.startswith("00"))
+
+    def test_impossible_difficulty_falls_back_to_zero(self):
+        # Twelve leading zeros: no counter below the 200,000 cap matches.
+        self.assertEqual(hr.nexus_solve_pow("nexus-test-seed", "000000000000"), "0")
+
+    def test_empty_difficulty_uses_the_live_default(self):
+        self.assertEqual(hr.nexus_solve_pow("nexus-test-seed", ""),
+                         hr.nexus_solve_pow("nexus-test-seed", "000"))
+
+
+class TestNexusHexDecode(unittest.TestCase):
+    def test_hardcoded_literal_decodes_to_the_exact_url(self):
+        self.assertEqual(hr.nexus_decode_hex(NEXUS_HEX_MP4, NEXUS_TEST_KEY),
+                         NEXUS_MP4_URL)
+
+    def test_roundtrip_through_the_fixture_encoder(self):
+        for plain in (NEXUS_MASTER_1080P_URL, NEXUS_MASTER_4K_URL,
+                      "https://example.workers.dev/audio/hindi.mp4"):
+            self.assertEqual(hr.nexus_decode_hex(_nx_hex(plain), NEXUS_TEST_KEY),
+                             plain)
+
+    def test_non_hex_and_odd_length_pass_through(self):
+        self.assertEqual(hr.nexus_decode_hex("https://example.com/x.mp4", NEXUS_TEST_KEY),
+                         "https://example.com/x.mp4")
+        self.assertEqual(hr.nexus_decode_hex("abc", NEXUS_TEST_KEY), "abc")
+        self.assertEqual(hr.nexus_decode_hex("", NEXUS_TEST_KEY), "")
+        self.assertEqual(hr.nexus_decode_hex(NEXUS_HEX_MP4, ""), NEXUS_HEX_MP4)
+
+
+class TestNexusChunkParsing(unittest.TestCase):
+    def test_decode_key_found_by_decoder_shape(self):
+        self.assertEqual(hr.nexus_find_decode_key(NEXUS_CHUNK_DECODE),
+                         NEXUS_TEST_KEY)
+
+    def test_decode_key_uses_whatever_variable_the_chunk_uses(self):
+        chunk = ('let Q="other-key-99";'
+                 'parseInt(e.substring(r,r+2),16)^Q.charCodeAt(r/2%Q.length);')
+        self.assertEqual(hr.nexus_find_decode_key(chunk), "other-key-99")
+
+    def test_decode_key_absent_without_a_decoder(self):
+        self.assertIsNone(hr.nexus_find_decode_key(NEXUS_CHUNK_PLAIN))
+        self.assertIsNone(hr.nexus_find_decode_key(""))
+
+    def test_action_id_found(self):
+        self.assertEqual(hr.nexus_find_action_id(NEXUS_CHUNK_DECODE),
+                         NEXUS_TEST_ACTION_ID)
+
+    def test_action_id_absent_without_the_reference(self):
+        self.assertIsNone(hr.nexus_find_action_id(NEXUS_CHUNK_PLAIN))
+
+    def test_page_chunks_in_order_deduped(self):
+        html = ('<script src="/_next/static/chunks/152-a.js"></script>'
+                '<script src="/_next/static/chunks/405-b.js"></script>'
+                '<script src="/_next/static/chunks/152-a.js"></script>')
+        self.assertEqual(hr.nexus_page_chunks(html), [
+            "/_next/static/chunks/152-a.js", "/_next/static/chunks/405-b.js"])
+
+    def test_challenge_parsed_from_the_flight_line(self):
+        challenge = hr.nexus_parse_challenge(NEXUS_FLIGHT)
+        self.assertEqual(challenge["challengeSeed"], "nexus-test-seed")
+        self.assertEqual(challenge["difficulty"], "00")
+        self.assertEqual(challenge["token"], "test-token")
+
+    def test_challenge_absent_is_none(self):
+        self.assertIsNone(hr.nexus_parse_challenge("0:{\"a\":\"$@1\"}\n"))
+        self.assertIsNone(hr.nexus_parse_challenge(""))
+
+
+class TestUnwrapNexus(unittest.TestCase):
+    def scripted(self, **over):
+        calls = []
+
+        def fetch(url, headers=None, timeout=None, method="GET", follow=True,
+                  data=None, transport_retries=None):
+            calls.append((url, headers or {}, method))
+            if method == "POST" and "moviesnexus.fun/movie/" in url:
+                return over.get("challenge", (200, NEXUS_FLIGHT, {})) + (url,)
+            if "moviesnexus.fun/movie/" in url:
+                return over.get("page", (200, NEXUS_PAGE_HTML, {})) + (url,)
+            if "152-test.js" in url:
+                return over.get("chunk1", (200, NEXUS_CHUNK_PLAIN, {})) + (url,)
+            if "405-test.js" in url:
+                return over.get("chunk2", (200, NEXUS_CHUNK_DECODE, {})) + (url,)
+            if "api/extract" in url:
+                return over.get("extract", (200, _nexus_extract_json(), {})) + (url,)
+            if "convert-h264" in url:
+                return over.get("mp4", (200, b"OK",
+                                        {"content-type": "text/plain"})) + (url,)
+            if "example4k.workers.dev" in url:
+                return over.get("master4k", (200, b"OK",
+                                             {"content-type": "text/plain"})) + (url,)
+            if "example.workers.dev/animesalt" in url:
+                return over.get("master1080", (
+                    200, b"#EXTM3U\n#EXT-X-VERSION:6\n"
+                         b"#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\n"
+                         b"variant.m3u8\n",
+                    {"content-type": "application/vnd.apple.mpegurl"})) + (url,)
+            return (404, b"", {}) + (url,)
+
+        fetch.calls = calls  # type: ignore[attr-defined]
+        return fetch
+
+    def test_full_chain_active_via_the_1080p_master(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch)
+        self.assertEqual(verdict["status"], "active", verdict["notes"])
+        self.assertEqual(verdict["service"], "nexus")
+        self.assertEqual(verdict["final_url"], NEXUS_MASTER_1080P_URL)
+        self.assertEqual(verdict["quality"], "1080p")
+        self.assertTrue(verdict["is_temporary"])
+        self.assertEqual(len(verdict["sources"]), 3)
+        self.assertEqual(verdict["sources"][0]["url"], NEXUS_MP4_URL)
+        self.assertEqual(verdict["subtitles"],
+                         [{"language": "English",
+                           "url": "https://example.workers.dev/eng1080.vtt"}])
+        # Audio comes from the multi-audio server: the verified HLS
+        # server carries none.
+        self.assertEqual(verdict["audio_tracks"],
+                         [{"label": "Hindi (Original)",
+                           "url": "https://example.workers.dev/audio/hindi.mp4"}])
+        self.assertIn("verified server server-1080p", json.dumps(verdict["notes"]))
+        # The mp4 was probed first and fell through on the relay's "OK".
+        self.assertTrue(any("convert-h264" in u for u, _h, _m in fetch.calls))
+        # The challenge answer the PoW solver produced rides the extract URL.
+        extract_calls = [u for u, _h, _m in fetch.calls if "api/extract" in u]
+        self.assertEqual(len(extract_calls), 1)
+        self.assertIn("challengeAnswer=216", extract_calls[0])
+        # …but the verdict itself never carries the live token.
+        self.assertNotIn("test-token", json.dumps(verdict))
+
+    def test_mp4_and_4k_ok_replies_are_not_media(self):
+        fetch = self.scripted(**{
+            "master1080": (200, b"OK", {"content-type": "text/plain"})})
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no server endpoint proved", json.dumps(verdict["notes"]))
+
+    def test_extract_without_servers_is_dead(self):
+        empty = json.dumps({"success": True, "servers": []}).encode("utf-8")
+        fetch = self.scripted(**{"extract": (200, empty, {})})
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch)
+        self.assertEqual(verdict["status"], "dead")
+        self.assertIn("no servers", json.dumps(verdict["notes"]))
+
+    def test_extract_failure_shapes(self):
+        for status, expected in ((404, "dead"), (403, "blocked"),
+                                 (429, "blocked"), (500, "unknown")):
+            fetch = self.scripted(**{"extract": (status, b"", {})})
+            verdict = hr.unwrap_nexus(
+                "https://www.moviesnexus.fun/movie/1582770", fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"nexus extract HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_page_failure_shapes(self):
+        for status, expected in ((404, "dead"), (403, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(**{"page": (status, b"", {})})
+            verdict = hr.unwrap_nexus(
+                "https://www.moviesnexus.fun/movie/1582770", fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"nexus movie page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_chunks_without_a_decode_key_are_unknown(self):
+        fetch = self.scripted(**{
+            "chunk2": (200, NEXUS_CHUNK_PLAIN, {})})
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no hex-decode key", json.dumps(verdict["notes"]))
+
+    def test_challenge_without_a_seed_is_unknown(self):
+        fetch = self.scripted(**{
+            "challenge": (200, '0:{"a":"$@1"}\n', {})})
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no challengeSeed", json.dumps(verdict["notes"]))
+
+    def test_verify_off_stops_after_unpacking(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_nexus("https://www.moviesnexus.fun/movie/1582770",
+                                  fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(len(verdict["sources"]), 3)
+        self.assertFalse(any("workers.dev" in u for u, _h, _m in fetch.calls))
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_a_non_nexus_url_is_refused_before_any_request(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_nexus("https://example.com/movie/550", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a Nexus movie page URL", json.dumps(verdict["notes"]))
+        self.assertEqual(fetch.calls, [])
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertEqual(hr.resolver_for_service("nexus"), hr.unwrap_nexus)
+        self.assertTrue(any(
+            pred("https://www.moviesnexus.fun/movie/550") and fn is hr.unwrap_nexus
             for _svc, pred, fn in hr.SERVICE_RESOLVERS))
 
 

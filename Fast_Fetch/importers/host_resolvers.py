@@ -594,6 +594,7 @@ SERVICE_FILESDL = "filesdl"
 SERVICE_LINKSHUB = "linkshub"
 SERVICE_VSEMBED = "vsembed"
 SERVICE_LPLAYGO = "lplaygo"
+SERVICE_NEXUS = "nexus"
 
 # photojin (Phase 5 follow-up, verified live 2026-11-30): a Bolly4u gateway
 # that rotates TLDs — the catalog rows say photojin.study, the live site
@@ -6329,6 +6330,403 @@ def unwrap_filesdl(url: str, fetch=None, verify: bool = True,
 
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+NEXUS_HOST_RE = re.compile(r"(?:^|\.)moviesnexus\.fun$", re.I)
+NEXUS_MOVIE_RE = re.compile(r"^/movie/([0-9]+)/?$", re.I)
+#: The hex-URL decoder in the site's own JS chunk: each hex byte XORed
+#: with the next char of a key string, cycling. The key string itself is
+#: read out of the chunk on every resolve (see `nexus_find_decode_key`)
+#: — it is a per-build site constant, never a value this module stores.
+NEXUS_HEX_DECODE_RE = re.compile(
+    r"""parseInt\(\w+\.substring\(\w+,\w+\+2\),16\)\^(\w+)\.charCodeAt""")
+#: The server action that mints the PoW challenge: its id is a per-build
+#: hash in the same chunk family, read live per resolve.
+NEXUS_ACTION_REF_RE = re.compile(
+    r"""createServerReference.{0,8}\("([0-9a-f]{32,64})"[^)]*?"getSecureExtractionToken\"""")
+
+# Nexus (moviesnexus.fun) — PoW challenge -> /api/extract -> hex URLs
+# ---------------------------------------------------------------------------
+
+#: Proof-of-work bound from the site's own solver: it tries counters
+#: 0..199,999 and returns "0" when none matches.
+NEXUS_POW_MAX_TRIES = 200_000
+#: Default PoW difficulty when the challenge carries none (the live
+#: challenge says "000").
+NEXUS_POW_DEFAULT_DIFFICULTY = "000"
+#: Chunk fetches per resolve: the page lists ~13 chunks; the decode key
+#: and the action id usually sit in the first few, and a miss on every
+#: chunk is a changed site, not a reason to fetch forever.
+NEXUS_MAX_CHUNKS = 16
+#: The page itself, the challenge POST and the extract GET run under the
+#: same small budget a JSON API call needs; the media probes use
+#: probe_range's own fetch.
+NEXUS_FETCH_TIMEOUT = 15
+#: Headers for the Nexus page + API calls (the minimal set that answered
+#: 200 live 2026-12-09; a fuller Chrome set 403'd the challenge POST
+#: once, so no sec-ch-ua / Sec-Fetch headers are sent here).
+NEXUS_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+NEXUS_CHUNK_RE = re.compile(r"""/_next/static/chunks/[A-Za-z0-9_/%.\-]+\.js""")
+NEXUS_PAGE_CHUNK_SRC_RE = re.compile(
+    r"""src=["'](/_next/static/chunks/[^"']+\.js)["']""")
+
+
+def nexus_parse_url(url: str) -> dict | None:
+    """Parse a Nexus movie page URL into {"tmdb_id": str}, or None."""
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+    except Exception:
+        return None
+    host = (parts.hostname or "").lower()
+    if not host or not NEXUS_HOST_RE.search(host):
+        return None
+    match = NEXUS_MOVIE_RE.match(parts.path or "/")
+    if not match:
+        return None
+    return {"tmdb_id": match.group(1)}
+
+
+def is_nexus_embed(url: str) -> bool:
+    return nexus_parse_url(url) is not None
+
+
+def nexus_solve_pow(challenge_seed: str, difficulty: str = NEXUS_POW_DEFAULT_DIFFICULTY) -> str:
+    """The site's proof-of-work, reproduced from its own solver.
+
+    Returns the counter (as a string) whose ``sha256("<seed>:<n>")``
+    hex digest starts with ``difficulty`` — "000" live — or "0" when
+    no counter below ``NEXUS_POW_MAX_TRIES`` matches. Pure ``hashlib``.
+    """
+    difficulty = (difficulty or NEXUS_POW_DEFAULT_DIFFICULTY).strip() or NEXUS_POW_DEFAULT_DIFFICULTY
+    seed = challenge_seed or ""
+    for n in range(NEXUS_POW_MAX_TRIES):
+        if hashlib.sha256(f"{seed}:{n}".encode("utf-8")).hexdigest().startswith(difficulty):
+            return str(n)
+    return "0"
+
+
+def nexus_decode_hex(hex_str: str, key: str) -> str:
+    """Decode one hex-encoded Nexus URL with the chunk's XOR key.
+
+    Each hex byte is XORed with the next char of ``key``, cycling
+    (``key[i % len(key)]``); a bad hex string comes back unchanged so a
+    plain URL survives the decode path untouched.
+    """
+    if not hex_str or not key:
+        return hex_str or ""
+    text = (hex_str or "").strip()
+    if len(text) % 2 or not re.fullmatch(r"[0-9a-fA-F]+", text):
+        return text
+    try:
+        return "".join(
+            chr(int(text[i:i + 2], 16) ^ ord(key[(i // 2) % len(key)]))
+            for i in range(0, len(text), 2))
+    except Exception:
+        return text
+
+
+def nexus_find_decode_key(chunk_js: str) -> str | None:
+    """The hex-decode key, read out of one Nexus JS chunk.
+
+    Locates the decoder by its shape (``parseInt(x.substring(y,y+2),16)
+    ^ KEY.charCodeAt``), then reads the ``KEY="<value>"`` assignment in
+    the same chunk. Returns None when the chunk carries no decoder —
+    the caller moves on to the next chunk. The key is a per-build site
+    value: it is derived here on every resolve, never stored.
+    """
+    match = NEXUS_HEX_DECODE_RE.search(chunk_js or "")
+    if not match:
+        return None
+    var = match.group(1)
+    key_match = re.search(re.escape(var) + r"""=["']([^"']+)["']""",
+                          chunk_js or "")
+    return key_match.group(1) if key_match else None
+
+
+def nexus_find_action_id(chunk_js: str) -> str | None:
+    """The ``getSecureExtractionToken`` server-action id from a chunk.
+
+    The id is a per-build hash; it is read live on every resolve, never
+    stored. Returns None when the chunk carries no such reference.
+    """
+    match = NEXUS_ACTION_REF_RE.search(chunk_js or "")
+    return match.group(1) if match else None
+
+
+def nexus_parse_challenge(flight_text: str) -> dict | None:
+    """The PoW challenge out of a Next.js Flight response.
+
+    The action's return value arrives as a ``1:{...}`` line; the parse
+    falls back to the first JSON object in the text that carries a
+    ``challengeSeed``. Returns None when no challenge is present.
+    """
+    text = flight_text if isinstance(flight_text, str) else _page_text(flight_text)
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("1:"):
+            try:
+                data = json.loads(line[2:])
+            except Exception:
+                continue
+            if isinstance(data, dict) and "challengeSeed" in data:
+                return data
+    match = re.search(r"""\{[^{}]*"challengeSeed"\s*:\s*"[^"]*"[^{}]*\}""", text or "")
+    if match:
+        try:
+            data = json.loads(match.group(0))
+        except Exception:
+            return None
+        if isinstance(data, dict) and "challengeSeed" in data:
+            return data
+    return None
+
+
+def nexus_page_chunks(page_html: str) -> list[str]:
+    """The ``/_next/static/chunks/*.js`` URLs listed on a Nexus page, in order."""
+    seen: list[str] = []
+    for src in NEXUS_PAGE_CHUNK_SRC_RE.findall(page_html or ""):
+        if src not in seen:
+            seen.append(src)
+    if not seen:
+        for src in NEXUS_CHUNK_RE.findall(page_html or ""):
+            if src not in seen:
+                seen.append(src)
+    return seen
+
+
+def _nexus_fetch_chunk(fetch, base: str, chunk_path: str):
+    """(status, text) for one chunk, tolerating a transport failure as a miss."""
+    try:
+        status, body, _headers, _final = fetch(
+            urllib.parse.urljoin(base, chunk_path),
+            headers=dict(NEXUS_HEADERS), timeout=NEXUS_FETCH_TIMEOUT)
+    except Exception as exc:
+        return 0, ""
+    if status != 200:
+        return status, ""
+    return status, _page_text(body)
+
+
+def unwrap_nexus(url: str, fetch=None, verify: bool = True,
+                 referer: str | None = None) -> dict:
+    """
+    Nexus movie page URL -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09 from the Oracle VM, netcap
+    multimovies §6): GET the movie page, read its JS chunks for the
+    hex-decode key and the ``getSecureExtractionToken`` action id (both
+    derived live per resolve, never stored), POST the server action for
+    the PoW challenge, solve it (SHA-256 ``"<seed>:<n>"`` starting with
+    the challenge difficulty, "000" live), GET ``/api/extract`` with the
+    challenge fields, hex-decode the servers' URLs with the live key,
+    and probe them. The decoded URLs are rotating Workers subdomains
+    (``*.workers.dev``) minted per play — a result, never stored
+    durably; the resolver re-runs the whole chain on every press.
+
+    What verified live: the 1080p HLS master answers 200 with a real
+    ``#EXTM3U`` playlist (3 variants). The multi-audio mp4 and the 4K /
+    Alpha masters answer the Workers relay's 2-byte "OK" health reply
+    to a stdlib fetch — the same endpoints the browser run left pending
+    without bytes — so they are returned as shape-verified sources, not
+    as the verified ``final_url``. The 1080p variant relay itself 403s
+    from the VM, exactly as the netcap run saw.
+    """
+    fetch = fetch or http_request
+    result = _new_result(SERVICE_NEXUS, url)
+    _withheld_referrer(result, referer)
+    parsed = nexus_parse_url(result["embed_url"])
+    if not parsed:
+        result["status"] = "unknown"
+        result["notes"].append("not a Nexus movie page URL (movies only; tv unproven)")
+        return result
+    tmdb_id = parsed["tmdb_id"]
+    base = "https://www.moviesnexus.fun"
+    page_url = f"{base}/movie/{tmdb_id}?sv=multi-audio"
+    status, body, _headers, _final = fetch(
+        page_url, headers=dict(NEXUS_HEADERS), timeout=NEXUS_FETCH_TIMEOUT)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"nexus movie page HTTP {status}")
+        return result
+    page = _page_text(body)
+    decode_key: str | None = None
+    action_id: str | None = None
+    for chunk_path in nexus_page_chunks(page)[:NEXUS_MAX_CHUNKS]:
+        _st, chunk = _nexus_fetch_chunk(fetch, base, chunk_path)
+        if not chunk:
+            continue
+        if decode_key is None:
+            decode_key = nexus_find_decode_key(chunk)
+        if action_id is None:
+            action_id = nexus_find_action_id(chunk)
+        if decode_key and action_id:
+            break
+    if not decode_key:
+        result["status"] = "unknown"
+        result["notes"].append("nexus chunks carry no hex-decode key")
+        return result
+    if not action_id:
+        result["status"] = "unknown"
+        result["notes"].append("nexus chunks carry no extract action id")
+        return result
+    challenge_headers = dict(NEXUS_HEADERS)
+    challenge_headers.update({
+        "Accept": "text/x-component",
+        "Content-Type": "text/plain;charset=UTF-8",
+        "Next-Action": action_id,
+        "Referer": page_url,
+    })
+    challenge_body = json.dumps([tmdb_id, "movie"]).encode("utf-8")
+    status, body, _headers, _final = fetch(
+        page_url, headers=challenge_headers, timeout=NEXUS_FETCH_TIMEOUT,
+        method="POST", data=challenge_body)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"nexus challenge POST HTTP {status}")
+        return result
+    challenge = nexus_parse_challenge(body)
+    if not challenge:
+        result["status"] = "unknown"
+        result["notes"].append("nexus challenge response carries no challengeSeed")
+        return result
+    answer = nexus_solve_pow(
+        str(challenge.get("challengeSeed") or ""),
+        str(challenge.get("difficulty") or NEXUS_POW_DEFAULT_DIFFICULTY))
+    query = {
+        "mediaType": "movie",
+        "tmdbId": tmdb_id,
+        "token": str(challenge.get("token") or ""),
+        "nonce": str(challenge.get("nonce") or ""),
+        "timestamp": str(challenge.get("timestamp") or ""),
+        "challengeSeed": str(challenge.get("challengeSeed") or ""),
+        "challengeAnswer": answer,
+    }
+    extract_url = f"{base}/api/extract?" + urllib.parse.urlencode(query)
+    # The endpoint only: the query carries the live challenge token,
+    # which never belongs in a verdict (or a log, a doc, or a test).
+    result["bridge_url"] = f"{base}/api/extract"
+    extract_headers = dict(NEXUS_HEADERS)
+    extract_headers["Referer"] = page_url
+    status, body, _headers, _final = fetch(
+        extract_url, headers=extract_headers, timeout=NEXUS_FETCH_TIMEOUT)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"nexus extract HTTP {status}")
+        return result
+    try:
+        data = json.loads(body.decode("utf-8", "replace")
+                          if isinstance(body, (bytes, bytearray)) else body)
+    except Exception as exc:
+        result["status"] = "unknown"
+        result["notes"].append(f"nexus extract JSON parse error: {exc}")
+        return result
+    if not isinstance(data, dict) or not data.get("success"):
+        result["status"] = "unknown"
+        result["notes"].append("nexus extract answered without success")
+        return result
+    servers = data.get("servers") or []
+    if not isinstance(servers, list) or not servers:
+        result["status"] = "dead"
+        result["notes"].append("nexus extract returned no servers for this title")
+        return result
+    decoded: list[dict] = []
+    for server in servers:
+        if not isinstance(server, dict):
+            continue
+        entry = {
+            "id": str(server.get("id") or ""),
+            "name": str(server.get("name") or ""),
+            "type": str(server.get("type") or ""),
+            "quality": str(server.get("quality") or ""),
+            "headers": dict(server.get("headers") or {}),
+            "url": nexus_decode_hex(str(server.get("url") or ""), decode_key),
+            "fallback_url": nexus_decode_hex(str(server.get("fallbackUrl") or ""), decode_key),
+            "subtitles": [],
+            "audio_tracks": [],
+        }
+        for sub in server.get("subtitles") or []:
+            if isinstance(sub, dict) and sub.get("url"):
+                entry["subtitles"].append({
+                    "language": str(sub.get("label") or sub.get("lang") or ""),
+                    "url": str(sub.get("url")),
+                })
+        for track in server.get("audioTracks") or []:
+            if isinstance(track, dict) and track.get("url"):
+                entry["audio_tracks"].append({
+                    "label": str(track.get("label") or ""),
+                    "url": nexus_decode_hex(str(track.get("url")), decode_key),
+                })
+        decoded.append(entry)
+    result["sources"] = [
+        {"url": entry["url"], "mime": (
+            "application/vnd.apple.mpegurl" if entry["type"] == "m3u8"
+            else "video/mp4" if entry["type"] == "mp4" else ""),
+         "label": entry["quality"] or entry["name"]}
+        for entry in decoded if entry["url"].startswith("https://")]
+    if not result["sources"]:
+        result["status"] = "unknown"
+        result["notes"].append("nexus extract servers decoded to no https URL")
+        return result
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoints were not probed")
+        return result
+    # Probe every decoded server in extract order; the first one whose
+    # endpoint answers with real media becomes final_url. An HLS master
+    # (200 + #EXTM3U) is the proven path; the Workers relay's 2-byte
+    # "OK" health reply (200 text/plain) is not media, so probe_range
+    # reports it "blocked" and the loop moves on.
+    for entry in decoded:
+        for candidate in (entry["url"], entry["fallback_url"]):
+            if not candidate.startswith("https://"):
+                continue
+            probe = probe_range(candidate, fetch=fetch,
+                                req_headers=entry["headers"] or None)
+            if probe["status"] == "active":
+                result["final_url"] = candidate
+                result["http_status"] = probe["http_status"]
+                result["content_type"] = probe["content_type"]
+                result["size_bytes"] = probe["size_bytes"]
+                result["quality"] = entry["quality"] or entry["name"]
+                # Subtitles / audio come from the verified server when it
+                # carries them, else from the richest server that does —
+                # the multi-audio server holds the 9 audio tracks and the
+                # 19 subtitles while the HLS servers carry one subtitle.
+                subs = entry["subtitles"]
+                if not subs:
+                    subs = next((e["subtitles"] for e in decoded if e["subtitles"]), [])
+                result["subtitles"] = subs
+                tracks = entry["audio_tracks"]
+                if not tracks:
+                    tracks = next((e["audio_tracks"] for e in decoded if e["audio_tracks"]), [])
+                if tracks:
+                    result["audio_tracks"] = tracks
+                result["status"] = "active"
+                _expires_at, result["expires_in"] = expiry_from_url(candidate)
+                result["signed_params"] = sorted(signature_params(candidate))
+                if probe["reason"]:
+                    result["notes"].append(probe["reason"])
+                result["notes"].append(
+                    f"verified server {entry['id'] or entry['name']}")
+                return result
+            result["notes"].append(
+                f"server {entry['id'] or entry['name']} probed "
+                f"{probe['status']}: {probe['reason'] or probe['http_status']}")
+    result["status"] = "unknown"
+    result["notes"].append(
+        "nexus extract succeeded but no server endpoint proved from stdlib")
+    return result
+
+
 # argon — _juicycodes payload decoder -> groovy.monster HLS master
 # ---------------------------------------------------------------------------
 
@@ -7742,6 +8140,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
     (SERVICE_FILESDL, is_filesdl_url, unwrap_filesdl),
     (SERVICE_LPLAYGO, is_lplaygo_url, unwrap_lplaygo),
+    (SERVICE_NEXUS, is_nexus_embed, unwrap_nexus),
     (SERVICE_UPLOADEVER, is_uploadever_url, unwrap_uploadever),
     (SERVICE_INSERTUNIT, is_insertunit_embed, unwrap_insertunit),
     (SERVICE_MXDROP, lambda url: True, unwrap_mxdrop),
@@ -7778,6 +8177,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_ARGON: unwrap_argon,
     SERVICE_FILESDL: unwrap_filesdl,
     SERVICE_LPLAYGO: unwrap_lplaygo,
+    SERVICE_NEXUS: unwrap_nexus,
     SERVICE_UPLOADEVER: unwrap_uploadever,
     SERVICE_HUBCLOUD: unwrap_hubcloud,
     SERVICE_VIDBOLT: unwrap_vidbolt,
