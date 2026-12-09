@@ -138,4 +138,24 @@ class SkeletonPlaceholderTest {
         compose.mainClock.advanceTimeBy(SKELETON_DELAY_MS + 50)
         compose.onNodeWithTag("detailPlaySkeleton").assertHeightIsEqualTo(48.dp)
     }
+
+    /**
+     * UI2027: the profile skeleton must match the real profile's shapes —
+     * the 56dp avatar circle and the 56dp hub rows ([ProfileHubRow]).
+     * A skeleton that guesses the sizes shifts the layout when content lands.
+     */
+    @Test
+    fun profileSkeletonMatchesRealProfileShapes() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            RaddStreamTheme {
+                ProfileSkeleton()
+            }
+        }
+        // B-42 (P2-11): the skeleton mounts only after the 200 ms delay
+        // gate — advance past it before measuring.
+        compose.mainClock.advanceTimeBy(SKELETON_DELAY_MS + 50)
+        compose.onNodeWithTag("profileSkeletonAvatar").assertHeightIsEqualTo(56.dp)
+        compose.onNodeWithTag("profileSkeletonRow").assertHeightIsEqualTo(56.dp)
+    }
 }

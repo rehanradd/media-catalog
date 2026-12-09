@@ -2,6 +2,7 @@ package com.raddstream.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +52,9 @@ import com.raddstream.app.viewmodel.AccountOverviewUiState
 import com.raddstream.app.viewmodel.AccountViewModel
 import com.raddstream.app.ui.components.EmptyState
 import com.raddstream.app.ui.components.ErrorState
+import com.raddstream.app.ui.components.ProfileSkeleton
+import com.raddstream.app.ui.theme.PressHaptics
+import com.raddstream.app.ui.theme.pressScale
 import com.raddstream.app.ui.theme.RaddTokens
 
 /**
@@ -220,21 +223,9 @@ fun ProfileContent(
             // whole scroll height — the hub rows below stay reachable.
             when {
                 state.isLoading && !state.signedIn -> {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(40.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            "Loading your profile…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    // UI2027: a skeleton in the profile's own shape, not a
+                    // lone spinner — the wait reads as content on its way.
+                    ProfileSkeleton(modifier = Modifier.fillMaxWidth())
                 }
                 state.loadError != null && !state.signedIn -> {
                     ErrorState(
@@ -417,7 +408,9 @@ fun ProfileContent(
                 Button(
                     shape = RaddTokens.Shape.Pill,
                     onClick = { showSignOutConfirm = true },
-                    modifier = Modifier.fillMaxWidth(),
+                    // UI2027: the sign-out tap target is 48dp, not the
+                    // 40dp Button default — every tap target is 48dp min.
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text("Sign out")
                 }
@@ -439,7 +432,7 @@ fun ProfileContent(
     }
 }
 
-/** One hub row: a leading house icon, a label, an optional live count, and a chevron — 56 dp min, full-width tap. The count (when present) reads bodyMedium onSurfaceVariant, the Dashboard LibraryDoorRow pattern. */
+/** One hub row: a leading house icon, a label, an optional live count, and a chevron — 56 dp min, full-width tap. The count (when present) reads bodyMedium onSurfaceVariant, the Dashboard LibraryDoorRow pattern. UI2027: the shared press feedback (scale + haptic) on the same source the row's clickable owns, so a tap reads as a tap. */
 @Composable
 private fun ProfileHubRow(
     label: String,
@@ -447,12 +440,14 @@ private fun ProfileHubRow(
     onClick: () -> Unit,
     count: Int? = null,
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = pressSource, onClick = onClick)
+            .pressScale(pressSource)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -483,6 +478,7 @@ private fun ProfileHubRow(
             modifier = Modifier.size(24.dp),
         )
     }
+    PressHaptics(pressSource)
 }
 
 /** An epoch-seconds date as "d MMM yyyy" — the account dates on the profile. */

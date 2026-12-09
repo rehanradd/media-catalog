@@ -1449,3 +1449,70 @@ fun DownloadsSkeleton(
         }
     }
 }
+
+/**
+ * UI2027 (Downloads + Profile lane): the profile loading skeleton — the
+ * shape of the real profile, so the wait never reads as a blank screen or
+ * a lone spinner. Account card (56dp avatar circle + name + meta lines)
+ * then the hub rows (24dp icon + text line + chevron, 56dp tall, the
+ * ProfileHubRow shape). Built from the shared [SkeletonBox], so it gets
+ * the same 200ms delay gate, shimmer sweep, and reduced-motion static
+ * block as every other skeleton in the app.
+ */
+@Composable
+fun ProfileSkeleton(
+    modifier: Modifier = Modifier,
+    rows: Int = 6,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("profileSkeleton"),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SkeletonBox(
+                Modifier.size(56.dp).testTag("profileSkeletonAvatar"),
+                shape = CircleShape,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SkeletonBox(
+                    Modifier.fillMaxWidth(0.5f).height(20.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
+                SkeletonBox(
+                    Modifier.fillMaxWidth(0.7f).height(16.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
+            }
+        }
+        repeat(rows) { index ->
+            Row(
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+                    .then(if (index == 0) Modifier.testTag("profileSkeletonRow") else Modifier),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeletonBox(
+                    Modifier.size(24.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
+                SkeletonBox(
+                    Modifier.weight(1f).height(16.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
+                SkeletonBox(
+                    Modifier.size(24.dp),
+                    shape = RoundedCornerShape(8.dp),
+                )
+            }
+        }
+    }
+}
