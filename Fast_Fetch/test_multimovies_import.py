@@ -370,7 +370,15 @@ class MultiMoviesFieldPopulationTests(unittest.TestCase):
         self.assertEqual(data["cast_names"], "Vikrant Massey, Medha Shankr")
         self.assertNotIn("Manoj Kumar Sharma", data["cast_names"])
         # The spec box's Quality is the discover-API quality value.
-        self.assertEqual(json.loads(data["raw_meta"]), {"quality": "1080p"})
+        # B4 rank 12: the vote count + character roles ride in raw_meta too.
+        self.assertEqual(json.loads(data["raw_meta"]), {
+            "quality": "1080p",
+            "rating_count": 4,
+            "cast_roles": [
+                {"name": "Vikrant Massey", "character": "Manoj Kumar Sharma"},
+                {"name": "Medha Shankr", "character": "Shraddha Joshi"},
+            ],
+        })
         self.assertEqual(data["imdb_rating"], "7.4")
         self.assertIn("Drama", data["genres"])
         self.assertEqual(
@@ -454,7 +462,14 @@ class MultiMoviesFieldPopulationTests(unittest.TestCase):
                 self.assertEqual(row["duration"], "146 min")
                 self.assertEqual(row["release_date"], "2023-10-27")
                 self.assertEqual(row["cast_names"], "Vikrant Massey, Medha Shankr")
-                self.assertEqual(json.loads(row["raw_meta"]), {"quality": "1080p"})
+                self.assertEqual(json.loads(row["raw_meta"]), {
+                    "quality": "1080p",
+                    "rating_count": 4,
+                    "cast_roles": [
+                        {"name": "Vikrant Massey", "character": "Manoj Kumar Sharma"},
+                        {"name": "Medha Shankr", "character": "Shraddha Joshi"},
+                    ],
+                })
         finally:
             fast_fetch.DB_PATH = original_db_path
 
@@ -1247,6 +1262,114 @@ class MultiMoviesMetadataTests(unittest.TestCase):
         self.assertIsNone(fast_fetch.fetch_multimovies_metadata(
             "https://m1.multimovies.bar/movie/elio-91792",
             _get=lambda url: (_ for _ in ()).throw(RuntimeError("down"))))
+
+#: Live Sinners shapes (2026-12-09, Frankfurt): ratingCount 1347 beside
+#: ratingValue 7.5; cast cards pair name with role ("Smoke / Stack").
+SINNERS_MM_HTML = """
+<html><head><title>Sinners (2025) - MultiMovies</title></head><body>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Movie",
+"name":"Sinners","aggregateRating":{"@type":"AggregateRating","ratingValue":7.5,
+"ratingCount":1347,"bestRating":10,"worstRating":1},
+"duration":"PT2H17M","datePublished":"2025-04-18",
+"genre":["Drama","Horror","Thriller"]}</script>
+<script>var watchItem = {"poster":"https://image.tmdb.org/t/p/w500/sinners.jpg"};</script>
+<script>var watchConfig = {"initialServers":[{"name":"Cineverse",
+"url":"https://vidnest.example/embed/movie/tmdb/123","type":"iframe"}]};</script>
+<div class="cinejoy-cast-name">Michael B. Jordan</div> <div class="cinejoy-cast-role">Smoke / Stack</div>
+<div class="cinejoy-cast-name">Hailee Steinfeld</div> <div class="cinejoy-cast-role">Mary</div>
+<div class="cinejoy-cast-name">Miles Caton</div> <div class="cinejoy-cast-role">Sammie Moore</div>
+<span class="cinejoy-spec-label">Quality</span> <span class="cinejoy-spec-val">1080p</span>
+</body></html>
+"""
+
+#: Live Breaking Bad S01E01 shapes (2026-12-09, Frankfurt): the TVEpisode
+#: JSON-LD carries the episode title + synopsis; NO runtime anywhere.
+BB_S1E1_HTML = """
+<html><head><title>Breaking Bad S01E01 - MultiMovies</title></head><body>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TVEpisode",
+"name":"Breaking Bad (Now in Hindi) S01E01: Pilot",
+"description":"When an unassuming high school chemistry teacher discovers he has a rare form of lung cancer, he decides to team up with a former student and create a top\\u2026",
+"episodeNumber":1,"partOfSeason":{"@type":"TVSeason","seasonNumber":1}}</script>
+<script>var watchConfig = {"initialServers":[{"name":"Vidcloud",
+"url":"https://vidcloud.example/embed/tv/1396/1/1","type":"iframe"}]};</script>
+</body></html>
+"""
+
+SERIES_ROOT_HTML = """
+<html><head><title>Breaking Bad (Now in Hindi) - MultiMovies</title></head><body>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TVSeries",
+"name":"Breaking Bad (Now in Hindi)","datePublished":"2008-01-20"}</script>
+<script>var watchConfig = {"initialServers":[]};</script>
+<a href="/series/breaking-bad-now-in-hindi-11653/season/1/episode/1/">S01E01</a>
+</body></html>
+"""
+
+
+class MultiMoviesB4MetadataTests(unittest.TestCase):
+    """B4 rank 12 (2026-12-09): ratingCount, cast roles, episode title/synopsis."""
+
+    def _extract(self, page_html, url):
+        with patch.object(fast_fetch, "http_get", side_effect=AssertionError("unexpected fetch")), \
+             patch.object(fast_fetch, "resolve_vidout_playlist", side_effect=AssertionError("unexpected resolve")):
+            return fast_fetch.extract_post_data_multimovies(
+                url, page_html, verbose=False,
+                crawl_episodes=False, resolve_streams=False)
+
+    def test_sinners_rating_count_and_cast_roles_in_raw_meta(self):
+        data = self._extract(
+            SINNERS_MM_HTML, "https://m1.multimovies.bar/movie/sinners-85161")
+        self.assertIsNotNone(data)
+        self.assertEqual(data["imdb_rating"], "7.5")
+        self.assertEqual(json.loads(data["raw_meta"]), {
+            "quality": "1080p",
+            "rating_count": 1347,
+            "cast_roles": [
+                {"name": "Michael B. Jordan", "character": "Smoke / Stack"},
+                {"name": "Hailee Steinfeld", "character": "Mary"},
+                {"name": "Miles Caton", "character": "Sammie Moore"},
+            ],
+        })
+        # cast_names still carries actors only — roles never leak into it.
+        self.assertEqual(data["cast_names"],
+                         "Michael B. Jordan, Hailee Steinfeld, Miles Caton")
+        self.assertNotIn("Smoke", data["cast_names"])
+
+    def test_episode_crawl_carries_title_and_synopsis_no_runtime(self):
+        def fake_get(url, timeout=12):
+            assert "season/1/episode/1" in url, url
+            return 200, url, BB_S1E1_HTML
+
+        with patch.object(fast_fetch, "http_get", side_effect=fake_get):
+            data = fast_fetch.extract_post_data_multimovies(
+                "https://m1.multimovies.bar/series/breaking-bad-now-in-hindi-11653",
+                SERIES_ROOT_HTML, verbose=False,
+                crawl_episodes=True, resolve_streams=False)
+        eps = [r for r in data["releases"] if r.get("episode") == "E01"]
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0]["episode_title"], "Pilot")
+        self.assertTrue(eps[0]["episode_synopsis"].startswith(
+            "When an unassuming high school chemistry teacher discovers"))
+        self.assertNotIn("duration", eps[0])
+        self.assertNotIn("runtime", eps[0])
+
+    def test_episode_without_jsonld_leaves_title_and_synopsis_none(self):
+        bare = BB_S1E1_HTML.split("<script type=\"application/ld+json\">")[0] + \
+            "<script>var watchConfig = {\"initialServers\":[{\"name\":\"Vidcloud\"," \
+            "\"url\":\"https://vidcloud.example/embed/tv/1396/1/1\",\"type\":\"iframe\"}]};</script></body></html>"
+
+        def fake_get(url, timeout=12):
+            return 200, url, bare
+
+        with patch.object(fast_fetch, "http_get", side_effect=fake_get):
+            data = fast_fetch.extract_post_data_multimovies(
+                "https://m1.multimovies.bar/series/breaking-bad-now-in-hindi-11653",
+                SERIES_ROOT_HTML, verbose=False,
+                crawl_episodes=True, resolve_streams=False)
+        eps = [r for r in data["releases"] if r.get("episode") == "E01"]
+        self.assertEqual(len(eps), 1)
+        self.assertIsNone(eps[0]["episode_title"])
+        self.assertIsNone(eps[0]["episode_synopsis"])
+
 
 if __name__ == "__main__":
     unittest.main()
