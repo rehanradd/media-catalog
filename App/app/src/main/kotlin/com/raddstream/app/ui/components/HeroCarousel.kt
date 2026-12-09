@@ -515,15 +515,13 @@ fun HeroSkeleton(modifier: Modifier = Modifier) {
 }
 
 /**
- * Two soft radial blooms behind the banner, tinted from the theme's accent trio and
- * cross-fading to the next hue as the pager moves. The banner is full-bleed now (P1-5),
- * so the blooms show through the scrim's bottom blend into the canvas, not around a
- * card's margins — the depth without a single extra image.
- */
-@Composable
-/**
- * 2027 Home fix: the ambient glow is jade-only now — the brand colour,
- * low opacity, behind the hero art. The old per-page accent cycle
+ * Two soft radial blooms behind the banner — the depth without a single
+ * extra image. The banner is full-bleed now (P1-5), so the blooms show
+ * through the scrim's bottom blend into the canvas, not around a card's
+ * margins.
+ *
+ * 2027 Home fix: the glow is jade-only — the brand colour, low opacity,
+ * behind the hero art. The old per-page accent cycle
  * (primary/secondary/tertiary) read as a colour show; the hero's job is
  * to frame the art, not to compete with it. Two radial blooms at
  * different positions and alphas keep the depth without the hue shift.
