@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 447 session files (444 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 448 session files (445 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,9 +71,7 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-09:** B4 hdtvb (rank 9): re-point importer + registry to hdhed.com — `checkpoints/20261209-b4-hdtvb-hdhed-repoint.md`.
-- **2026-12-09:** B2 stale bases / counts (rank 21): 5movierulz, moviesflix, pagalmovies, levidia, filmyhit — `checkpoints/20261209-b2-stale-bases.md`.
-- **2026-12-09:** B2 subtitles (rank 19): filmywap captions + llms-full.txt enumeration, themoviebox download-API captions + vipLocked, fzmovies subtitle-page source, kisskh year from post date — `checkpoints/20261209-b2-subtitles.md`.
+- **2026-12-10 — rotated out:** the oldest session entries (B4 hdtvb hdhed repoint, B2 stale bases/counts, B2 subtitles) — verbatim in `checkpoints/20261210-continuity-rotation-cm7-ingest.md`.
 - **2026-12-09:** Protector filename-match gate (fix/protector-filename-match).
 - **2026-12-09:** Fastilinks bridge resolver (repo-learnings item 4) — standalone `host_resolvers.unwrap_fastilinks` + serve-time dispatch branch; live proof from the VM (2 + 5 mirrors); Backend CI 48328871041 SUCCESS — `checkpoints/20261209-fastilinks-resolver.md`.
 - **2026-12-09:** mdrive.sbs mdisk bridge resolver — `checkpoints/20261209-mdrive-mdisk-bridge.md`.
