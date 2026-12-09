@@ -2819,7 +2819,9 @@ private fun PrimaryActions(
                 // MM UI/UX top-10 #4 (Dec 2026, double-verify corrected):
                 // the white Play button — white bg, black text, 12dp
                 // vertical / 28dp horizontal padding, 12dp radius,
-                // 15sp/800 label. The double-verify proved the reference
+                // 14sp/800 label (the reference is 15px; 15 is off the M3
+                // scale, so the on-scale 14sp stands in — TypeScaleTest).
+                // The double-verify proved the reference
                 // button's radius is 12px, so the old CircleShape + jade
                 // fill are gone with it. The
                 // 48dp height floor stays: it is this app's touch-target
@@ -2861,8 +2863,9 @@ private fun PrimaryActions(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = playLabel,
-                        // MM top-10 #4: 15sp/800 — the corrected Play label.
-                        fontSize = brandSp(15),
+                        // MM top-10 #4: 14sp/800 — the corrected Play label
+                        // (reference 15px; 15 is off-scale, see above).
+                        fontSize = brandSp(14),
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
