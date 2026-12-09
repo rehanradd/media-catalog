@@ -8403,6 +8403,15 @@ def extract_post_data_multimovies(
                         tm = re.search(r'/(?:movie|tv)/(?:tmdb/(?:movie|tv)\?id=)?(\d{4,})', s_url)
                         if tm:
                             tmdb_id = int(tm.group(1))
+                    if not tmdb_id:
+                        # Cineverse carries the id as a query param
+                        # (.../embed/tmdb/movie?id=1437511), which the path
+                        # regex above cannot see — and Cineverse is the
+                        # first/default server, so without this the id was
+                        # only recovered from a later server's URL.
+                        qm = re.search(r"[?&]id=(\d{4,})", s_url)
+                        if qm:
+                            tmdb_id = int(qm.group(1))
                     if not imdb_id:
                         im = re.search(r'/(tt\d{7,})', s_url)
                         if im:

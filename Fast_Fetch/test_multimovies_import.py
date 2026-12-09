@@ -574,7 +574,124 @@ class MultiMoviesSearchApiTests(unittest.TestCase):
         self.assertTrue(base.startswith("https://m1.multimovies."),
                         base)
         self.assertNotIn("garden", base)
+# ---------------------------------------------------------------------------
+# watchConfig parse (Multimovies §2.2): one page fetch gives the title id,
+# season/episode, all 7 servers, and the TMDb/IMDb ids carried by the
+# server embed URLs. Fixtures are the live server URL shapes probed from
+# the VM 2026-12-09 (How to Rob a Bank movie + The Substitute S01E01);
+# the theneozen key value is a placeholder — only the URL shape matters.
+# ---------------------------------------------------------------------------
 
+WATCHCONFIG_MOVIE_HTML = """
+<script>
+var watchConfig = {"titleId":177571,"season":1,"episode":1,"initialServers":[
+ {"id":"autoembed_1","name":"Cineverse","type":"iframe","url":"https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=1437511","quality":"HD","is_custom":false},
+ {"id":"autoembed_2","name":"GD mirror","type":"iframe","url":"https://streams.theneozen.com/embed/movie/tt35866986?key=0123456789abcdef0123456789abcdef01234567","quality":"HD","is_custom":false},
+ {"id":"autoembed_3","name":"HubCloud","type":"iframe","url":"https://hdplay4u.tv/watch/tt35866986?embed=1","quality":"HD","is_custom":false},
+ {"id":"autoembed_4","name":"Vidrift","type":"iframe","url":"https://embed.vidrift.net/embed/movie/1437511","quality":"HD","is_custom":false},
+ {"id":"autoembed_5","name":"Nexus","type":"iframe","url":"https://www.moviesnexus.fun/movie/1437511?sv=multi-audio","quality":"HD","is_custom":false},
+ {"id":"autoembed_6","name":"VIDOUT","type":"iframe","url":"https://vidout.pages.dev/movie/tt35866986","quality":"HD","is_custom":false},
+ {"id":"autoembed_7","name":"Vidbolt","type":"iframe","url":"https://vidbolt.xyz/movie/1437511","quality":"HD","is_custom":false}
+],"directEpisode":false,"playRequested":false};
+</script>
+"""
+
+WATCHCONFIG_EPISODE_HTML = """
+<script>
+var watchConfig = {"titleId":177572,"season":1,"episode":1,"initialServers":[
+ {"id":"autoembed_1","name":"Cineverse","type":"iframe","url":"https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id=303552&s=1&e=1","quality":"HD","is_custom":false},
+ {"id":"autoembed_2","name":"GD mirror","type":"iframe","url":"https://streams.theneozen.com/embed/tv/303552/1/1?key=0123456789abcdef0123456789abcdef01234567","quality":"HD","is_custom":false},
+ {"id":"autoembed_3","name":"HubCloud","type":"iframe","url":"https://hdplay4u.tv/series/tmdb-tv-303552/s-1/ep-1?embed=1","quality":"HD","is_custom":false},
+ {"id":"autoembed_4","name":"Vidrift","type":"iframe","url":"https://embed.vidrift.net/embed/tv/303552/1/1","quality":"HD","is_custom":false},
+ {"id":"autoembed_5","name":"Nexus","type":"iframe","url":"https://www.moviesnexus.fun/tv/303552/1/1","quality":"HD","is_custom":false},
+ {"id":"autoembed_6","name":"VIDOUT","type":"iframe","url":"https://vidout.pages.dev/tv/303552/s1/e1","quality":"HD","is_custom":false},
+ {"id":"autoembed_7","name":"Vidbolt","type":"iframe","url":"https://vidbolt.xyz/tv/303552/1/1","quality":"HD","is_custom":false}
+],"directEpisode":false,"playRequested":false};
+</script>
+"""
+
+
+class TestWatchConfigParse(unittest.TestCase):
+    def test_movie_config_gives_title_servers_and_both_ids(self):
+        config = import_multimovies.parse_watch_config(WATCHCONFIG_MOVIE_HTML)
+        self.assertEqual(config["title_id"], 177571)
+        self.assertEqual(config["season"], 1)
+        self.assertEqual(config["episode"], 1)
+        self.assertEqual(len(config["servers"]), 7)
+        self.assertEqual(
+            [server["name"] for server in config["servers"]],
+            ["Cineverse", "GD mirror", "HubCloud", "Vidrift", "Nexus",
+             "VIDOUT", "Vidbolt"])
+        self.assertEqual(config["tmdb_id"], 1437511)
+        self.assertEqual(config["imdb_id"], "tt35866986")
+
+    def test_episode_config_gives_tv_ids_and_no_imdb_id(self):
+        # Episode server URLs carry the TMDB TV id in every shape but no
+        # IMDb id anywhere — the episode parse must report that honestly
+        # instead of inheriting an id from somewhere else.
+        config = import_multimovies.parse_watch_config(WATCHCONFIG_EPISODE_HTML)
+        self.assertEqual(config["title_id"], 177572)
+        self.assertEqual(config["season"], 1)
+        self.assertEqual(config["episode"], 1)
+        self.assertEqual(len(config["servers"]), 7)
+        self.assertEqual(config["tmdb_id"], 303552)
+        self.assertIsNone(config["imdb_id"])
+
+    def test_server_ids_cover_all_three_url_shapes(self):
+        cases = {
+            "https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=1437511": (1437511, None),
+            "https://rozgarlelo.modiplay.xyz/embed/tmdb/tv?id=303552&s=1&e=1": (303552, None),
+            "https://streams.theneozen.com/embed/movie/tt35866986?key=x": (None, "tt35866986"),
+            "https://streams.theneozen.com/embed/tv/303552/1/1?key=x": (303552, None),
+            "https://hdplay4u.tv/watch/tt35866986?embed=1": (None, "tt35866986"),
+            "https://embed.vidrift.net/embed/movie/1437511": (1437511, None),
+            "https://www.moviesnexus.fun/movie/1437511?sv=multi-audio": (1437511, None),
+            "https://vidout.pages.dev/movie/tt35866986": (None, "tt35866986"),
+            "https://vidbolt.xyz/movie/1437511": (1437511, None),
+            "https://example.com/movie/no-ids-here": (None, None),
+        }
+        for url, expected in cases.items():
+            self.assertEqual(import_multimovies._server_ids_from_url(url),
+                             expected, url)
+
+    def test_parse_watch_servers_still_returns_the_server_list(self):
+        servers = import_multimovies.parse_watch_servers(WATCHCONFIG_MOVIE_HTML)
+        self.assertEqual(len(servers), 7)
+        self.assertEqual(servers[0]["name"], "Cineverse")
+
+    def test_missing_or_broken_config_is_empty_not_an_exception(self):
+        self.assertEqual(
+            import_multimovies.parse_watch_config("<html><body>no config</body></html>"),
+            {"title_id": None, "season": None, "episode": None,
+             "servers": [], "tmdb_id": None, "imdb_id": None})
+        self.assertEqual(
+            import_multimovies.parse_watch_config(
+                "<script>var watchConfig = {\"initialServers\": [;</script>"),
+            {"title_id": None, "season": None, "episode": None,
+             "servers": [], "tmdb_id": None, "imdb_id": None})
+        self.assertEqual(import_multimovies.parse_watch_servers(""), [])
+
+    def test_cineverse_only_page_still_yields_tmdb_id(self):
+        # Regression: the old fast_fetch path regex could not see
+        # Cineverse's ?id= form, so a page whose only server is Cineverse
+        # lost its TMDb id entirely.
+        page = """
+        <title>How to Rob a Bank (2026) - MultiMovies</title>
+        <script>
+        var watchConfig = {"titleId":177571,"season":1,"episode":1,"initialServers":[
+          {"name":"Cineverse","type":"iframe","url":"https://rozgarlelo.modiplay.xyz/embed/tmdb/movie?id=1437511","quality":"HD"}
+        ]};
+        </script>
+        """
+        with patch.object(fast_fetch, "http_get",
+                          side_effect=AssertionError("unexpected fetch")), \
+             patch.object(fast_fetch, "resolve_vidout_playlist",
+                          side_effect=AssertionError("unexpected resolve")):
+            data = fast_fetch.extract_post_data_multimovies(
+                "https://m1.multimovies.courses/movie/how-to-rob-a-bank",
+                page, verbose=False, crawl_episodes=False, resolve_streams=False)
+        self.assertEqual(data["tmdb_id"], 1437511)
+        self.assertIsNone(data["imdb_id"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -193,16 +193,77 @@ def _playback_type(server: dict, url: str) -> str:
     return "iframe"
 
 
-def parse_watch_servers(page_html: str) -> list[dict]:
+def _server_ids_from_url(url: str) -> tuple[int | None, str | None]:
+    """(tmdb_id, imdb_id) carried by one watchConfig server URL.
+
+    The page shows neither id as a field — they live only inside the
+    embed URLs, in three shapes: Cineverse's ``?id=<tmdb>`` query param,
+    a ``/movie/<tmdb>`` or ``/tv/<tmdb>/…`` path segment (Vidrift, Nexus,
+    Vidbolt, GD mirror TV), and a ``/movie/<imdb>`` or ``/watch/<imdb>``
+    segment (GD mirror movie, HubCloud, VIDOUT). A URL carrying neither
+    shape returns (None, None).
+    """
+    parsed = urllib.parse.urlsplit(url or "")
+    params = urllib.parse.parse_qs(parsed.query)
+    tmdb_id = None
+    query_id = (params.get("id") or [""])[0]
+    if query_id.isdigit() and len(query_id) >= 4:
+        tmdb_id = int(query_id)
+    if tmdb_id is None:
+        match = re.search(r"/(?:movie|tv)/(\d{4,})(?:/|$|\?)", parsed.path)
+        if match:
+            tmdb_id = int(match.group(1))
+    imdb_id = None
+    match = re.search(r"/(tt\d{7,})", url or "")
+    if match:
+        imdb_id = match.group(1)
+    return tmdb_id, imdb_id
+
+
+def parse_watch_config(page_html: str) -> dict:
+    """The watchConfig block of a MultiMovies title/episode page.
+
+    One page fetch gives the title id, the season/episode the page is
+    showing, all seven servers, and the TMDb/IMDb ids carried by the
+    server embed URLs. A missing or unparseable block returns empty
+    values, never an exception: the importer treats that as "no servers".
+    """
+    empty: dict = {"title_id": None, "season": None, "episode": None,
+                   "servers": [], "tmdb_id": None, "imdb_id": None}
     match = re.search(r"watchConfig\s*=\s*(\{.*?\});", page_html, re.DOTALL)
     if not match:
-        return []
+        return empty
     try:
         config = json.loads(match.group(1))
     except (json.JSONDecodeError, TypeError):
-        return []
+        return empty
+    if not isinstance(config, dict):
+        return empty
     servers = config.get("initialServers") or config.get("sources") or []
-    return [server for server in servers if isinstance(server, dict)]
+    servers = [server for server in servers if isinstance(server, dict)]
+    result = dict(empty)
+    result["servers"] = servers
+    for config_key, result_key in (("titleId", "title_id"),
+                                   ("season", "season"),
+                                   ("episode", "episode")):
+        value = config.get(config_key)
+        try:
+            result[result_key] = int(value) if value is not None else None
+        except (TypeError, ValueError):
+            result[result_key] = None
+    for server in servers:
+        tmdb_id, imdb_id = _server_ids_from_url(str(server.get("url") or ""))
+        if result["tmdb_id"] is None:
+            result["tmdb_id"] = tmdb_id
+        if result["imdb_id"] is None:
+            result["imdb_id"] = imdb_id
+        if result["tmdb_id"] is not None and result["imdb_id"] is not None:
+            break
+    return result
+
+
+def parse_watch_servers(page_html: str) -> list[dict]:
+    return parse_watch_config(page_html)["servers"]
 
 
 def _source_from_server(server: dict, page_url: str, label_suffix: str = "") -> dict | None:
