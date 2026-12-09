@@ -62,6 +62,8 @@ class HttpHeadersTest {
         assertTrue(HttpHeaders.isLoopbackUrl("http://127.0.0.1:8899/file.mp4"))
         assertTrue(HttpHeaders.isLoopbackUrl("http://localhost:8899/file.mp4"))
         assertTrue(HttpHeaders.isLoopbackUrl("http://127.0.0.1/file.mp4"))
+        // Any full 127/8 quad is loopback, not just .0.0.1.
+        assertTrue(HttpHeaders.isLoopbackUrl("http://127.0.0.2/file.mp4"))
         assertFalse(HttpHeaders.isLoopbackUrl("https://raddstream.duckdns.org/api/v1/stream?id=x"))
         assertFalse(HttpHeaders.isLoopbackUrl("https://127.0.0.1.evil.example/file.mp4"))
         assertFalse(HttpHeaders.isLoopbackUrl("not a url"))

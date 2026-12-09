@@ -88,8 +88,11 @@ object HttpHeaders {
     /** True when the address is this device (loopback): no per-link header ever rides it. */
     fun isLoopbackUrl(url: String): Boolean {
         val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase().orEmpty()
-        return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1" ||
-            host.startsWith("127.")
+        // A bare "127." prefix is NOT enough: "127.0.0.1.evil.example" is a
+        // DNS name that merely starts with those digits, not this device.
+        // Only a full 127/8 quad (or localhost / ::1) counts as loopback.
+        return host == "localhost" || host == "[::1]" || host == "::1" ||
+            host.matches(Regex("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}"))
     }
 
     // ── Minimal JSON codec for a string map ──────────────────────────────
