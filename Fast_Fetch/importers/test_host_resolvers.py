@@ -5607,5 +5607,215 @@ class TestUnwrapLplaygo(unittest.TestCase):
         self.assertEqual(verdict["status"], "active")
         self.assertEqual(verdict["final_url"], LP_MASTER_URL)
 
+# photolinx — /action envelope -> Workers direct file (re-verify 2026-12-09,
+# Lane B §S2). The file is 4.4 GB behind a Workers URL that ignores Range
+# and streams the whole body on a GET, so every probe here is HEAD-only;
+# the tests assert the resolver never issues a GET against the file.
+# ---------------------------------------------------------------------------
+
+#: The `generate_url` element exactly as the importer test carries it.
+PL_PAGE = ('<section id="generate_url" data-uid="Dc2bYdZzkrC" '
+           'data-token="a-token"></section>')
+PL_EMBED = "https://photolinx.beauty/download/Dc2bYdZzkrC"
+PL_WORKERS_URL = "https://test.workers.dev/download/Dc2bYdZzkrC"
+PL_ACTION_ANSWER = json.dumps(
+    {"status": True, "download_url": PL_WORKERS_URL}).encode()
+PL_HEAD_HEADERS = {"content-type": "video/mkv",
+                   "content-length": "4439109321"}
+
+
+class TestProbeHead(unittest.TestCase):
+    def test_video_head_is_active_with_the_length(self):
+        verdict = hr.probe_head(
+            "https://x.workers.dev/f",
+            fetch=scripted_fetch({
+                "workers.dev": (200, b"", PL_HEAD_HEADERS)}))
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["size_bytes"], 4439109321)
+        self.assertEqual(verdict["content_type"], "video/mkv")
+
+    def test_non_video_head_is_blocked(self):
+        verdict = hr.probe_head(
+            "https://x.workers.dev/f",
+            fetch=scripted_fetch({
+                "workers.dev": (200, b"", {"content-type": "text/html"})}))
+        self.assertEqual(verdict["status"], "blocked")
+
+    def test_head_refused_is_named_not_guessed(self):
+        for status in (405, 501):
+            verdict = hr.probe_head(
+                "https://x.workers.dev/f",
+                fetch=scripted_fetch({"workers.dev": (status, b"", {})}))
+            self.assertEqual(verdict["status"], "head_refused", status)
+
+    def test_head_failures_shape(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "error")):
+            verdict = hr.probe_head(
+                "https://x.workers.dev/f",
+                fetch=scripted_fetch({"workers.dev": (status, b"", {})}))
+            self.assertEqual(verdict["status"], expected, status)
+
+
+class TestUnwrapPhotolinx(unittest.TestCase):
+    def scripted(self, page_status=200, page=None, action_status=200,
+                 action_body=None, head_status=200, head_headers=None):
+        page = PL_PAGE if page is None else page
+        action_body = PL_ACTION_ANSWER if action_body is None else action_body
+        head_headers = PL_HEAD_HEADERS if head_headers is None else head_headers
+        script = {
+            "photolinx.beauty/download": (
+                page_status, page.encode() if isinstance(page, str) else page,
+                {"content-type": "text/html"}),
+            "photolinx.beauty/action": (
+                action_status, action_body, {"content-type": "application/json"}),
+            "workers.dev": (head_status, b"", head_headers),
+        }
+        return scripted_fetch(script)
+
+    def test_full_chain_head_probe_is_active(self):
+        seen = []
+
+        def capturing(url, headers=None, timeout=None, method="GET",
+                      follow=True, data=None, transport_retries=None):
+            seen.append((url, method, data))
+            return self.scripted()(url, headers=headers, timeout=timeout,
+                                   method=method, follow=follow, data=data,
+                                   transport_retries=transport_retries)
+
+        verdict = hr.unwrap_photolinx(PL_EMBED, fetch=capturing)
+        self.assertEqual(verdict["status"], "active", verdict)
+        self.assertEqual(verdict["service"], "photolinx")
+        self.assertEqual(verdict["final_url"], PL_WORKERS_URL)
+        self.assertEqual(verdict["http_status"], 200)
+        self.assertEqual(verdict["content_type"], "video/mkv")
+        self.assertEqual(verdict["size_bytes"], 4439109321)
+        self.assertTrue(verdict["is_temporary"])
+        # The /action POST carries the DOWNLOAD_GENERATE envelope, and
+        # the file itself was only ever HEADed — no GET on workers.dev.
+        action_calls = [c for c in seen if c[0].endswith("/action")]
+        self.assertEqual(len(action_calls), 1)
+        self.assertEqual(action_calls[0][1], "POST")
+        payload = json.loads(action_calls[0][2].decode())
+        self.assertEqual(payload["type"], "DOWNLOAD_GENERATE")
+        self.assertEqual(payload["payload"]["uid"], "Dc2bYdZzkrC")
+        self.assertEqual(payload["payload"]["access_token"], "a-token")
+        file_calls = [c for c in seen if "workers.dev" in c[0]]
+        self.assertEqual([c[1] for c in file_calls], ["HEAD"])
+
+    def test_head_refused_falls_back_to_a_capped_range_probe(self):
+        for head_status in (405, 500):
+            calls = []
+
+            def stateful(url, headers=None, timeout=None, method="GET",
+                         follow=True, data=None, transport_retries=None,
+                         _head_status=head_status):
+                calls.append((url, method))
+                if "workers.dev" in url and method == "HEAD":
+                    return _head_status, b"", {}, url
+                if "workers.dev" in url:
+                    return 206, b"\x00\x00\x00\x18ftyp", {
+                        "content-type": "video/mkv",
+                        "content-range": "bytes 0-511/4439109321"}, url
+                return self.scripted()(url, headers=headers, timeout=timeout,
+                                       method=method, follow=follow, data=data,
+                                       transport_retries=transport_retries)
+
+            verdict = hr.unwrap_photolinx(PL_EMBED, fetch=stateful)
+            self.assertEqual(verdict["status"], "active", head_status)
+            self.assertEqual(verdict["final_url"], PL_WORKERS_URL)
+            self.assertIn("fell back to a capped Range probe",
+                          json.dumps(verdict["notes"]))
+            self.assertEqual([c[1] for c in calls if "workers.dev" in c[0]],
+                             ["HEAD", "GET"])
+
+    def test_page_failures_shape(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(page_status=status)
+            verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"file page HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_a_page_without_the_generate_token_is_unknown(self):
+        fetch = self.scripted(page="<html><body>no button</body></html>")
+        verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("no generate_url token", json.dumps(verdict["notes"]))
+
+    def test_action_failures_shape(self):
+        for status, expected in ((404, "dead"), (410, "dead"),
+                                 (403, "blocked"), (429, "blocked"),
+                                 (500, "unknown")):
+            fetch = self.scripted(action_status=status, action_body=b"")
+            verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch)
+            self.assertEqual(verdict["status"], expected, status)
+            self.assertIn(f"generate API HTTP {status}",
+                          json.dumps(verdict["notes"]))
+
+    def test_action_answer_not_json_is_unknown(self):
+        fetch = self.scripted(action_body=b"not json")
+        verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not JSON", json.dumps(verdict["notes"]))
+
+    def test_action_answer_without_an_accepted_url_is_unknown(self):
+        for body in (
+                json.dumps({"download_url": "https://other.example/f.mkv"}),
+                json.dumps({"status": True}),
+                json.dumps({"download_url": ""})):
+            fetch = self.scripted(action_body=body.encode())
+            verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch)
+            self.assertEqual(verdict["status"], "unknown", body)
+            self.assertEqual(verdict["final_url"], "")
+
+    def test_verify_off_stops_after_the_action(self):
+        fetch = self.scripted()
+        verdict = hr.unwrap_photolinx(PL_EMBED, fetch=fetch, verify=False)
+        self.assertEqual(verdict["status"], "unverified")
+        self.assertEqual(verdict["final_url"], PL_WORKERS_URL)
+        self.assertEqual(len(fetch.calls), 2)
+        self.assertIn("not probed", json.dumps(verdict["notes"]))
+
+    def test_non_photolinx_url_refused_before_any_request(self):
+        fetch = scripted_fetch({})
+        verdict = hr.unwrap_photolinx(
+            "https://example.com/download/Dc2bYdZzkrC", fetch=fetch)
+        self.assertEqual(verdict["status"], "unknown")
+        self.assertIn("not a photolinx.com download URL", verdict["notes"])
+        self.assertEqual(fetch.calls, [])
+
+    def test_predicate(self):
+        self.assertTrue(hr.is_photolinx_url(PL_EMBED))
+        self.assertTrue(hr.is_photolinx_url(
+            "https://photolinx.xyz/download/abc123"))
+        self.assertFalse(hr.is_photolinx_url("https://photolinx.beauty/"))
+        self.assertFalse(hr.is_photolinx_url(
+            "https://photolinx.beauty/watch/abc"))
+        self.assertFalse(hr.is_photolinx_url(
+            "https://evil-photolinx.com/download/abc"))
+        self.assertFalse(hr.is_photolinx_url(
+            "https://photolinx.evil.com/download/abc"))
+
+    def test_dispatch_routes_by_shape_and_service(self):
+        self.assertIs(hr.resolver_for_service("photolinx"),
+                      hr.unwrap_photolinx)
+        self.assertTrue(any(
+            pred(PL_EMBED) and fn is hr.unwrap_photolinx
+            for _svc, pred, fn in hr.SERVICE_RESOLVERS))
+
+    def test_resolve_url_routes_photolinx(self):
+        fetch = self.scripted()
+        with mock.patch.object(hr, "_cookie_jar_fetch",
+                               lambda: fetch), mock.patch.object(
+                                   hr, "http_request", fetch):
+            verdict = hr.resolve_url(PL_EMBED)
+        self.assertEqual(verdict["service"], "photolinx")
+        self.assertEqual(verdict["status"], "active")
+        self.assertEqual(verdict["final_url"], PL_WORKERS_URL)
+
 if __name__ == "__main__":
     unittest.main()

@@ -586,6 +586,7 @@ SERVICE_DOODSTREAM = "doodstream"
 SERVICE_ARYZAP_VOD = "aryzap-vod"
 SERVICE_BCDNXW = "bcdnxw.hakunaymatata.com"
 SERVICE_PHOTOJIN = "photojin"
+SERVICE_PHOTOLINX = "photolinx"
 SERVICE_MEDIAFIRE = "mediafire"
 SERVICE_BFDL = "bfdl"
 SERVICE_ARGON = "argon"
@@ -611,6 +612,20 @@ PHOTOJIN_UID_RE = re.compile(
     r"""id=["']generate_url["'][^>]*data-uid=["']([^"']*)["']""", re.I)
 PHOTOJIN_GEN_TOKEN_RE = re.compile(
     r"""id=["']generate_url["'][^>]*data-token=["']([^"']*)["']""", re.I)
+
+# photolinx (re-verify 2026-12-09, Lane B §S2): a fastilinks bridge that
+# rotates TLDs like photojin, so the host match is any TLD on the
+# photolinx label and the /action POST goes to the FINAL origin, never
+# the input one (photojin precedent: the input origin 301s and its
+# /action 404s). The page's `generate_url` element carries the same
+# `data-uid` / `data-token` shape as photojin's, so those two regexes
+# are reused here. The answer's download_url is a Cloudflare Workers
+# direct file (workers.dev) — and Workers ignores Range and streams the
+# whole file, so the probe is HEAD-only (Lane B accidentally read
+# 136,902,018 B before a 25 s cut); a capped Range probe is only the
+# fallback when HEAD is refused.
+PHOTOLINX_HOST_RE = re.compile(r"(?:^|\.)photolinx\.[a-z]{2,}$", re.I)
+PHOTOLINX_PATH_RE = re.compile(r"^/download/[A-Za-z0-9_-]+/?$", re.I)
 
 VIDBOLT_HOST_RE = re.compile(r"(?:^|\.)vidbolt\.(?:xyz|pro)$", re.I)
 VIDBOLT_CONTENT_RE = re.compile(
@@ -2339,6 +2354,15 @@ def probe_range(url: str, size: int = RANGE_PROBE_BYTES,
     match = re.search(r"/(\d+)\s*$", content_range)
     if match:
         total = int(match.group(1))
+    if total is None:
+        # A host that ignores Range answers 200 with the whole file's
+        # length in content-length (photolinx's Workers URL does); the
+        # body itself is capped by the fetch layer, so the header is
+        # the only true size.
+        try:
+            total = int(headers.get("content-length") or "")
+        except (TypeError, ValueError):
+            total = None
     verdict = {"status": "unknown", "http_status": status, "content_type": content_type,
                "size_bytes": total, "final_url": final_url, "reason": ""}
     magic = container_magic(body)
@@ -2377,6 +2401,56 @@ def probe_range(url: str, size: int = RANGE_PROBE_BYTES,
     elif status in (404, 410):
         verdict["status"] = "dead"
         verdict["reason"] = f"HTTP {status}"
+    elif 500 <= status <= 599:
+        verdict["status"] = "error"
+        verdict["reason"] = f"HTTP {status}"
+    else:
+        verdict["status"] = "error"
+        verdict["reason"] = f"HTTP {status}"
+    return verdict
+
+
+def probe_head(url: str, fetch=http_request) -> dict:
+    """
+    HEAD-only existence check: status, content-type and content-length
+    from the headers, no body at all.
+
+    Some byte endpoints ignore Range and stream the whole file on a GET
+    (photolinx's Cloudflare Workers URL does — a Range probe there once
+    read 136,902,018 B before a 25 s cut), so they must never be probed
+    with GET. HEAD is the proof for those; a 405/501 (HEAD refused)
+    comes back as `head_refused` and the caller falls back to the
+    capped `probe_range` instead of guessing.
+    """
+    status, _body, headers, final_url = fetch(url, method="HEAD")
+    content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
+    total = None
+    try:
+        total = int(headers.get("content-length") or "")
+    except (TypeError, ValueError):
+        total = None
+    verdict = {"status": "unknown", "http_status": status,
+               "content_type": content_type, "size_bytes": total,
+               "final_url": final_url, "reason": ""}
+    if status == 0:
+        verdict["status"] = "error"
+        verdict["reason"] = str(_body)[:200]
+    elif status == 200:
+        if content_type.startswith("video/"):
+            verdict["status"] = "active"
+            verdict["reason"] = "HEAD 200 video/*"
+        else:
+            verdict["status"] = "blocked"
+            verdict["reason"] = f"HEAD 200 {content_type}"
+    elif status in (401, 403, 429):
+        verdict["status"] = "blocked"
+        verdict["reason"] = f"HTTP {status}"
+    elif status in (404, 410):
+        verdict["status"] = "dead"
+        verdict["reason"] = f"HTTP {status}"
+    elif status in (405, 501):
+        verdict["status"] = "head_refused"
+        verdict["reason"] = f"HEAD {status}"
     elif 500 <= status <= 599:
         verdict["status"] = "error"
         verdict["reason"] = f"HTTP {status}"
@@ -3112,6 +3186,17 @@ def is_photojin_url(url: str) -> bool:
     except Exception:
         return False
     return bool(host and PHOTOJIN_HOST_RE.search(host))
+
+
+def is_photolinx_url(url: str) -> bool:
+    """True for a photolinx.<TLD>/download/<id> file page."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except Exception:
+        return False
+    return bool(host and PHOTOLINX_HOST_RE.search(host)
+                and PHOTOLINX_PATH_RE.search(parts.path or ""))
 
 
 #: MediaFire file-page URL: ``/file/<id>/`` with an optional filename tail.
@@ -5793,6 +5878,113 @@ def unwrap_photojin(url: str, fetch=None, verify: bool = True) -> dict:
     return result
 
 
+def unwrap_photolinx(url: str, fetch=None, verify: bool = True,
+                     referer: str | None = None) -> dict:
+    """
+    photolinx.<any-TLD>/download/<id> -> {final_url, service, is_temporary,
+    expires_in, status, notes, …}.
+
+    Chain (verified live 2026-12-09, re-verify Lane B §S2, from the Oracle
+    VM): GET the file page (linked from a fastilinks bridge), read the
+    `generate_url` element's uid + access_token, POST
+    {"type": "DOWNLOAD_GENERATE", "payload": {"uid", "access_token"}} as
+    JSON to {final-origin}/action, and take its download_url — a
+    Cloudflare Workers direct file (workers.dev). Live file: HTTP 200
+    video/mkv, 4,439,109,321 B. The uid/token rotate on every page load,
+    so the link is a result, never stored durably; the resolver
+    re-unwraps on every press.
+
+    The probe is HEAD-first on purpose: Workers ignores Range and streams
+    the whole file on a GET, so a Range probe once read 136,902,018 B
+    before a 25 s cut. Only when HEAD is refused (405/501) or
+    inconclusive — measured 2026-12-09, this Workers script 500s HEAD
+    while serving the file on GET — does the resolver fall back to the
+    capped `probe_range` (the fetch layer caps bodies at 200,000 B, so
+    even a full-body stream is bounded; the true size then comes from
+    the 200's content-length header).
+    """
+    page_fetch = fetch or _cookie_jar_fetch()
+    result = _new_result(SERVICE_PHOTOLINX, url)
+    if not is_photolinx_url(url):
+        result["status"] = "unknown"
+        result["notes"].append("not a photolinx.com download URL")
+        return result
+    status, body, _headers, final_url = page_fetch(
+        result["embed_url"],
+        headers={"Referer": referer or "https://fastilinks.beauty/"})
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"file page HTTP {status}")
+        return result
+    landing = _page_text(body)
+    page_url = final_url or result["embed_url"]
+    page_origin = _origin_of(page_url)
+    uid_m = PHOTOJIN_UID_RE.search(landing)
+    token_m = PHOTOJIN_GEN_TOKEN_RE.search(landing)
+    if not uid_m or not token_m:
+        result["status"] = "unknown"
+        result["notes"].append("file page carries no generate_url token")
+        return result
+    # The API lives on the origin the landing redirect landed on — the
+    # input origin 301s to a stale host whose /action 404s (photojin
+    # precedent, same template).
+    payload = json.dumps({
+        "type": "DOWNLOAD_GENERATE",
+        "payload": {"uid": uid_m.group(1),
+                    "access_token": token_m.group(1)},
+    }).encode("utf-8")
+    status, body, _headers, _final = page_fetch(
+        f"{page_origin}/action",
+        headers={"Content-Type": "application/json; charset=UTF-8",
+                 "X-Requested-With": "xmlhttprequest",
+                 "Referer": page_url, "Origin": page_origin,
+                 "Cache-Control": "no-cache"},
+        method="POST", data=payload)
+    if status != 200:
+        result["status"] = ("dead" if status in (404, 410)
+                            else "blocked" if status in (401, 403, 429)
+                            else "unknown")
+        result["notes"].append(f"generate API HTTP {status}")
+        return result
+    try:
+        answer = json.loads(_page_text(body))
+    except Exception:
+        result["status"] = "unknown"
+        result["notes"].append("generate API answer is not JSON")
+        return result
+    link = (answer or {}).get("download_url") or ""
+    if not (link.startswith(("http://", "https://"))
+            and ("workers.dev" in link
+                 or "googleusercontent.com" in link)):
+        result["status"] = "unknown"
+        result["notes"].append("generate API answer carries no accepted download_url")
+        return result
+    result["final_url"] = link
+    result["sources"] = [{"url": link, "mime": "", "label": ""}]
+    if not verify:
+        result["notes"].append("unpacked only; the byte endpoint was not probed")
+        return result
+    probe = probe_head(link, fetch=fetch or http_request)
+    if probe["status"] in ("head_refused", "error"):
+        # HEAD is not a contract this Workers script keeps: measured
+        # 2026-12-09 it 500s HEAD while serving the file on GET. A dead
+        # (404/410) or blocked (401/403/429) HEAD is a verdict, not a
+        # refusal — only an inconclusive HEAD falls back.
+        result["notes"].append(
+            f"HEAD inconclusive ({probe['reason']}); "
+            "fell back to a capped Range probe")
+        probe = probe_range(link, fetch=fetch or http_request)
+    result["http_status"] = probe["http_status"]
+    result["content_type"] = probe["content_type"]
+    result["size_bytes"] = probe["size_bytes"]
+    result["status"] = probe["status"]
+    if probe["reason"]:
+        result["notes"].append(probe["reason"])
+    return result
+
+
 # ---------------------------------------------------------------------------
 # mediafire — file page -> Download button href -> direct file
 # ---------------------------------------------------------------------------
@@ -7544,6 +7736,7 @@ SERVICE_RESOLVERS = (
     (SERVICE_LINKSHUB, is_linkshub_url, unwrap_linkshub),
     (SERVICE_HUBCLOUD, _is_hubcloud_page, unwrap_hubcloud),
     (SERVICE_PHOTOJIN, is_photojin_url, unwrap_photojin),
+    (SERVICE_PHOTOLINX, is_photolinx_url, unwrap_photolinx),
     (SERVICE_MEDIAFIRE, is_mediafire_file, unwrap_mediafire),
     (SERVICE_BFDL, is_bfdl_url, unwrap_bfdl),
     (SERVICE_ARGON, is_argon_embed, unwrap_argon),
@@ -7579,6 +7772,7 @@ RESOLVER_BY_SERVICE = {
     SERVICE_CASTLE: unwrap_castle,
     SERVICE_LINKSHUB: unwrap_linkshub,
     SERVICE_PHOTOJIN: unwrap_photojin,
+    SERVICE_PHOTOLINX: unwrap_photolinx,
     SERVICE_MEDIAFIRE: unwrap_mediafire,
     SERVICE_BFDL: unwrap_bfdl,
     SERVICE_ARGON: unwrap_argon,
