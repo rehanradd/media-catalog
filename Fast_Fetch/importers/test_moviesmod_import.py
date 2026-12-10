@@ -553,6 +553,11 @@ class HubRetryTests(unittest.TestCase):
             clock["now"] += s
 
         mod._HUB_LAST[0] = 0.0
+        self.addCleanup(lambda: mod._HUB_LAST.__setitem__(0, 0.0))  # the
+        # fake clock leaves _HUB_LAST ~1002.5, far ahead of a fresh
+        # runner's real monotonic — restore it so later tests never
+        # inherit a future timestamp (belt-and-braces with the clamp
+        # in _pace_hub itself).
         with (mock.patch.object(mod.time, "monotonic", side_effect=fake_mono),
               mock.patch.object(mod.time, "sleep", side_effect=fake_sleep)):
             mod._pace_hub()

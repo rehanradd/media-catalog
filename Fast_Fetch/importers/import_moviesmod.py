@@ -599,10 +599,16 @@ def follow_urlflix(url: str) -> tuple[list[str], str]:
 def _pace_hub():
     """Serialize hub attempts across all crawl threads so the shared
     ~6-requests-per-10-s bucket never empties: sleep until at least
-    HUB_MIN_INTERVAL has passed since the previous hub attempt."""
+    HUB_MIN_INTERVAL has passed since the previous hub attempt. The
+    wait is clamped to [0, HUB_MIN_INTERVAL]: if the clock ever jumps
+    backwards (or _HUB_LAST holds a larger value than the live clock,
+    as the pace test's fake clock does), an unclamped wait would sleep
+    for the whole gap — measured 2026-12-10, that stalled the CI step
+    for 451 s and killed the Backend CI job at its 15-min timeout."""
     with _HUB_LOCK:
         now = time.monotonic()
         wait = HUB_MIN_INTERVAL - (now - _HUB_LAST[0])
+        wait = max(0.0, min(wait, HUB_MIN_INTERVAL))
         if wait > 0:
             time.sleep(wait)
         _HUB_LAST[0] = time.monotonic()
