@@ -87,9 +87,15 @@ PAGE_TIMEOUT = 60
 # 138 hub fetches, thinning releases to the bridge alone and zeroing
 # series posts (their only route is the episodes hub). The limit clears
 # within seconds (a lone hub fetch 200s right after), so a hub fetch
-# retries a 429 with backoff instead of banking the thin row.
+# retries a 429 with backoff instead of banking the thin row. A second
+# measurement (40 fetches at 1/s, crawl stopped) shows the bucket holds
+# ~6 requests per ~10 s window (first 429 on #6, Retry-After 1–10 s),
+# so hub attempts are also paced globally to stay under it.
 HUB_429_RETRIES = 2
 HUB_429_BACKOFF = (5.0, 15.0)
+HUB_MIN_INTERVAL = 1.7
+_HUB_LOCK = threading.Lock()
+_HUB_LAST = [0.0]
 QUEUED_SCRAPE_STATES = (0, 2)
 MAX_SCRAPE_ATTEMPTS = 3
 FAILURE_LEDGER_LIMIT = 8
@@ -588,10 +594,24 @@ def follow_urlflix(url: str) -> tuple[list[str], str]:
     return files, ""
 
 
+def _pace_hub():
+    """Serialize hub attempts across all crawl threads so the shared
+    ~6-requests-per-10-s bucket never empties: sleep until at least
+    HUB_MIN_INTERVAL has passed since the previous hub attempt."""
+    with _HUB_LOCK:
+        now = time.monotonic()
+        wait = HUB_MIN_INTERVAL - (now - _HUB_LAST[0])
+        if wait > 0:
+            time.sleep(wait)
+        _HUB_LAST[0] = time.monotonic()
+
+
 def _hub_get(url: str):
-    """GET a modpro/episodes hub, retrying a 429 burst-limit with backoff.
-    Returns (status, final, body, headers) like http_get. A Retry-After
-    header wins over the backoff table; the wait is capped at 120 s."""
+    """GET a modpro/episodes hub, paced then retried on a 429 burst-limit
+    with backoff. Returns (status, final, body, headers) like http_get.
+    A Retry-After header wins over the backoff table; the wait is capped
+    at 120 s."""
+    _pace_hub()
     status, final, body, headers = http_get(url, timeout=PAGE_TIMEOUT,
                                             retries=1)
     attempt = 0
@@ -605,6 +625,7 @@ def _hub_get(url: str):
         print(f"[!] [{SITE}] hub 429, waiting {wait:.0f}s before retry "
               f"{attempt + 1}/{HUB_429_RETRIES}: {url}", flush=True)
         time.sleep(wait)
+        _pace_hub()
         status, final, body, headers = http_get(url, timeout=PAGE_TIMEOUT,
                                                 retries=1)
         attempt += 1

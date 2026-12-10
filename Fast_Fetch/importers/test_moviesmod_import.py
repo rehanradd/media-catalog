@@ -531,6 +531,26 @@ class FetchRecordTests(unittest.TestCase):
 
 
 class HubRetryTests(unittest.TestCase):
+    def test_hub_pace_spaces_attempts(self):
+        # Two hub attempts 0.2 s apart must sleep ~1.5 s before the second.
+        clock = {"now": 1000.0}
+        sleeps = []
+
+        def fake_mono():
+            return clock["now"]
+
+        def fake_sleep(s):
+            sleeps.append(round(s, 2))
+            clock["now"] += s
+
+        mod._HUB_LAST[0] = 0.0
+        with (mock.patch.object(mod.time, "monotonic", side_effect=fake_mono),
+              mock.patch.object(mod.time, "sleep", side_effect=fake_sleep)):
+            mod._pace_hub()
+            clock["now"] += 0.2
+            mod._pace_hub()
+        self.assertEqual(sleeps, [1.5])
+
     def test_hub_get_retries_429_then_succeeds(self):
         calls = {"n": 0}
 
@@ -541,6 +561,7 @@ class HubRetryTests(unittest.TestCase):
             return 200, url, MODPRO_HTML, {}
 
         with (mock.patch.object(mod, "http_get", side_effect=flaky),
+              mock.patch.object(mod, "_pace_hub"),
               mock.patch.object(mod.time, "sleep") as slept):
             status, _final, body, _h = mod._hub_get(MODPRO_192)
         self.assertEqual(status, 200)
@@ -553,6 +574,7 @@ class HubRetryTests(unittest.TestCase):
             return 429, url, "", {}
 
         with (mock.patch.object(mod, "http_get", side_effect=always_429),
+              mock.patch.object(mod, "_pace_hub"),
               mock.patch.object(mod.time, "sleep") as slept):
             status, _final, _body, _h = mod._hub_get(MODPRO_192)
         self.assertEqual(status, 429)
@@ -567,6 +589,7 @@ class HubRetryTests(unittest.TestCase):
             return 200, url, MODPRO_HTML, {}
 
         with (mock.patch.object(mod, "http_get", side_effect=once_429),
+              mock.patch.object(mod, "_pace_hub"),
               mock.patch.object(mod.time, "sleep") as slept):
             status, _final, _body, _h = mod._hub_get(MODPRO_192)
         self.assertEqual(status, 200)
