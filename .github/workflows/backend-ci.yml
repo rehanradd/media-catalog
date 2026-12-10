@@ -549,6 +549,14 @@ jobs:
       - name: 🧪 test_recipe_engine.py
         run: python3 -S Fast_Fetch/test_recipe_engine.py
 
+      # Public-edge sweep recipe-entry exception (2026-12-10): the sweep
+      # predicate on a real /play body — recipes built by the real
+      # transcriber from real ledger entry URLs pass, while a foreign
+      # URL, a brand needle or a provenance key outside ``recipes``
+      # still flags. Offline — no socket, no catalog read.
+      - name: 🧪 test_sweep_public_edge.py
+        run: python3 -S Fast_Fetch/test_sweep_public_edge.py
+
       # Device-probe server (design device-probe-ranking-design-20261208):
       # the pure prober logic — token hashing, config clamps, result
       # validation, the assignment queue, the two-token quorum.

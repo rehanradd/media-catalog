@@ -14,7 +14,11 @@ needle appeared, no foreign URL host appeared, no provenance key appeared, the
 operator-only routes were 404, a raw row id was 400, and hidden titles answered
 exactly as absent ones. It also means the *operator* port still answers with all
 of that — without that positive control, a silent projection could pass this
-test while the healing pipeline quietly lost its data.
+test while the healing pipeline quietly lost its data. Two deliberate
+publications are removed before the scan: per-URL ``http_headers`` values and
+hybrid-recipe entries (``_without_http_headers``,
+``_without_recipe_entries``) — a recipe entry URL naming its host is mint
+data, not a leak.
 
 Stdlib only, loopback only, and deliberately small: this box is one core, so the
 JIT resolver (which is network-bound) is probed for a handful of links, not
@@ -68,6 +72,92 @@ def _without_http_headers(body: str) -> str:
         if isinstance(obj, dict):
             return {key: ({} if key == "http_headers" else _strip(value))
                     for key, value in obj.items()}
+        if isinstance(obj, list):
+            return [_strip(value) for value in obj]
+        return obj
+
+    try:
+        return json.dumps(_strip(data))
+    except (TypeError, ValueError):
+        return body
+
+
+def _is_http_url(value) -> bool:
+    return isinstance(value, str) and (
+        value.startswith("http://") or value.startswith("https://"))
+
+
+def _without_recipe_entries(body: str) -> str:
+    """A route body with every recipe's deliberate publications removed.
+
+    A hybrid recipe intentionally names its host — the ``host`` label and
+    the entry URLs in its steps — because the app must fetch those hosts
+    from the user's IP to mint the file at play time (recipe_engine module
+    docstring, "Privacy boundary"). That is functional mint data, not
+    provenance leakage, but the scan below would flag it three ways at
+    once: the ``host`` label is a brand needle (``pixeldrain``), every
+    step ``url`` names an upstream host, and ``url`` is a PROVENANCE key.
+    So the scan runs on the body with exactly those publications removed:
+    inside a ``recipes`` list only, each recipe's ``host`` value, each
+    step's ``url`` key and ``pattern`` value, and any http(s) URL among
+    the recipe's ``headers`` values (the ``Referer`` entry URL the
+    transcribers set). The ``url`` key must go, not just its value:
+    ``url`` is a PROVENANCE key, and the provenance check flags the
+    name wherever it appears. The ``pattern`` is regex source the app
+    applies to a fetched page, not a link — but the animetoonhindi
+    pattern carries a literal ``https://video-downloads…`` fragment
+    the URL scan would otherwise read as a host. Everything else in the recipe stays scanned
+    (ids, ranks, bands, step types, extract sources), and a ``url`` key, a
+    host name or a brand needle anywhere OUTSIDE ``recipes`` still flags.
+    A body that is not JSON is returned unchanged. Never raises: an
+    unserialisable body scans as-is.
+    """
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return body
+
+    def _strip_recipe(recipe):
+        if not isinstance(recipe, dict):
+            return recipe
+        out = dict(recipe)
+        if "host" in out:
+            out["host"] = ""
+        headers = out.get("headers")
+        if isinstance(headers, dict):
+            out["headers"] = {
+                name: ("" if _is_http_url(value) else value)
+                for name, value in headers.items()
+            }
+        steps = out.get("steps")
+        if isinstance(steps, list):
+            stripped = []
+            for step in steps:
+                if not isinstance(step, dict):
+                    stripped.append(step)
+                    continue
+                # ``url`` is a PROVENANCE key: emptying its value is not
+                # enough, the key itself must go — the provenance check
+                # flags the name wherever it appears. ``pattern`` is
+                # regex source, not a key the edge forbids, so emptying
+                # its value (which carries the URL fragment) suffices.
+                clean = {}
+                for key, value in step.items():
+                    if key == "url":
+                        continue
+                    clean[key] = "" if key == "pattern" else value
+                stripped.append(clean)
+            out["steps"] = stripped
+        return out
+
+    def _strip(obj):
+        if isinstance(obj, dict):
+            if isinstance(obj.get("recipes"), list):
+                out = {key: _strip(value) for key, value in obj.items()
+                       if key != "recipes"}
+                out["recipes"] = [_strip_recipe(r) for r in obj["recipes"]]
+                return out
+            return {key: _strip(value) for key, value in obj.items()}
         if isinstance(obj, list):
             return [_strip(value) for value in obj]
         return obj
@@ -158,11 +248,13 @@ class Sweep:
         pre-rendered export file get asked the exact same questions.
 
         The scan runs on the body with the deliberately-published
-        ``http_headers`` values removed (see ``_without_http_headers``):
+        ``http_headers`` values removed (see ``_without_http_headers``)
+        and the recipe entries removed (see ``_without_recipe_entries``):
         a Referer value is an upstream host the server means to publish,
-        and scanning it would flag the fix itself while hiding any real
+        and a recipe entry URL is a host the app must fetch to mint — and
+        scanning either would flag the fix itself while hiding any real
         leak beside it."""
-        scanned = _without_http_headers(body)
+        scanned = _without_recipe_entries(_without_http_headers(body))
         for match in self.brand_re.finditer(scanned):
             self.report(label, match.group(0), scanned)
         for match in self.plain_re.finditer(scanned):
