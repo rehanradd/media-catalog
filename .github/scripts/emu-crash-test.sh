@@ -798,7 +798,11 @@ sleep 4
 screenshot "08-download-sheet.png"
 # Either the download started at once (single keepable quality) or the
 # Download sheet opened with the verified quality rows.
-if ui_has_text "Downloading "; then
+# Anchor on text="Downloading — a bare "Downloading " also matches the
+# 1080p row's own subtitle ("Size shows once downloading ..."), which
+# run 16 (48420341779) misread as an auto-started download and then
+# failed as the wrong band, although no download had started at all.
+if ui_has_text 'text="Downloading '; then
   echo "Download auto-started after one tap" >&2
 elif tap_text "$QUALITY_ROW"; then
   echo "Download sheet: tapped $QUALITY_ROW" >&2
@@ -814,16 +818,45 @@ fi
 # "[720p HD].mkv") reads as the wrong band. Both patterns are now read
 # from the SAME dump, so a band that appears mid-check is judged on the
 # dump that actually shows it.
+# Bytes on disk for this band's pending file — the second proof a
+# download started. The wanted band's file is
+# .pending-<id>-<title> <band>.mkv; on a fresh emulator it is the
+# only pending file. Sums to 0 when no pending file exists yet.
+pending_bytes() {
+  adb shell ls -l "/storage/emulated/0/Movies/RaddStream/.pending-*$BAND*" 2>/dev/null | awk '{s+=$5} END {print s+0}'
+}
+
 BAND_OK=0
-for _ in 1 2 3 4 5 6; do
+# Two proofs, either passes. (1) The banner: "Downloading <label>…"
+# armed at once by the app. (2) Bytes on disk: the pending file
+# exists and grows between two checks 10 s apart. The banner alone
+# is brittle — run 17 (48424804586) tapped the row, the .pending file
+# appeared 2 s later and the notification posted, yet no dump in
+# 55 s showed the banner: the app arms it at once but the ledger
+# collector clears it until the new row appears, and a dump takes
+# ~20 s on the emulator, so 6 iterations saw only ~2 dumps. Bytes
+# growing is the download itself, not a label about it.
+PREV_BYTES=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   rm -f /tmp/ui.xml
-  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+  # Run 18 (48429264485) died here: this dump is the ONLY unguarded one in
+  # the script — under set -e a single flaky dump exits the whole script
+  # silently (exit 1, no FAIL line) 9 s after the tap, although the
+  # download had started (notification posted 1 s after the tap). The
+  # pull's || { sleep 5; continue; } is the retry path; let it run.
+  timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1 || true
   adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || { sleep 5; continue; }
-  if grep -qi "Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
-  if grep -qi "Downloading " /tmp/ui.xml; then
+  if grep -qi "text=\"Downloading $QUALITY_ROW" /tmp/ui.xml; then BAND_OK=1; break; fi
+  if grep -qi 'text="Downloading ' /tmp/ui.xml; then
     fail "download started for the wrong band (wanted $QUALITY_ROW)"
   fi
-  sleep 5
+  CUR_BYTES="$(pending_bytes)"
+  if [ -n "$CUR_BYTES" ] && [ "$CUR_BYTES" -gt 0 ] && [ "$CUR_BYTES" -gt "$PREV_BYTES" ]; then
+    echo "Download bytes growing on disk: $PREV_BYTES -> $CUR_BYTES" >&2
+    BAND_OK=1; break
+  fi
+  PREV_BYTES="$CUR_BYTES"
+  sleep 10
 done
 if [ "$BAND_OK" -ne 1 ]; then
   fail "no download started for '$TITLE' ($BAND)"
@@ -882,7 +915,9 @@ screenshot "10-reopened-home.png"
 # Home must have rendered real app content (not a crash dialog, not the
 # launcher): at least one app text node in a fresh dump.
 rm -f /tmp/ui.xml
-timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1
+# Same guard as the band-confirm loop (run 18): an unguarded dump under
+# set -e kills the script silently when the dump flakes mid-transition.
+timeout 20 adb shell uiautomator dump "$UI_DUMP" >/dev/null 2>&1 || true
 adb pull -q "$UI_DUMP" /tmp/ui.xml 2>/dev/null || true
 HOME_NODES=$(python3 - "$APP_PKG" <<'PY' 2>/dev/null
 import sys, xml.etree.ElementTree as ET
