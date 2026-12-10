@@ -89,6 +89,21 @@ PLACEHOLDER_GENRE_FIXTURE = FIXTURE.replace(
     '<i><font color="#7B68EE"><b>N/A</b></font></i></a></div>')
 
 
+# Taken from a live page (movie/29846) on the Hot Short Films shelf whose title
+# and genres carry no adult word at all — only the category marks it.
+NEUTRAL_ADULT_FIXTURE = FIXTURE.replace(
+    "Eyes (2026) Atrangii Full Hot Short Film", "AC Ke Bahane (2026) Hindi Short Film"
+).replace(
+    "Eyes 2026 Atrangii Hot Short Film", "AC Ke Bahane 2026 Hindi Short Film"
+).replace(
+    '<div class="Fun"><b>Genre:</b> <a href="https://www.pagalmovies.fit/genre/Erotic/1.html">'
+    '<i>Erotic</i></a>, <a href="https://www.pagalmovies.fit/genre/Romance/1.html">'
+    '<i>Romance</i></a></div>',
+    '<div class="Fun"><b>Genre:</b> <a href="https://www.pagalmovies.fit/genre/Romance/1.html">'
+    '<i>Romance</i></a>, <a href="https://www.pagalmovies.fit/genre/Drama/1.html">'
+    '<i>Drama</i></a></div>')
+
+
 def fake_download_chain(url, referer=None, timeout=25):
     """Models /download/<id> -> /download/<id>/vidcloud -> mirror host."""
     if url.endswith("/download/21801"):
@@ -211,6 +226,23 @@ class TestAdultFlagging(unittest.TestCase):
         self.assertTrue(pm.is_adult_content("Some Film", "Brazzers Originals"))
         self.assertTrue(pm.is_adult_content("Title", "", "", "18+"))
 
+    def test_adult_shelf_category_flags_a_neutral_title(self):
+        """Live 2026-12-10: "AC Ke Bahane (2026) Hindi Short Film" sits on the
+        Hot Short Films shelf with Romance/Drama genres — no adult word
+        anywhere the keyword list reads, so the shelf itself must flag it."""
+        self.assertFalse(pm.is_adult_content("AC Ke Bahane (2026) Hindi Short Film",
+                                              "Hot Short Films", "Romance, Drama"))
+        self.assertTrue(pm.is_adult_category(
+            "Hot Short Films",
+            "https://www.pagalmovies.garden/movielist/24/Hot_short_films/default/1.html"))
+        self.assertTrue(pm.is_adult_category("Hot Short Films", ""))
+        self.assertTrue(pm.is_adult_category(
+            "", "https://www.pagalmovies.garden/movielist/24/Hot_short_films/default/1.html"))
+        self.assertFalse(pm.is_adult_category(
+            "Malayalam Movies",
+            "https://www.pagalmovies.garden/movielist/2/Malayalam_movies/default/1.html"))
+        self.assertFalse(pm.is_adult_category("Tv Web Series free Download", ""))
+
     def test_mainstream_labels_are_not_flagged(self):
         self.assertFalse(pm.is_adult_content("Gods Own Country (2014) Movie",
                                             "Malayalam Movies", "Drama"))
@@ -281,6 +313,17 @@ class TestParsePage(unittest.TestCase):
         self.assertEqual(post["poster_url"],
                          "https://www.pagalmovies.fit/files/images/"
                          "Eyes_(2026)_Atrangii_Full_Hot_Short_Film.jpg")
+
+    def test_neutral_title_on_the_adult_shelf_is_flagged(self):
+        """The category, not the title, carries the signal for this live post."""
+        url = ("https://www.pagalmovies.garden/movie/29846/"
+               "Ac_ke_bahane_(2026)_hindi_short_film.html")
+        with mock.patch.object(pm, "http_get",
+                               return_value=(200, url, NEUTRAL_ADULT_FIXTURE)):
+            post = pm.parse_page(url)
+        self.assertEqual(post["category"], "Hot Short Films")
+        self.assertEqual(post["genres"], "Romance, Drama")
+        self.assertEqual(post["is_18_plus"], 1)
 
     def test_placeholder_metadata_is_stored_as_null(self):
         with mock.patch.object(pm, "http_get", return_value=(200, MOVIE_URL, FIXTURE)):
