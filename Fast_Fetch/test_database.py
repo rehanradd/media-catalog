@@ -6092,6 +6092,55 @@ class AdultPatternSplitDecisionTests(unittest.TestCase):
         self.assertEqual(fast_fetch.is_adult_title("Naughty Office (2019)"), 1)
         self.assertEqual(fast_fetch.is_adult_title("TeamSkeet Adult Short Film"), 1)
 
+    def test_joya9tv_and_4khdhub_markers_flag_in_title_and_slug(self):
+        # 2026-12-10 adult-flag merge-time check (L7,
+        # ~/workspace/adult-flag-merge-check-20261210.md §3/§4): joya9tv
+        # vivamax (171 slugs) + mastram (20 slugs) and 4khdhub uncensored
+        # (7 slugs) escape BOTH the importer flag and merge-time
+        # is_adult_title() — added to ADULT_TITLE_PATTERNS by parent
+        # decision 15:05 PKT 10 Dec. Each marker must flag in title form
+        # and in slug form (the slug is what save_scraped_data reads when
+        # the title carries no token).
+        for title in (
+            "Vivamax Bold Nights (2024)",
+            "Mastram (2023)",
+            "Soltalkies Hot Web Series (2024)",
+            "Bold Nights Hot Web Series",
+        ):
+            self.assertEqual(fast_fetch.is_adult_title(title), 1, title)
+        for slug in (
+            "vivamax-bold-nights-2024-hindi-web-series",
+            "mastram-2023-hindi-web-series",
+            "soltalkies-hot-web-series-2024",
+            "bold-nights-hot-web-series-2024",
+        ):
+            self.assertEqual(
+                fast_fetch.is_adult_title("Example Film", slug), 1, slug)
+        # All 7 4khdhub uncensored cases (L7 §3): Japanese pink films,
+        # title form and the `---uncensored-` slug form.
+        for title, slug in (
+            ("Happy End Uncensored", "happy-end---uncensored-2024"),
+            ("Door to the Night Uncensored", "door-to-the-night---uncensored"),
+            ("First Love Uncensored", "first-love---uncensored"),
+            ("Covet Island of Desire Uncensored",
+             "covet-island-of-desire---uncensored"),
+            ("Angel Is Dead Uncensored", "angel-is-dead---uncensored"),
+            ("The Dog Eating Up Shadows Uncensored",
+             "the-dog-eating-up-shadows---uncensored"),
+            ("Nukitashi the Animation Uncensored",
+             "nukitashi-the-animation---uncensored"),
+        ):
+            self.assertEqual(fast_fetch.is_adult_title(title), 1, title)
+            self.assertEqual(
+                fast_fetch.is_adult_title("Example Film", slug), 1, slug)
+        # Clean controls the new patterns must NOT hide: "Uncut Gems" is
+        # the edition word (not a pattern since 2026-10-29), "MaXXXine"
+        # carries xxx only as a substring (suggestion-tier needs a word
+        # boundary), "Hot Fuzz" has hot without the web-series phrase,
+        # "Adults" is the plural the \badult\b anchor refuses.
+        for title in ("Uncut Gems", "MaXXXine", "Hot Fuzz", "Adults"):
+            self.assertEqual(fast_fetch.is_adult_title(title), 0, title)
+
     def test_home_leak_titles_flag_and_near_misses_do_not(self):
         # 2026-11-30 home leak (build 2493 pass): "Personal Checkup
         # OopsFamily" (post 462059) and "Ex Darlings" (post 462063) reached
