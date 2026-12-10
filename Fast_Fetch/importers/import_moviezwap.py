@@ -4,14 +4,26 @@
 
 Measured live from Frankfurt on 2026-12-09:
 
-* Sitemap `/sitemap.xml` holds 500 locs, 369 detail posts
-  (`/movie/<slug>.html`).
+* Sitemap `/sitemap.xml` holds 500 locs, 352 detail posts
+  (`/movie/<slug>.html`) — re-verified 2026-12-10, Phase C dry run (was 369
+  on 2026-12-09; the sitemap shrank by 17). No non-ASCII locs (0/352).
 * A movie post (Modern Missamma 2026 Telugu ORG) carries
   `/dwload.php?file=85224/85225/85226` — one per quality — with sizes
   309/426/594 MB in the surrounding text. The dwload endpoint mints a signed
   expiring mp4 URL, so the importer stores the dwload pattern (file id +
   quality) and NEVER the signed URL; resolution happens at play time.
-  Stdlib only."""
+  Chain re-verified end to end 2026-12-10 (Frankfurt): `dwload.php?file=<id>`
+  answers 200 HTML carrying a `/download.php?file=<id>` link, and that page
+  answers 200 HTML carrying the direct `.mp4` on `<sub>.moviezzwaphd.xyz`
+  with signed query params `e` + `st` (param names only recorded here — the
+  signed values are never stored or printed). No `<video>`/`<source>` tags;
+  the mp4 is a plain anchor href.
+* Post pages also carry a metadata block — `Genre :`, `Audio :`,
+  `Quality :`, `Starring :`, `Runtime :`, `Desc/Plot :`, `Format :` — parsed
+  into genres / languages / cast_names / duration / synopsis (2026-12-10
+  fix; the importer previously dropped all of it). Season spelling
+  `SE01 Eps (01 to 08)` (17/352 posts) is parsed to season 1, episode 1
+  (first of the range). Stdlib only."""
 
 from __future__ import annotations
 
@@ -98,6 +110,9 @@ SEASON_EP_RE = re.compile(
     r"\bS(?P<s>\d{1,2})(?:E(?P<e>\d{1,2})(?:T(?P<t>\d{1,2}))?)?\b", re.I)
 SEASON_WORD_RE = re.compile(
     r"\bSeason\s*(?P<s>\d{1,2})(?:\s*\(?\s*Episode\s*(?P<e>\d{1,2})\)?)?", re.I)
+SEASON_SE_RE = re.compile(r"\bSE(?P<s>\d{1,2})\b", re.I)
+EPS_RANGE_RE = re.compile(
+    r"\bEps\s*\((?P<first>\d{1,2})\s*to\s*(?P<last>\d{1,2})\)", re.I)
 FORMAT_TOKEN_RE = re.compile(
     r"\s*\b(?:HQ|HDTS|HDTC|HDRip|HDCam|BluRay|WEB[- ]?DL|WEBRip|DVDRip|DVDScr"
     r"|PreDVD|CAMRip|CAM|1080p|720p|480p|360p|240p|2160p|4K)\b",
@@ -247,7 +262,35 @@ def season_episode_of(text: str | None) -> tuple[int | None, int | None, int | N
         season = int(match.group("s"))
         episode = int(match.group("e")) if match.group("e") else None
         return season, episode, None
+    # MoviezWap's own season spelling: "SE01 Eps (01 to 08)" — 17/352 posts
+    # (2026-12-10 census). The range gives the first/last episode.
+    match = SEASON_SE_RE.search(text)
+    if match:
+        season = int(match.group("s"))
+        range_match = EPS_RANGE_RE.search(text)
+        if range_match:
+            return season, int(range_match.group("first")), int(range_match.group("last"))
+        return season, None, None
     return None, None, None
+
+
+META_LABEL_RE = re.compile(
+    r"(Genre|Audio|Quality|Starring|Runtime|Desc/Plot|Format)\s*:", re.I)
+
+
+def meta_fields(plain: str) -> dict:
+    """`Genre : Crime, Thriller  Audio : Telugu Original  Quality : HDRip
+    Starring : A, B  Runtime : 1hr 43min  Desc/Plot : "..."  Format : ...`
+    -> {"genre": ..., "starring": ..., ...}. Labels are the site's own
+    metadata block; a missing label simply yields no key."""
+    found: dict[str, str] = {}
+    matches = list(META_LABEL_RE.finditer(plain or ""))
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(plain)
+        value = (plain or "")[match.end():end].strip().strip("“”\"").strip()
+        if value:
+            found[match.group(1).lower()] = value
+    return found
 
 
 def quality_of(text: str | None) -> str | None:
@@ -339,20 +382,30 @@ def build_record(loc: str, post_html: str, links: list[dict]) -> dict | None:
     title, year, rest = split_title(raw_title)
     if not slug or not title:
         return None
-    languages = languages_for(raw_title)
+    fields = meta_fields(_plain(post_html))
+    languages = languages_for(raw_title, fields.get("audio") or "")
     imdb_match = IMDB_RE.search(post_html)
-    media_type = "series" if re.search(r"\b(series|season)\b", raw_title, re.I) else "movie"
+    season, episode, _end = season_episode_of(raw_title)
+    media_type = "series" if season is not None else (
+        "series" if re.search(r"\b(series|season)\b", raw_title, re.I) else "movie")
+    cast_names = split_names(fields.get("starring"))
+    genres = split_names(fields.get("genre"))
     releases: list[dict] = []
     for link in links:
         quality = link["quality"] or quality_of(raw_title) or "720p"
+        descriptor = ""
+        if season is not None and episode is not None:
+            descriptor = f" S{season:02d}E{episode:02d}"
+        elif season is not None:
+            descriptor = f" S{season:02d}"
         releases.append({
-            "label": f"{title} [{quality}]",
+            "label": f"{title}{descriptor} [{quality}]",
             "quality": quality,
             "resolution": quality,
             "size_bytes": link["size_bytes"],
             "codec": None,
-            "season_number": None,
-            "episode_number": None,
+            "season_number": season if media_type == "series" else None,
+            "episode_number": episode if media_type == "series" else None,
             "audio_languages": json.dumps(languages, ensure_ascii=False)
             if languages else None,
             "bridge_url": link["url"],
@@ -389,16 +442,16 @@ def build_record(loc: str, post_html: str, links: list[dict]) -> dict | None:
         "imdb_id": imdb_match.group(1) if imdb_match else None,
         "tmdb_id": None,
         "imdb_rating": None,
-        "synopsis": None,
-        "genres": None,
+        "synopsis": fields.get("desc/plot"),
+        "genres": json.dumps(genres, ensure_ascii=False) if genres else None,
         "director": None,
-        "cast_names": None,
-        "duration": None,
+        "cast_names": json.dumps(cast_names, ensure_ascii=False) if cast_names else None,
+        "duration": fields.get("runtime"),
         "release_date": None,
         "languages": json.dumps(languages, ensure_ascii=False) if languages else None,
         "industry": None,
         "country": None,
-        "seasons": None,
+        "seasons": json.dumps([season]) if season is not None else None,
         "url": loc,
         "slug": slug,
         "is_18_plus": 1 if ADULT_RE.search(raw_title) else 0,

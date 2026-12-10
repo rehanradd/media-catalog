@@ -17,6 +17,8 @@ import import_moviezwap as mz
 POST_URL = "https://www.moviezwap.tours/movie/modern-missamma-2026-telugu-org.html"
 POST_HTML = """
 <html><head><title>Modern Missamma (2026) Telugu ORG 480p 720p 1080p - MoviezWap</title></head><body>
+<p>Genre : Comedy, Drama &nbsp; Audio : Telugu Original &nbsp; Quality : HDRip</p>
+<p>Starring : Krishna Madupu, Phani Sharma &nbsp; Runtime : 1hr 43min &nbsp; Desc/Plot : "A light comedy about a modern miss." &nbsp; Format : H.264/HDMp4</p>
 <p>480p 309 MB <a href="/dwload.php?file=85224">Download 480p</a></p>
 <p>720p 426 MB <a href="/dwload.php?file=85225">Download 720p</a></p>
 <p>1080p 594 MB <a href="/dwload.php?file=85226">Download 1080p</a></p>
@@ -58,6 +60,30 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(src["resource_id"], "85226")
         self.assertIsNone(src["final_url"])
         self.assertIn("dwload_note", rel["raw_meta"])
+
+    def test_meta_block_parsed(self):
+        # Live shape 2026-12-10: Genre/Audio/Quality/Starring/Runtime/Desc/Plot.
+        record = mz.build_record(POST_URL, POST_HTML, mz.dwload_links(POST_HTML))
+        self.assertEqual(record["cast_names"], '["Krishna Madupu", "Phani Sharma"]')
+        self.assertEqual(record["genres"], '["Comedy", "Drama"]')
+        self.assertEqual(record["duration"], "1hr 43min")
+        self.assertEqual(record["synopsis"],
+                         "A light comedy about a modern miss.")
+        self.assertEqual(record["languages"], '["Telugu"]')
+
+    def test_se01_episode_range_is_series(self):
+        # Live shape 2026-12-10: "Dead End Job (2026) (KDrama) Telugu Dubbed
+        # ORG SE01 Eps (01 to 08) HDRip ..." — 17/352 posts use SE01.
+        html = POST_HTML.replace(
+            "Modern Missamma (2026) Telugu ORG 480p 720p 1080p - MoviezWap",
+            "Dead End Job (2026) (KDrama) Telugu Dubbed ORG SE01 Eps (01 to 08) HDRip - MoviezWap")
+        record = mz.build_record(POST_URL, html, mz.dwload_links(html))
+        self.assertEqual(record["media_type"], "series")
+        self.assertEqual(record["seasons"], "[1]")
+        rel = record["releases"][0]
+        self.assertEqual(rel["season_number"], 1)
+        self.assertEqual(rel["episode_number"], 1)
+        self.assertEqual(rel["label"], "Dead End Job S01E01 [480p]")
 
 
 class FetchRecordTests(unittest.TestCase):
