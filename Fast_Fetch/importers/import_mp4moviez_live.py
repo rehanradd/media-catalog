@@ -120,7 +120,13 @@ ADULT_RE = re.compile(
     r"\b(?:xxx|hentai|porn\w*|erotic|nsfw|adult|onlyfans|brazzers|bangbros|milf"
     r"|hardcore|blowjobs?|threesome|orgasm|sex)\b"
     r"|step(?:sis|mom|dad|bro|sister|brother|daughter|son)"
-    r"|f[-\s]?ck(?:ed|ing)?",
+    r"|f[-\s]?ck(?:ed|ing)?"
+    # The site's adult marker is "(18+)" — but with a FULL-WIDTH plus
+    # (U+FF0B), not ASCII +. 1,280 of the 2,183 newly-queued posts carry it;
+    # without this alternative the harvest flagged only 77 of them. Same
+    # token as the merge-time \b18\s*\+ in fast_fetch.ADULT_TITLE_PATTERNS,
+    # not a new one.
+    r"|\b18\s*[+\uFF0B]",
     re.I)
 SIZE_RE = re.compile(r"(?P<size>\d+(?:\.\d+)?)\s*(?P<unit>TB|GB|MB|KB)", re.I)
 QUALITY_RE = re.compile(r"(?P<q>2160p|1080p|720p|480p|360p|240p|4k)", re.I)

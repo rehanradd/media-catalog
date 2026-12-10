@@ -66,3 +66,29 @@ Full report: `~/workspace/scraper-fix-backfill/phaseC-mp4moviez-20261210.md`.
   non-ASCII sitemap + slug; `_quote_url` encoding + ASCII passthrough).
 - Neighbours OK: `test_mp4moviez_import.py`, `test_convert_mp4moviez.py`,
   `test_unwrap_mp4moviez.py`, `test_ci_manifest.py` (10 tests).
+
+## Merge-blocker resolution (2026-12-10, merge coordinator)
+
+The "Merge-time verification owed" section above is FIXED on this branch:
+
+- `fast_fetch.ADULT_TITLE_PATTERNS`: `\b18\s*\+` → `\b18\s*[+\uFF0B]`
+  (U+FF0B FULLWIDTH PLUS SIGN). Same token, not a new one — the site's
+  marker is `(18＋)`, and the merge-time derivation (`is_adult_title()` /
+  `audit_adult_flags.py`, which both read this list) now catches it.
+- Importer `ADULT_RE`: added the `|\b18\s*[+\uFF0B]` alternative, so
+  harvest-time flagging matches too.
+- `unwrap_mp4moviez.py`: `_quote_url()` added and used in
+  `resolve_mp4moviez_dl` (raw-Unicode `title=` no longer dies as a
+  swallowed UnicodeEncodeError at play time); `DL_HOSTS` gains
+  `mp4moviez.software` / `www.mp4moviez.software` (live base moved
+  `.mobi` → `.software` 2026-12-10; new harvests store dl.php hrefs there).
+- Registry: `domain_registry.json` on this branch is now the live 56-site
+  content (was the stale 36-site file on main, which had no mp4moviez
+  entry at all) with mp4moviez `active_base_url` corrected to
+  `https://www.mp4moviez.software/` (+ rotation/tld/notes). The live file
+  itself was NOT edited — the fix lands via this branch's merge; the live
+  tree picks it up on the next fast-forward.
+- Tests pinning it: `test_mp4moviez_live_import.py`
+  (`test_full_width_18_plus_title_flagged`), `test_unwrap_mp4moviez.py`
+  (`.software` host + raw-Unicode resolve),
+  `test_database.py::AdultPatternSplitDecisionTests.test_full_width_18_plus_flags_like_ascii`.

@@ -6079,6 +6079,15 @@ class AdultPatternSplitDecisionTests(unittest.TestCase):
         self.assertEqual(fast_fetch.is_adult_title("Adult Short Film 1 (2024)"), 1)
         self.assertEqual(fast_fetch.is_adult_title("Adults"), 0)
 
+    def test_full_width_18_plus_flags_like_ascii(self):
+        # mp4moviez Phase C (2026-12-10): the site's adult marker is (18＋)
+        # with a FULL-WIDTH plus (U+FF0B), not ASCII +. 1,280 of 2,183
+        # newly-queued posts carry it. It must flag exactly like ASCII
+        # (18+) — same token, not a new one.
+        self.assertEqual(fast_fetch.is_adult_title("(18＋) Lipas Oras (2026)"), 1)
+        self.assertEqual(fast_fetch.is_adult_title("Movie Title (18+)"), 1)
+        self.assertEqual(fast_fetch.is_adult_title("18＋ Short Film"), 1)
+
     def test_naughty_and_adult_still_flag(self):
         self.assertEqual(fast_fetch.is_adult_title("Naughty Office (2019)"), 1)
         self.assertEqual(fast_fetch.is_adult_title("TeamSkeet Adult Short Film"), 1)

@@ -634,7 +634,10 @@ USER_AGENT = (
 #: `trollhunters` and `\brabbit\b` does not fire on `rabbits`.
 #: `\b18\s*\+` subsumes `\b18\+`; the redundant duplicate is gone.
 ADULT_TITLE_PATTERNS = [
-    r"\b18\s*\+", r"\badult\b", r"\berotic\b", r"\bhotshots\b", r"\bullu\b",
+    # \uFF0B is the FULLWIDTH PLUS SIGN: mp4moviez marks its adult posts
+    # "(18＋)" with it, not ASCII +. 1,280 of 2,183 newly-queued mp4moviez
+    # posts carry it (Phase C, 2026-12-10) — same token, not a new one.
+    r"\b18\s*[+\uFF0B]", r"\badult\b", r"\berotic\b", r"\bhotshots\b", r"\bullu\b",
     r"\bkooku\b", r"\bprimeplay\b", r"\bnsfw\b", r"\bporn\b", r"\bboldscene\b",
     r"\brealitykings\b", r"\btushy\b", r"\bwankz\b",
     r"\blustery\b", r"\bnaughty\b", r"\biuliian\b", r"\bmoodyz\b",

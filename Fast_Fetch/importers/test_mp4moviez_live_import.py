@@ -249,6 +249,21 @@ class BuildRecordTests(unittest.TestCase):
         assert record is not None
         self.assertEqual(record["is_18_plus"], 1)
 
+    def test_full_width_18_plus_title_flagged(self):
+        # Phase C merge blocker (2026-12-10): 1,280 of the 2,183
+        # newly-queued posts carry the site's (18＋) marker with a
+        # FULL-WIDTH plus (U+FF0B), which the old ADULT_RE missed (77 of
+        # 2,183 flagged). The full-width marker must flag exactly like
+        # ASCII (18+).
+        record = mm.build_record(POST_URL, POST_HTML.replace(
+            "Marshals (2026)", "(18＋) Marshals (2026)"), HD_HTML, HD_URL)
+        assert record is not None
+        self.assertEqual(record["is_18_plus"], 1)
+        record_ascii = mm.build_record(POST_URL, POST_HTML.replace(
+            "Marshals (2026)", "(18+) Marshals (2026)"), HD_HTML, HD_URL)
+        assert record_ascii is not None
+        self.assertEqual(record_ascii["is_18_plus"], 1)
+
     def test_no_title_returns_none(self):
         self.assertIsNone(mm.build_record(POST_URL, "<html></html>", HD_HTML, HD_URL))
 
