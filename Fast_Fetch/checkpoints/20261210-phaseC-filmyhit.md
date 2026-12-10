@@ -1,6 +1,9 @@
 # Phase C filmyhit — endpoint numeric-id fix + dry-run (2026-12-10)
 
-Branch `fix/phaseC-filmyhit-endpoint-ids`, base main `c618b3ae`.
+Branch `fix/phaseC-filmyhit-endpoint-ids`, base main `c618b3ae`. Two
+commits: the endpoint fix, then the CONTINUITY count bump below. Final tip
++ CI run: see the Phase C report
+(`~/workspace/scraper-fix-backfill/phaseC-filmyhit-20261210.md`).
 
 ## Fix (probed live from Frankfurt, 2026-12-10)
 
