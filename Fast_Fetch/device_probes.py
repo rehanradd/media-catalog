@@ -844,14 +844,14 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
     and must not pay a redirect round-trip per check. A link with no
     ledger id cannot be reported back, so it is never assigned.
     The caller holds the ops write transaction (`ops_db.ops_write`).
-    Limit clamped 1..50.
+    Limit clamped 1..150.
     """
     moment = time.time() if now is None else float(now)
     try:
-        wanted = 50 if limit is None else int(limit)
+        wanted = 150 if limit is None else int(limit)
     except (TypeError, ValueError):
         wanted = 50
-    wanted = max(1, min(wanted, 50))
+    wanted = max(1, min(wanted, 150))
     leased = live_leased_link_ids(ops_conn, now=moment)
     pending = unfolded_report_link_ids(ops_conn)
     pool = pick_frankfurt_candidates(

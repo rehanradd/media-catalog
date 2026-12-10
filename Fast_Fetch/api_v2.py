@@ -2167,7 +2167,7 @@ def route_frankfurt_assign(handler, conn, query, *, rid: str, path: str,
 
     Blitz order (design §3.4): top-200 warm titles, top-1,000
     most-demanded, unchecked, stale — oldest-check first inside each
-    tier, adult-excluded. Limit clamped 1..50 (default 50). No
+    tier, adult-excluded. Limit clamped 1..150 (default 150). No
     per-device caps: this is a server, not a phone.
     """
     import device_probes
