@@ -64,6 +64,18 @@ slug_from, episodes kinds/qualities, hub parsing incl. the skipped
 comment link, series build_record, full fetch_record chain for a series
 post, hub-429 retry incl. Retry-After, hub pacing).
 `python3 -S Fast_Fetch/test_docs_invariants.py` → 22 tests OK.
+CI incident, diagnosed + fixed on this branch: four Backend CI runs on
+the pacer tips were cancelled at the offline-suites job's 15-min
+timeout, all while running `test_moviesmod_import.py` (451 s in the
+step). Root cause was NOT the pacer sleeps — `_pace_hub()` slept an
+unbounded `HUB_MIN_INTERVAL - (now - _HUB_LAST)`, and the pace unit
+test's fake clock leaves `_HUB_LAST` at ~1002.5 s, far ahead of a fresh
+runner's real `monotonic()` (~550 s), so the first real pace call slept
+the whole gap. Fix (commit `ba5c2075`): the wait is clamped to
+`[0, HUB_MIN_INTERVAL]` (never more than one interval, 2.5 s), and the
+pace test restores `_HUB_LAST` to 0.0 on cleanup; the chain tests pin
+the interval to 0 so the suite runs in 0.09 s. Backend CI is SUCCESS on
+the tip after the fix.
 
 **Dry-run (Frankfurt, scratch DB `/home/ubuntu/moviesmod-dryrun.db`,
 branch code, no live/merged DB writes):** sync queues 21,862;
