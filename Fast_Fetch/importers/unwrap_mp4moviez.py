@@ -73,6 +73,9 @@ import urllib.request
 #: ``mp4moviez11.org`` as a known mirror — all are accepted so a stored row
 #: and a re-resolved row validate the same way. Any other host is refused —
 #: a dl.php on an unrelated domain is not this site's endpoint.
+#: 2026-12-10: the live base moved again, ``.mobi`` -> ``.software``
+#: (301, verified from Frankfurt); new harvests store dl.php hrefs on
+#: ``.software``, so it is accepted too. ``.mobi`` rows still 301 forward.
 DL_HOSTS = frozenset({
     "mp4moviez.computer",
     "www.mp4moviez.computer",
@@ -84,6 +87,8 @@ DL_HOSTS = frozenset({
     "www.mp4moviez11.mobi",
     "mp4moviez11.org",
     "www.mp4moviez11.org",
+    "mp4moviez.software",
+    "www.mp4moviez.software",
 })
 
 #: The byte host the 302 lands on (measured live, both probed ids).
@@ -156,6 +161,20 @@ def _is_media(final_url: str, content_type: str | None) -> bool:
     return path.endswith(_MEDIA_SUFFIXES)
 
 
+def _quote_url(url: str) -> str:
+    """Percent-encode a URL's non-ASCII (and stray unsafe ASCII) characters.
+
+    Stored dl.php hrefs carry the page title verbatim, and titles carry
+    non-ASCII (full-width ＋, accented and small-caps letters). urllib
+    encodes a Request URL as ASCII and raises UnicodeEncodeError on them,
+    which resolve would swallow as a dead link. Quote everything outside
+    the URL-safe ASCII set, keeping the URL's own structure characters
+    intact so an already-valid URL is returned unchanged. (Same rule as
+    the importer's _quote_url in import_mp4moviez_live.py.)
+    """
+    return urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%")
+
+
 def resolve_mp4moviez_dl(dl_url: str, timeout: float = 15.0) -> dict | None:
     """Follow one stored dl.php URL to its direct media URL.
 
@@ -173,7 +192,7 @@ def resolve_mp4moviez_dl(dl_url: str, timeout: float = 15.0) -> dict | None:
     headers = {"User-Agent": _USER_AGENT,
                "Referer": f"https://{parsed['host']}/",
                "Accept": "video/*,*/*;q=0.8"}
-    request = urllib.request.Request(dl_url, headers=headers)
+    request = urllib.request.Request(_quote_url(dl_url), headers=headers)
     started = time.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

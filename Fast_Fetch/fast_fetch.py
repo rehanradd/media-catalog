@@ -634,7 +634,10 @@ USER_AGENT = (
 #: `trollhunters` and `\brabbit\b` does not fire on `rabbits`.
 #: `\b18\s*\+` subsumes `\b18\+`; the redundant duplicate is gone.
 ADULT_TITLE_PATTERNS = [
-    r"\b18\s*\+", r"\badult\b", r"\berotic\b", r"\bhotshots\b", r"\bullu\b",
+    # \uFF0B is the FULLWIDTH PLUS SIGN: mp4moviez marks its adult posts
+    # "(18＋)" with it, not ASCII +. 1,280 of 2,183 newly-queued mp4moviez
+    # posts carry it (Phase C, 2026-12-10) — same token, not a new one.
+    r"\b18\s*[+\uFF0B]", r"\badult\b", r"\berotic\b", r"\bhotshots\b", r"\bullu\b",
     r"\bkooku\b", r"\bprimeplay\b", r"\bnsfw\b", r"\bporn\b", r"\bboldscene\b",
     r"\brealitykings\b", r"\btushy\b", r"\bwankz\b",
     r"\blustery\b", r"\bnaughty\b", r"\biuliian\b", r"\bmoodyz\b",
@@ -18002,16 +18005,16 @@ def main():
     # the live sitemap_cache, and importer-site queues live in their
     # staging DBs, never in that cache — expanding it would let
     # `crawl --site <importer>` run and find nothing.
-    SITE_CHOICES = ["10xflix", "7starhd", "9xmovies", "bolly4u", "desicinemas",
-                    "filmyzilla", "hdhub4u", "hdtvb", "katmoviehd", "moviezguru",
-                    "multimovies", "rareanimes", "rogmovies", "ssrmovies",
-                    "vegamovies", "world4ufree", "hindilinks4u", "toonworld4all",
-                    "xprimehub", "harpalgeo", "movienestbd", "moviesdrive",
-                    "dramadog", "megacartoons", "missav", "castle",
-                    "themoviebox", "moviehax", "bollyflix", "animeworld",
-                    "hindidubbedmovies", "hindianimeszone",
-                    "5movierulz", "moviesflix", "pagalmovies",
-                    "bollyshares", "all"]
+    SITE_CHOICES = ["10xflix", "4khdhub", "5movierulz", "7starhd", "9xmovies", "animahd",
+                    "animeworld", "archive.org", "bolly4u", "bollyflix", "castle", "desicinemas",
+                    "desiserials", "dramacool", "dramadog", "eonmovies", "filmyhit", "filmywap",
+                    "filmyzilla", "gokuhd", "harpalgeo", "hdhub4u", "hdtvb", "hindianimeszone",
+                    "hindidubbedmovies", "hindilinks4u", "joya9tv", "katmoviehd", "kisskh", "kuttymovies",
+                    "levidia", "megacartoons", "missav", "moviehax", "movienestbd", "movies4u",
+                    "moviesdrive", "moviesflix", "moviesmod", "moviezguru", "moviezwap", "mp4moviez",
+                    "multimovies", "pagalmovies", "rareanimes", "rogmovies", "ssrmovies", "themoviebox",
+                    "toonworld4all", "topmovies", "uhdmovies", "vegamovies", "world4ufree", "xprimehub",
+                    "zeefliz", "bollyshares", "all"]
     SITE_INDIVIDUAL = ["vegamovies", "rogmovies", "ssrmovies", "7starhd", "katmoviehd", "multimovies", "10xflix", "hdhub4u", "bollyshares", "filmyzilla"]
 
     # sync

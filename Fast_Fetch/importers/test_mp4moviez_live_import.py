@@ -10,6 +10,9 @@ shapes measured live from Frankfurt on 2026-12-09:
 * robots.txt on mp4moviez.si names the sitemap index; the index names two
   sub-sitemaps on mp4moviez.locker (30,000 + 2,966 locs). Detail posts are
   `/c<digits>/<slug>.html`; listing pages (`/352/latest-...`) are dropped.
+  Slugs carry punctuation and non-ASCII (`:`, full-width `＋`, accented and
+  small-caps letters) and must still queue — the Phase C fix widens the
+  detail filter from `[A-Za-z0-9._()-]` to any non-`/` slug.
 * A detail post page is nearly empty (7.6 kB, category links only) and links
   its `-hd-<id>.html` variant; the variant page carries one `dl.php` anchor
   per quality (240/360/480/720, single-quoted hrefs) with the filename and
@@ -117,6 +120,28 @@ def fake_http(mapping):
 
 
 class SitemapTests(unittest.TestCase):
+    def test_quote_url_encodes_non_ascii_and_leaves_ascii_alone(self):
+        # Phase C dry run (2026-12-10): 67 of 100 newly-queued posts failed
+        # as transport errors because their slugs carry non-ASCII and
+        # urllib encodes Request URLs as ASCII. Quoting must fix the fetch
+        # without touching an already-valid URL.
+        self.assertEqual(mm._quote_url(POST_URL), POST_URL)
+        self.assertEqual(
+            mm._quote_url("https://www.mp4moviez.locker/dl.php?id=60944&q=720&title=Marshals-(2026)-Season-2"),
+            "https://www.mp4moviez.locker/dl.php?id=60944&q=720&title=Marshals-(2026)-Season-2")
+        quoted = mm._quote_url(
+            "https://www.mp4moviez.locker/c60918/(18＋)-lipas-oras-(2026)-philippines-tbonx-movie.html")
+        self.assertTrue(all(ord(ch) < 128 for ch in quoted))
+        self.assertIn("%EF%BC%8B", quoted)
+        self.assertEqual(
+            mm._quote_url("https://www.mp4moviez.locker/c17173/la-Última-cena-(2021)-hindi-(voice-over)-dubbed-camrip.html"),
+            "https://www.mp4moviez.locker/c17173/la-%C3%9Altima-cena-(2021)-hindi-(voice-over)-dubbed-camrip.html")
+        req = mm._request(
+            "https://www.mp4moviez.locker/c60918/(18＋)-lipas-oras-(2026)-philippines-tbonx-movie.html",
+            referer="https://www.mp4moviez.locker/c60918/(18＋)-lipas-oras-(2026)-philippines-tbonx-movie.html")
+        self.assertTrue(all(ord(ch) < 128 for ch in req.full_url))
+        self.assertTrue(all(ord(ch) < 128 for ch in req.get_header("Referer")))
+
     def test_parse_sitemap_keeps_only_detail_posts_and_dedupes(self):
         rows = mm.parse_sitemap(SUB_XML)
         self.assertEqual([loc for loc, _ in rows], [
@@ -126,12 +151,35 @@ class SitemapTests(unittest.TestCase):
         self.assertEqual(rows[0][1], "2026-12-08T10:00:00+00:00")
         self.assertIsNone(rows[1][1])
 
+    def test_parse_sitemap_keeps_punctuated_and_non_ascii_slugs(self):
+        # Phase C dry run (2026-12-10): the live sitemap carries 2,183 /c posts
+        # whose slugs the old [A-Za-z0-9._()-] charset rejected — colons,
+        # full-width +, accented and small-caps letters. They are real posts
+        # (2,036 of them new to the catalog) and must queue.
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://www.mp4moviez.locker/c60806/marvels-the-punisher:-one-last-kill-(2026)-seaon-1-(episode-13)-hindi-dubbed-series.html</loc></url>
+  <url><loc>https://www.mp4moviez.locker/c60918/(18＋)-lipas-oras-(2026)-philippines-tbonx-movie.html</loc></url>
+  <url><loc>https://www.mp4moviez.locker/c60789/unicorn-academy:-secrets-revealed-(2026)-season-1-hindi-dubbed-complete-series.html</loc></url>
+  <url><loc>https://www.mp4moviez.locker/marshals-(2026)-season-2-(episode-2)-hindi-dubbed-tv-series-hd-60944.html</loc></url>
+  <url><loc>https://www.mp4moviez.locker/88/hot-web-series.html&amp;p=16</loc></url>
+</urlset>"""
+        rows = mm.parse_sitemap(xml)
+        self.assertEqual([loc for loc, _ in rows], [
+            "https://www.mp4moviez.locker/c60806/marvels-the-punisher:-one-last-kill-(2026)-seaon-1-(episode-13)-hindi-dubbed-series.html",
+            "https://www.mp4moviez.locker/c60918/(18＋)-lipas-oras-(2026)-philippines-tbonx-movie.html",
+            "https://www.mp4moviez.locker/c60789/unicorn-academy:-secrets-revealed-(2026)-season-1-hindi-dubbed-complete-series.html",
+        ])
+
     def test_slug_from(self):
         self.assertEqual(
             mm.slug_from(POST_URL),
             "marshals-(2026)-season-2-(episode-2)-hindi-dubbed-tv-series")
         self.assertEqual(mm.slug_from("https://www.mp4moviez.locker/352/latest-x.html"), "")
         self.assertEqual(mm.slug_from(""), "")
+        self.assertEqual(
+            mm.slug_from("https://www.mp4moviez.locker/c60806/marvels-the-punisher:-one-last-kill-(2026)-seaon-1-(episode-13)-hindi-dubbed-series.html"),
+            "marvels-the-punisher:-one-last-kill-(2026)-seaon-1-(episode-13)-hindi-dubbed-series")
 
     def test_clean_page_title(self):
         self.assertEqual(
@@ -200,6 +248,21 @@ class BuildRecordTests(unittest.TestCase):
             "Marshals (2026)", "XXX Marshals (2026)"), HD_HTML, HD_URL)
         assert record is not None
         self.assertEqual(record["is_18_plus"], 1)
+
+    def test_full_width_18_plus_title_flagged(self):
+        # Phase C merge blocker (2026-12-10): 1,280 of the 2,183
+        # newly-queued posts carry the site's (18＋) marker with a
+        # FULL-WIDTH plus (U+FF0B), which the old ADULT_RE missed (77 of
+        # 2,183 flagged). The full-width marker must flag exactly like
+        # ASCII (18+).
+        record = mm.build_record(POST_URL, POST_HTML.replace(
+            "Marshals (2026)", "(18＋) Marshals (2026)"), HD_HTML, HD_URL)
+        assert record is not None
+        self.assertEqual(record["is_18_plus"], 1)
+        record_ascii = mm.build_record(POST_URL, POST_HTML.replace(
+            "Marshals (2026)", "(18+) Marshals (2026)"), HD_HTML, HD_URL)
+        assert record_ascii is not None
+        self.assertEqual(record_ascii["is_18_plus"], 1)
 
     def test_no_title_returns_none(self):
         self.assertIsNone(mm.build_record(POST_URL, "<html></html>", HD_HTML, HD_URL))

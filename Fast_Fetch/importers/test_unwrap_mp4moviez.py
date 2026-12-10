@@ -82,7 +82,11 @@ class ChainHandler(_CountingHandler):
             dl_id = query.get("id", [""])[0]
             q = query.get("q", [""])[0]
             title = query.get("title", [""])[0]
-            loc = (f"/download/{dl_id}/{title}--{q}p-[Orgmovies].mp4"
+            # A real server percent-encodes non-ASCII in the redirect
+            # Location; ASCII titles pass through unchanged.
+            safe_title = urllib.parse.quote(
+                title, safe="/:@!$&'()*+,;=~[]()-._")
+            loc = (f"/download/{dl_id}/{safe_title}--{q}p-[Orgmovies].mp4"
                    f"?e=testexpiry&st=testsignature")
             self.send_response(302)
             self.send_header("Location", loc)
@@ -200,6 +204,15 @@ class ParseTests(unittest.TestCase):
         self.assertTrue(um.is_mp4moviez_dl_url(
             f"https://www.mp4moviez11.org/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"))
 
+    def test_live_software_host_accepted(self):
+        # Live base moved .mobi -> .software on 2026-12-10 (301, verified
+        # from Frankfurt); new harvests store dl.php hrefs on .software,
+        # which the allowlist must accept or play-time resolve refuses them.
+        self.assertTrue(um.is_mp4moviez_dl_url(
+            f"https://www.mp4moviez.software/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"))
+        self.assertTrue(um.is_mp4moviez_dl_url(
+            f"https://mp4moviez.software/dl.php?id={DL_ID}&q={DL_Q}&title={DL_TITLE}"))
+
     def test_missing_id_or_quality_rejected(self):
         base = "https://www.mp4moviez.computer/dl.php"
         self.assertIsNone(um.parse_dl_url(f"{base}?q=480&title=x"))
@@ -254,6 +267,24 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(row["source_name"], "mp4moviez 480p download")
         # Signed fastxmp4 params (e/st) of unmeasured expiry: temporary.
         self.assertEqual(row["is_temporary"], 1)
+
+    def test_raw_unicode_title_resolves(self):
+        # Stored dl.php hrefs carry the page title verbatim; titles carry
+        # non-ASCII (full-width ＋). urllib encodes Request URLs as ASCII
+        # and raises UnicodeEncodeError on them — the resolver must quote
+        # before fetching instead of swallowing the link as dead.
+        base = SERVERS["chain"][1]
+        raw_title = "(18＋)-lipas-oras-(2026)"
+        url = f"{base}/dl.php?id={DL_ID}&q={DL_Q}&title={raw_title}"
+        resolved = um.resolve_mp4moviez_dl(url)
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["content_type"], "video/mp4")
+        # The request the server saw was percent-encoded, never raw Unicode.
+        seen = [p for p in ChainHandler.requests_seen
+                if p.startswith("/dl.php")]
+        self.assertTrue(seen)
+        self.assertTrue(all(ord(ch) < 128 for ch in seen[0]))
+        self.assertIn("%EF%BC%8B", seen[0])
 
     def test_dead_dl_returns_empty(self):
         base = SERVERS["dead"][1]

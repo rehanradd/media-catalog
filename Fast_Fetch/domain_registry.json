@@ -1,29 +1,18 @@
 {
-  "version": "2.0",
-  "updated_at": "2026-12-09T02:05:00Z",
   "sites": {
     "10xflix": {
       "active_base_url": "https://10xflix.beer/m",
-      "last_verified": "2026-11-23T01:05:00Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://10xflix.beer/m",
         "https://10xflix.beer",
         "https://10xflix.asia",
         "https://10xflix.bond"
       ],
-      "slug_variants": [
-        "10xflix"
-      ],
-      "tld_history": [
-        "asia",
-        "hair",
-        "bond",
-        "help",
-        "beer"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE (root robots 200, sitemap lists 10xflix.buzz URLs); check base URL on apply",
       "rotation_history": [
         {
           "domain": "https://10xflix.hair",
@@ -39,32 +28,84 @@
           "seen_from": "2026-11-23"
         }
       ],
-      "last_checked": "2026-11-23T01:05:00Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
       "site_name": "10xflix",
-      "notes": "WP install moved under /m/ on 10xflix.beer (root is a splash gate; /wp-json 404s at root, live at /m/wp-json/wp/v2/posts, X-WP-Total 17718 on 2026-11-23). 10xflix.asia 301s to 10xflix.beer. Verified live from Oracle VM egress 2026-11-23."
+      "slug_variants": [
+        "10xflix"
+      ],
+      "status": "active",
+      "tld_history": [
+        "asia",
+        "hair",
+        "bond",
+        "help",
+        "beer"
+      ],
+      "verified_by": "sitemap"
+    },
+    "4khdhub": {
+      "active_base_url": "https://4khdhub.one",
+      "api_type": "homepage",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "~8,000 titles (last page 422 x ~19); no robots/sitemap/WP-JSON/llms (all 404) - harvest via homepage pagination + post pages; all download buttons -> greenmotors.club chain (KNOWN -> HubCloud -> R2); 4K/2160p-first catalog; TMDb posters; trailer marker",
+      "rotation_history": [
+        {
+          "domain": "https://4khdhub.one",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "4khdhub",
+      "slug_variants": [
+        "4khdhub"
+      ],
+      "status": "active",
+      "tld_history": [
+        "one"
+      ],
+      "verified_by": "homepage"
+    },
+    "5movierulz": {
+      "active_base_url": "https://www.5movierulz.hospital",
+      "api_type": "year_shelves",
+      "known_mirrors": [
+        "https://www.5movierulz.hospital"
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "notes": ".green 301s to .hospital (verified 2026-12-09, Frankfurt); .hospital answers 200. No sitemap (404), WP REST closed (404) \u2014 enumeration is /year/<YYYY>[/page/<N>] shelves. The importer resolves this base via get_active_base_url, so the next rotation does not silently kill the harvest.",
+      "rotation_history": [
+        {
+          "domain": "https://www.5movierulz.green",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://www.5movierulz.hospital",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "site_name": "5movierulz",
+      "slug_variants": [
+        "5movierulz"
+      ],
+      "status": "live",
+      "tld_history": [
+        "green",
+        "hospital"
+      ],
+      "verified_by": "http_200"
     },
     "7starhd": {
       "active_base_url": "https://7starhd.domains",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://7starhd.domains",
         "https://7starhd.surgery",
         "https://7starhd.dentist"
       ],
-      "slug_variants": [
-        "7starhd"
-      ],
-      "tld_history": [
-        "surgery",
-        "dentist",
-        "rich",
-        "talk",
-        "domains"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
       "rotation_history": [
         {
           "domain": "https://7starhd.dentist",
@@ -80,33 +121,31 @@
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
-      "api_endpoint": "/wp-json/wp/v2/posts"
+      "slug_variants": [
+        "7starhd"
+      ],
+      "status": "active",
+      "tld_history": [
+        "surgery",
+        "dentist",
+        "rich",
+        "talk",
+        "domains"
+      ],
+      "verified_by": "wp-json"
     },
     "9xmovies": {
       "active_base_url": "https://9xmovie.deal",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://9xmovie.deal",
         "https://9xmovie.cologne",
         "https://9xmovie.camera",
         "https://9xmovie.bayern"
       ],
-      "slug_variants": [
-        "9xmovie",
-        "9xmovies"
-      ],
-      "tld_history": [
-        "cologne",
-        "camera",
-        "bayern",
-        "click",
-        "photo",
-        "deal"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
       "rotation_history": [
         {
           "domain": "https://9xmovie.bayern",
@@ -127,13 +166,94 @@
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
-      "api_endpoint": "/wp-json/wp/v2/posts"
+      "slug_variants": [
+        "9xmovie",
+        "9xmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "cologne",
+        "camera",
+        "bayern",
+        "click",
+        "photo",
+        "deal"
+      ],
+      "verified_by": "wp-json"
+    },
+    "animahd": {
+      "active_base_url": "https://animahd.com",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "239 posts (WP-JSON = sitemap exact); sec_route signed links -> player -> Workers mp4 (per-session token, verified Range 206); gdrive_tracks subtitles; AniList + MyAnimeList links per title (external IDs for enrichment)",
+      "rotation_history": [
+        {
+          "domain": "https://animahd.com",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "animahd",
+      "slug_variants": [
+        "animahd"
+      ],
+      "status": "active",
+      "tld_history": [
+        "com"
+      ],
+      "verified_by": "wp-json"
+    },
+    "animeworld": {
+      "active_base_url": "https://animeworld.live",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://animeworld.live"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE, guide-only, no downloads. WP-JSON 895 posts; llms.txt 905 links with synopsis",
+      "rotation_history": [],
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "animeworld"
+      ],
+      "status": "active",
+      "tld_history": [
+        "live"
+      ],
+      "verified_by": "wp-json"
+    },
+    "archive.org": {
+      "active_base_url": "https://archive.org",
+      "api_endpoint": "/metadata/<id> + /advancedsearch.php + /download/<id>/<file>",
+      "api_type": "json_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "PUBLIC DOMAIN / LEGAL - the only fully-legal source; direct files (Range 206 verified); metadata API returns the full file list per item; expansion beyond the 19 captured posts is a catalogue call, not a count",
+      "rotation_history": [
+        {
+          "domain": "https://archive.org",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "archive.org",
+      "slug_variants": [
+        "archive.org"
+      ],
+      "status": "active",
+      "tld_history": [
+        "org"
+      ],
+      "verified_by": "api"
     },
     "bolly4u": {
       "active_base_url": "https://bolly4u.fly",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://bolly4u.fly",
         "https://bolly4u.moda",
@@ -141,19 +261,8 @@
         "https://bolly4u.lol",
         "https://bolly4uv.com"
       ],
-      "slug_variants": [
-        "bolly4u",
-        "bolly4uv"
-      ],
-      "tld_history": [
-        "lol",
-        "com",
-        "org",
-        "click",
-        "fly"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
       "rotation_history": [
         {
           "domain": "https://bolly4uv.com",
@@ -177,36 +286,252 @@
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "site_name": "bolly4u"
+      "site_name": "bolly4u",
+      "slug_variants": [
+        "bolly4u",
+        "bolly4uv"
+      ],
+      "status": "active",
+      "tld_history": [
+        "lol",
+        "com",
+        "org",
+        "click",
+        "fly"
+      ],
+      "verified_by": "wp-json"
+    },
+    "bollyflix": {
+      "active_base_url": "https://bollyflix3.asia",
+      "api_endpoint": "/movie/",
+      "api_type": "nextjs_listing",
+      "known_mirrors": [
+        "https://bollyflix3.asia",
+        "https://thebollyflix.io.in",
+        "https://thebollyflix.gen.in"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: live base is bollyflix3.asia (registry base thebollyflix.io.in is CF-403). Add bollyflix3.asia to known_mirrors. /download/<slug> -> bfdl ?v=0 / ?v=1 (verified); /api/ is NOT a hidden API (4 guessed subpaths 404, zero /api/ strings in 570 KB of JS - do not chase); search is client-side only (needs JS/RSC render)",
+      "rotation_history": [
+        {
+          "domain": "https://thebollyflix.gen.in",
+          "seen_until": "2026-11-21"
+        },
+        {
+          "domain": "https://thebollyflix.io.in",
+          "seen_from": "2026-11-21",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://bollyflix3.asia",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "site_name": "bollyflix",
+      "slug_variants": [
+        "bollyflix",
+        "thebollyflix"
+      ],
+      "status": "live",
+      "tld_history": [
+        "gen.in",
+        "io.in",
+        "bollyflix3.asia"
+      ],
+      "verified_by": "http_200"
+    },
+    "castle": {
+      "active_base_url": "https://www.bulwik.com",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [
+        "https://www.bulwik.com"
+      ],
+      "last_checked": "2026-11-09T20:20:00Z",
+      "last_verified": "2026-11-09T20:20:00Z",
+      "notes": "Site brand is Castle; domain is bulwik.com. Signed tlnob .m3u8 (~3h expiry) re-extracted per press by unwrap_castle; series need JS episode loading (movies only in batch 1).",
+      "slug_variants": [
+        "castle",
+        "bulwik"
+      ],
+      "status": "active",
+      "tld_history": [
+        "com"
+      ],
+      "verified_by": "sitemap"
     },
     "desicinemas": {
       "active_base_url": "https://www.desicinemas.pk",
-      "last_verified": "2026-11-08T09:46:28Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
       "known_mirrors": [
         "https://www.desicinemas.pk"
       ],
+      "last_checked": "2026-11-08T09:46:28Z",
+      "last_verified": "2026-11-08T09:46:28Z",
+      "notes": "desicinemas.tv hijacked (koi5000sultan.com), desicinemas.chat dead \u2014 both dropped 2026-11-08.",
+      "rotation_history": [],
+      "sitemap_endpoint": "/sitemap_index.xml",
       "slug_variants": [
         "desicinemas"
       ],
+      "status": "active",
       "tld_history": [
         "pk",
         "tv",
         "chat"
       ],
-      "api_type": "xml_sitemap",
+      "verified_by": "sitemap"
+    },
+    "desiserials": {
+      "active_base_url": "https://desiserials.watch",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "4,727 posts (WP-JSON X-WP-Total); merged catalog holds 30 category pages and ZERO episode posts - this is a fresh enumeration, not a refresh; episode posts -> upbolt/vkspeed iframes (set varies per episode); daily episode posts; Bigg Boss / reality shows",
+      "rotation_history": [
+        {
+          "domain": "https://desiserials.watch",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "desiserials",
+      "slug_variants": [
+        "desiserials"
+      ],
       "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-08T09:46:28Z",
-      "sitemap_endpoint": "/sitemap_index.xml",
-      "notes": "desicinemas.tv hijacked (koi5000sultan.com), desicinemas.chat dead \u2014 both dropped 2026-11-08."
+      "tld_history": [
+        "watch"
+      ],
+      "verified_by": "wp-json"
+    },
+    "dramacool": {
+      "active_base_url": "https://dramacool.li/",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "719 posts (WP-JSON; series CPT is additional - series-sitemap1 alone has 201 URLs); series CPT sitemaps are a new enumeration route; player HLS still needs browser confirm (assignment B5); watch-only site, no download links",
+      "rotation_history": [
+        {
+          "domain": "https://dramacool.li/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "dramacool",
+      "slug_variants": [
+        "dramacool"
+      ],
+      "status": "active",
+      "tld_history": [
+        "li"
+      ],
+      "verified_by": "wp-json"
+    },
+    "dramadog": {
+      "active_base_url": "https://dramadog.app",
+      "api_endpoint": "/api/suggest",
+      "api_type": "json_api",
+      "known_mirrors": [
+        "https://dramadog.app"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE behind CF. /api/eps + /api/suggest + /search (CF-free, plain curl) + /px/ relay (P0 - GET /px/<host>/<path>, no auth, proven 3/3) + sitemap; 27,267 series per llms.txt",
+      "site_name": "dramadog",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "dramadog"
+      ],
+      "status": "active",
+      "tld_history": [
+        "app"
+      ],
+      "verified_by": "api"
+    },
+    "eonmovies": {
+      "active_base_url": "https://new4.eonmovies.click",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "2,885 titles (sitemap locs); download links are JS-built (no href in static HTML) - resolution path is dotflix worker /api/generate-link + Gofile/Pixeldrain (from AirFlix provider JS, not a live trace); codec labels AV1/HEVC per quality; QuickSearch endpoint exists",
+      "prefixes": [
+        "new4"
+      ],
+      "rotation_history": [
+        {
+          "domain": "https://new4.eonmovies.click",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "eonmovies",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "eonmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "click"
+      ],
+      "verified_by": "sitemap"
+    },
+    "filmyhit": {
+      "active_base_url": "https://filmyhit.mobile/",
+      "api_type": "homepage",
+      "known_mirrors": [
+        "https://filmyhit.com/"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "HEALTH CAVEAT: media backend still 502 as of 06:55 PKT (playlist regenerates 200, .ts segments + mp4 502) - do not build playback until it clears or browser assignment B5 proves browser-only filtering; 22,547 URLs in sitemap (we hold 935); richest metadata (Wikidata cast links with photos + IMDb ratings); /download.php, /start-download.php, /watch-hls-segment.php are live parameter/flow-gated endpoints",
+      "rotation_history": [
+        {
+          "domain": "https://filmyhit.mobile/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "filmyhit",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "filmyhit"
+      ],
+      "status": "active",
+      "tld_history": [
+        "mobile",
+        "com"
+      ],
+      "verified_by": "sitemap"
+    },
+    "filmywap": {
+      "active_base_url": "https://filmywap.site",
+      "api_endpoint": "/api/stream?slug=&se=&ep= (+ /api/stream/proxy)",
+      "api_type": "json_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "2,886 URLs in sitemap (we hold 62); full JSON API re-verified live (4 qualities + multi-language .srt captions); enumerate from /llms-full.txt (344 movie links, one file) + sitemap; files 429 from datacenter egress - needs browser proof or residential/phone egress; Adult Animation (17) + BL Story (20) collections need adult/genre review",
+      "rotation_history": [
+        {
+          "domain": "https://filmywap.site",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "filmywap",
+      "slug_variants": [
+        "filmywap"
+      ],
+      "status": "active",
+      "tld_history": [
+        "site"
+      ],
+      "verified_by": "api"
     },
     "filmyzilla": {
       "active_base_url": "https://www.filmyzilla95.com",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
       "known_mirrors": [
         "https://www.filmyzilla95.com",
         "https://www.filmyzilla89.com",
@@ -217,24 +542,17 @@
         "https://www.filmyzilla75.com",
         "https://www.filmyzilla74.com"
       ],
-      "slug_variants": [
-        "filmyzilla",
-        "thefilmyzilla"
-      ],
-      "tld_history": [
-        "in",
-        "com"
-      ],
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
+      "notes": "filmyzilla75/74 301 to filmyzilla80; thefilmyzilla.in redirects to HQ (filmyzillahq.in, second live shape).",
       "numeric_pattern": {
-        "stem": "filmyzilla",
-        "tld": "com",
         "range": [
           70,
           95
-        ]
+        ],
+        "stem": "filmyzilla",
+        "tld": "com"
       },
-      "api_type": "xml_sitemap",
-      "status": "active",
       "rotation_history": [
         {
           "domain": "https://thefilmyzilla.in",
@@ -250,15 +568,71 @@
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
+      "site_name": "filmyzilla",
       "sitemap_endpoint": "/sitemap.xml",
-      "notes": "filmyzilla75/74 301 to filmyzilla80; thefilmyzilla.in redirects to HQ (filmyzillahq.in, second live shape).",
-      "site_name": "filmyzilla"
+      "slug_variants": [
+        "filmyzilla",
+        "thefilmyzilla"
+      ],
+      "status": "active",
+      "tld_history": [
+        "in",
+        "com"
+      ],
+      "verified_by": "sitemap"
+    },
+    "gokuhd": {
+      "active_base_url": "https://gokuhd.my",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "413 posts (WP-JSON X-WP-Total); Hindi-dubbed anime focus (our thinnest niche); post -> nexdrive.beer/genxfm -> fastdl (G-Drive), vcloud, FilePress, GDTot, dgdrive (ALL known hosts - zero new-resolver work)",
+      "rotation_history": [
+        {
+          "domain": "https://gokuhd.my",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "gokuhd",
+      "slug_variants": [
+        "gokuhd"
+      ],
+      "status": "active",
+      "tld_history": [
+        "my"
+      ],
+      "verified_by": "wp-json"
+    },
+    "harpalgeo": {
+      "active_base_url": "https://www.harpalgeo.tv",
+      "api_type": "homepage",
+      "known_mirrors": [
+        "https://www.harpalgeo.tv",
+        "https://harpalgeo.tv"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE. AMP route -> 5centscdn HLS proven (Nashtar Ep26, 720p/480p/240p, no token/expiry); google sitemaps live (500 programs + 465 detail pages); news:publication_date per program/episode; actor names in news:keywords",
+      "rotation_history": [],
+      "site_name": "harpalgeo",
+      "slug_variants": [
+        "harpalgeo"
+      ],
+      "status": "active",
+      "tld_history": [
+        "tv"
+      ],
+      "verified_by": "api"
     },
     "hdhub4u": {
       "active_base_url": "https://new16.hdhub4u.cl",
-      "last_verified": "2026-11-23T00:00:00Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
+      "github_keys": {
+        "phisher": "hdhub4u",
+        "saurabh": "hdhub4u"
+      },
       "known_mirrors": [
         "https://new16.hdhub4u.cl",
         "https://new15.hdhub4u.cl",
@@ -266,36 +640,20 @@
         "https://new11.hdhub4u.cl",
         "https://hdhub4us.co.in",
         "https://hdhub4u.fr",
-        "https://new16.hdhub4u.cl"
+        "https://new16.hdhub4u.cl",
+        "https://hdhub4u.bi"
       ],
-      "github_keys": {
-        "saurabh": "hdhub4u",
-        "phisher": "hdhub4u"
-      },
-      "slug_variants": [
-        "hdhub4u"
-      ],
-      "tld_history": [
-        "cl",
-        "fans",
-        "free",
-        "frl",
-        "ltd",
-        "xyz",
-        "link",
-        "cc",
-        "in"
-      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: canonical domain is hdhub4u.bi (mirror drift - registry base is new17.hdhub4u.cl, sitemap lives on new17). Add hdhub4u.bi to known_mirrors. Live Typesense search API (search.pingora.fyi, keyless, CF-gated headlessly) - pending browser proof before building",
       "numeric_pattern": {
-        "prefix": "new",
         "host": "hdhub4u.cl",
+        "prefix": "new",
         "range": [
           1,
           20
         ]
       },
-      "api_type": "xml_sitemap",
-      "status": "active",
       "rotation_history": [
         {
           "domain": "https://new8.hdhub4u.cl",
@@ -316,15 +674,28 @@
           "seen_from": "2026-11-23"
         }
       ],
-      "last_checked": "2026-11-23T00:00:00Z",
+      "site_name": "hdhub4u",
       "sitemap_endpoint": "/sitemap.xml",
-      "notes": "hdhub4u.fans is a landing page, new3/new2.hdhub4u.free dead \u2014 dropped. hdhub4us.co.in is a live variant (user-found 2026-11-08). new15 current since 2026-11-20 (new12 301s to new15; tracker h4.suncdn.org/host/ agrees new15; hdhub4u.fr is a landing page, not the content base). Live domain moved new15 \u2192 new16.hdhub4u.cl (site-API hunt 2026-11-23); REST disabled for guests (403 rest_disabled); sitemap + HTML only, plus /slider/data/ featured-titles feed.",
-      "site_name": "hdhub4u"
+      "slug_variants": [
+        "hdhub4u"
+      ],
+      "status": "active",
+      "tld_history": [
+        "cl",
+        "fans",
+        "free",
+        "frl",
+        "ltd",
+        "xyz",
+        "link",
+        "cc",
+        "in"
+      ],
+      "verified_by": "sitemap"
     },
     "hdtvb": {
       "active_base_url": "https://hdhed.com",
-      "last_verified": "2026-12-09T07:45:00Z",
-      "verified_by": "hdhed-probe",
+      "api_type": "xml_sitemap",
       "known_mirrors": [
         "https://hdhed.com",
         "https://hdri.pro",
@@ -334,20 +705,9 @@
         "https://hdtvb.net",
         "https://hdutv.com"
       ],
-      "slug_variants": [
-        "hdtvb",
-        "hdutv",
-        "hdboss",
-        "hdhubs"
-      ],
-      "tld_history": [
-        "net",
-        "com",
-        "in",
-        "pro"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: base was https://hdri.pro - hdri.pro has NO robots/sitemap at all (homepage fallback for every path). The real site is hdhed.com (DLE, not WordPress): real robots + 5,909-URL sitemap + working POST search (do=search&subaction=search&story=<q>) + real RSS feed",
       "rotation_history": [
         {
           "domain": "https://hdutv.com",
@@ -373,31 +733,143 @@
           "seen_from": "2026-12-09"
         }
       ],
-      "last_checked": "2026-12-09T07:45:00Z",
+      "site_name": "hdtvb",
       "sitemap_endpoint": "/sitemap.xml",
-      "site_name": "hdtvb"
+      "slug_variants": [
+        "hdtvb",
+        "hdutv",
+        "hdboss",
+        "hdhubs"
+      ],
+      "status": "active",
+      "tld_history": [
+        "net",
+        "com",
+        "in",
+        "pro"
+      ],
+      "verified_by": "sitemap"
+    },
+    "hindianimeszone": {
+      "active_base_url": "https://hindianimeszone.com",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://hindianimeszone.com"
+      ],
+      "last_checked": "2026-11-21T16:00:00Z",
+      "last_verified": "2026-11-21T16:00:00Z",
+      "notes": "WordPress; post list via the open WP REST route. wp-json 200 (10.7 KB for 1 post) 2026-11-21; root 200, 795 KB.",
+      "rotation_history": [],
+      "slug_variants": [
+        "hindianimeszone"
+      ],
+      "status": "active",
+      "tld_history": [
+        "com"
+      ],
+      "verified_by": "wp-json"
+    },
+    "hindidubbedmovies": {
+      "active_base_url": "https://hindidubbedmovies.pk",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [
+        "https://hindidubbedmovies.pk"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "WP-JSON is content-empty - the sitemap is the route (1,963 movies + 221 series exact)",
+      "rotation_history": [],
+      "sitemap_endpoint": "/wp-sitemap-posts-movies-1.xml",
+      "slug_variants": [
+        "hindidubbedmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "pk"
+      ],
+      "verified_by": "sitemap"
+    },
+    "hindilinks4u": {
+      "active_base_url": "https://www.hindilinks4u.zip",
+      "api_endpoint": "/?rest_route=/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://www.hindilinks4u.zip",
+        "https://hindilinks4u.pink"
+      ],
+      "last_checked": "2026-11-23T00:00:00Z",
+      "last_verified": "2026-11-23T00:00:00Z",
+      "notes": ".pink is behind Cloudflare JS challenge; .zip serves plain HTML. WP REST works only via ?rest_route= (pretty /wp-json/wp/v2/* 404s); 32,273 posts (site-API hunt 2026-11-23).",
+      "rotation_history": [],
+      "site_name": "hindilinks4u",
+      "slug_variants": [
+        "hindilinks4u"
+      ],
+      "status": "active",
+      "tld_history": [
+        "zip",
+        "pink"
+      ],
+      "verified_by": "wp-json"
+    },
+    "javmost": {
+      "active_base_url": "https://www.javmost.ws",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [
+        "https://www.javmost.ws",
+        "https://javmost.ws"
+      ],
+      "last_checked": "2026-11-11T21:40:00Z",
+      "last_verified": "2026-11-11T21:40:00Z",
+      "notes": "18+ adult JAV catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-11). NOT Cloudflare-walled: homepage + video pages 200 from curl and a real browser (MissAV .live/.ws and SupJav are walled even there). Sitemap index has 34 movies-sitemapN.xml files (~10,000 videos each); each <url> carries a real poster (image:loc). Video pages carry og:title/poster, keywords (quoted real title + actress + genres) and JSON-LD uploadDate. The player is JS-loaded (voe.sx embed); no direct m3u8/mp4 in the page \u2014 Phase C crack task, bridge-only unverified source.",
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "javmost"
+      ],
+      "status": "active",
+      "tld_history": [
+        "ws"
+      ],
+      "verified_by": "sitemap"
+    },
+    "joya9tv": {
+      "active_base_url": "https://joya9tv1.com",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "11,345 movies (57 movie-sitemaps counted); ADULT-FILTER: site is adult-mixed (Ullu/Vivamax/XXX titles on trending) - harvest mainstream titles only, never publish adult titles; post -> /links/<id>/ -> joya9links.com/view -> mirror list (gdxfiles, gdflix, FilePress, multicloudlinks, fpgo); Bengali/Hindi coverage; network/OTT tags in titles",
+      "rotation_history": [
+        {
+          "domain": "https://joya9tv1.com",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "joya9tv",
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "joya9tv"
+      ],
+      "status": "active",
+      "tld_history": [
+        "com"
+      ],
+      "verified_by": "sitemap"
     },
     "katmoviehd": {
       "active_base_url": "https://katmoviehd.mom",
-      "last_verified": "2026-11-23T00:15:00Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://katmoviehd.mom",
         "https://new.katmoviehd.top",
         "https://katmovieshd.net",
         "https://katmoviehd.top"
       ],
-      "slug_variants": [
-        "katmoviehd",
-        "katmovieshd"
-      ],
-      "tld_history": [
-        "top",
-        "net",
-        "fans"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-11-23T00:15:00Z",
+      "last_verified": "2026-11-23T00:15:00Z",
+      "notes": "WordPress, not SvelteKit \u2014 /__data.json 404s (site-API hunt 2026-11-23); WP REST live, 9,428 posts.",
       "rotation_history": [
         {
           "domain": "https://new.katmoviehd.top",
@@ -408,29 +880,313 @@
           "seen_from": "2026-11-08T09:47:23Z"
         }
       ],
-      "last_checked": "2026-11-23T00:15:00Z",
+      "site_name": "katmoviehd",
+      "slug_variants": [
+        "katmoviehd",
+        "katmovieshd"
+      ],
+      "status": "active",
+      "tld_history": [
+        "top",
+        "net",
+        "fans"
+      ],
+      "verified_by": "wp-json"
+    },
+    "kisskh": {
+      "active_base_url": "https://kisskh.asia/",
+      "api_type": "homepage",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "755 posts (WP-JSON X-WP-Total; use WP-JSON for enumeration); page-embedded mp4+vtt; prefer rumble.cloud URLs, hlscdn.vip needs Referer; DROP stored imostatic URLs (404, 0 in live pages); direct mp4s + 11-language subtitles; dramas-only scope + adult-title review",
+      "rotation_history": [
+        {
+          "domain": "https://kisskh.asia/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "kisskh",
+      "slug_variants": [
+        "kisskh"
+      ],
+      "status": "active",
+      "tld_history": [
+        "asia"
+      ],
+      "verified_by": "homepage"
+    },
+    "kuttymovies": {
+      "active_base_url": "https://kuttymovies.wiki",
       "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "WordPress, not SvelteKit \u2014 /__data.json 404s (site-API hunt 2026-11-23); WP REST live, 9,428 posts.",
-      "site_name": "katmoviehd"
+      "api_type": "wp_rest_api",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "1,808 posts (WP-JSON X-WP-Total; we hold 38); posts -> linkshub.website bridge (9 servers: frdl, katfile, luluvdo, megaup, mixdrop, send.now, vikingfile, vinovo, voe); megaup direct-mkv needs fresh-hop recheck",
+      "rotation_history": [
+        {
+          "domain": "https://kuttymovies.wiki",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "kuttymovies",
+      "slug_variants": [
+        "kuttymovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "wiki"
+      ],
+      "verified_by": "wp-json"
+    },
+    "levidia": {
+      "active_base_url": "https://beta.levidia.ch/",
+      "api_type": "homepage",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CAVEAT: playable only via a browser click in-session (go.php tokens are single-use/session-bound) - registry entry is for crawl/discovery only, do not build a headless resolver; custom PHP site (movie.php / tv-episode.php / go.php); IMDb links + ratings + cast per title",
+      "prefixes": [
+        "beta"
+      ],
+      "rotation_history": [
+        {
+          "domain": "https://beta.levidia.ch/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "levidia",
+      "slug_variants": [
+        "levidia"
+      ],
+      "status": "active",
+      "tld_history": [
+        "ch"
+      ],
+      "verified_by": "homepage"
+    },
+    "megacartoons": {
+      "active_base_url": "https://www.megacartoons.net",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://megacartoons.net",
+        "https://www.megacartoons.net"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE. WP-JSON 2,823 posts; direct MP4s",
+      "slug_variants": [
+        "megacartoons"
+      ],
+      "status": "active",
+      "tld_history": [
+        "net"
+      ],
+      "verified_by": "wp-json"
+    },
+    "missav": {
+      "active_base_url": "https://missav.ws",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [
+        "https://missav.ws",
+        "https://missav.live",
+        "https://missav.com"
+      ],
+      "last_checked": "2026-11-11T14:35:00Z",
+      "last_verified": "2026-11-11T14:35:00Z",
+      "notes": "18+ adult JAV catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-11). Video pages are Cloudflare-walled (HTML 403); enumeration via sitemap only (559 sub-sitemaps, sitemap_items_1..520). The m3u8 lives in obfuscated JS on the video page \u2014 Phase C crack task, not extracted here.",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "missav"
+      ],
+      "status": "active",
+      "tld_history": [
+        "ws",
+        "live",
+        "com"
+      ],
+      "verified_by": "sitemap"
+    },
+    "moviehax": {
+      "active_base_url": "https://moviehax.run",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [
+        "https://moviehax.run"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "Dooplay doo_player_ajax (POST /wp-admin/admin-ajax.php, no nonce) -> playmogo + Byse embeds; linksddr gone from current posts; Doodstream is a dead label on this site",
+      "rotation_history": [],
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "moviehax"
+      ],
+      "status": "active",
+      "tld_history": [
+        "run"
+      ],
+      "verified_by": "sitemap"
+    },
+    "movienestbd": {
+      "active_base_url": "https://movienestbd.best",
+      "api_endpoint": "/api/v1/search?q=&page= + /api/v1/movie/<slug>",
+      "api_type": "json_api",
+      "known_mirrors": [
+        "https://movienestbd.best"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: status was 'down' - site is LIVE (API 200, pages 200, content dated 2026-12-09). Full no-auth JSON API: search count 16,689 (18/page, 24 fields incl. is_adult, quality, rating, casts, director); detail with per-quality + per-episode links + available_seasons; 2 NEW hosts embed.jiofiles.pics (movies) / player.jiofiles.pics (series) - file NOT cracked yet, needs browser pass; sitemap covers only ~25% (4,199 of 16,689) - use the search API for enumeration, not the sitemap",
+      "rotation_history": [],
+      "site_name": "movienestbd",
+      "slug_variants": [
+        "movienestbd"
+      ],
+      "status": "active",
+      "tld_history": [
+        "best"
+      ],
+      "verified_by": "api"
+    },
+    "movies4u": {
+      "active_base_url": "https://movies4u.fly",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://movies4u.tc"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "10,993 posts (WP-JSON X-WP-Total); one known bridge per post: mdrive.sbs/mdisk -> fastdl/filebee/vcloud/vegadrive/hubcloud/gdflix (all known hosts); IMDb rating + storyline + per-episode markers + file sizes",
+      "rotation_history": [
+        {
+          "domain": "https://movies4u.fly",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "movies4u",
+      "slug_variants": [
+        "movies4u"
+      ],
+      "status": "active",
+      "tld_history": [
+        "tc",
+        "fly"
+      ],
+      "verified_by": "wp-json"
+    },
+    "moviesdrive": {
+      "active_base_url": "https://new4.moviesdrive.cyou",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://new4.moviesdrive.cyou",
+        "https://new3.moviesdrive.cyou",
+        "https://new2.moviesdrive.cyou",
+        "https://new1.moviesdrive.cyou",
+        "https://moviesdrives.cfd",
+        "https://moviesdrives.bid",
+        "https://moviedrive.org",
+        "https://new4.moviesdrive.beer"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CAUTION: base new5 is in a CF redirect loop (new4 loops too) - needs a browser check before any status call; leave status as-is, do not flip to down on the loop alone",
+      "rotation_history": [
+        {
+          "domain": "https://new1.moviesdrive.cyou",
+          "seen_until": "2026-11-10"
+        },
+        {
+          "domain": "https://new2.moviesdrive.cyou",
+          "seen_from": "2026-11-10",
+          "seen_until": "2026-11-12"
+        },
+        {
+          "domain": "https://new3.moviesdrive.cyou",
+          "seen_from": "2026-11-12"
+        }
+      ],
+      "site_name": "moviesdrive",
+      "slug_variants": [
+        "moviesdrive"
+      ],
+      "status": "active",
+      "tld_history": [
+        "cyou",
+        "cfd",
+        "bid",
+        "beer"
+      ],
+      "verified_by": "wp-json"
+    },
+    "moviesflix": {
+      "active_base_url": "https://moviesflix11.com",
+      "api_type": "nextjs_listing",
+      "known_mirrors": [
+        "https://moviesflix11.com"
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "notes": ".casa 301s to moviesflix11.com (verified 2026-12-09); moviesflix11.com answers 200. Next.js behind Cloudflare; no sitemap (404); enumeration is listing-page crawl /?page=N. Download route is the mfdl.store gateway.",
+      "rotation_history": [
+        {
+          "domain": "https://moviesflix.casa",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://moviesflix11.com",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "site_name": "moviesflix",
+      "slug_variants": [
+        "moviesflix"
+      ],
+      "status": "live",
+      "tld_history": [
+        "casa"
+      ],
+      "verified_by": "http_200"
+    },
+    "moviesmod": {
+      "active_base_url": "https://moviesmod.free",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "21,863 posts (22 post-sitemaps counted); llms.txt live (latest posts + sizes + URL in one file); post -> links.modpro.blog bridge -> thenaukriadda.in shortener / urlflix.xyz protector / gdrivepro.xyz redirector (final file one hop short of proven); per-quality sizes in titles; ESubs/MSubs flags; multi-audio labels",
+      "rotation_history": [
+        {
+          "domain": "https://moviesmod.free",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "moviesmod",
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "moviesmod"
+      ],
+      "status": "active",
+      "tld_history": [
+        "free"
+      ],
+      "verified_by": "sitemap"
     },
     "moviezguru": {
       "active_base_url": "https://moviezguru.host",
-      "last_verified": "2026-11-22T05:33:15Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://moviezguru.host",
         "https://moviezguru.technology",
         "https://moviezguru.guru"
       ],
-      "slug_variants": [
-        "moviezguru"
-      ],
-      "tld_history": [
-        "technology",
-        "guru"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-11-22T05:33:15Z",
+      "last_verified": "2026-11-22T05:33:15Z",
+      "notes": "moviezguru.guru redirects to .technology.",
       "rotation_history": [
         {
           "domain": "https://moviezguru.guru",
@@ -441,65 +1197,153 @@
           "seen_from": "2026-11-08"
         }
       ],
-      "last_checked": "2026-11-22T05:33:15Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "moviezguru.guru redirects to .technology.",
-      "site_name": "moviezguru"
+      "site_name": "moviezguru",
+      "slug_variants": [
+        "moviezguru"
+      ],
+      "status": "active",
+      "tld_history": [
+        "technology",
+        "guru"
+      ],
+      "verified_by": "wp-json"
+    },
+    "moviezwap": {
+      "active_base_url": "https://www.moviezwap.tours/",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "500 titles (single sitemap, may cap); ONLY direct-file host in this batch: post -> /dwload.php?file=<id> -> /download.php?file=<id> -> direct .mp4 on moviezzwaphd.xyz with signed expiring params - resolve at play time, never store; Tamil + Telugu coverage (our weakest languages); cast field; ORG audio labels",
+      "rotation_history": [
+        {
+          "domain": "https://www.moviezwap.tours/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "moviezwap",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "moviezwap"
+      ],
+      "status": "active",
+      "tld_history": [
+        "tours"
+      ],
+      "verified_by": "sitemap"
+    },
+    "mp4moviez": {
+      "active_base_url": "https://www.mp4moviez.software/",
+      "api_type": "homepage",
+      "known_mirrors": [
+        "https://www.mp4moviez.deal/",
+        "https://www.mp4moviez11.org/"
+      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "32,966 URLs in sitemap (vs 4,125 posts held - 8x what we captured); sitemap lives on mp4moviez.si / mp4moviez.locker (alias domains, 301 to .software; live base moved .mobi->.software 2026-12-10); dl.php -> fastxmp4 direct MP4 240-720p (verified Range 206); 1080p via links4mad is DNS-dead - no working 1080p route until it revives",
+      "rotation_history": [
+        {
+          "domain": "https://www.mp4moviez11.mobi/",
+          "seen_from": "2026-12-09T01:55:00Z"
+        },
+        {
+          "domain": "https://www.mp4moviez.software/",
+          "seen_from": "2026-12-10T00:48:00Z"
+        }
+      ],
+      "site_name": "mp4moviez",
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "mp4moviez"
+      ],
+      "status": "active",
+      "tld_history": [
+        "deal",
+        "mobi",
+        "org",
+        "software"
+      ],
+      "verified_by": "sitemap"
     },
     "multimovies": {
       "active_base_url": "https://m1.multimovies.bar",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
+      "github_keys": {
+        "phisher": "multimovies",
+        "saurabh": "multimovies"
+      },
       "known_mirrors": [
         "https://m1.multimovies.bar",
         "https://m1.multimovies.courses",
         "https://multimovies.garden"
       ],
-      "github_keys": {
-        "saurabh": "multimovies",
-        "phisher": "multimovies"
-      },
-      "slug_variants": [
-        "multimovies"
-      ],
-      "tld_history": [
-        "courses",
-        "garden",
-        "bar"
-      ],
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
       "prefixes": [
         "",
         "m1"
       ],
-      "api_type": "xml_sitemap",
-      "status": "active",
       "rotation_history": [
         {
           "domain": "https://m1.multimovies.bar",
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
-      "sitemap_endpoint": "/sitemap.xml"
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "multimovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "courses",
+        "garden",
+        "bar"
+      ],
+      "verified_by": "sitemap"
+    },
+    "pagalmovies": {
+      "active_base_url": "https://www.pagalmovies.garden",
+      "api_type": "sitemap",
+      "known_mirrors": [
+        "https://www.pagalmovies.garden"
+      ],
+      "last_checked": "2026-12-09T07:00:00Z",
+      "last_verified": "2026-12-09T07:00:00Z",
+      "notes": ".casa 301s to .garden (verified 2026-12-09); .garden answers 200. Earlier base was .fit. Download endpoint requires an on-site Referer.",
+      "rotation_history": [
+        {
+          "domain": "https://www.pagalmovies.casa",
+          "seen_until": "2026-12-09"
+        },
+        {
+          "domain": "https://www.pagalmovies.garden",
+          "seen_from": "2026-12-09"
+        }
+      ],
+      "site_name": "pagalmovies",
+      "slug_variants": [
+        "pagalmovies"
+      ],
+      "status": "live",
+      "tld_history": [
+        "fit",
+        "casa",
+        "garden"
+      ],
+      "verified_by": "http_200"
     },
     "rareanimes": {
       "active_base_url": "https://www.rareanimes.foo",
-      "last_verified": "2026-11-22T05:33:17Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://www.rareanimes.foo",
         "https://www.rareanimes.fans",
         "https://www.rareanimes.mov"
       ],
-      "slug_variants": [
-        "rareanimes"
-      ],
-      "tld_history": [
-        "fans",
-        "mov"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-11-22T05:33:17Z",
+      "last_verified": "2026-11-22T05:33:17Z",
       "rotation_history": [
         {
           "domain": "https://www.rareanimes.mov",
@@ -510,38 +1354,31 @@
           "seen_from": "2026-11-08"
         }
       ],
-      "last_checked": "2026-11-22T05:33:17Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "site_name": "rareanimes"
+      "site_name": "rareanimes",
+      "slug_variants": [
+        "rareanimes"
+      ],
+      "status": "active",
+      "tld_history": [
+        "fans",
+        "mov"
+      ],
+      "verified_by": "wp-json"
     },
     "rogmovies": {
       "active_base_url": "https://rogmovies.beauty",
-      "last_verified": "2026-11-20T22:30:00Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
+      "github_keys": {
+        "phisher": "rogmovies",
+        "saurabh": "rogmovies"
+      },
       "known_mirrors": [
         "https://rogmovies.beauty",
         "https://rogmovies.asia"
       ],
-      "github_keys": {
-        "saurabh": "rogmovies",
-        "phisher": "rogmovies"
-      },
-      "slug_variants": [
-        "rogmovies"
-      ],
-      "tld_history": [
-        "one",
-        "quest",
-        "im",
-        "asia",
-        "wtf",
-        "vip",
-        "club",
-        "autos",
-        "beauty"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
+      "last_checked": "2026-11-20T22:30:00Z",
+      "last_verified": "2026-11-20T22:30:00Z",
+      "notes": "rogmovies.one/.quest are a vegamovies doorway now, not rogmovies \u2014 dropped. Live base found by the user 2026-11-08. Moved twice Nov 2026: .asia \u2192 .autos \u2192 .beauty (3 redirects); sitemap live, generated Nov 20, 2026 9:48 pm.",
       "rotation_history": [
         {
           "domain": "https://rogmovies.one",
@@ -557,14 +1394,28 @@
           "seen_from": "2026-11-20T22:30:00Z"
         }
       ],
-      "last_checked": "2026-11-20T22:30:00Z",
       "sitemap_endpoint": "/sitemap.xml",
-      "notes": "rogmovies.one/.quest are a vegamovies doorway now, not rogmovies \u2014 dropped. Live base found by the user 2026-11-08. Moved twice Nov 2026: .asia \u2192 .autos \u2192 .beauty (3 redirects); sitemap live, generated Nov 20, 2026 9:48 pm."
+      "slug_variants": [
+        "rogmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "one",
+        "quest",
+        "im",
+        "asia",
+        "wtf",
+        "vip",
+        "club",
+        "autos",
+        "beauty"
+      ],
+      "verified_by": "sitemap"
     },
     "ssrmovies": {
       "active_base_url": "https://site4.ssrmovies.page",
-      "last_verified": "2026-11-20T22:30:00Z",
-      "verified_by": "wp-json",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://site4.ssrmovies.page",
         "https://new1.ssrmovies.page",
@@ -572,22 +1423,14 @@
         "https://ssrmovies.quest",
         "https://ssrmovies.gripe"
       ],
-      "slug_variants": [
-        "ssrmovies"
-      ],
-      "tld_history": [
-        "page",
-        "surf",
-        "quest",
-        "gripe"
-      ],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "sitemap.xml serves homepage HTML - the real index is sitemap_index.xml; 18+ category (86 posts, id 116) is adult - scrape-only, never publish",
       "prefixes": [
         "",
         "new1",
         "site4"
       ],
-      "api_type": "wp_rest_api",
-      "status": "active",
       "rotation_history": [
         {
           "domain": "https://ssrmovies.surf",
@@ -603,14 +1446,121 @@
           "seen_from": "2026-11-20T22:30:00Z"
         }
       ],
-      "last_checked": "2026-11-22T05:33:20Z",
+      "site_name": "ssrmovies",
+      "slug_variants": [
+        "ssrmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "page",
+        "surf",
+        "quest",
+        "gripe"
+      ],
+      "verified_by": "wp-json"
+    },
+    "themoviebox": {
+      "active_base_url": "https://themoviebox.xyz",
+      "api_endpoint": "/wefeed-h5api-bff/subject/everyone-search",
+      "api_type": "json_api",
+      "known_mirrors": [
+        "https://themoviebox.xyz",
+        "https://123moviesfree.club"
+      ],
+      "last_checked": "2026-11-23T00:00:00Z",
+      "last_verified": "2026-11-23T00:00:00Z",
+      "notes": "MovieBox + 123moviesfree.club share the aoneroom backend (h5-api.aoneroom.com). Listing is GET /wefeed-h5api-bff/subject/everyone-search (page/pageSize, proven 200 2026-11-23); the old /subject/filter 404s \u2014 do not use it. Detail is /wefeed-h5api-bff/detail?detailPath=<slug>. /subject/search needs X-Client-Token. themoviebox 360p/480p free, 1080p vipLocked; 123moviesfree 480p/1080p free.",
+      "rotation_history": [],
+      "site_name": "themoviebox",
+      "slug_variants": [
+        "themoviebox",
+        "moviebox"
+      ],
+      "status": "active",
+      "tld_history": [
+        "xyz"
+      ],
+      "verified_by": "api"
+    },
+    "toonworld4all": {
+      "active_base_url": "https://toonworld4all.me",
       "api_endpoint": "/wp-json/wp/v2/posts",
-      "site_name": "ssrmovies"
+      "api_type": "wp_rest_api",
+      "known_mirrors": [
+        "https://toonworld4all.me",
+        "https://www.toonworld4all.me"
+      ],
+      "last_checked": "2026-12-09T00:00:00Z",
+      "last_verified": "2026-12-09T00:00:00Z",
+      "notes": "WP REST live, 2,316 posts (site-API hunt 2026-11-23). Re-verified 2026-12-09: .me 200 (229,363 B), WP REST serving current Dec 2026 posts (latest 2026-12-08T21:00:09), archive.toonworld4all.me 200; .top DNS-dead (000). The exhaustive-trace 'dead' verdict was on .top only \u2014 .me was never dead.",
+      "rotation_history": [],
+      "site_name": "toonworld4all",
+      "slug_variants": [
+        "toonworld4all"
+      ],
+      "status": "active",
+      "tld_history": [
+        "me"
+      ],
+      "verified_by": "wp-json"
+    },
+    "topmovies": {
+      "active_base_url": "https://moviesleech.help",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "3,315 posts (4 post-sitemaps counted); site brands as MoviesLeech; post -> leechpro.blog/archives -> thenaukriadda.in shortener (same bridge family as MoviesMod - one resolver effort covers both); print labels (CAMRiP/HQ-HDTC/BluRay) in titles; movies-by-file-size taxonomy",
+      "rotation_history": [
+        {
+          "domain": "https://moviesleech.help",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "topmovies",
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "topmovies",
+        "moviesleech"
+      ],
+      "status": "active",
+      "tld_history": [
+        "help"
+      ],
+      "verified_by": "sitemap"
+    },
+    "uhdmovies": {
+      "active_base_url": "https://uhdmovies.ceo",
+      "api_type": "xml_sitemap",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "5,545 posts (6 post-sitemaps counted); links run through thenaukriadda.in shortener; AirFlix stream.js confirms chain ends at Gofile; unique HDR / Dolby Vision / Atmos labels; 2160p/4K-first catalog; per-print sizes",
+      "rotation_history": [
+        {
+          "domain": "https://uhdmovies.ceo",
+          "seen_from": "2026-12-09T01:55:00Z"
+        }
+      ],
+      "site_name": "uhdmovies",
+      "sitemap_endpoint": "/sitemap_index.xml",
+      "slug_variants": [
+        "uhdmovies"
+      ],
+      "status": "active",
+      "tld_history": [
+        "ceo"
+      ],
+      "verified_by": "sitemap"
     },
     "vegamovies": {
       "active_base_url": "https://vegamoviez.cv",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "sitemap",
+      "api_type": "xml_sitemap",
+      "bookmark_domain": "https://vglist.nl",
+      "github_keys": {
+        "phisher": "vegamovies",
+        "saurabh": "vegamovies"
+      },
       "known_mirrors": [
         "https://vegamoviez.cv",
         "https://vegamovies.latino",
@@ -618,31 +1568,13 @@
         "https://new1.vegamovies.lease",
         "https://1vegamovies.shop"
       ],
-      "bookmark_domain": "https://vglist.nl",
-      "telegram_channel": "vega_officials",
-      "github_keys": {
-        "saurabh": "vegamovies",
-        "phisher": "vegamovies"
-      },
-      "slug_variants": [
-        "vegamovies"
-      ],
-      "tld_history": [
-        "lease",
-        "gallery",
-        "shop",
-        "market",
-        "nl",
-        "latino",
-        "cv"
-      ],
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
       "prefixes": [
         "",
         "1",
         "new1"
       ],
-      "api_type": "xml_sitemap",
-      "status": "active",
       "rotation_history": [
         {
           "domain": "https://new1.vegamovies.lease",
@@ -663,31 +1595,36 @@
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
-      "sitemap_endpoint": "/sitemap.xml"
+      "sitemap_endpoint": "/sitemap.xml",
+      "slug_variants": [
+        "vegamovies"
+      ],
+      "status": "active",
+      "telegram_channel": "vega_officials",
+      "tld_history": [
+        "lease",
+        "gallery",
+        "shop",
+        "market",
+        "nl",
+        "latino",
+        "cv"
+      ],
+      "verified_by": "sitemap"
     },
     "world4ufree": {
-      "active_base_url": "https://new4.world4ufree.watch",
-      "last_verified": "2026-11-23T01:05:00Z",
-      "verified_by": "wp-json",
+      "active_base_url": "https://new6.world4ufree.watch",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://new4.world4ufree.watch",
         "https://world4ufree.men",
         "https://world4ufree.gay",
         "https://world4ufree.tours"
       ],
-      "slug_variants": [
-        "world4ufree"
-      ],
-      "tld_history": [
-        "gay",
-        "tours",
-        "garden",
-        "men",
-        "watch"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "CORRECTION: base was new5.world4ufree.watch - posts live on new6; llms.txt 1,027 posts in one file (both new5 and new6 serve it)",
       "rotation_history": [
         {
           "domain": "https://world4ufree.tours",
@@ -703,507 +1640,72 @@
           "seen_from": "2026-11-23"
         }
       ],
-      "last_checked": "2026-11-23T01:05:00Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
       "site_name": "world4ufree",
-      "notes": "Catalog moved to new4.world4ufree.watch (WP REST live, X-WP-Total 24875, sitemap generated 2026-11-23 01:00). world4ufree.gay/.men are now a static portal linking to the new domain; /wp-json 404s there. Verified live from Oracle VM egress 2026-11-23."
-    },
-    "hindilinks4u": {
-      "active_base_url": "https://www.hindilinks4u.zip",
-      "last_verified": "2026-11-23T00:00:00Z",
-      "verified_by": "wp-json",
-      "known_mirrors": [
-        "https://www.hindilinks4u.zip",
-        "https://hindilinks4u.pink"
-      ],
       "slug_variants": [
-        "hindilinks4u"
+        "world4ufree"
       ],
-      "tld_history": [
-        "zip",
-        "pink"
-      ],
-      "api_type": "wp_rest_api",
       "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-23T00:00:00Z",
-      "api_endpoint": "/?rest_route=/wp/v2/posts",
-      "notes": ".pink is behind Cloudflare JS challenge; .zip serves plain HTML. WP REST works only via ?rest_route= (pretty /wp-json/wp/v2/* 404s); 32,273 posts (site-API hunt 2026-11-23).",
-      "site_name": "hindilinks4u"
-    },
-    "toonworld4all": {
-      "active_base_url": "https://toonworld4all.me",
-      "last_verified": "2026-12-09T00:00:00Z",
-      "verified_by": "wp-json",
-      "known_mirrors": [
-        "https://toonworld4all.me",
-        "https://www.toonworld4all.me"
-      ],
-      "slug_variants": [
-        "toonworld4all"
-      ],
       "tld_history": [
-        "me"
+        "gay",
+        "tours",
+        "garden",
+        "men",
+        "watch"
       ],
-      "api_type": "wp_rest_api",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-12-09T00:00:00Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "WP REST live, 2,316 posts (site-API hunt 2026-11-23). Re-verified 2026-12-09: .me 200 (229,363 B), WP REST serving current Dec 2026 posts (latest 2026-12-08T21:00:09), archive.toonworld4all.me 200; .top DNS-dead (000). The exhaustive-trace 'dead' verdict was on .top only \u2014 .me was never dead.",
-      "site_name": "toonworld4all"
+      "verified_by": "homepage"
     },
     "xprimehub": {
       "active_base_url": "https://xprimehub.rest",
-      "last_verified": "2026-12-08T01:26:27Z",
-      "verified_by": "wp_rest_api",
+      "api_endpoint": "/wp-json/wp/v2/posts",
+      "api_type": "wp_rest_api",
       "known_mirrors": [
         "https://xprimehub.rest",
         "https://xprimehub.pics"
       ],
-      "slug_variants": [
-        "xprimehub"
-      ],
-      "tld_history": [
-        "pics",
-        "rest"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "last_checked": "2026-12-08T01:26:27Z",
+      "last_verified": "2026-12-08T01:26:27Z",
+      "notes": "18+ adult catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-08). WP REST proven live 2026-11-23 (X-WP-Total 7296, no auth) but its edge cache only ever serves the page-1/page-2 bodies, so a REST seed covers at most the newest ~200 posts; the sitemap seed (37 post-sitemaps, 7,296 URLs) is the full enumeration. REST seed added 2026-11-23, sitemap sync kept.",
       "rotation_history": [
         {
           "domain": "https://xprimehub.rest",
           "seen_from": "2026-12-08T01:26:27Z"
         }
       ],
-      "last_checked": "2026-12-08T01:26:27Z",
       "sitemap_endpoint": "/sitemap.xml",
-      "notes": "18+ adult catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-08). WP REST proven live 2026-11-23 (X-WP-Total 7296, no auth) but its edge cache only ever serves the page-1/page-2 bodies, so a REST seed covers at most the newest ~200 posts; the sitemap seed (37 post-sitemaps, 7,296 URLs) is the full enumeration. REST seed added 2026-11-23, sitemap sync kept.",
-      "api_endpoint": "/wp-json/wp/v2/posts"
-    },
-    "harpalgeo": {
-      "active_base_url": "https://www.harpalgeo.tv",
-      "last_verified": "2026-11-08T20:44:00Z",
-      "verified_by": "homepage",
-      "known_mirrors": [
-        "https://www.harpalgeo.tv",
-        "https://harpalgeo.tv"
-      ],
       "slug_variants": [
-        "harpalgeo"
+        "xprimehub"
       ],
+      "status": "active",
       "tld_history": [
-        "tv"
+        "pics",
+        "rest"
       ],
+      "verified_by": "wp_rest_api"
+    },
+    "zeefliz": {
+      "active_base_url": "https://zeefliz2.xyz",
       "api_type": "homepage",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-22T05:33:03Z",
-      "notes": "Official Geo dramas; episode pages carry a direct .m3u8 on 5centscdn.com (720p max, ffprobe hls) \u2014 no crack needed. No sitemap; catalog is homepage /program/ list + program episode lists. Teaser pages are not episodes.",
-      "site_name": "harpalgeo"
-    },
-    "movienestbd": {
-      "active_base_url": "https://movienestbd.best",
-      "last_verified": "2026-11-08T20:44:00Z",
-      "verified_by": "api",
-      "known_mirrors": [
-        "https://movienestbd.best"
-      ],
-      "slug_variants": [
-        "movienestbd"
-      ],
-      "tld_history": [
-        "best"
-      ],
-      "api_type": "json_api",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-22T05:33:13Z",
-      "api_endpoint": "/api/v1/search",
-      "notes": "Public no-key JSON API: /api/v1/search?q=<letter>&page=N (18/page, has_next) enumerates; /api/v1/movie/<slug> gives detail incl. watch + per-quality links[] on player/embed.jiofiles.pics (NEW host, not cracked \u2014 stored as-is). /movie/<slug> HTML is 404; /api/v1/movies and /api/v1/trending are 404.",
-      "site_name": "movienestbd"
-    },
-    "moviesdrive": {
-      "active_base_url": "https://new4.moviesdrive.cyou",
-      "last_verified": "2026-11-22T05:33:14Z",
-      "verified_by": "wp-json",
-      "known_mirrors": [
-        "https://new4.moviesdrive.cyou",
-        "https://new3.moviesdrive.cyou",
-        "https://new2.moviesdrive.cyou",
-        "https://new1.moviesdrive.cyou",
-        "https://moviesdrives.cfd",
-        "https://moviesdrives.bid",
-        "https://moviedrive.org",
-        "https://new4.moviesdrive.beer"
-      ],
-      "slug_variants": [
-        "moviesdrive"
-      ],
-      "tld_history": [
-        "cyou",
-        "cfd",
-        "bid",
-        "beer"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
+      "known_mirrors": [],
+      "last_checked": "2026-12-09T01:55:00Z",
+      "last_verified": "2026-12-09T01:55:00Z",
+      "notes": "Title count unproven (sitemap bot-gated); live via Obscura only - plain VM curl gets CF 403 on every path, harvest needs the Obscura path; post -> vega-city.vip/genxfm (NEW NexDrive-pattern bridge); IMDb link + trailer (YouTube embed) + storyline + per-quality sizes; posters from a public R2 bucket",
       "rotation_history": [
         {
-          "domain": "https://new1.moviesdrive.cyou",
-          "seen_until": "2026-11-10"
-        },
-        {
-          "domain": "https://new2.moviesdrive.cyou",
-          "seen_from": "2026-11-10",
-          "seen_until": "2026-11-12"
-        },
-        {
-          "domain": "https://new3.moviesdrive.cyou",
-          "seen_from": "2026-11-12"
+          "domain": "https://zeefliz2.xyz",
+          "seen_from": "2026-12-09T01:55:00Z"
         }
       ],
-      "last_checked": "2026-11-22T05:33:14Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "WP download catalog; posts link mdrive.lol/archive/<id>/ per quality, archive pages link hubcloud.ist/drive/... and gdflix.vip/file/... (known file-host families).",
-      "site_name": "moviesdrive"
-    },
-    "dramadog": {
-      "active_base_url": "https://dramadog.app",
-      "last_verified": "2026-11-23T01:27:50Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://dramadog.app"
-      ],
+      "site_name": "zeefliz",
       "slug_variants": [
-        "dramadog"
+        "zeefliz"
       ],
-      "tld_history": [
-        "app"
-      ],
-      "api_type": "json_api",
       "status": "active",
-      "last_checked": "2026-11-23T01:27:50Z",
-      "api_endpoint": "/api/suggest",
-      "sitemap_endpoint": "/sitemap.xml",
-      "notes": "Short vertical dramas. Same-host /api/ proven live 2026-11-23: GET /api/eps/<drama_id> (one .m3u8 per episode, in order), GET /api/suggest?q= (search), GET /api/alive (episode counts). Sitemap flattened 2026-11-23: the 30 per-platform child sitemaps 404 now; /sitemap.xml is a flat urlset with 1,500 /drama/ URLs. Importer handles both the old sitemapindex and the flat urlset.",
-      "site_name": "dramadog"
-    },
-    "megacartoons": {
-      "active_base_url": "https://www.megacartoons.net",
-      "last_verified": "2026-11-23T01:32:43Z",
-      "verified_by": "wp_rest_api",
-      "known_mirrors": [
-        "https://megacartoons.net",
-        "https://www.megacartoons.net"
-      ],
-      "slug_variants": [
-        "megacartoons"
-      ],
-      "tld_history": [
-        "net"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
-      "last_checked": "2026-11-23T01:32:43Z",
-      "notes": "Enumerated via wp-json /wp-json/wp/v2/posts (the tracker verifies the homepage because cartoon titles carry no quality marker for the wp-json proof). Backfill COMPLETE 2026-11-23: all 2,823 wp posts staged (31 series, 2,837 Range+ffprobe-active episode sources, verify OK). Source stale since 2024-12-17 \u2014 one-time backfill only; promotion to live is still owed (blocked behind the source_site backfill + gate).",
-      "api_endpoint": "/wp-json/wp/v2/posts"
-    },
-    "missav": {
-      "active_base_url": "https://missav.ws",
-      "last_verified": "2026-11-11T14:35:00Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://missav.ws",
-        "https://missav.live",
-        "https://missav.com"
-      ],
-      "slug_variants": [
-        "missav"
-      ],
-      "tld_history": [
-        "ws",
-        "live",
-        "com"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
-      "last_checked": "2026-11-11T14:35:00Z",
-      "sitemap_endpoint": "/sitemap.xml",
-      "notes": "18+ adult JAV catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-11). Video pages are Cloudflare-walled (HTML 403); enumeration via sitemap only (559 sub-sitemaps, sitemap_items_1..520). The m3u8 lives in obfuscated JS on the video page \u2014 Phase C crack task, not extracted here."
-    },
-    "castle": {
-      "active_base_url": "https://www.bulwik.com",
-      "last_verified": "2026-11-09T20:20:00Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://www.bulwik.com"
-      ],
-      "slug_variants": [
-        "castle",
-        "bulwik"
-      ],
-      "tld_history": [
-        "com"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
-      "last_checked": "2026-11-09T20:20:00Z",
-      "notes": "Site brand is Castle; domain is bulwik.com. Signed tlnob .m3u8 (~3h expiry) re-extracted per press by unwrap_castle; series need JS episode loading (movies only in batch 1)."
-    },
-    "javmost": {
-      "active_base_url": "https://www.javmost.ws",
-      "last_verified": "2026-11-11T21:40:00Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://www.javmost.ws",
-        "https://javmost.ws"
-      ],
-      "slug_variants": [
-        "javmost"
-      ],
-      "tld_history": [
-        "ws"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
-      "last_checked": "2026-11-11T21:40:00Z",
-      "sitemap_endpoint": "/sitemap_index.xml",
-      "notes": "18+ adult JAV catalog \u2014 scrape only, never publish; every row is_18_plus=1 (owner-approved 2026-11-11). NOT Cloudflare-walled: homepage + video pages 200 from curl and a real browser (MissAV .live/.ws and SupJav are walled even there). Sitemap index has 34 movies-sitemapN.xml files (~10,000 videos each); each <url> carries a real poster (image:loc). Video pages carry og:title/poster, keywords (quoted real title + actress + genres) and JSON-LD uploadDate. The player is JS-loaded (voe.sx embed); no direct m3u8/mp4 in the page \u2014 Phase C crack task, bridge-only unverified source."
-    },
-    "themoviebox": {
-      "active_base_url": "https://themoviebox.xyz",
-      "last_verified": "2026-11-23T00:00:00Z",
-      "verified_by": "api",
-      "known_mirrors": [
-        "https://themoviebox.xyz",
-        "https://123moviesfree.club"
-      ],
-      "slug_variants": [
-        "themoviebox",
-        "moviebox"
-      ],
       "tld_history": [
         "xyz"
       ],
-      "api_type": "json_api",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-23T00:00:00Z",
-      "api_endpoint": "/wefeed-h5api-bff/subject/everyone-search",
-      "notes": "MovieBox + 123moviesfree.club share the aoneroom backend (h5-api.aoneroom.com). Listing is GET /wefeed-h5api-bff/subject/everyone-search (page/pageSize, proven 200 2026-11-23); the old /subject/filter 404s \u2014 do not use it. Detail is /wefeed-h5api-bff/detail?detailPath=<slug>. /subject/search needs X-Client-Token. themoviebox 360p/480p free, 1080p vipLocked; 123moviesfree 480p/1080p free.",
-      "site_name": "themoviebox"
-    },
-    "moviehax": {
-      "active_base_url": "https://moviehax.run",
-      "last_verified": "2026-11-21T16:00:00Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://moviehax.run"
-      ],
-      "slug_variants": [
-        "moviehax"
-      ],
-      "tld_history": [
-        "run"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-21T16:00:00Z",
-      "sitemap_endpoint": "/sitemap_index.xml",
-      "notes": "WordPress + Dooplay; catalogue in the movies CPT. sitemap_index 200 (2,962 B) 2026-11-21; root 200, 105 KB."
-    },
-    "bollyflix": {
-      "active_base_url": "https://bollyflix3.asia",
-      "last_verified": "2026-12-09T07:00:00Z",
-      "verified_by": "http_200",
-      "known_mirrors": [
-        "https://bollyflix3.asia",
-        "https://thebollyflix.io.in",
-        "https://thebollyflix.gen.in"
-      ],
-      "slug_variants": [
-        "bollyflix",
-        "thebollyflix"
-      ],
-      "tld_history": [
-        "gen.in",
-        "io.in",
-        "bollyflix3.asia"
-      ],
-      "api_type": "nextjs_listing",
-      "status": "live",
-      "rotation_history": [
-        {
-          "domain": "https://thebollyflix.gen.in",
-          "seen_until": "2026-11-21"
-        },
-        {
-          "domain": "https://thebollyflix.io.in",
-          "seen_from": "2026-11-21",
-          "seen_until": "2026-12-09"
-        },
-        {
-          "domain": "https://bollyflix3.asia",
-          "seen_from": "2026-12-09"
-        }
-      ],
-      "last_checked": "2026-12-09T07:00:00Z",
-      "api_endpoint": "/movie/",
-      "notes": "gen.in and io.in are both Cloudflare-403 dead (verified 2026-12-09 from Frankfurt). Live base is bollyflix3.asia, a Next.js app, not WordPress: /wp-json/ 404s, no sitemap; enumeration walks homepage pagination (/?page=N) collecting /movie/ links; the only download route is /download/<slug> -> bfdl.link (?v=0/?v=1).",
-      "site_name": "bollyflix"
-    },
-    "animeworld": {
-      "active_base_url": "https://animeworld.live",
-      "last_verified": "2026-11-23T01:18:58Z",
-      "verified_by": "wp_rest_api",
-      "known_mirrors": [
-        "https://animeworld.live"
-      ],
-      "slug_variants": [
-        "animeworld"
-      ],
-      "tld_history": [
-        "live"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-23T01:18:58Z",
-      "sitemap_endpoint": "/sitemap_index.xml",
-      "notes": "WordPress, 820 posts, Hindi-dub episode pages. WP REST proven live 2026-11-23 (X-WP-Total 820; 550 in Anime/Movies/Series/Cartoon, Blog excluded via categories=1,2,3,5). REST seed added 2026-11-23, sitemap sync kept. CRAWL BLOCKED 2026-11-23: 34/34 sampled title pages carry no server-rendered player (YouTube trailer + outbound Crunchyroll/Netflix links only); wp_family crawl declines every page as no-playable-object \u2014 needs a real-browser pass, not a parser tweak.",
-      "api_endpoint": "/wp-json/wp/v2/posts"
-    },
-    "hindidubbedmovies": {
-      "active_base_url": "https://hindidubbedmovies.pk",
-      "last_verified": "2026-11-21T16:00:00Z",
-      "verified_by": "sitemap",
-      "known_mirrors": [
-        "https://hindidubbedmovies.pk"
-      ],
-      "slug_variants": [
-        "hindidubbedmovies"
-      ],
-      "tld_history": [
-        "pk"
-      ],
-      "api_type": "xml_sitemap",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-21T16:00:00Z",
-      "sitemap_endpoint": "/wp-sitemap-posts-movies-1.xml",
-      "notes": "WordPress; movies + series wp-sitemaps. Movies sitemap 200 (227 KB) 2026-11-21; root 200, 292 KB."
-    },
-    "hindianimeszone": {
-      "active_base_url": "https://hindianimeszone.com",
-      "last_verified": "2026-11-21T16:00:00Z",
-      "verified_by": "wp-json",
-      "known_mirrors": [
-        "https://hindianimeszone.com"
-      ],
-      "slug_variants": [
-        "hindianimeszone"
-      ],
-      "tld_history": [
-        "com"
-      ],
-      "api_type": "wp_rest_api",
-      "status": "active",
-      "rotation_history": [],
-      "last_checked": "2026-11-21T16:00:00Z",
-      "api_endpoint": "/wp-json/wp/v2/posts",
-      "notes": "WordPress; post list via the open WP REST route. wp-json 200 (10.7 KB for 1 post) 2026-11-21; root 200, 795 KB."
-    },
-    "5movierulz": {
-      "active_base_url": "https://www.5movierulz.hospital",
-      "last_verified": "2026-12-09T07:00:00Z",
-      "verified_by": "http_200",
-      "known_mirrors": [
-        "https://www.5movierulz.hospital"
-      ],
-      "slug_variants": [
-        "5movierulz"
-      ],
-      "tld_history": [
-        "green",
-        "hospital"
-      ],
-      "api_type": "year_shelves",
-      "status": "live",
-      "rotation_history": [
-        {
-          "domain": "https://www.5movierulz.green",
-          "seen_until": "2026-12-09"
-        },
-        {
-          "domain": "https://www.5movierulz.hospital",
-          "seen_from": "2026-12-09"
-        }
-      ],
-      "last_checked": "2026-12-09T07:00:00Z",
-      "notes": ".green 301s to .hospital (verified 2026-12-09, Frankfurt); .hospital answers 200. No sitemap (404), WP REST closed (404) — enumeration is /year/<YYYY>[/page/<N>] shelves. The importer resolves this base via get_active_base_url, so the next rotation does not silently kill the harvest.",
-      "site_name": "5movierulz"
-    },
-    "moviesflix": {
-      "active_base_url": "https://moviesflix11.com",
-      "last_verified": "2026-12-09T07:00:00Z",
-      "verified_by": "http_200",
-      "known_mirrors": [
-        "https://moviesflix11.com"
-      ],
-      "slug_variants": [
-        "moviesflix"
-      ],
-      "tld_history": [
-        "casa"
-      ],
-      "api_type": "nextjs_listing",
-      "status": "live",
-      "rotation_history": [
-        {
-          "domain": "https://moviesflix.casa",
-          "seen_until": "2026-12-09"
-        },
-        {
-          "domain": "https://moviesflix11.com",
-          "seen_from": "2026-12-09"
-        }
-      ],
-      "last_checked": "2026-12-09T07:00:00Z",
-      "notes": ".casa 301s to moviesflix11.com (verified 2026-12-09); moviesflix11.com answers 200. Next.js behind Cloudflare; no sitemap (404); enumeration is listing-page crawl /?page=N. Download route is the mfdl.store gateway.",
-      "site_name": "moviesflix"
-    },
-    "pagalmovies": {
-      "active_base_url": "https://www.pagalmovies.garden",
-      "last_verified": "2026-12-09T07:00:00Z",
-      "verified_by": "http_200",
-      "known_mirrors": [
-        "https://www.pagalmovies.garden"
-      ],
-      "slug_variants": [
-        "pagalmovies"
-      ],
-      "tld_history": [
-        "fit",
-        "casa",
-        "garden"
-      ],
-      "api_type": "sitemap",
-      "status": "live",
-      "rotation_history": [
-        {
-          "domain": "https://www.pagalmovies.casa",
-          "seen_until": "2026-12-09"
-        },
-        {
-          "domain": "https://www.pagalmovies.garden",
-          "seen_from": "2026-12-09"
-        }
-      ],
-      "last_checked": "2026-12-09T07:00:00Z",
-      "notes": ".casa 301s to .garden (verified 2026-12-09); .garden answers 200. Earlier base was .fit. Download endpoint requires an on-site Referer.",
-      "site_name": "pagalmovies"
+      "verified_by": "homepage"
     }
-  }
+  },
+  "updated_at": "2026-12-10T03:30:00Z",
+  "version": "2.0"
 }

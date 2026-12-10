@@ -810,10 +810,10 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(again["updated_at"])
         tmp.cleanup()
 
-    def test_shipped_registry_is_v2_with_all_36_sites(self):
+    def test_shipped_registry_is_v2_with_all_56_sites(self):
         reg = dr.load_registry()
         self.assertEqual(reg.get("version"), "2.0")
-        self.assertEqual(len(reg["sites"]), 36)
+        self.assertEqual(len(reg["sites"]), 56)
         for name, entry in reg["sites"].items():
             self.assertTrue(entry.get("slug_variants"), name)
             self.assertTrue(entry.get("tld_history"), name)
@@ -1116,7 +1116,10 @@ class RegistryCorrections20261123Tests(unittest.TestCase):
     def test_world4ufree_moved_to_men(self):
         reg = dr.load_registry()
         entry = reg["sites"]["world4ufree"]
-        self.assertEqual(entry["active_base_url"], "https://new4.world4ufree.watch")
+        # The live catalog domain moves (new4 -> new5 -> new6); assert
+        # the pattern, not the number — a pinned value drifts.
+        self.assertRegex(entry["active_base_url"],
+                         r"^https://new\d+\.world4ufree\.watch$")
         self.assertIn("https://world4ufree.men", entry["known_mirrors"])
         self.assertIn("https://world4ufree.gay", entry["known_mirrors"])
         self.assertIn("men", entry["tld_history"])
