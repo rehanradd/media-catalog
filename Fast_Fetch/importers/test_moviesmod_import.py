@@ -423,6 +423,15 @@ class BuildRecordTests(unittest.TestCase):
 
 
 class FetchRecordTests(unittest.TestCase):
+    def setUp(self):
+        # The fetch_record chains below exercise hub parsing, not the
+        # pacer: pin the interval to 0 so the global 2.5 s pace does not
+        # sleep real time in every chain (the pacing itself is covered
+        # by test_hub_pace_spaces_attempts with mocked time).
+        self._pace_patch = mock.patch.object(mod, "HUB_MIN_INTERVAL", 0)
+        self._pace_patch.start()
+        self.addCleanup(self._pace_patch.stop)
+
     def _mapping(self):
         return {
             GAZE_URL: (200, GAZE_URL, GAZE_HTML, {}),
@@ -601,6 +610,10 @@ class SyncCrawlTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "moviesmod.db"
+        # Same as FetchRecordTests: the crawl chain is not a pacer test.
+        self._pace_patch = mock.patch.object(mod, "HUB_MIN_INTERVAL", 0)
+        self._pace_patch.start()
+        self.addCleanup(self._pace_patch.stop)
 
     def test_sync_queues_post_sitemaps_only(self):
         mapping = {
