@@ -4,9 +4,13 @@ No importer existed before this file.
 
 Measured live from Frankfurt on 2026-12-09:
 
-* Sitemap index `/sitemap` -> 10 sub-sitemaps; `post-sitemap.xml` holds 996
-  posts (5,545 total across 6 post-sitemaps). Post URLs are
-  `/download-<slug>/`.
+* Sitemap index `/sitemap_index.xml` -> 10 sub-sitemaps;
+  `post-sitemap.xml` holds 996 posts (5,545 total across 6 post-sitemaps).
+  NOTE (2026-12-10): the importer's original `/sitemap` index URL is a
+  404 live — `sync` returned 0 until the index was corrected to
+  `/sitemap_index.xml` (the registry value, verified live). Post URLs are
+  `/download-<slug>/` — plus a second family the old DETAIL_RE dropped
+  (see below).
 * A post (`Download Captain America Trilogy (2011-2016) Dual Audio
   {Hindi-English} 1080p 10Bit || 2160p 4k HEVC Bluray Esubs`) carries 26
   `thenaukriadda` links directly (en.thenaukriadda.in / thenaukriadda.com,
@@ -42,7 +46,7 @@ from pathlib import Path
 
 SITE = "uhdmovies"
 BASE_URL = "https://uhdmovies.ceo"
-SITEMAP_INDEX_URL = "https://uhdmovies.ceo/sitemap"
+SITEMAP_INDEX_URL = "https://uhdmovies.ceo/sitemap_index.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/uhdmovies.db")
 SERVICE_THENAUKRIADDA = "thenaukriadda"
 USER_AGENT = (
@@ -287,8 +291,16 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://uhdmovies\.ceo/(?P<slug>download-[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
-    re.I)
+    # Post-sitemaps hold only post URLs, so any single-segment slug is a
+    # post: the `download-` prefix is not universal. Measured 2026-12-10
+    # (full sitemap census, 5,545 locs): the old pattern dropped ~36 real
+    # posts — the flagship alt family `1080p-bluray-movie-download-...`,
+    # `1080p-web-dl-series-download-...`, `2160p-bluray-movie-download-...`
+    # (1080p/2160p Remux / HDR / Dolby Vision posts) plus 1 typo slug.
+    # `__trashed-` stays dropped (negative lookahead); the homepage has no
+    # slug segment so it never matches; multi-segment paths still do not
+    # match.
+    r"^https://uhdmovies\.ceo/(?P<slug>(?!__trashed-)[^/]+)/$", re.I)
 THENAUKRIADDA_RE = re.compile(
     r"https://(?:en\.)?thenaukriadda\.(?:com|in)/\?sid=(?P<sid>[A-Za-z0-9+/=]+)",
     re.I)
