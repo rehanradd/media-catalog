@@ -8,19 +8,20 @@ Measured on 2026-10-29 before this file existed:
   the same catalogue (robots.txt on .com points at .mobile); `filmyhit.best` is
   behind a Cloudflare 403 on every sitemap path. This importer uses
   `filmyhit.mobile` and never attempts a challenge.
-* `/sitemap.xml` is one `urlset`, counted 22,547 on 2026-12-09 (the
-  20,997 in the original measurement is stale; the first 3 MB already hold
-  11,708 locs and the file is truncated past that in a plain read, so the
-  count comes from the audit's full fetch). 16,913 are detail pages ending
-  in `-free-download` (16,624 plain, 289 `-<id>-` numbered); the rest are
-  `?page=N` pagination (2,250), `/cat/<id>` categories (1,777) and static
-  pages. Only detail pages are queued.
+* `/sitemap.xml` is one `urlset`, counted 22,547 on 2026-12-10 (the
+  20,997 in the original measurement is stale). 18,282 are detail pages
+  ending in `-free-download`; the rest are `?page=N` pagination (2,416),
+  `/cat/<id>` categories (1,824) and 25 static/genre pages. Only detail
+  pages are queued. Newest `lastmod` in the sitemap is 2026-11-03, so the
+  sitemap lags posts added after that date; the homepage pagination is the
+  fresher surface and is not enumerated by this importer yet.
 * A detail page publishes a schema.org `Movie` / `TVSeries` node inside
   `@graph`: name, description, image[], dateCreated, datePublished, ISO
   `duration`, `inLanguage`, `sameAs` (the IMDb URL), genre[] and actor[].
 * Its download section lists one anchor per file:
   `480p 522.26 MB · MKV` -> `/all-format-downloads-<slug>-480-full-hd-<id>`.
-  That bridge page then lists six `/d/<movie>/<file>/server-<n>` endpoints.
+  That bridge page then lists `/d/<movie>/<file>/server-<n>` endpoints —
+  one per bridge on the 2026-12-10 samples (six in the October 2026 sample).
 * Those endpoints are a mixed bag and this importer does not pretend otherwise:
   sampled on 2026-10-29, `server-19` and `server-20` answered Cloudflare 502,
   while `server-24` redirected to a third-party host serving a
@@ -28,17 +29,22 @@ Measured on 2026-10-29 before this file existed:
   download sources with no follow and no challenge bypass; `final_url` stays
   unresolved, and the bridge page keeps the durable route for a later resolver.
 * Three parameter/flow-gated endpoints hang off each `/d/<movie>/<file>/server-N`
-  (B1, probed live 2026-12-09, movie=1 file=1 server=19): `watch-hls.php`
+  (B1, probed live 2026-12-09; re-probed 2026-12-10 on a real href,
+  `/d/movie-3943/file-6417/server-26516`): the gated endpoints take the
+  NUMERIC ids only — `watch-hls.php?movie=3943&file=6417&server=26516`
   answered 200 with a real M3U8 playlist (`#EXTM3U`, segments
-  `/watch-hls/1/1/19/N.ts`); `watch-stream.php` answered 502; `download.php`
-  301s to the `/d/.../server-N` page. All three are captured as unverified
-  sources (final_url None) with the live outcome in the label. `start-download.php`
-  is POST-only (GET 405 "Use a server button on the download page") and is
-  recorded as POST-route metadata only, never as a GET source.
-  `watch-hls-segment.php` answered 400 "Invalid HLS segment." with both
-  guessed parameter shapes, so its parameter shape is unproven and no
-  segment URL is ever stored. The media backend is 502 on segments, so this
-  importer is metadata/enumeration only — no playback is built on it.
+  `/watch-hls/3943/6417/26516/N.ts`), while the prefixed form the path
+  segments suggest (`movie=movie-3943&file=file-6417`) 404s with
+  "#EXTM3U # unavailable". `watch-stream.php` answered 502 (numeric) / 404
+  (prefixed); `download.php` 301s to the `/d/.../server-N` page. All three
+  are captured as unverified sources (final_url None) with the live outcome
+  in the label. `start-download.php` is POST-only (GET 405 "Use a server
+  button on the download page") and is recorded as POST-route metadata only,
+  never as a GET source. `watch-hls-segment.php` answered 400 "Invalid HLS
+  segment." with one guessed shape and 502 with the other, so its parameter
+  shape is unproven and no segment URL is ever stored. The media backend is
+  still 502 on segments (re-checked 2026-12-10), so this importer is
+  metadata/enumeration only — no playback is built on it.
 
 Series are season packs on this site (`Tyson (2026) S01 ...`), so a series row
 carries `season_number` and no invented episode split.
@@ -468,7 +474,9 @@ def server_sources(bridge_html: str, quality: str | None) -> list[dict]:
 
 
 # The three parameter/flow-gated endpoints that hang off each /d/ server
-# endpoint (probed live 2026-12-09; see the module docstring). `watch-hls.php`
+# endpoint (probed live 2026-12-09; re-probed on a real href 2026-12-10;
+# see the module docstring). The query takes the NUMERIC ids
+# (`movie=3943&file=6417`); the prefixed path segments 404. `watch-hls.php`
 # is the only one that answered 200 with a real playlist; the other two are
 # captured for the route, not for playback — the media backend is 502.
 SERVICE_WATCH_HLS = "filmyhit-watch-hls"
@@ -479,12 +487,24 @@ ENDPOINT_RE = re.compile(
     re.I)
 START_DOWNLOAD_NOTE = (
     "start-download.php?movie={movie}&file={file}&server={n} is POST-only "
-    "(GET 405 live 2026-12-09: 'Use a server button on the download page'); "
+    "(GET 405 live 2026-12-10: 'Use a server button on the download page'); "
     "recorded as a POST route, never stored as a GET source.")
 SEGMENT_NOTE = (
     "watch-hls-segment.php parameter shape unproven (400 'Invalid HLS "
-    "segment.' with both guessed shapes live 2026-12-09); no segment URL "
-    "is stored.")
+    "segment.' with one guessed shape, 502 with the other, live "
+    "2026-12-10); no segment URL is stored.")
+
+
+def _endpoint_id(segment: str, prefix: str) -> str:
+    """The numeric id the gated endpoints take: a `/d/movie-3943/file-6417/`
+    href wants `movie=3943&file=6417`, not the path segments verbatim — the
+    prefixed form 404s live (2026-12-10) while the numeric form returns the
+    real playlist. A segment with no such prefix passes through unchanged."""
+    if segment.startswith(prefix):
+        rest = segment[len(prefix):]
+        if rest.isdigit():
+            return rest
+    return segment
 
 
 def endpoint_sources(server_href: str, quality: str | None) -> list[dict]:
@@ -492,15 +512,17 @@ def endpoint_sources(server_href: str, quality: str | None) -> list[dict]:
     match = ENDPOINT_RE.match(server_href or "")
     if not match:
         return []
-    movie, file_id, n = match.group("movie"), match.group("file"), match.group("n")
+    movie = _endpoint_id(match.group("movie"), "movie-")
+    file_id = _endpoint_id(match.group("file"), "file-")
+    n = match.group("n")
     query = f"movie={movie}&file={file_id}&server={n}"
     specs = (
         (SERVICE_WATCH_HLS, f"{BASE_URL}/watch-hls.php?{query}", "stream",
-         "watch-hls playlist (200, real M3U8 live 2026-12-09; segments 502)"),
+         "watch-hls playlist (200, real M3U8 live 2026-12-10; segments 502)"),
         (SERVICE_WATCH_STREAM, f"{BASE_URL}/watch-stream.php?{query}", "stream",
-         "watch-stream (502 live 2026-12-09)"),
+         "watch-stream (502 live 2026-12-10)"),
         (SERVICE_DOWNLOAD_PHP, f"{BASE_URL}/download.php?{query}", "download",
-         "download.php (301 to the /d/ server page live 2026-12-09)"),
+         "download.php (301 to the /d/ server page live 2026-12-10)"),
     )
     return [{
         "source_name": SITE,
@@ -612,7 +634,8 @@ def annotate_sources(record: dict, bridge_html: dict[str, str],
             match = ENDPOINT_RE.match(first)
             if match:
                 meta["start_download_post"] = START_DOWNLOAD_NOTE.format(
-                    movie=match.group("movie"), file=match.group("file"),
+                    movie=_endpoint_id(match.group("movie"), "movie-"),
+                    file=_endpoint_id(match.group("file"), "file-"),
                     n=match.group("n"))
                 meta["watch_hls_segment_unproven"] = SEGMENT_NOTE
 

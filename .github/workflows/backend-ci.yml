@@ -299,7 +299,7 @@ name: 🐍 Backend CI — Stdlib Python Tests
 #     importers/test_desiserials_import.py — NO LONGER EXCLUDED (59 tests).
 #     importers/test_dramacool_import.py — NO LONGER EXCLUDED (33 tests).
 #     importers/test_filmiyin_import.py — NO LONGER EXCLUDED (47 tests).
-#     importers/test_filmyhit_import.py — NO LONGER EXCLUDED (32 tests).
+#     importers/test_filmyhit_import.py — NO LONGER EXCLUDED (35 tests).
 #     importers/test_filmywap_import.py — NO LONGER EXCLUDED (35 tests).
 #     importers/test_import_humtv.py — NO LONGER EXCLUDED (23 tests).
 #     importers/test_import_fzmovies.py — NO LONGER EXCLUDED (72 tests).
