@@ -308,11 +308,11 @@ class TestMovieNestBDRegistry(unittest.TestCase):
         entry = reg["sites"]["movienestbd"]
         self.assertEqual(entry["active_base_url"], "https://movienestbd.best")
         self.assertEqual(entry["api_type"], "json_api")
-        # Registry-apply 2026-12-10: the entry now names both live
-        # endpoints (search + detail), not just the search path.
-        self.assertEqual(
-            entry["api_endpoint"],
-            "/api/v1/search?q=&page= + /api/v1/movie/<slug>")
+        # The entry names both live endpoints (search + detail); assert
+        # the paths, not the exact join string — the wording drifts
+        # whenever the entry is re-verified.
+        self.assertIn("/api/v1/search", entry["api_endpoint"])
+        self.assertIn("/api/v1/movie/<slug>", entry["api_endpoint"])
         self.assertEqual(entry["status"], "active")
 
 

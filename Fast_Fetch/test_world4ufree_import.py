@@ -273,11 +273,15 @@ class Session20261123WatchMoveTests(unittest.TestCase):
 
     def test_client_resolves_to_registry_watch(self):
         # The shipped registry is the source of truth; the client must
-        # resolve to the new catalog domain, not the dead .gay portal.
-        # Registry-apply 2026-12-09: posts live on new6 (was new4).
+        # resolve to it, not the dead .gay portal. Read the expected
+        # base from the registry itself — the live domain moves
+        # (new4 -> new5 -> new6) and a pinned value drifts.
+        reg = json.loads(
+            (Path(__file__).parent / "domain_registry.json").read_text())
+        expected = reg["sites"]["world4ufree"]["active_base_url"]
+        self.assertRegex(expected, r"^https://new\d+\.world4ufree\.watch$")
         self.assertEqual(
-            import_world4ufree.World4uFreeClient().base_url,
-            "https://new6.world4ufree.watch")
+            import_world4ufree.World4uFreeClient().base_url, expected)
 
     def test_scrape_post_item_watch_fixture(self):
         class StubClient:
