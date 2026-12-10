@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 460 session files (457 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 462 session files (459 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,10 +71,12 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-10:** Vidmoly service-label fallback — `transcribe()` falls back to the URL host when the label is generic ("embed"): a banked vidmoly URL now transcribes to a vidmoly recipe; non-vidmoly "embed" links still return None. Zero DB writes; host-first order per `host_classifier`. 3 new tests, `test_recipe_engine.py` 62→65 OK. Branch `fix/vidmoly-service-label`.
 - **2026-12-10:** Sweep /play probe — `Sweep` gains a POST transport (`_post`/`post`, 429-retry mirror of `get`) and `probe_play`, which POSTs `/api/v2/play` for anchor work 9917 plus up to 4 works picked by `_pick_play_sample` (freshest ok evidence ≤24 h on pixeldrain/hubcloud/animetoonhindi, non-adult only; vidmoly excluded — banked as `embed`, separate lane) and scans each bundle, so the recipe-entry exception is now proven on live traffic. 4 new tests (`test_sweep_public_edge.py` 11/11); `test_recipe_engine.py` 62/62. Branch `fix/sweep-play-probe`.
-- **2026-12-10:** Sweep exception for recipe entry URLs (parent: GRANT) — `_without_recipe_entries` strips, inside `recipes` only, `host`, step `url` key / `pattern` value and http(s) header values before the scan; anything else naming an upstream host still flags. Real ledger URLs: predicate 9 failures → 0; foreign URL / needle / `url` key outside `recipes` still flag. `test_sweep_public_edge.py` 7/7, CI step added. Branch `fix/sweep-exception-recipe-entry`. Owed: walk never fetches /play; vidmoly banked as `embed`, so no vidmoly recipe is emitted.
-- **2026-12-10:** Adult-flag merge-time markers (L7) — `ADULT_TITLE_PATTERNS` gains vivamax, mastram, hot-web-series, uncensored (joya9tv 171 + 20 slugs, 4khdhub 7 slugs escaped both layers; L7 `~/workspace/adult-flag-merge-check-20261210.md` §3/§4; parent decision 15:05 PKT 10 Dec). `uncensored` is a version word — added on the parent order, which outranks §6b; no animahd title carries it. 1 new test (title + slug forms, all 7 uncensored cases, 4 clean controls); adult suites 28/28 OK, full `test_database.py` OK. Branch `fix/adult-markers-joya9tv-4khdhub`.
+- **2026-12-10:** Sweep exception for recipe entry URLs (parent: GRANT) — `_without_recipe_entries` strips, inside `recipes` only, `host`, step `url` key / `pattern` value and http(s) header values before the scan; anything else naming an upstream host still flags. Real ledger URLs: predicate 9 failures → 0; foreign URL / needle / `url` key outside `recipes` still flag. `test_sweep_public_edge.py` 7/7, CI step added. Branch `fix/sweep-exception-recipe-entry`. Owed: walk never fetches /play. (Vidmoly half closed 2026-12-10 by the service-label fallback above.)
+- **2026-12-10 — rotated out:** the adult-flag merge-time markers entry — verbatim in `checkpoints/20261210-continuity-rotation-vidmoly-merge.md`.
 - **2026-12-10 — rotated out:** the hybrid recipe engine entry — verbatim in `checkpoints/20261210-continuity-rotation-sweep-play-probe.md`.
+- **2026-12-10 — rotated out:** the hybrid recipe engine entry — verbatim in `checkpoints/20261210-continuity-rotation-vidmoly.md`.
 - **2026-12-10 — rotated out:** the recipe-transcribers entry — verbatim in `checkpoints/20261210-continuity-rotation-recipe-transcribers.md`.
 - **2026-12-10 — rotated out:** the cm7 ingest-gap and mover staging-cleanup entries — verbatim in `checkpoints/20261210-continuity-rotation-recipe-md-ath.md`.
 - **2026-12-10 — rotated out:** the Phase C movies4u harvest-prep entry — verbatim in `checkpoints/20261210-continuity-rotation-adult-markers.md`.
