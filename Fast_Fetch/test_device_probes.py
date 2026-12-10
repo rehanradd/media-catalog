@@ -568,10 +568,14 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
         self.assertNotIn(2, {item["link_id"] for item in batch})
         self.assertEqual({item["link_id"] for item in batch}, {3, 4, 5})
 
-    def test_limit_clamps_to_1_to_50(self):
-        self.assertEqual(len(self._issue(500)), 50)
+    def test_limit_clamps_to_1_to_150(self):
+        self.assertEqual(len(self._issue(500)), 150)
+
+    def test_limit_zero_clamps_to_1(self):
         self.assertEqual(len(self._issue(0)), 1)
-        self.assertEqual(len(self._issue(None)), 50)
+
+    def test_limit_none_defaults_to_150(self):
+        self.assertEqual(len(self._issue(None)), 150)
 
     def test_a_reported_but_unfolded_link_is_not_reassigned(self):
         # The report/fold race (live blitz: 85% duplicate checks —
