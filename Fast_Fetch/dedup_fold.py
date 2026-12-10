@@ -548,6 +548,40 @@ def _title_group_ids(conn, title):
             if _norm_title_group(row[1]) == norm}
 
 
+def _sibling_folded_into_same_title(conn, sibling, detail, member_norm):
+    """True when the journal proves a vanished sibling was folded
+    into a same-title work (Class 1, dedup-fold-227 plan §3).
+
+    The sibling no longer exists in ``cat_works`` and the journal
+    carries a row with ``merged_id == sibling``. Two guards keep a
+    stale journal row from explaining a live review:
+
+    * ids are reassigned on rebuild, so when the review carries the
+      sibling's work_key it must equal the journal row's
+      ``merged_work_key`` — a bare id match can be a different work
+      that reused the id;
+    * the journal records the fold survivor's title at fold time; it
+      must group-normalize to the member's own title, so a fold into
+      a different-titled work does not explain the review.
+    """
+    if conn.execute(
+            "SELECT 1 FROM cat_works WHERE id = ?",
+            (sibling,)).fetchone() is not None:
+        return False
+    if "dedup_fold_journal" not in _tables(conn):
+        return False
+    row = conn.execute(
+        "SELECT merged_work_key, title FROM dedup_fold_journal"
+        " WHERE merged_id = ?",
+        (sibling,)).fetchone()
+    if row is None:
+        return False
+    review_key = detail.get("sibling_work_key")
+    if review_key and str(review_key) != (row[0] or ""):
+        return False
+    return _norm_title_group(row[1]) == member_norm
+
+
 def _suspect_explained(conn, work_id, group_ids):
     """True when a work's identity_suspect flag is explained by the fold itself.
 
@@ -565,6 +599,14 @@ def _suspect_explained(conn, work_id, group_ids):
     they describe episode spans, not whether twins are the same
     title — so they never block, even alone (a season-only flag is
     explained: there is no identity question to answer).
+
+    Folded-away sibling (Class 1, dedup-fold-227 plan §3): a
+    year_conflict sibling that no longer exists in ``cat_works``
+    because an earlier fold already absorbed it into a same-title
+    work — the journal proves the fold — is also explained: the
+    review refers to a work that no longer exists separately. A
+    sibling that merely vanished, or folded into a different-titled
+    work, still blocks.
     """
     for kind, detail in _unresolved_reviews(conn, work_id):
         if kind in SEASON_REVIEW_KINDS:
@@ -576,7 +618,15 @@ def _suspect_explained(conn, work_id, group_ids):
         except (TypeError, ValueError):
             return False
         if sibling not in group_ids:
-            return False
+            member_title = conn.execute(
+                "SELECT title FROM cat_works WHERE id = ?",
+                (work_id,)).fetchone()
+            if member_title is None:
+                return False
+            if not _sibling_folded_into_same_title(
+                    conn, sibling, detail,
+                    _norm_title_group(member_title[0])):
+                return False
     return True
 
 

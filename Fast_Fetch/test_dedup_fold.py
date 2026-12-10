@@ -39,7 +39,8 @@ import dedup_fold
 import title_clean
 from dedup_fold import (MISFILE_RULE, TITLE_VARIANT_RULE, Evidence, Member,
                         _norm_title_group, _suspect_explained,
-                        _title_variant_group_ids, _title_variant_pair,
+                        _title_group_ids, _title_variant_group_ids,
+                        _title_variant_pair,
                         apply_fold, pair_evidence, plan_components,
                         plan_misfile_folds, plan_title_variant_folds,
                         validate_pairs, verify_fold)
@@ -1553,6 +1554,195 @@ class TestCombinedFoldFixes(unittest.TestCase):
                        "years": [2025, 2026]}, sort_keys=True))
         with self.assertRaises(ValueError):
             validate_pairs(c, [(10, 20, MISFILE_RULE)])
+
+
+class TestFoldedAwaySibling(unittest.TestCase):
+    """Class 1 (dedup-fold-227 plan §3): the year_conflict sibling no
+    longer exists in cat_works — an earlier fold already absorbed it
+    into a same-title work, and the journal proves it. The review
+    refers to a work that no longer exists separately, so it is
+    explained; the 5 pairs below are the exact plan rows (258 loser
+    links). The negatives pin the guards: a sibling that still
+    exists, a fold into a different-titled work, a stale journal row
+    (key mismatch), or no journal row at all still block."""
+
+    #: (member_id, title, year, sibling_id, sibling_year,
+    #:  folded_into_id, sibling_work_key, survivor_id)
+    CLASS1_PAIRS = [
+        (101140, "Accused", 2025, 9758, 2023, 45825,
+         "movie:accused:2023", 43675),
+        (75849, "Escape Room", 2019, 91409, 2017, 53529,
+         "movie:escape room:2017", 35868),
+        (101433, "Hypnotic", 2021, 10461, 2023, 16735,
+         "movie:hypnotic:2023", 35364),
+        (96462, "Stolen", 2024, 72996, 2025, 2528,
+         "movie:stolen:2025", 16431),
+        (9279, "Hit Man", 2022, 10169, 2024, 16245,
+         "movie:hit man:2024", 14322),
+    ]
+
+    def _class1_fixture(self, member_id, title, year, sibling_id,
+                        sibling_year, folded_into_id, sibling_key,
+                        survivor_id, *, journal_title=None,
+                        journal_key=None, sibling_exists=False):
+        """Survivor + suspect member + year_conflict review against a
+        sibling that is ABSENT from cat_works, plus the journal row
+        proving the sibling's earlier fold. ``journal_title`` /
+        ``journal_key`` override the journal row (negative cases);
+        ``sibling_exists`` keeps the sibling row (negative case)."""
+        c = fresh_db()
+        add_work(c, survivor_id, title, year,
+                 languages="English", industry="Hollywood",
+                 imdb_id="tt%07d" % survivor_id,
+                 work_key="imdb:tt%07d" % survivor_id,
+                 release_count=5, site_count=2)
+        add_work(c, member_id, title, year,
+                 languages="English", industry="Hollywood",
+                 work_key="movie:%s:%d" % (title.casefold(), year),
+                 identity_suspect=1, release_count=2, site_count=1)
+        if sibling_exists:
+            add_work(c, sibling_id, "Some Other Film", sibling_year,
+                     languages="English", industry="Hollywood",
+                     work_key="movie:some other film:%d" % sibling_year,
+                     release_count=1, site_count=1)
+        insert_row(c, "cat_review_queue", kind="year_conflict",
+                   work_id=member_id, resolved_at=None,
+                   detail=json.dumps({
+                       "base": "movie:%s" % title.casefold(),
+                       "sibling_work_id": sibling_id,
+                       "sibling_work_key": sibling_key,
+                       "years": sorted([year, sibling_year])},
+                       sort_keys=True))
+        c.execute(dedup_fold.FOLD_JOURNAL_DDL)
+        insert_row(c, "dedup_fold_journal", survivor_id=folded_into_id,
+                   merged_id=sibling_id,
+                   survivor_work_key="wk:%d" % folded_into_id,
+                   merged_work_key=(sibling_key if journal_key is None
+                                    else journal_key),
+                   title=(title if journal_title is None
+                          else journal_title),
+                   year=sibling_year, rule="lang", folded_at=1000.0)
+        return c
+
+    def test_class1_all_five_pairs_explained(self):
+        # Every plan row: sibling absent + journal fold into the
+        # same title -> the suspect flag is explained and the pair
+        # validates (the exact gate that failed on 2026-12-10).
+        for (member_id, title, year, sibling_id, sibling_year,
+             folded_into_id, sibling_key, survivor_id) in \
+                self.CLASS1_PAIRS:
+            with self.subTest(title=title):
+                c = self._class1_fixture(
+                    member_id, title, year, sibling_id, sibling_year,
+                    folded_into_id, sibling_key, survivor_id)
+                try:
+                    group_ids = _title_group_ids(c, title)
+                    self.assertTrue(_suspect_explained(
+                        c, member_id, group_ids))
+                    validate_pairs(c, [(survivor_id, member_id,
+                                        MISFILE_RULE)])
+                finally:
+                    c.close()
+
+    def test_class1_apply_end_to_end(self):
+        # The Accused pair folds once explained: the member is gone,
+        # its link re-points to the survivor, the new journal row is
+        # written. The member's review is re-pointed to the survivor
+        # and stays OPEN — its sibling was folded by an EARLIER fold,
+        # not this one, so _resolve_folded_year_conflicts leaves it
+        # (the roll-up re-flags the survivor identity_suspect=1).
+        # That is a known follow-up, not a blocker: the review is
+        # still explained for any future fold by the new rule.
+        (member_id, title, year, sibling_id, sibling_year,
+         folded_into_id, sibling_key, survivor_id) = self.CLASS1_PAIRS[0]
+        c = self._class1_fixture(
+            member_id, title, year, sibling_id, sibling_year,
+            folded_into_id, sibling_key, survivor_id)
+        try:
+            release_id = insert_row(
+                c, "cat_releases", work_id=member_id,
+                label="Accused (2025) 720p",
+                origin_url="https://example.invalid/accused-2025/",
+                resolution="720p", quality_score=60, streamable_count=1)
+            insert_row(c, "cat_links", release_id=release_id,
+                       work_id=member_id,
+                       url="https://cdn.example/accused.mkv")
+            stats = apply_fold(c, [(survivor_id, member_id,
+                                    MISFILE_RULE)],
+                               folded_at=2000.0, bridge="invalidate")
+            self.assertEqual((stats["applied"], stats["skipped"]),
+                             (1, 0))
+            self.assertEqual(c.execute(
+                "SELECT COUNT(*) FROM cat_works").fetchone()[0], 1)
+            self.assertEqual(c.execute(
+                "SELECT work_id FROM cat_links").fetchone()[0],
+                survivor_id)
+            self.assertEqual(c.execute(
+                "SELECT work_id, resolved_at FROM cat_review_queue")
+                .fetchone(), (survivor_id, None))
+            self.assertEqual(c.execute(
+                "SELECT identity_suspect FROM cat_works WHERE id = ?",
+                (survivor_id,)).fetchone()[0], 1)
+            self.assertEqual(verify_fold(
+                c, [(survivor_id, member_id, MISFILE_RULE)],
+                works_before=2), [])
+        finally:
+            c.close()
+
+    def test_sibling_still_exists_still_blocks(self):
+        # The folded-away branch never fires while the sibling row
+        # is still in cat_works — even with a journal row for it
+        # (here a different-titled sibling, the Class 2 shape).
+        c = self._class1_fixture(
+            101140, "Accused", 2025, 9758, 2023, 45825,
+            "movie:accused:2023", 43675, sibling_exists=True)
+        try:
+            with self.assertRaises(ValueError):
+                validate_pairs(c, [(43675, 101140, MISFILE_RULE)])
+        finally:
+            c.close()
+
+    def test_fold_into_different_title_still_blocks(self):
+        # Sibling absent and journaled — but folded into a
+        # different-titled work, so the review is a live identity
+        # question, not a stale pointer.
+        c = self._class1_fixture(
+            101140, "Accused", 2025, 9758, 2023, 45825,
+            "movie:accused:2023", 43675,
+            journal_title="Some Other Film")
+        try:
+            with self.assertRaises(ValueError):
+                validate_pairs(c, [(43675, 101140, MISFILE_RULE)])
+        finally:
+            c.close()
+
+    def test_stale_journal_key_mismatch_still_blocks(self):
+        # Sibling absent, journal row present — but its
+        # merged_work_key is not the work the review names: ids are
+        # reassigned on rebuild, so this row is a stale record for a
+        # different work that reused the id.
+        c = self._class1_fixture(
+            101140, "Accused", 2025, 9758, 2023, 45825,
+            "movie:accused:2023", 43675,
+            journal_key="movie:some other film:2023")
+        try:
+            with self.assertRaises(ValueError):
+                validate_pairs(c, [(43675, 101140, MISFILE_RULE)])
+        finally:
+            c.close()
+
+    def test_folded_away_sibling_without_journal_still_blocks(self):
+        # Sibling absent but NO journal row: a work that merely
+        # vanished proves nothing about where it went.
+        c = self._class1_fixture(
+            101140, "Accused", 2025, 9758, 2023, 45825,
+            "movie:accused:2023", 43675)
+        try:
+            c.execute("DELETE FROM dedup_fold_journal")
+            with self.assertRaises(ValueError):
+                validate_pairs(c, [(43675, 101140, MISFILE_RULE)])
+        finally:
+            c.close()
 
 
 if __name__ == "__main__":
