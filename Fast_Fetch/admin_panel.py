@@ -195,6 +195,7 @@ FLEET_SITES = (
     "harpalgeo", "movienestbd", "xprimehub",
     "castle", "dramadog", "megacartoons", "themoviebox", "missav",
     "moviehax", "animeworld", "hindidubbedmovies", "hindianimeszone",
+    "movies4u",
 )
 _CRAWLER_SITES = {f"crawler-{index:02d}": site
                   for index, site in enumerate(FLEET_SITES, 1)}
@@ -1580,7 +1581,7 @@ def _audit_effective_status(status, pid):
 
 
 def screen_fleet(conn, n):
-    """The 30 crawlers, their last recorded progress, and the recent audit tail.
+    """The 31 crawlers, their last recorded progress, and the recent audit tail.
 
     Deliberately *opaque*: handles are ``crawler-NN`` from :data:`FLEET_SITES`
     order, and nothing here prints a site name, a host or a scraped URL. The

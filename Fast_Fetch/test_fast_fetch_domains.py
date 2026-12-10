@@ -719,9 +719,9 @@ class TestB3SiteChoicesAndDelegation(unittest.TestCase):
         # Every registry site except javmost (owner-deleted 2026-12-07/08),
         # plus the legacy bollyshares (not a registry site) and "all".
         expected = [k for k in site_keys if k != "javmost"] + ["bollyshares", "all"]
-        self.assertEqual(len(site_keys), 36)
+        self.assertEqual(len(site_keys), 37)
         self.assertEqual(choices, expected)
-        self.assertEqual(len(choices), 37)
+        self.assertEqual(len(choices), 38)
         self.assertNotIn("javmost", choices)
 
     def test_site_individual_stays_engine_only(self):

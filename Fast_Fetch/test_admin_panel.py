@@ -1633,19 +1633,21 @@ class Fleet(Fixture):
         return next(crawler for crawler, name in admin_panel._CRAWLER_SITES.items()
                     if name == site)
 
-    def test_the_fleet_is_exactly_the_thirty_configured_crawlers(self):
+    def test_the_fleet_is_exactly_the_thirty_one_configured_crawlers(self):
         data = self.payload()
-        self.assertEqual(data["total"], 30)
-        self.assertEqual(len(data["crawlers"]), 30)
+        self.assertEqual(data["total"], 31)
+        self.assertEqual(len(data["crawlers"]), 31)
         self.assertEqual([row["crawler_id"] for row in data["crawlers"]],
-                         [f"crawler-{i:02d}" for i in range(1, 31)])
-        self.assertEqual(len(set(admin_panel.FLEET_SITES)), 30)
+                         [f"crawler-{i:02d}" for i in range(1, 32)])
+        self.assertEqual(len(set(admin_panel.FLEET_SITES)), 31)
         # B3: the original 18 keep their handles — crawler-01..18 mean the
         # same sites they always did; the 12 new sites append after them.
         self.assertEqual(admin_panel._CRAWLER_SITES["crawler-01"], "10xflix")
         self.assertEqual(admin_panel._CRAWLER_SITES["crawler-18"], "world4ufree")
         self.assertEqual(admin_panel._CRAWLER_SITES["crawler-19"], "harpalgeo")
         self.assertEqual(admin_panel._CRAWLER_SITES["crawler-30"], "hindianimeszone")
+        # Phase C (2026-12-10): movies4u appends last — no handle moves.
+        self.assertEqual(admin_panel._CRAWLER_SITES["crawler-31"], "movies4u")
 
     def test_the_fleet_json_names_no_site_and_no_url(self):
         """The JSON screen is a machine surface like every other: handles only.
@@ -1922,7 +1924,7 @@ class Requests(Fixture):
         for site in admin_panel.FLEET_SITES:
             self.assertNotIn(site, blob)
         self.assertEqual([row["crawler_id"] for row in data["crawlers"]],
-                         [f"crawler-{i:02d}" for i in range(1, 31)])
+                         [f"crawler-{i:02d}" for i in range(1, 32)])
 
     def test_the_html_page_lists_the_request_and_offers_all_three_actions(self):
         status, content_type, raw = self.get("/admin/requests")

@@ -12,16 +12,14 @@ Measured live from Frankfurt on 2026-12-09:
   per episode-pack for series — with the quality in the text before the
   anchor. Titles carry `1080p | 720p | 480p`, per-episode `[S20E94 Added]`
   markers, IMDb rating text and a storyline.
-* CORRECTION to the audit: the mdrive page does NOT fan out to the 6 known
-  hosts (fastdl/filebee/vcloud/vegadrive/hubcloud/gdflix — zero hits on the
-  live page, verified 9 Dec). It lists one `ziobox.net/<code>` link per
-  episode (33 on the sampled Bigg Boss page) under `– Episode NN –` headings.
-  ziobox is a NEW shortener: its page is a ViaPlayer app landing page titled
-  with the filename (`Bigg.Boss.S20E27.720p.WEB-DL.Hindi.x264-1VeGamovies.tw.mkv`)
-  on a Cloudflare Workers thumb host — the final file URL is not in the
-  static page. This importer captures ALL mdrive bridges + ALL ziobox links
-  per episode (unverified), and records the correction in raw_meta; the
-  6-host fan-out behind ziobox is unproven and is not claimed.
+* CORRECTION to the audit, corrected again 2026-12-10: the mdrive page DOES
+  fan out to the 6 known hosts — measured live from Frankfurt on two bridges
+  (Bouma 720p: hubcloud + gdflix; Dark S1: 24 links across hubcloud, gdflix,
+  fastdl, filebee, vcloud, vegadrive). The 9 Dec "ziobox only" reading came
+  from 3 pages that happened to list ziobox; the full dry-run crawl
+  (10,893 posts) found ziobox on only 3 of 37,514 bridges. This importer
+  captures ALL downstream links on the hub page (the 6 hosts + ziobox),
+  one source per link, mdrive bridge kept first.
 * `mdrive.sbs` is the only bridge; `movies4u.tc` 301s to `.fly`.
   Stdlib only."""
 
@@ -53,6 +51,12 @@ REST_URL = "https://movies4u.fly/wp-json/wp/v2/posts"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/movies4u.db")
 SERVICE_MDRIVE = "mdrive"
 SERVICE_ZIOBOX = "ziobox"
+SERVICE_HUBCLOUD = "hubcloud"
+SERVICE_GDFLIX = "gdflix"
+SERVICE_FASTDL = "fastdl"
+SERVICE_FILEBEE = "filebee"
+SERVICE_VCLOUD = "vcloud"
+SERVICE_VEGADRIVE = "vegadrive"
 PER_PAGE = 100
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -296,10 +300,33 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://movies4u\.fly/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
+    r"^https://movies4u\.fly/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-%]*)/$",
     re.I)
 MDRIVE_RE = re.compile(r"https://mdrive\.sbs/mdisk/(?P<id>\d+)", re.I)
 ZIOBOX_RE = re.compile(r"https://ziobox\.net/(?P<code>[A-Za-z0-9]+)", re.I)
+
+#: Downstream file hosts an mdrive hub page fans out to (measured live
+#: 10 Dec 2026): the 6 known hosts + ziobox. Host matched by substring.
+HUB_DOWNSTREAM_HOSTS = (
+    ("hubcloud", SERVICE_HUBCLOUD),
+    ("gdflix", SERVICE_GDFLIX),
+    ("fastdl", SERVICE_FASTDL),
+    ("filebee", SERVICE_FILEBEE),
+    ("vcloud", SERVICE_VCLOUD),
+    ("vegadrive", SERVICE_VEGADRIVE),
+    ("ziobox", SERVICE_ZIOBOX),
+)
+
+#: Path shape holding the file id per downstream service (fastdl carries
+#: it in ?download= instead — see _downstream_resource_id).
+DOWNSTREAM_ID_RE = {
+    SERVICE_HUBCLOUD: re.compile(r"/drive/(?P<id>[^/?#]+)"),
+    SERVICE_GDFLIX: re.compile(r"/file/(?P<id>[^/?#]+)"),
+    SERVICE_FILEBEE: re.compile(r"/file/(?P<id>[^/?#]+)"),
+    SERVICE_VEGADRIVE: re.compile(r"/s/(?P<id>[^/?#]+)"),
+    SERVICE_VCLOUD: re.compile(r"/(?P<id>[^/?#]+)"),
+    SERVICE_ZIOBOX: re.compile(r"/(?P<id>[^/?#]+)"),
+}
 ANCHOR_RE = re.compile(
     r"""<a[^>]+href=['"](?P<href>[^'"]+)['"][^>]*>(?P<text>.*?)</a>""",
     re.S | re.I)
@@ -315,11 +342,14 @@ TOKEN_RE = re.compile(
     re.S | re.I)
 
 MDRIVE_NOTE = (
-    "mdrive.sbs/mdisk is a NexDrive-family bridge page. CORRECTION (verified "
-    "9 Dec 2026): the page does NOT link the 6 known hosts directly — it "
-    "links ziobox.net/<code> once per episode. ziobox is a ViaPlayer landing "
-    "page titled with the filename; the final file URL is not in its static "
-    "HTML. The 6-host fan-out is unproven and is not claimed here.")
+    "mdrive.sbs/mdisk is a NexDrive-family bridge page. Measured live "
+    "10 Dec 2026: the page fans out to the known file hosts — hubcloud, "
+    "gdflix, fastdl, filebee, vcloud, vegadrive (Dark S1 bridge: 24 links "
+    "across all 6; Bouma 720p: hubcloud + gdflix). ziobox.net/<code> appears "
+    "on only 3 of 37,514 bridges in the full dry-run crawl (Akka, Bigg Boss "
+    "S20E95, The Greatest) and is a ViaPlayer landing page titled with the "
+    "filename; the final file URL is not in its static HTML. All "
+    "downstream links are stored unverified, mdrive bridge first.")
 
 
 def slug_from(loc: str) -> str:
@@ -371,9 +401,47 @@ def mdrive_links(content: str) -> list[dict]:
     return found
 
 
-def ziobox_links(mdrive_html: str) -> list[dict]:
-    """Every ziobox link on an mdrive page, with the episode from the nearest
-    preceding `Episode NN` heading (movies have no episode — None)."""
+def _downstream_service(href: str) -> str | None:
+    """Service for a hub-page anchor, or None when it is not a downstream
+    file host (self links, assets, ads). Host matched by substring, the
+    same shape as import_moviecok._service_for."""
+    try:
+        host = (urllib.parse.urlparse(href).netloc or "").lower()
+    except ValueError:
+        return None
+    if not host or "mdrive.sbs" in host:
+        return None
+    for needle, service in HUB_DOWNSTREAM_HOSTS:
+        if needle in host:
+            return service
+    return None
+
+
+def _downstream_resource_id(service: str, href: str) -> str:
+    """The file id inside a downstream URL (path segment or, for fastdl,
+    the ?download= token); the full URL when no shape matches. Matched
+    against the URL path only — the `//host` in the scheme must not win."""
+    try:
+        parsed = urllib.parse.urlparse(href)
+    except ValueError:
+        return href
+    if service == SERVICE_FASTDL:
+        token = urllib.parse.parse_qs(parsed.query).get("download", [None])[0]
+        return token or href
+    pattern = DOWNSTREAM_ID_RE.get(service)
+    if pattern is not None:
+        match = pattern.search(parsed.path or "")
+        if match:
+            return match.group("id")
+    return href
+
+
+def hub_downstream_links(mdrive_html: str) -> list[dict]:
+    """Every downstream file-host link on an mdrive page, in page order,
+    deduped by URL: the 6 known hosts + ziobox. ziobox links carry the
+    episode from the nearest preceding `Episode NN` heading (movies have
+    no episode — None); the 6 hosts carry None (the release's own episode
+    applies). Non-downstream anchors (self links, assets) are dropped."""
     found: list[dict] = []
     seen: set[str] = set()
     episode: int | None = None
@@ -385,13 +453,13 @@ def ziobox_links(mdrive_html: str) -> list[dict]:
                 episode = int(ep.group("e"))
             continue
         href = html_mod.unescape((match.group("href") or "").strip())
-        link = ZIOBOX_RE.match(href)
-        if not link or href in seen:
+        service = _downstream_service(href)
+        if service is None or href in seen:
             continue
         # Headings may also sit outside <h3> (plain text "-- Episode 01 --"):
         # fall back to the raw text before the anchor.
         ep = episode
-        if ep is None:
+        if service == SERVICE_ZIOBOX and ep is None:
             window = _plain(mdrive_html[max(0, match.start() - 300):match.start()])
             ep_match = EPISODE_HEADING_RE.search(window)
             if ep_match:
@@ -399,11 +467,26 @@ def ziobox_links(mdrive_html: str) -> list[dict]:
         seen.add(href)
         found.append({
             "url": href,
-            "code": link.group("code"),
-            "episode": ep,
+            "service": service,
+            "resource_id": _downstream_resource_id(service, href),
+            "episode": ep if service == SERVICE_ZIOBOX else None,
             "label_text": _plain(match.group("label")),
         })
     return found
+
+
+def ziobox_links(mdrive_html: str) -> list[dict]:
+    """Every ziobox link on an mdrive page, with the episode from the nearest
+    preceding `Episode NN` heading (movies have no episode — None).
+    Thin wrapper over hub_downstream_links; kept for the callers and tests
+    that only care about ziobox (`code` is the ziobox resource id)."""
+    return [{
+        "url": link["url"],
+        "code": link["resource_id"],
+        "episode": link["episode"],
+        "label_text": link["label_text"],
+    } for link in hub_downstream_links(mdrive_html)
+        if link["service"] == SERVICE_ZIOBOX]
 
 
 def screenshots(content: str, poster: str | None, limit: int = 10) -> list[str]:
@@ -525,6 +608,29 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
                 "last_checked": None,
                 "label": z_label,
             })
+        # The hub page's other downstream hosts (hubcloud, gdflix, fastdl,
+        # filebee, vcloud, vegadrive — measured live 10 Dec 2026) are real
+        # file links too; one source each, mdrive bridge kept first. ziobox
+        # links are already appended above and are skipped here.
+        downstream_counts: dict[str, int] = {}
+        for link in bridge.get("downstream") or []:
+            service = link["service"]
+            downstream_counts[service] = downstream_counts.get(service, 0) + 1
+            if service == SERVICE_ZIOBOX:
+                continue
+            sources.append({
+                "source_name": SITE,
+                "service": service,
+                "resource_id": link["resource_id"],
+                "source_url": link["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": link["label_text"],
+            })
         releases.append({
             "label": f"{title}{descriptor} [{quality}]",
             "quality": quality,
@@ -541,6 +647,7 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
                 "mdisk_id": bridge["mdisk_id"],
                 "ziobox_links": len(zlinks),
                 "ziobox_episodes": episodes,
+                "downstream_links": downstream_counts,
                 "mdrive_note": MDRIVE_NOTE,
             },
             "sources": sources,
@@ -698,8 +805,10 @@ def fetch_record(loc: str, slug: str):
                                             retries=1)
         if status != 200:
             bridge["ziobox"] = []
+            bridge["downstream"] = []
             continue
         bridge["ziobox"] = ziobox_links(hub_html)
+        bridge["downstream"] = hub_downstream_links(hub_html)
     record = build_record(loc, post, bridges)
     if record is None:
         return None, _failure("no-content", status, final,

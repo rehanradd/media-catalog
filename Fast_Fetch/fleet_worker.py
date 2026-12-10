@@ -16,12 +16,14 @@ failed, with pid and exit code) and in the panel's `fleet_crawlers`
 one run per day, so the 1-vCPU box is never asked to crawl the whole fleet
 at once.
 
-What it can run (B3, 2026-12-09): the repo's 21 engine/script sites
-(FLEET_SITES) plus the 5 importer sites (castle, dramadog, megacartoons,
-themoviebox, missav) plus the 4 wp_family sites (moviehax, animeworld,
-hindidubbedmovies, hindianimeszone) — 30 sites. The command it builds is
+What it can run (B3, 2026-12-09; movies4u wired Phase C, 2026-12-10): the repo's 21 engine/script sites
+(FLEET_SITES) plus the 9 importer sites (castle, dramadog, megacartoons,
+themoviebox, missav, movies4u, 5movierulz, pagalmovies, moviesflix) plus the 4 wp_family sites (moviehax, animeworld,
+hindidubbedmovies, hindianimeszone) — 34 sites. The command it builds is
 exactly the panel's `fleet_command` (live_stores.py): importer sites take
-`importers/import_<site>.py sync --limit N` for both modes; wp_family sites
+`importers/import_<site>.py sync --limit N` for both modes, except movies4u
+(sync enumerates, crawl fetches the queue: `crawl --limit N`) and moviesflix
+(sync takes `--pages`); wp_family sites
 take `importers/import_wp_family.py <site> sync` in sync mode and
 `<site> crawl --limit N` in crawl mode; engine sites take `fast_fetch.py
 sync --site <site>` in sync mode; script sites take `import_<site>.py
@@ -93,9 +95,11 @@ FLEET_SITES = (
 #: Importer sites: importers/import_<site>.py takes `sync --limit N` for both modes.
 #: moviesflix is the exception: its sync subcommand takes `--pages`, not
 #: `--limit` — fleet_command special-cases it below (sync --pages N,
-#: crawl --limit N).
+#: crawl --limit N). movies4u is the second exception: its `sync` only
+#: enumerates (queues URLs) and its `crawl` fetches the queue, so crawl
+#: mode takes `crawl --limit N` (Phase C, 2026-12-10).
 IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons",
-                            "themoviebox", "missav",
+                            "themoviebox", "missav", "movies4u",
                             "5movierulz", "pagalmovies", "moviesflix"})
 
 #: wp_family sites (B3): one shared importer, one command per site.
@@ -105,8 +109,8 @@ IMPORTER_SITES = frozenset({"castle", "dramadog", "megacartoons",
 WP_FAMILY_SITES = frozenset({"moviehax", "animeworld",
                              "hindidubbedmovies", "hindianimeszone"})
 
-#: Sites the worker can run: the 21 fleet sites plus the 8 importers plus
-#: the 4 wp_family sites — 33.
+#: Sites the worker can run: the 21 fleet sites plus the 9 importers plus
+#: the 4 wp_family sites — 34.
 RUNNABLE_SITES = frozenset(FLEET_SITES) | IMPORTER_SITES | WP_FAMILY_SITES
 
 #: Engine-sync sites take `fast_fetch.py sync --site <site>` in sync mode.
@@ -213,6 +217,11 @@ def fleet_command(site, mode, limit, *, python="python3", base_dir=None):
                         "sync", "--pages", str(int(limit))]
             return [python, str(base / "importers" / "import_moviesflix.py"),
                     "crawl", "--limit", str(int(limit))]
+        if site == "movies4u":
+            # movies4u sync only enumerates (queues URLs); crawl fetches
+            # the queue. Both subcommands take --limit (Phase C, 2026-12-10).
+            return [python, str(base / "importers" / "import_movies4u.py"),
+                    mode, "--limit", str(int(limit))]
         # importers/ modules take `sync --limit N` for both modes.
         return [python, str(base / "importers" / ("import_%s.py" % site)),
                 "sync", "--limit", str(int(limit))]

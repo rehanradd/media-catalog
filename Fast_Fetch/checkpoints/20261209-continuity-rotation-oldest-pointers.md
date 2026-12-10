@@ -714,3 +714,15 @@ back under its 12,000-byte budget.
 - **2026-12-09:** movieshub session-bound resolve — `checkpoints/20261209-movieshub-session-resolve.md`.
 
 - **2026-12-09:** ModPro/LeechPro archives bridge resolver — `checkpoints/20261209-modpro-leechpro-archives.md`.
+
+---
+
+## Rotation while logging the Phase C movies4u session (2026-12-10)
+
+The two oldest rotation pointers rotated out of `Fast_Fetch/CONTINUITY.md`
+verbatim while logging the Phase C movies4u session, to bring the index
+back under its 12,000-byte budget.
+
+- **2026-12-10 — rotated out:** the two oldest rotation pointers plus the oldest Dec 9 resolver entries (dooplay, modlist, moviezzwaphd, joya9links, vega-city, urlflix) — verbatim in `checkpoints/20261210-continuity-rotation-hybrid-recipe.md`.
+
+- **2026-12-09 — rotated out:** the oldest session entries (most recently: ModPro/LeechPro archives bridge resolver, movieshub session-bound resolve, MovieBox /subject/play, xprimehub fastdl hop-skip, imostatic not-dead, VidBolt resolve resolver, Nexus resolver, Dramadog /search, haz-accounts batch lookup, moviezguru WP-JSON, Bollyflix3 download) — verbatim in `checkpoints/20261209-continuity-rotation-oldest-pointers.md`.
