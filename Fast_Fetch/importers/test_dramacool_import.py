@@ -524,6 +524,19 @@ class ResolveTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class SyncTests(unittest.TestCase):
+    def test_blogger_feed_url_shape(self):
+        """The cracked stream route (cf-crack lane C, 2026-12-10): the feed URL
+        is the watch page's cs-player data-post-id on a Blogger blog id."""
+        self.assertEqual(
+            dc.blogger_feed_url("4725670833272127576", "6494418863861815696"),
+            "https://www.blogger.com/feeds/4725670833272127576/posts/default/"
+            "6494418863861815696?alt=json")
+        self.assertEqual(
+            dc.blogger_feed_url(4725670833272127576, 6494418863861815696),
+            "https://www.blogger.com/feeds/4725670833272127576/posts/default/"
+            "6494418863861815696?alt=json")
+        self.assertIn("4725670833272127576", dc.CONFIRMED_BLOGGER_BLOG_IDS)
+
     def test_only_watch_pages_are_queued(self):
         tmp = make_tmpdir(self)
         db = tmp / "dramacool.db"

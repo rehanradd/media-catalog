@@ -9,12 +9,24 @@ Pure Python standard library. Zero pip packages.
 The site's own model, as verified live (11 requests, 2026-10-28):
 
     sitemap.xml                    -> sitemap_index.xml
-        post-sitemap1..3.xml       one <loc> per work (~600 works total), e.g.
+        post-sitemap1..4.xml       one <loc> per work (720 locs = 719 works +
+                                   the homepage; re-measured 2026-12-10), e.g.
             /<slug>-watch-full-episodes-eng-sub/   series with all episodes
             /<slug>-watch-full-movie-eng-sub/      a film
             /<thai-slug>/                          WordPress slug, percent-encoded
-        series-sitemap1..3.xml     /series/<slug>/ metadata pages (same works)
+        series-sitemap1..4.xml     /series/<slug>/ metadata pages — the SAME
+                                   720 works in a different URL form (proven
+                                   2026-12-10: same h1 title+year on 3 sampled
+                                   pairs, no cs-player on series pages; the
+                                   player lives only on the watch page). The
+                                   series route enumerates ZERO new works, so
+                                   sync queues post sitemaps only — on purpose,
+                                   not by omission.
         category/genres/cast/...   shelves, not catalog entries
+
+    WP-JSON agrees exactly: /wp-json/wp/v2/posts X-WP-Total 719 (2026-12-10),
+    all 719 links inside the post sitemaps, 0 WP-only. The one post-sitemap
+    loc outside WP-JSON is the homepage itself (correctly dropped).
 
     A watch page carries everything this importer can read without JavaScript:
         <h1>The Glory Fades – Watch Full Episodes Eng Sub</h1>
@@ -55,6 +67,20 @@ SUBTITLE / VIDEO REALITY (read before trusting a count):
     CS Player subtitles.baseUrl. Every track becomes its own sources row with
     playback_type='subtitle'; duplicates (two English tracks, forced vs full)
     are kept.
+
+STREAM ROUTE — CRACKED 2026-12-10 (cf-crack lane C, no re-crack here):
+    watch page -> <div id="cs-player" data-post-id="<19-digit>"> (this
+    importer stores it as raw_meta.player_post_id on every post) -> Blogger
+    JSON feed https://www.blogger.com/feeds/<blogId>/posts/default/<postId>
+    ?alt=json (no key; blogId from the hls01 css.js Config array — try each
+    id, the right one returns 200; confirmed blog 4725670833272127576) ->
+    entry content lists one direct file per episode + subtitle .vtt files on
+    dramasub.top (per episode, per language). Proven: The Boy Next World —
+    12 MP4s on hugh.cdn.rumble.cloud, E01/E06/E12 Range 206, no token/expiry;
+    Who's The Boss (2026) — sooplive HLS manifest, 433 segments. The
+    harvester that follows needs only `blogger_feed_url(blog_id, post_id)`
+    below plus the stored player_post_id; this importer does not fetch the
+    feed (no blogId is published on the watch page itself).
 """
 
 from __future__ import annotations
@@ -117,6 +143,22 @@ PLAYER_ID_RE = re.compile(r'id=["\']cs-player["\'][^>]*?data-post-id=["\'](\d+)[
                           r'|data-post-id=["\'](\d+)["\'][^>]*?id=["\']cs-player["\']', re.I)
 PLAYER_SCRIPT_RE = re.compile(
     r"""<script[^>]*src=["']([^"']*?/wp-content/konmijoyma/[^"']+\.js[^"']*)["']""", re.I)
+
+# The cracked stream route (docstring, "STREAM ROUTE"): the Blogger JSON feed
+# that lists one direct file per episode for a cs-player data-post-id.
+# blogId is NOT on the watch page — it comes from the hls01 css.js Config
+# array (fetch it with the watch page as Referer; the css.js/tsmedia.js
+# return 403 without one). Confirmed blog: 4725670833272127576
+# (Who's The Boss, 2026-12-10). No feed is fetched here — this is the URL
+# shape for the harvester that follows, keyed off raw_meta.player_post_id.
+BLOGGER_FEED_URL = ("https://www.blogger.com/feeds/{blog_id}/posts/default/"
+                    "{post_id}?alt=json")
+CONFIRMED_BLOGGER_BLOG_IDS = ("4725670833272127576",)
+
+
+def blogger_feed_url(blog_id: str | int, post_id: str | int) -> str:
+    """Blogger JSON feed URL for one cs-player data-post-id on one blog."""
+    return BLOGGER_FEED_URL.format(blog_id=blog_id, post_id=post_id)
 
 STOP_REQUESTED = False
 
