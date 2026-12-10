@@ -101,6 +101,21 @@ class BuildRecordTests(unittest.TestCase):
             "new4.filepress.lat",
         ])
 
+    def test_season_episode_title_is_series(self):
+        # Live shape 2026-12-10: "Dance Deewane (2024) S04E14 Hindi JC WEB-DL".
+        html = POST_HTML.replace(
+            "Anbil Avan (2026) Bengali HQ Dubbed Sonyliv WEB-DL H264 AAC\n"
+            "1080p 720p 480p Download | Joya9tv",
+            "Dance Deewane (2024) S04E14 Hindi JC WEB-DL H264 AAC 1080p 720p Download | Joya9tv")
+        rows = j9.mirror_rows(html)
+        record = j9.build_record(POST_URL, html, rows)
+        self.assertEqual(record["media_type"], "series")
+        self.assertEqual(record["seasons"], "[4]")
+        rel = record["releases"][0]
+        self.assertEqual(rel["season_number"], 4)
+        self.assertEqual(rel["episode_number"], 14)
+        self.assertEqual(rel["label"], "Dance Deewane S04E14 [720p]")
+
 
 class FetchRecordTests(unittest.TestCase):
     def _http_get(self, url, **_kw):
@@ -131,7 +146,7 @@ class FetchRecordTests(unittest.TestCase):
 class SyncCrawlTests(unittest.TestCase):
     def test_sync_queues_movie_sitemaps_only(self):
         def fake_get(url, **_kw):
-            if url == "https://joya9tv1.com/sitemap":
+            if url == "https://joya9tv1.com/sitemap_index.xml":
                 return 200, url, INDEX_XML, {}
             if "movies-sitemap" in url:
                 return 200, url, MOVIE_SITEMAP_XML, {}

@@ -4,22 +4,33 @@ No importer existed before this file.
 
 Measured live from Frankfurt on 2026-12-09:
 
-* Sitemap index `/sitemap` -> 58 sub-sitemaps; 57 movie sub-sitemaps hold
-  11,345 posts.
+* Sitemap index `/sitemap_index.xml` -> 58 sub-sitemaps; 57 movie sub-sitemaps hold
+  11,357 posts (re-verified 2026-12-10, Phase C dry run; the old `/sitemap` URL
+  now 404s — the index moved). `sync_catalog` queues 11,356: the one dropped
+  loc is `__trashed-2/`, a trashed post the detail filter correctly rejects.
+  No non-ASCII locs (0/11,357), so no URL quoting is needed.
 * A post page carries a mirror table: `<tr id='link-<n>'>` rows with one
   `<a href='https://joya9tv1.com/links/<slug>/'>` per row plus the quality,
   language and size per row (e.g. `HD 720p | Bengali | 1.7GB`).
 * `/links/<slug>/` 301s to `joya9links.com/view/<id>`, whose static HTML
-  lists the mirrors: gdxfiles.com/file/<id>, new3.multicloudlinks.com/view/<id>,
+  lists the mirrors: gdxfiles.com/file/<id>, new2/new3.multicloudlinks.com/view/<id>,
   gdflix.vip/file/<id>, new4.filepress.lat/file/<id> (fpgo x0 on the sampled
-  view). The 3 hosts gdxfiles / multicloudlinks / fpgo are UNPROBED for
+  views, 2026-12-10). The 3 hosts gdxfiles / multicloudlinks / fpgo are UNPROBED for
   final-file resolution — browser assignment B-8 gates them — so this
   importer stores them as bridge sources with STUB resolvers (see
   `resolve_host_link`, which returns `("stub", url, note)` and never
   invents a final URL). gdflix and filepress are stored the same way.
 * Adult-mixed site: mainstream and adult titles share the catalogue; rows
   are flagged `is_18_plus=1` per the repo adult law and never published.
-  Stdlib only."""
+  MEASURED 2026-12-10 (Phase C): the importer's `ADULT_RE` flags 0/65 sampled
+  titles, and merge-time `is_adult_title()` flags 5/65 (the Ullu titles) —
+  but Vivamax (171 slugs) and Mastram (20 slugs) are flagged by NEITHER, and
+  "Hot Web Series" (246 slugs) is unjudged by any rule. See the Phase C
+  checkpoint for the full census; do NOT merge this harvest until the
+  merge-time flag check covers Vivamax/Mastram. Stdlib only.
+* Season/episode titles (`S04E14`, `S01E01-03`) are parsed to season/episode
+  numbers and `media_type="series"` (2026-12-10 fix; the old word-only check
+  missed them)."""
 
 from __future__ import annotations
 
@@ -45,7 +56,7 @@ from pathlib import Path
 
 SITE = "joya9tv"
 BASE_URL = "https://joya9tv1.com"
-SITEMAP_INDEX_URL = "https://joya9tv1.com/sitemap"
+SITEMAP_INDEX_URL = "https://joya9tv1.com/sitemap_index.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/joya9tv.db")
 SERVICE_LINKS = "joya9tv-links"
 SERVICE_VIEW = "joya9links-view"
@@ -394,10 +405,17 @@ def build_record(loc: str, post_html: str, rows: list[dict]) -> dict | None:
     if not slug or not title:
         return None
     languages = languages_for(raw_title)
-    media_type = "series" if re.search(r"\b(series|season)\b", raw_title, re.I) else "movie"
+    season, episode, _end = season_episode_of(raw_title)
+    media_type = "series" if (season is not None or re.search(
+        r"\b(series|season)\b", raw_title, re.I)) else "movie"
     releases: list[dict] = []
     for row in rows:
         quality = row["quality"] or quality_of(raw_title) or "720p"
+        descriptor = ""
+        if season is not None and episode is not None:
+            descriptor = f" S{season:02d}E{episode:02d}"
+        elif season is not None:
+            descriptor = f" S{season:02d}"
         sources: list[dict] = [{
             "source_name": SITE,
             "service": SERVICE_LINKS,
@@ -427,13 +445,13 @@ def build_record(loc: str, post_html: str, rows: list[dict]) -> dict | None:
                 "label": mirror["label_text"] or mirror["host"],
             })
         releases.append({
-            "label": f"{title} [{quality}]",
+            "label": f"{title}{descriptor} [{quality}]",
             "quality": quality,
             "resolution": quality,
             "size_bytes": row["size_bytes"],
             "codec": None,
-            "season_number": None,
-            "episode_number": None,
+            "season_number": season if media_type == "series" else None,
+            "episode_number": episode if media_type == "series" else None,
             "audio_languages": json.dumps(
                 row["languages"] or languages, ensure_ascii=False)
             if (row["languages"] or languages) else None,
@@ -469,7 +487,7 @@ def build_record(loc: str, post_html: str, rows: list[dict]) -> dict | None:
         "languages": json.dumps(languages, ensure_ascii=False) if languages else None,
         "industry": None,
         "country": None,
-        "seasons": None,
+        "seasons": json.dumps([season]) if season is not None else None,
         "url": loc,
         "slug": slug,
         "is_18_plus": 1 if ADULT_RE.search(raw_title) else 0,
