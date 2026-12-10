@@ -13,6 +13,8 @@ kept here:
   and container; its `/d/.../server-N` endpoints are stored **unverified** and
   unfollowed — one sampled endpoint was a JS "Verify to Continue" interstitial
   and two were Cloudflare 502;
+* the gated endpoints take the NUMERIC ids from a `/d/movie-N/file-N/`
+  href — the prefixed segments 404 live (2026-12-10);
 * series are season packs on this site, so no episode split is invented.
 """
 
@@ -248,6 +250,29 @@ class ReleaseTests(unittest.TestCase):
             self.assertIsNone(src["final_url"])
             self.assertEqual(src["quality"], "480p")
 
+    def test_endpoint_sources_use_numeric_ids_from_real_server_hrefs(self):
+        # Live hrefs carry prefixed segments (/d/movie-3943/file-6417/...);
+        # the gated endpoints take the numeric ids only — the prefixed form
+        # 404s live (2026-12-10) while the numeric form returns the playlist.
+        sources = fh.endpoint_sources("/d/movie-3943/file-6417/server-26516",
+                                      "480p")
+        self.assertEqual(len(sources), 3)
+        by_service = {s["service"]: s for s in sources}
+        self.assertEqual(
+            by_service["filmyhit-watch-hls"]["source_url"],
+            "https://filmyhit.mobile/watch-hls.php?movie=3943&file=6417&server=26516")
+        self.assertEqual(by_service["filmyhit-watch-hls"]["resource_id"],
+                         "3943-6417-server-26516")
+        self.assertEqual(
+            by_service["filmyhit-watch-stream"]["source_url"],
+            "https://filmyhit.mobile/watch-stream.php?movie=3943&file=6417&server=26516")
+        self.assertEqual(
+            by_service["filmyhit-download-php"]["source_url"],
+            "https://filmyhit.mobile/download.php?movie=3943&file=6417&server=26516")
+        for src in sources:
+            self.assertNotIn("movie=movie-", src["source_url"])
+            self.assertNotIn("file=file-", src["source_url"])
+
     def test_endpoint_sources_reject_a_non_server_href(self):
         self.assertEqual(fh.endpoint_sources("/d/1/1/server-x", "480p"), [])
         self.assertEqual(fh.endpoint_sources("https://example.com/x", "480p"), [])
@@ -309,6 +334,13 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(record["releases"][0]["raw_meta"]["server_count"], 4)
         self.assertEqual(record["releases"][0]["raw_meta"]["endpoint_count"], 12)
         self.assertIn("start-download.php",
+                      record["releases"][0]["raw_meta"]["start_download_post"])
+        # The bridge fixture uses real prefixed hrefs (/d/movie-1/file-1/...);
+        # the derived endpoints must carry numeric ids, not the prefixes.
+        first_endpoint = record["releases"][0]["sources"][4]
+        self.assertIn("movie=1&file=1&server=1", first_endpoint["source_url"])
+        self.assertNotIn("movie=movie-", first_endpoint["source_url"])
+        self.assertIn("start-download.php?movie=1&file=1&server=1",
                       record["releases"][0]["raw_meta"]["start_download_post"])
         self.assertIn("watch-hls-segment.php",
                       record["releases"][0]["raw_meta"]["watch_hls_segment_unproven"])
