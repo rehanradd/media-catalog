@@ -72,6 +72,25 @@ MDRIVE_HUB_HTML = """
 </body></html>
 """
 
+# Live hub-page shape measured from Frankfurt 2026-12-10 (Dark S1 bridge
+# mdisk/113985: 24 downstream links across all 6 known hosts; Bouma 720p
+# bridge mdisk/114766: hubcloud + gdflix only). Anchor labels are the real
+# button texts: Hub-Cloud [DD], GDFlix, G-Direct [Instant] (fastdl),
+# Filepress [G-Drive] (filebee), V-Cloud [Resumable] (vcloud),
+# V-Drive [Multi] (vegadrive).
+MDRIVE_HUB_MIXED_HTML = """
+<html><head><title>Download Dark S1 - mdrive</title></head><body>
+<p><a href="https://hubcloud.mov/drive/hdwfajpd3j8fm8q">Hub-Cloud [DD]</a></p>
+<p><a href="https://gdflix.vip/file/mBcCNFCVPHjC7Qs">GDFlix</a></p>
+<p><a href="https://fastdl.beer/embed.php?download=DpNkyNSVpOsKr1gTn9ojUjJib">G-Direct [Instant]</a></p>
+<p><a href="https://filebee.live/file/6b0ec990687b1ded02b7c149">Filepress [G-Drive]</a></p>
+<p><a href="https://vcloud.my/u_gu5x1-h_uugbl">V-Cloud [Resumable]</a></p>
+<p><a href="https://one.vegadrive.app/s/j5QHZC6xTbc4">V-Drive [Multi]</a></p>
+<p><a href="https://mdrive.sbs/mdisk/113985">Back to mdrive</a></p>
+<p><a href="https://mdrive.sbs/wp-content/litespeed/css/x.css">stylesheet</a></p>
+</body></html>
+"""
+
 WP_PAGE_1 = json.dumps([GAZE_POST, MOVIE_POST])
 WP_PAGE_2 = json.dumps([])
 
@@ -97,6 +116,36 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(m4u.slug_from("https://movies4u.fly/bigg-boss-s20/"),
                          "bigg-boss-s20")
         self.assertEqual(m4u.slug_from("https://movies4u.fly/"), "")
+        # Phase C (2026-12-10): 5 live posts carry percent-encoded slugs
+        # (Hindi text / ½ fraction); DETAIL_RE must accept them, while the
+        # 5 __trashed slugs stay excluded.
+        self.assertEqual(
+            m4u.slug_from("https://movies4u.fly/always-home-season-1-%e0%a4%b9-dubbed-chinese-drama-series-480p-720p-1080p/"),
+            "always-home-season-1-%e0%a4%b9-dubbed-chinese-drama-series-480p-720p-1080p")
+        self.assertEqual(m4u.slug_from("https://movies4u.fly/__trashed-8/"), "")
+
+    def test_hub_downstream_links_all_hosts(self):
+        links = m4u.hub_downstream_links(MDRIVE_HUB_MIXED_HTML)
+        self.assertEqual(
+            [l["service"] for l in links],
+            ["hubcloud", "gdflix", "fastdl", "filebee", "vcloud",
+             "vegadrive"])
+        self.assertEqual(
+            [l["resource_id"] for l in links],
+            ["hdwfajpd3j8fm8q", "mBcCNFCVPHjC7Qs",
+             "DpNkyNSVpOsKr1gTn9ojUjJib", "6b0ec990687b1ded02b7c149",
+             "u_gu5x1-h_uugbl", "j5QHZC6xTbc4"])
+        # Self links and assets are dropped, never sources.
+        self.assertNotIn("mdrive",
+                         [l["service"] for l in links])
+        self.assertEqual(
+            [l["episode"] for l in links], [None] * 6)
+
+    def test_hub_downstream_links_keep_ziobox_episodes(self):
+        links = m4u.hub_downstream_links(MDRIVE_HUB_HTML)
+        self.assertEqual(
+            [(l["service"], l["episode"]) for l in links],
+            [("ziobox", 27), ("ziobox", 28), ("ziobox", 29)])
 
 
 class BuildRecordTests(unittest.TestCase):
@@ -124,6 +173,26 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(rel["raw_meta"]["ziobox_episodes"], [27, 28, 29])
         self.assertIn("mdrive_note", rel["raw_meta"])
         self.assertEqual(len(json.loads(record["backdrop_urls"])), 2)
+
+    def test_series_record_with_downstream_hosts(self):
+        # Phase C (2026-12-10): the hub fans out to the 6 known hosts —
+        # one source each, mdrive bridge kept first.
+        bridges = [{
+            "url": "https://mdrive.sbs/mdisk/910011", "mdisk_id": "910011",
+            "quality": "720p", "label_text": "Download 720p",
+            "ziobox": [],
+            "downstream": m4u.hub_downstream_links(MDRIVE_HUB_MIXED_HTML),
+        }]
+        record = m4u.build_record(GAZE_POST["link"], GAZE_POST, bridges)
+        rel = record["releases"][0]
+        self.assertEqual(
+            [s["service"] for s in rel["sources"]],
+            ["mdrive", "hubcloud", "gdflix", "fastdl", "filebee", "vcloud",
+             "vegadrive"])
+        self.assertEqual(
+            rel["raw_meta"]["downstream_links"],
+            {"hubcloud": 1, "gdflix": 1, "fastdl": 1, "filebee": 1,
+             "vcloud": 1, "vegadrive": 1})
 
     def test_movie_record(self):
         bridges = [{
@@ -155,6 +224,26 @@ class FetchRecordTests(unittest.TestCase):
         # Both bridges share the same hub fixture: 3 ziobox each.
         self.assertEqual(len(record["releases"][0]["sources"]), 4)
         self.assertEqual(len(record["releases"][1]["sources"]), 4)
+
+    def test_fetch_record_mixed_hub_captures_downstream(self):
+        def _mixed(url, **_kw):
+            if "slug=bigg-boss-s20" in url:
+                return 200, url, json.dumps([GAZE_POST]), {}
+            if url == "https://mdrive.sbs/mdisk/910011":
+                return 200, url, MDRIVE_HUB_MIXED_HTML, {}
+            if url == "https://mdrive.sbs/mdisk/910012":
+                return 200, url, MDRIVE_HUB_MIXED_HTML, {}
+            return 404, url, "", {}
+
+        with patch.object(m4u, "http_get", side_effect=_mixed):
+            record, failure = m4u.fetch_record(GAZE_POST["link"], "bigg-boss-s20")
+        self.assertIsNone(failure)
+        # 1 mdrive + 6 downstream per bridge, on both releases.
+        for rel in record["releases"]:
+            self.assertEqual(
+                [s["service"] for s in rel["sources"]],
+                ["mdrive", "hubcloud", "gdflix", "fastdl", "filebee",
+                 "vcloud", "vegadrive"])
 
     def test_fetch_record_no_mdrive(self):
         post = dict(GAZE_POST)

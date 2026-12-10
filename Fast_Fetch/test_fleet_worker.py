@@ -68,6 +68,19 @@ class FleetCommandTests(unittest.TestCase):
             fw.fleet_command("xprimehub", "sync", 100, base_dir=self.BASE),
             ["python3", "%s/import_xprimehub.py" % self.BASE, "--sync-sitemap"])
 
+    def test_movies4u_sync_enumerates_and_crawl_fetches(self):
+        # Phase C (2026-12-10): movies4u sync only enumerates (queues URLs);
+        # crawl fetches the queue — unlike the other importer sites, whose
+        # sync subcommand is the whole harvest.
+        self.assertEqual(
+            fw.fleet_command("movies4u", "sync", 100, base_dir=self.BASE),
+            ["python3", "%s/importers/import_movies4u.py" % self.BASE,
+             "sync", "--limit", "100"])
+        self.assertEqual(
+            fw.fleet_command("movies4u", "crawl", 25, base_dir=self.BASE),
+            ["python3", "%s/importers/import_movies4u.py" % self.BASE,
+             "crawl", "--limit", "25"])
+
     def test_wp_family_sites_use_the_shared_importer(self):
         # B3: sync enumerates + stages; crawl fetches queued pages bounded.
         self.assertEqual(
@@ -127,10 +140,10 @@ class FleetCommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fw.fleet_command("rogmovies", "bogus", 10, base_dir=self.BASE)
 
-    def test_runnable_set_is_33_sites(self):
-        self.assertEqual(len(fw.RUNNABLE_SITES), 33)
+    def test_runnable_set_is_34_sites(self):
+        self.assertEqual(len(fw.RUNNABLE_SITES), 34)
         self.assertEqual(len(fw.FLEET_SITES), 21)
-        self.assertEqual(len(fw.IMPORTER_SITES), 8)
+        self.assertEqual(len(fw.IMPORTER_SITES), 9)
         self.assertEqual(len(fw.WP_FAMILY_SITES), 4)
         self.assertEqual(fw.UNRUNNABLE_SITES, {"moviesdrive", "bollyflix"})
 

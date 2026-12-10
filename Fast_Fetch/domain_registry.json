@@ -1057,9 +1057,9 @@
       "known_mirrors": [
         "https://movies4u.tc"
       ],
-      "last_checked": "2026-12-09T01:55:00Z",
-      "last_verified": "2026-12-09T01:55:00Z",
-      "notes": "10,993 posts (WP-JSON X-WP-Total); one known bridge per post: mdrive.sbs/mdisk -> fastdl/filebee/vcloud/vegadrive/hubcloud/gdflix (all known hosts); IMDb rating + storyline + per-episode markers + file sizes",
+      "last_checked": "2026-12-10T00:47:00Z",
+      "last_verified": "2026-12-10T00:47:00Z",
+      "notes": "10,999 posts (WP-JSON X-WP-Total, re-measured live from Frankfurt 2026-12-10; was 10,993 on 2026-12-09); one bridge per post: mdrive.sbs/mdisk -> ziobox.net per episode (B1 correction: the mdrive page does NOT fan out to the 6 known hosts); IMDb rating + storyline + per-episode markers + file sizes. Importer: Fast_Fetch/importers/import_movies4u.py (staging movies4u.db). Phase C dry-run 2026-12-10: 10,989 post URLs enumerated, 0 held in the merged catalog.",
       "rotation_history": [
         {
           "domain": "https://movies4u.fly",
