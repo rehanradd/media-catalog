@@ -49,10 +49,36 @@ class ParseTests(unittest.TestCase):
                          ["genxfm12345/", "genxfm67890/"])
         self.assertEqual([b["quality"] for b in bridges], ["720p", "1080p"])
 
+    def test_nexdrive_links_fit_rotation(self):
+        # Live 10 Dec 2026: all 5 no-links failures carried ONLY
+        # nexdrive.fit hrefs (16/16/4/6 fit, 0 beer); the .fit hub 302s
+        # to the same genxfm path on .beer, so both TLDs must match.
+        html = """
+<p><a href="https://nexdrive.fit/genxfm784776512019/">Download S1-3</a></p>
+<p><a href="https://nexdrive.beer/genxfm12345/">Download S1</a></p>
+"""
+        bridges = gk.nexdrive_links(html)
+        self.assertEqual([b["path"] for b in bridges],
+                         ["genxfm784776512019/", "genxfm12345/"])
+        self.assertIn("nexdrive.fit", bridges[0]["url"])
+
     def test_known_host_links(self):
         links = gk.known_host_links(POST_HTML)
         self.assertEqual([l["host"] for l in links],
                          ["fastdl.beer", "vcloud.my", "filebee.xyz"])
+
+    def test_known_host_links_filebee_tld_variants(self):
+        # Live 10 Dec 2026 .fit hub: filebee.live x5, filebee.top x1,
+        # filebee.xyz x4 — an exact-host list misses most filebee links.
+        html = """
+<p><a href="https://filebee.live/file/a">Filepress</a></p>
+<p><a href="https://filebee.top/file/b">Filepress</a></p>
+<p><a href="https://filebee.xyz/file/c">Filepress</a></p>
+<p><a href="https://example.com/ads">Sponsored</a></p>
+"""
+        links = gk.known_host_links(html)
+        self.assertEqual([l["host"] for l in links],
+                         ["filebee.live", "filebee.top", "filebee.xyz"])
 
     def test_bridge_host_links(self):
         links = gk.bridge_host_links(BRIDGE_HTML)
@@ -100,6 +126,29 @@ class FetchRecordTests(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertEqual(
             sum(len(r["sources"]) for r in record["releases"]), 9)
+
+    def test_fetch_record_fit_bridge(self):
+        # A .fit-only post (Ranma S1-3 shape) must fetch its hub and
+        # attach the bridge hosts — it was a no-links failure before.
+        fit_html = """
+<html><head><title>Ranma 1/2 S1-3 - GokuHD</title></head><body>
+<p><a href="https://nexdrive.fit/genxfm784776512019/">Download S1-3</a></p>
+</body></html>
+"""
+        def fake_get(url, **_kw):
+            if url == "https://gokuhd.my/ranma-s1-3/":
+                return 200, url, fit_html, {}
+            if "nexdrive.fit" in url or "nexdrive.beer" in url:
+                return 200, url, BRIDGE_HTML, {}
+            return 404, url, "", {}
+        with patch.object(gk, "http_get", side_effect=fake_get):
+            record, failure = gk.fetch_record(
+                "https://gokuhd.my/ranma-s1-3/", "ranma-s1-3")
+        self.assertIsNone(failure)
+        self.assertEqual(len(record["releases"]), 1)
+        services = {s["service"] for s in record["releases"][0]["sources"]}
+        self.assertIn("nexdrive", services)
+        self.assertIn("new26.gdtot.dad", services)
 
     def test_fetch_record_no_links(self):
         with patch.object(

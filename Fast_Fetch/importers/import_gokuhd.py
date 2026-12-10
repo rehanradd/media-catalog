@@ -288,7 +288,11 @@ DETAIL_RE = re.compile(
     r"^https://gokuhd\.my/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
     re.I)
 NEXDRIVE_RE = re.compile(
-    r"https://nexdrive\.beer/(?P<path>genxfm\d+/?)", re.I)
+    # nexdrive rotated .beer -> .fit on the newer multi-season posts
+    # (verified 10 Dec 2026, Frankfurt: all 5 no-links failures carried
+    # ONLY nexdrive.fit hrefs — 16/16/4/6 fit, 0 beer — and the .fit hub
+    # 302s to the same genxfm path on .beer). Accept both TLDs.
+    r"https://nexdrive\.(?:beer|fit)/(?P<path>genxfm\d+/?)", re.I)
 ANCHOR_RE = re.compile(
     r"""<a[^>]+href=['"](?P<href>[^'"]+)['"][^>]*>(?P<text>.*?)</a>""",
     re.S | re.I)
@@ -304,6 +308,20 @@ def _host_of(url: str) -> str:
     return urllib.parse.urlsplit(url or "").netloc.lower().replace("www.", "")
 
 
+# Host families the nexdrive hub links (verified 10 Dec 2026 on a live
+# .fit hub: filebee.live x5, filebee.top x1, filebee.xyz x4 — the family
+# rotates TLDs, so an exact-host list misses most filebee links). Matched
+# by label, not by exact host; the service stored is the full host.
+KNOWN_HOST_FAMILIES = ("fastdl", "filebee", "vcloud", "gdtot", "dgdrive",
+                       "vegadrive", "hubcloud", "gdflix")
+
+
+def _is_known_host(host: str) -> bool:
+    if host in KNOWN_HOSTS:
+        return True
+    return any(part in KNOWN_HOST_FAMILIES for part in host.split("."))
+
+
 def known_host_links(post_html: str) -> list[dict]:
     """Every anchor to one of the 5 known hosts, with the quality from the
     text right before it."""
@@ -312,7 +330,7 @@ def known_host_links(post_html: str) -> list[dict]:
     for match in ANCHOR_RE.finditer(post_html or ""):
         href = html_mod.unescape(match.group("href").strip())
         host = _host_of(href)
-        if host not in KNOWN_HOSTS or href in seen:
+        if not _is_known_host(host) or href in seen:
             continue
         seen.add(href)
         window = _plain(post_html[max(0, match.start() - 300):match.start()])
