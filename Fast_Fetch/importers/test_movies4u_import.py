@@ -72,8 +72,49 @@ MDRIVE_HUB_HTML = """
 </body></html>
 """
 
+# Real live shape (Frankfurt, 2026-12-10, hub mdisk/112016): the hub
+# rotated from ziobox-only to direct known-host links — vcloud, vegadrive,
+# hubcloud, gdflix, zero ziobox. Host families rotate TLDs/subdomains
+# (filebee.live, hubcloud.mov, one.vegadrive.app), so matching is by
+# family label, not exact host.
+MDRIVE_HUB_DIRECT_HTML = """
+<html><head><title>23:23 Season 1 Hindi ORG Dubbed 720p</title></head><body>
+<h3>23:23 Season 1 Hindi ORG Dubbed 720p</h3>
+<p><a href="https://vcloud.my/pcxtxiy1juvyjvh">V-Cloud [Resumable]</a></p>
+<p><a href="https://filebee.live/file/69d54c2e426bf3dc7a5ad75d">Filepress [G-Drive]</a></p>
+<p><a href="https://fastdl.beer/dl/abc123">FastDL [G-Drive]</a></p>
+<p><a href="https://hubcloud.mov/dl/def456">HubCloud [G-Drive]</a></p>
+<p><a href="https://gdflix.vip/dl/ghi789">GDFlix [G-Drive]</a></p>
+<p><a href="https://one.vegadrive.app/dl/jkl012">VegaDrive [G-Drive]</a></p>
+<p><a href="https://example.com/ads/banner">Sponsored</a></p>
+<p><a href="https://mdrive.sbs/mdisk/112016">Back to mdrive</a></p>
+</body></html>
+"""
+
 WP_PAGE_1 = json.dumps([GAZE_POST, MOVIE_POST])
 WP_PAGE_2 = json.dumps([])
+
+# Real live shape (Frankfurt census, 2026-12-10): a post whose slug carries
+# percent-encoded octets (Devanagari in the title). The old DETAIL_RE
+# dropped this post from sync entirely.
+PERCENT_SLUG = ("always-home-season-1-%e0%a4%b9%e0%a4%bf%e0%a4%a8%e0%a5%8d"
+                "%e0%a4%a6%e0%a5%80-dubbed-chinese-drama-series-480p-720p-1080p")
+PERCENT_POST = {
+    "id": 1003,
+    "slug": PERCENT_SLUG,
+    "link": f"https://movies4u.fly/{PERCENT_SLUG}/",
+    "date": "2026-12-09T02:00:00",
+    "title": {"rendered": "Always Home (Season 1) Hindi Dubbed Chinese Drama 480p | 720p | 1080p"},
+    "content": {
+        "rendered": """
+<p>A Chinese drama storyline paragraph long enough to count as a synopsis
+for this imaginary title used only as a test fixture.</p>
+<h3>720p Download Links</h3>
+<p><a href="https://mdrive.sbs/mdisk/930001">Download 720p</a></p>
+""",
+    },
+    "yoast_head_json": {"og_image": [{"url": "https://movies4u.fly/x.jpg"}]},
+}
 
 
 class ParseTests(unittest.TestCase):
@@ -97,6 +138,60 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(m4u.slug_from("https://movies4u.fly/bigg-boss-s20/"),
                          "bigg-boss-s20")
         self.assertEqual(m4u.slug_from("https://movies4u.fly/"), "")
+
+    def test_detail_re_percent_encoded_slug(self):
+        # Live 10 Dec 2026 census: 5 real posts carry %XX octets in the slug.
+        self.assertTrue(m4u.DETAIL_RE.match(PERCENT_POST["link"]))
+        self.assertEqual(m4u.slug_from(PERCENT_POST["link"]), PERCENT_SLUG)
+        # A bare % (not a %XX octet) still fails, and trashed posts stay out.
+        self.assertIsNone(m4u.DETAIL_RE.match(
+            "https://movies4u.fly/bad-%zz-slug/"))
+        self.assertIsNone(m4u.DETAIL_RE.match(
+            "https://movies4u.fly/__trashed-8/"))
+
+    def test_hub_host_links_direct_hosts(self):
+        # Live 10 Dec 2026: hubs link the 6 known host families directly,
+        # zero ziobox. Family match survives TLD/subdomain rotation.
+        links = m4u.hub_host_links(MDRIVE_HUB_DIRECT_HTML)
+        self.assertEqual([l["host"] for l in links],
+                         ["vcloud.my", "filebee.live", "fastdl.beer",
+                          "hubcloud.mov", "gdflix.vip", "one.vegadrive.app"])
+        # Unknown hosts (ads) and the hub itself are not captured.
+        self.assertNotIn("example.com", [l["host"] for l in links])
+        self.assertNotIn("mdrive.sbs", [l["host"] for l in links])
+
+    def test_hub_host_links_filebee_tld_variants(self):
+        html = ('<a href="https://filebee.xyz/file/a">Filepress</a>'
+                '<a href="https://filebee.top/file/b">Filepress</a>'
+                '<a href="https://new26.gdtot.dad/file/c">GDTot</a>')
+        self.assertEqual([l["host"] for l in m4u.hub_host_links(html)],
+                         ["filebee.xyz", "filebee.top", "new26.gdtot.dad"])
+
+    def test_mdrive_links_size_from_context(self):
+        # Live post shape: the batch size sits in the text before the
+        # anchor ("720p WEB-DL x264 [3.6GB]"); the LAST size in the window
+        # is this bridge's (the window also holds the previous quality).
+        content = """
+<h3>1080p Download Links</h3>
+<p>Season 1 Hindi ORG Dubbed 1080p WEB-DL x264 [7.5GB]<br />
+<a href="https://mdrive.sbs/mdisk/910011">Download 1080p</a></p>
+<h3>720p Download Links</h3>
+<p>Season 1 Hindi ORG Dubbed 720p WEB-DL x264 [3.6GB]<br />
+<a href="https://mdrive.sbs/mdisk/910012">Download 720p</a></p>
+"""
+        links = m4u.mdrive_links(content)
+        self.assertEqual([l["quality"] for l in links], ["1080p", "720p"])
+        self.assertEqual(links[0]["size_bytes"], int(7.5 * 1024 ** 3))
+        self.assertEqual(links[1]["size_bytes"], int(3.6 * 1024 ** 3))
+
+    def test_rest_url_keeps_percent_encoding(self):
+        url = m4u.rest_url(PERCENT_SLUG)
+        # The slug must travel verbatim: %25e0.. would make WP-JSON answer
+        # rest-empty for these posts.
+        self.assertIn(f"slug={PERCENT_SLUG}", url)
+        self.assertNotIn("%25", url)
+        # Plain ASCII slugs are byte-identical to before.
+        self.assertIn("slug=bigg-boss-s20", m4u.rest_url("bigg-boss-s20"))
 
 
 class BuildRecordTests(unittest.TestCase):
@@ -124,6 +219,26 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(rel["raw_meta"]["ziobox_episodes"], [27, 28, 29])
         self.assertIn("mdrive_note", rel["raw_meta"])
         self.assertEqual(len(json.loads(record["backdrop_urls"])), 2)
+
+    def test_hub_host_record(self):
+        bridges = [{
+            "url": "https://mdrive.sbs/mdisk/910011", "mdisk_id": "910011",
+            "quality": "720p", "label_text": "Download 720p",
+            "size_bytes": int(3.6 * 1024 ** 3),
+            "ziobox": [],
+            "host_links": m4u.hub_host_links(MDRIVE_HUB_DIRECT_HTML),
+        }]
+        record = m4u.build_record(GAZE_POST["link"], GAZE_POST, bridges)
+        rel = record["releases"][0]
+        # 1 mdrive bridge + 6 direct host links; ziobox absent on live hubs.
+        self.assertEqual(len(rel["sources"]), 7)
+        self.assertEqual(
+            [s["service"] for s in rel["sources"]],
+            ["mdrive", "vcloud.my", "filebee.live", "fastdl.beer",
+             "hubcloud.mov", "gdflix.vip", "one.vegadrive.app"])
+        self.assertEqual(rel["size_bytes"], int(3.6 * 1024 ** 3))
+        self.assertEqual(rel["raw_meta"]["hub_host_links"], 6)
+        self.assertEqual(rel["raw_meta"]["ziobox_links"], 0)
 
     def test_movie_record(self):
         bridges = [{
@@ -156,6 +271,24 @@ class FetchRecordTests(unittest.TestCase):
         self.assertEqual(len(record["releases"][0]["sources"]), 4)
         self.assertEqual(len(record["releases"][1]["sources"]), 4)
 
+    def test_fetch_record_direct_host_hub(self):
+        # Live 10 Dec 2026 hub shape: no ziobox, 6 direct host links.
+        def fake_get(url, **_kw):
+            if "slug=bigg-boss-s20" in url:
+                return 200, url, json.dumps([GAZE_POST]), {}
+            if url == "https://mdrive.sbs/mdisk/910011":
+                return 200, url, MDRIVE_HUB_DIRECT_HTML, {}
+            if url == "https://mdrive.sbs/mdisk/910012":
+                return 404, url, "", {}
+            return 404, url, "", {}
+        with patch.object(m4u, "http_get", side_effect=fake_get):
+            record, failure = m4u.fetch_record(GAZE_POST["link"], "bigg-boss-s20")
+        self.assertIsNone(failure)
+        # First bridge: 1 mdrive + 6 host sources; second bridge failed
+        # (hub 404) so it keeps the bridge alone.
+        self.assertEqual(len(record["releases"][0]["sources"]), 7)
+        self.assertEqual(len(record["releases"][1]["sources"]), 1)
+
     def test_fetch_record_no_mdrive(self):
         post = dict(GAZE_POST)
         post["content"] = {"rendered": "<p>No links here at all.</p>"}
@@ -165,6 +298,20 @@ class FetchRecordTests(unittest.TestCase):
             record, failure = m4u.fetch_record(GAZE_POST["link"], "bigg-boss-s20")
         self.assertIsNone(record)
         self.assertEqual(failure["kind"], "no-links")
+
+    def test_fetch_record_percent_encoded_slug(self):
+        def fake_get(url, **_kw):
+            # The slug query must carry the %XX octets verbatim, not %25.
+            if f"slug={PERCENT_SLUG}" in url:
+                return 200, url, json.dumps([PERCENT_POST]), {}
+            if url == "https://mdrive.sbs/mdisk/930001":
+                return 200, url, MDRIVE_HUB_HTML, {}
+            return 404, url, "", {}
+        with patch.object(m4u, "http_get", side_effect=fake_get):
+            record, failure = m4u.fetch_record(PERCENT_POST["link"], PERCENT_SLUG)
+        self.assertIsNone(failure)
+        self.assertEqual(record["slug"], PERCENT_SLUG)
+        self.assertEqual(len(record["releases"]), 1)
 
 
 class SyncCrawlTests(unittest.TestCase):
@@ -186,6 +333,22 @@ class SyncCrawlTests(unittest.TestCase):
                 conn.close()
         self.assertEqual(sorted(r[0] for r in rows),
                          sorted([GAZE_POST["link"], MOVIE_POST["link"]]))
+
+    def test_sync_queues_percent_encoded_post(self):
+        def fake_get(url, **_kw):
+            if "page=1" in url:
+                return 200, url, json.dumps([PERCENT_POST]), {"X-WP-Total": "1"}
+            return 200, url, json.dumps([]), {}
+        with patch.object(m4u, "http_get", side_effect=fake_get):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                db = Path(td) / "m4u.db"
+                self.assertEqual(m4u.sync_catalog(db_path=db), 1)
+                conn = m4u.sqlite3.connect(db)
+                rows = conn.execute("SELECT loc, slug FROM sitemap_cache").fetchall()
+                conn.close()
+        self.assertEqual(rows[0][0], PERCENT_POST["link"])
+        self.assertEqual(rows[0][1], PERCENT_SLUG)
 
 
 if __name__ == "__main__":

@@ -22,8 +22,25 @@ Measured live from Frankfurt on 2026-12-09:
   static page. This importer captures ALL mdrive bridges + ALL ziobox links
   per episode (unverified), and records the correction in raw_meta; the
   6-host fan-out behind ziobox is unproven and is not claimed.
+* CORRECTION TO THE CORRECTION (verified 10 Dec 2026, Frankfurt, 5 live
+  hubs: mdisk/85376, 85379, 112011, 112016, 43698): the hub ROTATED back —
+  it now links the known hosts DIRECTLY (vcloud.my, filebee.live,
+  fastdl.beer, hubcloud.mov, gdflix.vip, one.vegadrive.app; 1-3 links per
+  host family per hub) and carries ZERO ziobox links on every sampled hub.
+  The importer now extracts those direct host links alongside ziobox
+  (still captured when present) and stores them as sources on the release.
 * `mdrive.sbs` is the only bridge; `movies4u.tc` 301s to `.fly`.
-  Stdlib only."""
+  Stdlib only.
+
+Phase C dry-run (Frankfurt, 2026-12-10): WP-JSON X-WP-Total 10,999;
+sync queues 10,989 (5 `__trashed-*` correctly dropped + 5 real posts with
+percent-encoded slugs, recovered by the DETAIL_RE fix below — the old
+charset dropped them). Random 200-post crawl sample: 198 OK, 2 no-links,
+658 releases / 658 sources (3.3/post). Full-title census (10,999 titles):
+19 carry the site's `[18+]` marker and NONE is flagged by ADULT_RE (it has
+no 18+ token) — merge-time flag verification is owed before harvest; this
+importer does not change any flag rule. 157 titles carry `UnCut`, which the
+repo adult law deliberately does NOT flag on its own."""
 
 from __future__ import annotations
 
@@ -296,7 +313,15 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://movies4u\.fly/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
+    # Slugs are ASCII, but a handful of live posts carry percent-encoded
+    # octets in the slug (Devanagari / 1/2 chars: %e0%a4.., %c2%bd).
+    # Measured 2026-12-10 (Frankfurt, full WP-JSON census of 10,999 titles):
+    # the old [A-Za-z0-9._-] charset dropped 5 real posts on this alone
+    # (e.g. always-home-season-1-...-dubbed-chinese-drama-series-480p-720p-1080p).
+    # `%` is allowed ONLY as a %XX octet, so a bare `%` still fails; the
+    # first-char class still excludes `_`, so `__trashed-N` posts (5 in the
+    # same census) stay dropped.
+    r"^https://movies4u\.fly/(?P<slug>[A-Za-z0-9](?:[A-Za-z0-9._\-]|%[0-9A-Fa-f]{2})*)/$",
     re.I)
 MDRIVE_RE = re.compile(r"https://mdrive\.sbs/mdisk/(?P<id>\d+)", re.I)
 ZIOBOX_RE = re.compile(r"https://ziobox\.net/(?P<code>[A-Za-z0-9]+)", re.I)
@@ -319,7 +344,12 @@ MDRIVE_NOTE = (
     "9 Dec 2026): the page does NOT link the 6 known hosts directly — it "
     "links ziobox.net/<code> once per episode. ziobox is a ViaPlayer landing "
     "page titled with the filename; the final file URL is not in its static "
-    "HTML. The 6-host fan-out is unproven and is not claimed here.")
+    "HTML. The 6-host fan-out is unproven and is not claimed. "
+    "CORRECTION TO THE CORRECTION (verified 10 Dec 2026, 5 live hubs): the "
+    "hub rotated back — it now links the known hosts directly (vcloud.my, "
+    "filebee.live, fastdl.beer, hubcloud.mov, gdflix.vip, one.vegadrive.app) "
+    "and carries zero ziobox links on every sampled hub. Both shapes are "
+    "captured when present.")
 
 
 def slug_from(loc: str) -> str:
@@ -328,8 +358,12 @@ def slug_from(loc: str) -> str:
 
 
 def rest_url(slug: str) -> str:
+    # safe="%" keeps an already percent-encoded slug byte-identical: the
+    # live slugs carry %e0%a4.. octets, and quote() would otherwise turn
+    # each `%` into %25, making WP-JSON answer rest-empty for those posts.
+    # Plain ASCII slugs are unaffected (they contain no `%`).
     query = (
-        f"slug={urllib.parse.quote(slug)}"
+        f"slug={urllib.parse.quote(slug, safe='%')}"
         "&_fields=id,slug,link,date,title,content,yoast_head_json,categories"
     )
     return f"{REST_URL}?{query}"
@@ -345,7 +379,10 @@ def rest_page_url(page: int) -> str:
 
 def mdrive_links(content: str) -> list[dict]:
     """Every mdrive bridge in the post content, with the quality from the
-    text right before the anchor (last quality label in a 500-char window)."""
+    text right before the anchor (last quality label in a 500-char window)
+    and the batch size from the same window (last `[3.6GB]`-style figure —
+    the window also holds the previous quality's size, so the LAST one is
+    this bridge's)."""
     found: list[dict] = []
     seen: set[str] = set()
     for match in ANCHOR_RE.finditer(content or ""):
@@ -362,10 +399,16 @@ def mdrive_links(content: str) -> list[dict]:
         if quality_matches:
             value = quality_matches[-1].group("q").lower()
             quality = "2160p" if value == "4k" else value
+        size_matches = list(SIZE_RE.finditer(window))
+        size = None
+        if size_matches:
+            last = size_matches[-1]
+            size = size_bytes(f"{last.group('size')}{last.group('unit')}")
         found.append({
             "url": href,
             "mdisk_id": bridge.group("id"),
             "quality": quality,
+            "size_bytes": size,
             "label_text": _plain(match.group("text")),
         })
     return found
@@ -400,6 +443,63 @@ def ziobox_links(mdrive_html: str) -> list[dict]:
         found.append({
             "url": href,
             "code": link.group("code"),
+            "episode": ep,
+            "label_text": _plain(match.group("label")),
+        })
+    return found
+
+
+# Host families the mdrive hub links directly (verified 10 Dec 2026 on 5
+# live hubs). Matched by label, not by exact host: the families rotate
+# TLDs (filebee.live/.top/.xyz, hubcloud.mov, gdflix.vip, one.vegadrive.app)
+# and subdomains (one.vegadrive.app), so an exact-host list would miss
+# most of them. The service stored on the source is the full host.
+HUB_HOST_FAMILIES = ("fastdl", "filebee", "vcloud", "vegadrive", "hubcloud",
+                     "gdflix", "gdtot", "dgdrive")
+
+
+def _hub_host_of(href: str) -> str | None:
+    """Full host if it belongs to a known file-host family, else None."""
+    host = urllib.parse.urlsplit(href or "").netloc.lower()
+    if not host:
+        return None
+    if any(part in HUB_HOST_FAMILIES for part in host.split(".")):
+        return host
+    return None
+
+
+def hub_host_links(mdrive_html: str) -> list[dict]:
+    """Every known-host link on an mdrive hub page, with the episode from
+    the nearest preceding `Episode NN` heading (movies have no episode —
+    None). Same TOKEN_RE walk as ziobox_links; the hub rotated from
+    ziobox-only (9 Dec) to direct host links (10 Dec, 5 hubs, 0 ziobox),
+    so both shapes are captured and either may be empty."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    episode: int | None = None
+    for match in TOKEN_RE.finditer(mdrive_html or ""):
+        if match.group("h3"):
+            heading = _plain(match.group("h3"))
+            ep = EPISODE_HEADING_RE.search(heading)
+            if ep:
+                episode = int(ep.group("e"))
+            continue
+        href = html_mod.unescape((match.group("href") or "").strip())
+        host = _hub_host_of(href)
+        if not host or href in seen:
+            continue
+        # Headings may also sit outside <h3> (plain text "-- Episode 01 --"):
+        # fall back to the raw text before the anchor.
+        ep = episode
+        if ep is None:
+            window = _plain(mdrive_html[max(0, match.start() - 300):match.start()])
+            ep_match = EPISODE_HEADING_RE.search(window)
+            if ep_match:
+                ep = int(ep_match.group("e"))
+        seen.add(href)
+        found.append({
+            "url": href,
+            "host": host,
             "episode": ep,
             "label_text": _plain(match.group("label")),
         })
@@ -487,7 +587,9 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
         if quality is None:
             quality = "720p"
         zlinks = bridge.get("ziobox", [])
-        episodes = sorted({z["episode"] for z in zlinks if z["episode"] is not None})
+        hlinks = bridge.get("host_links", [])
+        episodes = sorted({z["episode"] for z in zlinks if z["episode"] is not None}
+                          | {h["episode"] for h in hlinks if h["episode"] is not None})
         ep = episodes[0] if len(episodes) == 1 else episode
         descriptor = ""
         if season is not None and ep is not None:
@@ -525,11 +627,27 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
                 "last_checked": None,
                 "label": z_label,
             })
+        for h in hlinks:
+            h_ep = h["episode"]
+            h_label = h["label_text"] or f"Episode {h_ep}" if h_ep else h["host"]
+            sources.append({
+                "source_name": SITE,
+                "service": h["host"],
+                "resource_id": urllib.parse.urlsplit(h["url"]).path.strip("/"),
+                "source_url": h["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": h_label,
+            })
         releases.append({
             "label": f"{title}{descriptor} [{quality}]",
             "quality": quality,
             "resolution": quality,
-            "size_bytes": None,
+            "size_bytes": bridge.get("size_bytes"),
             "codec": None,
             "season_number": season if media_type == "series" else None,
             "episode_number": ep if media_type == "series" else None,
@@ -541,6 +659,7 @@ def build_record(loc: str, payload: dict, bridges: list[dict]) -> dict | None:
                 "mdisk_id": bridge["mdisk_id"],
                 "ziobox_links": len(zlinks),
                 "ziobox_episodes": episodes,
+                "hub_host_links": len(hlinks),
                 "mdrive_note": MDRIVE_NOTE,
             },
             "sources": sources,
@@ -698,8 +817,10 @@ def fetch_record(loc: str, slug: str):
                                             retries=1)
         if status != 200:
             bridge["ziobox"] = []
+            bridge["host_links"] = []
             continue
         bridge["ziobox"] = ziobox_links(hub_html)
+        bridge["host_links"] = hub_host_links(hub_html)
     record = build_record(loc, post, bridges)
     if record is None:
         return None, _failure("no-content", status, final,
