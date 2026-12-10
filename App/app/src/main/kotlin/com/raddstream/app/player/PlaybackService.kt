@@ -1216,6 +1216,24 @@ class PlaybackService : MediaSessionService() {
                 scheduleHop(decision.backoffMs) { loadRendition(bundle, decision.index) }
             }
             is FailoverDecision.ReMint -> {
+                // Hybrid recipe engine (10 Dec 2026): a recipe-minted URL
+                // cannot be healed by re-pressing it — the mint window
+                // already closed, so the same address fails again. The
+                // service owns the failover machine but holds no API
+                // client, so the re-mint is the ViewModel's job: the plan
+                // crosses the store as a one-shot request, the ViewModel
+                // re-runs the SAME recipe and swaps the fresh URL into
+                // the rendition at the saved position. The machine's cap
+                // (MAX_REMINT_ATTEMPTS) still bounds how often this is
+                // asked; a failed re-mint hands off from the ViewModel.
+                val plan = bundle.recipePlan
+                if (plan != null) {
+                    store.appendFailover(listOf(decision.record))
+                    pendingResumeMs = preservePositionMs.takeIf { it > 0 }
+                    disarmStartWatchdog()
+                    store.requestRecipeRemint(plan, decision.index, preservePositionMs)
+                    return
+                }
                 // 9 Dec 2026 (re-mint, G2): the mint expired — re-press the
                 // SAME rendition at the same position after the backoff, so
                 // the redirector mints a fresh upstream URL for the handle.

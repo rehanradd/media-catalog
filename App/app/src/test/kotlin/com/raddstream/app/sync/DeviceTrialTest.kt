@@ -305,6 +305,33 @@ class DeviceTrialTest {
         return out.toString()
     }
 
+    // ── the recipe-report device id ──────────────────────────────────────────────
+    // Hybrid recipe engine (10 Dec 2026, spec §3): the recipe-report id is the same
+    // shape as the trial id — SHA-256 of a namespace plus the three device strings —
+    // but under its OWN namespace, so a recipe report can never be mistaken for a
+    // trial row (or vice versa) by anything that hashes the same inputs.
+
+    @Test
+    fun `the recipe-report id is stable per device and never equals the trial id`() {
+        val first = DeviceTrial.recipeReportDeviceId("android-id-aaaa", "qcom", "BUILD-1")
+        val again = DeviceTrial.recipeReportDeviceId("android-id-aaaa", "qcom", "BUILD-1")
+        assertEquals("a reinstall must not look like a new device", first, again)
+        assertNotNull(first)
+        assertTrue("d_ plus 16 hex: $first", first!!.matches(Regex("d_[0-9a-f]{16}")))
+        assertNotEquals(
+            DeviceTrial.deviceId("android-id-aaaa", "qcom", "BUILD-1"),
+            first,
+        )
+        assertNotEquals(first, DeviceTrial.recipeReportDeviceId("android-id-bbbb", "qcom", "BUILD-1"))
+    }
+
+    @Test
+    fun `a device that cannot name itself gets no recipe-report id either`() {
+        assertNull(DeviceTrial.recipeReportDeviceId(null, "qcom", "BUILD-1"))
+        assertNull(DeviceTrial.recipeReportDeviceId("", "qcom", "BUILD-1"))
+        assertNull(DeviceTrial.recipeReportDeviceId("   ", "qcom", "BUILD-1"))
+    }
+
     /** JUnit's Assert.assertNotEquals takes objects, and Kotlin's smart cast wants the call here. */
     private fun assertNotEquals(unexpected: String?, actual: String?) {
         assertFalse("the two values must differ: $actual", unexpected == actual)

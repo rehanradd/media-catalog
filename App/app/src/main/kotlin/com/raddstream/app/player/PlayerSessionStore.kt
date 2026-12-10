@@ -1,6 +1,7 @@
 package com.raddstream.app.player
 
 import com.raddstream.app.player.audio.AudioEnhancementSettings
+import com.raddstream.app.player.recipe.RecipePlan
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -358,6 +359,30 @@ class PlayerSessionStore(
         _giveUp.value = reason to why
     }
 
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the service asks the player
+     * screen's ViewModel for a mid-play re-mint. The service owns the
+     * failover machine and knows the URL expired, but it holds no API
+     * client (no Hilt in the service) — the ViewModel does, so the
+     * request crosses the store as a one-shot signal and the ViewModel
+     * re-runs the recipe, swaps the fresh URL into the rendition, and
+     * re-loads at the saved position. One-shot, not state: a replayed
+     * signal would re-mint a URL that already plays.
+     */
+    data class RecipeRemintRequest(
+        val plan: RecipePlan,
+        val index: Int,
+        val positionMs: Long,
+    )
+
+    private val _recipeRemintRequests =
+        MutableSharedFlow<RecipeRemintRequest>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val recipeRemintRequests: SharedFlow<RecipeRemintRequest> = _recipeRemintRequests.asSharedFlow()
+
+    fun requestRecipeRemint(plan: RecipePlan, index: Int, positionMs: Long) {
+        _recipeRemintRequests.tryEmit(RecipeRemintRequest(plan, index, positionMs))
+    }
+
     fun clearGaveUp() {
         _giveUp.value = null
     }
@@ -585,6 +610,31 @@ class PlayerSessionStore(
 
     /** Read without consuming: re-opening the same rung still gets its windows. */
     fun peekSegments(streamId: String): List<MediaSegment> = stagedSegments[streamId].orEmpty()
+
+    /**
+     * Hybrid recipe engine (10 Dec 2026): the ranked recipe plan for a
+     * recipe-minted playback, staged by the detail screen next to the
+     * coverage of the launched rung and read by the player when it opens
+     * the key — so a mid-play expiry re-mints the SAME recipe instead of
+     * re-pressing a URL whose window already closed.
+     *
+     * Same discipline as [stageCoverage]: in memory only, nothing survives
+     * a process death. Only a recipe playback stages a plan, so every
+     * other path simply has none, exactly as before.
+     */
+    private val stagedRecipePlans = LinkedHashMap<String, RecipePlan>()
+
+    fun stageRecipePlan(key: String, plan: RecipePlan) {
+        if (key.isBlank()) return
+        stagedRecipePlans.remove(key)
+        stagedRecipePlans[key] = plan
+        while (stagedRecipePlans.size > MAX_STAGED_FAILOVERS) {
+            stagedRecipePlans.remove(stagedRecipePlans.keys.first())
+        }
+    }
+
+    /** Read without consuming: re-opening the same key still gets its plan. */
+    fun peekRecipePlan(key: String): RecipePlan? = stagedRecipePlans[key]
 
     /**
      * The rung list Auto may move along, staged by the detail screen next to the runner-ups

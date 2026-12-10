@@ -478,6 +478,23 @@ data class WirePlayResponse(
     val deadCandidateCount: Int = 0,
     val prefer: String? = null,
     val device: String? = null,
+    /**
+     * Hybrid recipe engine (spec `hybrid-recipe-wire-spec-20261210.md` §2):
+     * ranked mint recipes for the requested band, ordered rank 1 first,
+     * max 3. Empty (the default) when the server has no recipe for the
+     * band — the existing candidate path is then the whole answer, exactly
+     * as before. A recipe carries steps, never a file URL.
+     */
+    val recipes: List<WireRecipe> = emptyList(),
+    /** Server unix seconds — the clock the app judges recipe staleness by. */
+    @SerializedName("server_time")
+    val serverTime: Long? = null,
+    /** Where failure/play reports go; default `/api/v2/recipe/report`. */
+    @SerializedName("report_endpoint")
+    val reportEndpoint: String? = null,
+    /** The rank-1 recipe id, repeated for convenience. */
+    @SerializedName("recommended_recipe_id")
+    val recommendedRecipeId: String? = null,
 ) {
     /**
      * The server-ranked candidates become the failover order, in the order the server
