@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 457 session files (454 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 458 session files (455 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,10 +71,11 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
-- **2026-12-10:** Phase C movies4u harvest prep — WP-JSON live (X-WP-Total 10,999); full dry-run crawl from Frankfurt staged 10,898 posts / 37,519 releases / 274,375 sources (mdrive 37,519 + vcloud 77,932 + fastdl 59,312 + filebee 57,333 + gdflix 21,542 + hubcloud 16,103 + vegadrive 4,588 + ziobox 46; 0 held in merged catalog). Importer extended: hub pages fan out to hubcloud/gdflix/fastdl/filebee/vcloud/vegadrive (Dark S1 bridge: 24 links; ziobox on only 3/37,514 bridges) — now one source per downstream link; DETAIL_RE accepts %-encoded slugs (+5 posts, trashed still out). Wiring: movies4u into domain_registry.json (37 sites), SITE_CHOICES (38), fleet_worker IMPORTER_SITES (34 runnable), panel fleet (crawler-31). Branch `fix/phaseC-movies4u-wiring`. Full note: `checkpoints/20261210-phaseC-movies4u.md`.
+- **2026-12-10:** Adult-flag merge-time markers (L7) — `ADULT_TITLE_PATTERNS` gains vivamax, mastram, hot-web-series, uncensored (joya9tv 171 + 20 slugs, 4khdhub 7 slugs escaped both layers; L7 `~/workspace/adult-flag-merge-check-20261210.md` §3/§4; parent decision 15:05 PKT 10 Dec). `uncensored` is a version word — added on the parent order, which outranks §6b; no animahd title carries it. 1 new test (title + slug forms, all 7 uncensored cases, 4 clean controls); adult suites 28/28 OK, full `test_database.py` OK. Branch `fix/adult-markers-joya9tv-4khdhub`.
 - **2026-12-10:** Hybrid recipe engine, server half (wire spec v1) — new `Fast_Fetch/recipe_engine.py` (validate / transcribe / verify / select / report / demote), `POST /api/v2/recipe/report` answering `{"ok": true}` into ops-journal `client_recipe_reports` (demote 3 / retire 5 distinct devices), and the /play attach (`recipes` max 3, `server_time`, `recommended_recipe_id`, `report_endpoint`, no file URLs). v1 transcribers: pixeldrain + vidmoly only; hubcloud/streamtape/xCloud untranscribable (spec gaps, need extensions). 47 engine tests + 6 API tests, `test_api_v2.py` 202 OK, CI step added (274→275 suites). Branch `fix/hybrid-recipe-server`. Owed: public-edge sweep exception for recipe entry URLs (parent decision); app half is a separate build.
 - **2026-12-10:** Recipe transcribers: moviesdrive + animetoonhindi — `transcribe_hubcloud_drive` (drive page → gamerxyt → first R2 button href → GET probe; R2 HEAD 403s, Range GET 206, verified live on archive 26148) and `transcribe_animetoonhindi` (episode-page meta csrf-token → switch_episode → player_sources googleusercontent URL → GET probe; HEAD 400s, Range ignored, verified live; old argon route dead). Moviesdrive post/archive URLs return None (9/7 steps > v1 limit of 6) — the importer banks the drive anchor, so /play sees the drive. 15 new engine tests (62 total). Branch `fix/recipe-moviesdrive-animetoonhindi`.
 - **2026-12-10 — rotated out:** the cm7 ingest-gap and mover staging-cleanup entries — verbatim in `checkpoints/20261210-continuity-rotation-recipe-md-ath.md`.
+- **2026-12-10 — rotated out:** the Phase C movies4u harvest-prep entry — verbatim in `checkpoints/20261210-continuity-rotation-adult-markers.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

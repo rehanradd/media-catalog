@@ -655,6 +655,23 @@ ADULT_TITLE_PATTERNS = [
     r"\boopsfamily\b", r"\bteflix\b", r"\bniks", r"\bhulchul\b",
     r"\bbullapp\b", r"\bmojflix\b", r"\bfliz",
     r"\bhot\W+short\W+(video|film)\b",
+    # 2026-12-10 adult-flag merge-time check (L7,
+    # ~/workspace/adult-flag-merge-check-20261210.md §3/§4): joya9tv
+    # 171 vivamax + 20 mastram slugs and 4khdhub 7 uncensored slugs
+    # escape BOTH the importer flag and merge-time is_adult_title() —
+    # real adult content entering unflagged. vivamax/mastram are studio
+    # brands (sample-proven: 1 Mastram + 1 Vivamax title in the L7
+    # 65-title sample; 2 Soltalkies "Hot Web Series" titles prove the
+    # label, 246 slugs). `uncensored` is a version word and §6b says a
+    # pattern must name a person/studio/act, never a version — the parent
+    # decision (15:05 PKT 10 Dec) orders it added anyway and outranks the
+    # house rule; L7 proves the gap is real adult content (Japanese pink
+    # films) and no animahd title carries it, so it cannot hit animahd
+    # rows. hot-web-series rests on the same sample + parent decision
+    # (246 slugs, unjudged as a whole).
+    r"\bvivamax\b", r"\bmastram\b",
+    r"\bhot[- ]web[- ]series\b",
+    r"\buncensored\b",
 ]
 
 #: Tokens that are adult branding *usually* and a mainstream title *sometimes*: *Vixen*
