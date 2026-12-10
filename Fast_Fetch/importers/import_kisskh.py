@@ -15,7 +15,19 @@ and the crawler needs two requests per drama at most, not one per page.
         the catalog itself: id, slug, link, title, dates, the synopsis
         (content.rendered), the featured image, and the site's own taxonomies
         (category / genre / country / actor / director / post_tag), resolved to
-        names by _embed. 675 posts as of 2026-10-27.
+        names by _embed. 675 posts as of 2026-10-27; 755 on 2026-12-09;
+        **757 on 2026-12-10** (X-WP-Total, Phase C dry run).
+
+    Measured 2026-12-10 (Phase C dry run, Frankfurt): full sync queued 757
+    dramas; crawl 40 → 39 posts, 753 releases (18.8/drama), 9,224 sources:
+    941 stream + 8,283 subtitle (11.0/release — the eleven-language claim
+    holds live). Stream services: res.cloudinary.com 6,765 (subtitle
+    tracks), sub.cdnauto.xyz 1,518, hugh.cdn.rumble.cloud 481 (preferred),
+    **chat.imostatic.com 187 — live in current player-data**, cloudstorage
+    .naver.com 165, hlscdn.vip 108. The "DROP imostatic, 0 in live pages"
+    claim is wrong twice over (Dec 9 re-probe + this dry run); do not
+    re-raise it without a fresh live measurement. One drama (`escape`)
+    declined with no player data yet and is requeued, not lost.
 
     /wp-json/cooldrama/v1/player-data?post=<id>
         the media. Returns {"source": "blogger", "html": "..."} where `html` is
