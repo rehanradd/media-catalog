@@ -8,6 +8,7 @@ demotion contract on an in-memory ops journal.
 """
 
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -138,6 +139,37 @@ class ValidateRecipeTests(unittest.TestCase):
     def test_vidmoly_recipe_is_valid(self):
         body = engine.transcribe(
             "vidmoly", "https://vidmoly.example/embed-abc123.html")
+        recipe = {
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "recipe_version": 1, "rank": 1, "host": body["host"],
+            "band": "1080p", "proven_at": 1796851200,
+            "recipe_ttl_seconds": 86400,
+            "mint_ttl_seconds": body["mint_ttl_seconds"],
+            "max_attempts": 1,
+            "resume_supported": body["resume_supported"],
+            "headers": body["headers"], "steps": body["steps"],
+        }
+        self.assertEqual(engine.validate_recipe(recipe), [])
+
+    def test_hubcloud_drive_recipe_is_valid(self):
+        body = engine.transcribe(
+            "hubcloud", "https://hubcloud.mov/drive/rn_37lnqqexentk")
+        recipe = {
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "recipe_version": 1, "rank": 1, "host": body["host"],
+            "band": "1080p", "proven_at": 1796851200,
+            "recipe_ttl_seconds": 86400,
+            "mint_ttl_seconds": body["mint_ttl_seconds"],
+            "max_attempts": 1,
+            "resume_supported": body["resume_supported"],
+            "headers": body["headers"], "steps": body["steps"],
+        }
+        self.assertEqual(engine.validate_recipe(recipe), [])
+
+    def test_animetoonhindi_recipe_is_valid(self):
+        body = engine.transcribe(
+            "animetoonhindi",
+            "https://animetoonhindi.com/streambeta/?url=a2b2b892iabhabb")
         recipe = {
             "recipe_id": engine.recipe_id_for(body["steps"]),
             "recipe_version": 1, "rank": 1, "host": body["host"],
@@ -285,6 +317,101 @@ class TranscribeTests(unittest.TestCase):
         self.assertEqual(body["headers"],
                          {"Referer": "https://vidmoly.example/embed-abc123.html"})
 
+    def test_hubcloud_drive_chain(self):
+        body = engine.transcribe(
+            "hubcloud", "https://hubcloud.mov/drive/rn_37lnqqexentk")
+        self.assertIsNotNone(body)
+        self.assertEqual(len(body["steps"]), 5)
+        self.assertEqual(
+            [s["type"] for s in body["steps"]],
+            ["get", "extract", "get", "extract", "get"])
+        self.assertEqual(body["steps"][0]["url"],
+                         "https://hubcloud.mov/drive/rn_37lnqqexentk")
+        self.assertIn("gamerxyt", body["steps"][1]["pattern"])
+        self.assertEqual(body["steps"][2]["url"], "${gamerxyt}")
+        self.assertIn("r2\\.cloudflarestorage\\.com",
+                      body["steps"][3]["pattern"])
+        self.assertEqual(body["steps"][4]["url"], "${file_url}")
+        self.assertEqual(body["steps"][4]["expect_status"], [200, 206])
+        self.assertTrue(body["resume_supported"])
+        self.assertEqual(body["mint_ttl_seconds"], 14400)
+
+    def test_hubcloud_drive_accepts_search_recover(self):
+        body = engine.transcribe(
+            "hubcloud",
+            "https://hubcloud.ist/drive/search-recover.php?q=abc123")
+        self.assertIsNotNone(body)
+        self.assertEqual(
+            body["steps"][0]["url"],
+            "https://hubcloud.ist/drive/search-recover.php?q=abc123")
+
+    def test_hubcloud_drive_rejects_non_drive_urls(self):
+        for url in ("https://hubcloud.ist/d/abc",
+                    "https://hubcloud.ist/drive/",
+                    "https://pixel.hubcloud.pw/?id=deadbeef",
+                    "https://hubcloud.ist/",
+                    "https://gamerxyt.com/hubcloud.php?host=hubcloud&id=x"):
+            self.assertIsNone(engine.transcribe("hubcloud", url), url)
+
+    def test_moviesdrive_service_routes_drive_urls_only(self):
+        drive = "https://hubcloud.mov/drive/rn_37lnqqexentk"
+        self.assertIsNotNone(engine.transcribe("moviesdrive", drive))
+        # The post -> archive -> drive chain is 9 steps against the v1
+        # limit of 6: a post or archive URL is skipped, never faked —
+        # the importer banks the drive anchor, so /play sees the drive.
+        self.assertIsNone(engine.transcribe(
+            "moviesdrive", "https://new6.moviesdrive.cyou/anbil-avan-2026"))
+        self.assertIsNone(engine.transcribe(
+            "moviesdrive", "https://mdrive.lol/archive/26148/"))
+
+    def test_animetoonhindi_switch_episode_shape(self):
+        body = engine.transcribe(
+            "animetoonhindi",
+            "https://animetoonhindi.com/streambeta/?url=a2b2b892iabhabb")
+        self.assertIsNotNone(body)
+        self.assertEqual(len(body["steps"]), 5)
+        self.assertEqual(
+            [s["type"] for s in body["steps"]],
+            ["get", "extract", "get", "extract", "get"])
+        self.assertIn("csrf-token", body["steps"][1]["pattern"])
+        switch_url = body["steps"][2]["url"]
+        self.assertIn("action=switch_episode", switch_url)
+        self.assertIn("fid=a2b2b892iabhabb", switch_url)
+        self.assertIn("token=${csrf}", switch_url)
+        self.assertIn("video-downloads\\.googleusercontent\\.com",
+                      body["steps"][3]["pattern"])
+        self.assertEqual(body["steps"][4]["expect_status"], [200, 206])
+        self.assertFalse(body["resume_supported"])
+        self.assertEqual(body["mint_ttl_seconds"], 3600)
+        self.assertEqual(
+            body["headers"],
+            {"Referer":
+             "https://animetoonhindi.com/streambeta/?url=a2b2b892iabhabb"})
+
+    def test_animetoonhindi_accepts_zipper_entry(self):
+        body = engine.transcribe(
+            "animetoonhindi",
+            "https://animetoonhindi.com/zipper/?url=bg8lslsaa3grsgg")
+        self.assertIsNotNone(body)
+        self.assertEqual(
+            body["steps"][0]["url"],
+            "https://animetoonhindi.com/streambeta/?url=bg8lslsaa3grsgg")
+
+    def test_animetoonhindi_rejects_non_episode_urls(self):
+        for url in ("https://animetoonhindi.com/",
+                    "https://animetoonhindi.com/streambeta/",
+                    "https://animetoonhindi.com/streambeta/?url=",
+                    "https://rareanimes.foo/wistoria-wand-and-sword-s01",
+                    "https://animetoonhindi.com/streambeta/?x=1"):
+            self.assertIsNone(engine.transcribe("animetoonhindi", url), url)
+
+    def test_animetoonhindi_csrf_pattern_matches_the_real_page_shape(self):
+        snippet = ('<meta name="csrf-token" content="FAKECSRF123">'
+                   '<script>var x={"csrfToken":"FAKECSRF123"}</script>')
+        match = re.search(engine._ATH_CSRF_RE, snippet)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1), "FAKECSRF123")
+
     def test_untranscribable_hosts_return_none(self):
         self.assertIsNone(engine.transcribe(
             "hubcloud", "https://hubcloud.ist/d/abc"))
@@ -338,6 +465,118 @@ class VerifyRecipeTests(unittest.TestCase):
         self.assertTrue(ok, (error, step))
         self.assertEqual(
             file_url, "https://cdn.vidmoly.example/hls2/x/master.m3u8?token=1")
+
+    def test_hubcloud_drive_chain_mints(self):
+        # Canned pages shaped on the real ones (fixtures in
+        # test_hubcloud_oneround.py): drive page links gamerxyt, the
+        # gamerxyt page's first FSL R2 button href is the file.
+        drive = "https://hubcloud.mov/drive/rn_37lnqqexentk"
+        gx = ("https://gamerxyt.com/hubcloud.php?host=hubcloud"
+              "&id=rn_37lnqqexentk&token=FAKETOKEN")
+        r2 = ("https://0123456789abcdef0123456789abcdef"
+              ".r2.cloudflarestorage.com/hub/key"
+              "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=0000")
+        body = engine.transcribe("hubcloud", drive)
+        recipe = bridge_recipe()
+        recipe.update({
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "host": "hubcloud", "steps": body["steps"],
+            "mint_ttl_seconds": 14400, "headers": body["headers"],
+        })
+        opener = FakeOpener({
+            ("GET", drive): FakeResponse(
+                200, {},
+                ('<a id="download" href="' + gx + '">Download</a>').encode()),
+            ("GET", gx): FakeResponse(
+                200, {},
+                ('<a href="' + r2 + '" id="s3">Download [FSLv2 Server]</a>'
+                 ).encode()),
+            ("GET", r2): FakeResponse(206, {"content-type": "video/mp4"}),
+        })
+        ok, file_url, error, step = engine.verify_recipe(recipe, opener=opener)
+        self.assertTrue(ok, (error, step))
+        self.assertEqual(file_url, r2)
+
+    def test_hubcloud_drive_empty_gamerxyt_is_extract_failed(self):
+        # The stale-token shape: gamerxyt renders the expiry alert
+        # instead of buttons, so the R2 extract finds nothing.
+        drive = "https://hubcloud.mov/drive/rn_37lnqqexentk"
+        gx = ("https://gamerxyt.com/hubcloud.php?host=hubcloud"
+              "&id=rn_37lnqqexentk&token=STALE")
+        body = engine.transcribe("hubcloud", drive)
+        recipe = bridge_recipe()
+        recipe.update({
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "host": "hubcloud", "steps": body["steps"],
+            "mint_ttl_seconds": 14400, "headers": body["headers"],
+        })
+        opener = FakeOpener({
+            ("GET", drive): FakeResponse(
+                200, {},
+                ('<a id="download" href="' + gx + '">Download</a>').encode()),
+            ("GET", gx): FakeResponse(
+                200, {}, b"<h2>Token Expired!</h2>"),
+        })
+        ok, _url, error, step = engine.verify_recipe(recipe, opener=opener)
+        self.assertEqual((ok, error, step), (False, "extract_failed", 4))
+
+    def test_animetoonhindi_switch_episode_mints(self):
+        # Canned pages shaped on the real ones (verified live
+        # 2026-12-10): the episode page's meta csrf-token mints the
+        # file through switch_episode; the probe is a GET because
+        # googleusercontent answers HEAD with 400.
+        episode = "https://animetoonhindi.com/streambeta/?url=a2b2b892iabhabb"
+        switch = ("https://animetoonhindi.com/streambeta/"
+                  "?action=switch_episode&prefetch=1"
+                  "&fid=a2b2b892iabhabb&token=FAKECSRF123")
+        file_url = ("https://video-downloads.googleusercontent.com/"
+                    "FAKEFILETOKEN")
+        body = engine.transcribe("animetoonhindi", episode)
+        recipe = bridge_recipe()
+        recipe.update({
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "host": "animetoonhindi", "steps": body["steps"],
+            "mint_ttl_seconds": 3600, "resume_supported": False,
+            "headers": body["headers"],
+        })
+        page = b'<meta name="csrf-token" content="FAKECSRF123">'
+        switch_body = json.dumps({
+            "success": True, "file_size": "185.66 MB",
+            "player_sources": [{"name": "WatchNow V1", "type": "vault",
+                                "url": file_url}],
+            "servers": [{"name": "Vault V1", "type": "dl_1",
+                         "url": "https://animetoonhindi.com/zipper/?url=x"}],
+        }).encode()
+        opener = FakeOpener({
+            ("GET", episode): FakeResponse(200, {}, page),
+            ("GET", switch): FakeResponse(200, {}, switch_body),
+            ("GET", file_url): FakeResponse(200, {"content-type": "video/mkv"}),
+        })
+        ok, minted, error, step = engine.verify_recipe(recipe, opener=opener)
+        self.assertTrue(ok, (error, step))
+        self.assertEqual(minted, file_url)
+
+    def test_animetoonhindi_bad_token_is_extract_failed(self):
+        episode = "https://animetoonhindi.com/streambeta/?url=a2b2b892iabhabb"
+        switch = ("https://animetoonhindi.com/streambeta/"
+                  "?action=switch_episode&prefetch=1"
+                  "&fid=a2b2b892iabhabb&token=FAKECSRF123")
+        body = engine.transcribe("animetoonhindi", episode)
+        recipe = bridge_recipe()
+        recipe.update({
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "host": "animetoonhindi", "steps": body["steps"],
+            "mint_ttl_seconds": 3600, "resume_supported": False,
+            "headers": body["headers"],
+        })
+        opener = FakeOpener({
+            ("GET", episode): FakeResponse(
+                200, {}, b'<meta name="csrf-token" content="FAKECSRF123">'),
+            ("GET", switch): FakeResponse(
+                200, {}, json.dumps({"success": False}).encode()),
+        })
+        ok, _url, error, step = engine.verify_recipe(recipe, opener=opener)
+        self.assertEqual((ok, error, step), (False, "extract_failed", 4))
 
     def test_bridge_location_extract_then_probe_mints(self):
         opener = FakeOpener({
@@ -473,6 +712,32 @@ class RecipesForPlayTests(unittest.TestCase):
                  "proven_at": None}]
         self.assertEqual(engine.recipes_for_play(rows, "1080p",
                                                  now=self.NOW), [])
+
+    def test_new_hosts_build_ranked_valid_recipes(self):
+        rows = [
+            {"service": "hubcloud",
+             "final_url": "https://hubcloud.mov/drive/rn_37lnqqexentk",
+             "proven_at": self.NOW - 60},
+            {"service": "animetoonhindi",
+             "final_url": ("https://animetoonhindi.com/streambeta/"
+                           "?url=a2b2b892iabhabb"),
+             "proven_at": self.NOW - 120},
+            # Skipped, never faked: a moviesdrive post URL (9 steps)
+            # and a non-drive hubcloud landing.
+            {"service": "moviesdrive",
+             "final_url": "https://new6.moviesdrive.cyou/anbil-avan-2026",
+             "proven_at": self.NOW - 60},
+            {"service": "hubcloud",
+             "final_url": "https://hubcloud.ist/d/abc",
+             "proven_at": self.NOW - 60},
+        ]
+        recipes = engine.recipes_for_play(rows, "1080p", now=self.NOW)
+        self.assertEqual(len(recipes), 2)
+        self.assertEqual([r["rank"] for r in recipes], [1, 2])
+        self.assertEqual([r["host"] for r in recipes],
+                         ["hubcloud", "animetoonhindi"])
+        for recipe in recipes:
+            self.assertEqual(engine.validate_recipe(recipe), [])
 
 
 class ValidateReportTests(unittest.TestCase):
