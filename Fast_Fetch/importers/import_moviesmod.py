@@ -22,6 +22,16 @@ Measured live from Frankfurt on 2026-12-09:
   `/views/<code>`, whose page lists the real file links (anonfiles, bayfiles,
   dropapk, gofile, racaty, ...). This importer follows it and stores every
   file link as a source.
+* Series posts do NOT use `links.modpro.blog`: they carry
+  `episodes.modpro.blog/archives/<id>` hubs — one "Episode Links" hub and
+  one "Batch/Zip File" hub per quality (measured 2026-12-10 on Diagnosis
+  S1: 4 hubs, 2 per quality). An episode hub lists one thenaukriadda link
+  per episode ("Episode N", each a distinct sid) plus one "All Episodes
+  Batch" sid; a batch hub lists the batch sid plus "Fast Server 1/2
+  (G-Drive)" thenaukriadda buttons. The "our comment section" link is the
+  modpro hub's own sid, not an episode, and is skipped. This importer
+  follows both hub kinds and stores one release per episode plus one batch
+  release per hub; thenaukriadda sids are stored unverified (see below).
 * thenaukriadda is NOT headlessly resolvable past hop 2: `GET ?sid=` returns
   a "Please wait..." auto-POST form; POSTing `_lp_http` returns the blog
   homepage with `_lp_http2/_lp_token/_lp_chain/_lp_hop_index`; POSTing those
@@ -306,12 +316,25 @@ def split_names(value: str | None) -> list[str]:
     return [p.strip() for p in re.split(r",|\s+and\s+", value or "") if p.strip()]
 
 
-DETAIL_RE = re.compile(r"^https://moviesmod\.free/(?P<slug>download-[^/]+)/$", re.I)
+DETAIL_RE = re.compile(
+    # Post-sitemaps hold only post URLs, so any single-segment slug is a
+    # post: the `download-` prefix is not universal. Measured 2026-12-10
+    # (full sitemap census, 21,865 locs): the old `download-` pattern
+    # dropped 48 real posts — typo prefixes (dowload-/downlaod-/dowanload-/
+    # ownload-/wnload-/downloadthe-/mdownload-/2gbdownload-/hda-download-),
+    # no-prefix slugs (cobweb-2023-..., belgravia-..., dont-lets-go-...),
+    # and 2x `18-download-`. `__trashed-` stays dropped (negative
+    # lookahead); the homepage has no slug segment so it never matches;
+    # multi-segment paths (/tags/...) still do not match.
+    r"^https://moviesmod\.free/(?P<slug>(?!__trashed-)[^/]+)/$", re.I)
 LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 LASTMOD_RE = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
 POST_SITEMAP_RE = re.compile(r"/post-sitemap\d*\.xml$", re.I)
 MODPRO_RE = re.compile(
     r"https://links\.modpro\.blog/archives/(?P<id>\d+)", re.I)
+EPISODES_MODPRO_RE = re.compile(
+    r"https://episodes\.modpro\.blog/archives/(?P<id>\d+)", re.I)
+EPISODE_TEXT_RE = re.compile(r"\bEpisode\s*(?P<e>\d{1,3})\b", re.I)
 ANCHOR_RE = re.compile(
     r"""<a[^>]+href=['"](?P<href>[^'"]+)['"][^>]*>(?P<text>.*?)</a>""",
     re.S | re.I)
@@ -409,6 +432,46 @@ def modpro_links(post_html: str) -> list[dict]:
     return found
 
 
+def episodes_links(post_html: str) -> list[dict]:
+    """Every episodes.modpro.blog hub link on a series post, with the
+    quality + size from the text right before the anchor (the post repeats
+    `720p 10bit [300MB]` before each hub link) and the hub kind:
+    'episodes' (per-episode links) or 'batch' (Batch/Zip File)."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for match in ANCHOR_RE.finditer(post_html or ""):
+        href = html_mod.unescape(match.group("href").strip())
+        hub = EPISODES_MODPRO_RE.match(href)
+        if not hub or href in seen:
+            continue
+        seen.add(href)
+        window = _plain(post_html[max(0, match.start() - 500):match.start()])
+        label_matches = list(TITLE_SIZE_RE.finditer(window))
+        quality = None
+        size = None
+        if label_matches:
+            last = label_matches[-1]
+            quality = last.group("q").lower()
+            unit = last.group("unit").upper()
+            factor = {"MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}[unit]
+            size = int(float(last.group("size")) * factor)
+        else:
+            quality = quality_of(window)
+        tag = match.group(0)
+        text = _plain(match.group("text"))
+        kind = ("batch" if ("batch-zip" in tag or "Batch/Zip" in text)
+                else "episodes")
+        found.append({
+            "url": href,
+            "archives_id": hub.group("id"),
+            "quality": quality,
+            "size_bytes": size,
+            "kind": kind,
+            "label_text": text,
+        })
+    return found
+
+
 def modpro_servers(modpro_html: str) -> dict:
     """The five server buttons on a modpro hub page, by family."""
     out = {"thenaukriadda": [], "urlflix": [], "gdrivepro": []}
@@ -442,6 +505,37 @@ def modpro_servers(modpro_html: str) -> dict:
             out["gdrivepro"].append({"url": href, "id": gd.group("id"),
                                      "label": title_attr or "gdrivepro"})
     return out
+
+
+def episodes_hub_links(hub_html: str) -> list[dict]:
+    """The thenaukriadda links on an episodes hub page: one per episode
+    ('Episode N', each a distinct sid), one 'All Episodes Batch', plus the
+    batch hub's 'Fast Server N (G-Drive)' buttons (batch entries too).
+    The 'our comment section' link carries the modpro hub's own sid, not
+    an episode — skipped. Dedupe is on (href, label), as in
+    modpro_servers: the same sid under two button labels is two entries."""
+    found: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for match in ANCHOR_RE.finditer(hub_html or ""):
+        href = html_mod.unescape(match.group("href").strip())
+        sid = THENAUKRIADDA_RE.match(href)
+        if not sid:
+            continue
+        text = _plain(match.group("text"))
+        if "comment" in text.lower():
+            continue
+        if (href, text) in seen:
+            continue
+        seen.add((href, text))
+        ep_match = EPISODE_TEXT_RE.search(text)
+        found.append({
+            "url": href,
+            "sid": sid.group("sid"),
+            "label": text or "thenaukriadda",
+            "episode": int(ep_match.group("e")) if ep_match else None,
+            "batch": ep_match is None,
+        })
+    return found
 
 
 def urlflix_files(view_html: str) -> list[str]:
@@ -495,6 +589,96 @@ def poster_for(post_html: str) -> str | None:
     return html_mod.unescape(match.group(1)) if match else None
 
 
+def _episode_releases(title: str, season: int | None, media_type: str,
+                      languages: list[str], bridge: dict, loc: str,
+                      title_sizes_map: dict) -> list[dict]:
+    """One release per episode on an episodes hub, plus one batch release
+    for the hub's batch entries ('All Episodes Batch' / 'Fast Server').
+    Per-episode size is unknown (the title size is the whole season), so
+    episode releases carry size None; the batch release carries the hub's
+    per-quality size, falling back to the title's size for that quality
+    (the hub label reads `720p 10bit [300MB]`, which TITLE_SIZE_RE does
+    not match — the `10bit`/`x264` sits between quality and bracket)."""
+    entries = bridge.get("episodes") or []
+    quality = bridge["quality"]
+    if quality is None or not entries:
+        return []
+    season_label = f" S{season:02d}" if season is not None else ""
+    is_series = media_type == "series"
+
+    def sources_for(entry: dict) -> list[dict]:
+        return [
+            {
+                "source_name": SITE,
+                "service": SERVICE_MODPRO,
+                "resource_id": bridge["archives_id"],
+                "source_url": bridge["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": bridge["label_text"],
+            },
+            {
+                "source_name": SITE,
+                "service": SERVICE_THENAUKRIADDA,
+                "resource_id": entry["sid"][:40],
+                "source_url": entry["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": entry["label"],
+            },
+        ]
+
+    def release(label: str, ep: int | None, size: int | None,
+                srcs: list[dict]) -> dict:
+        return {
+            "label": label,
+            "quality": quality,
+            "resolution": quality,
+            "size_bytes": size,
+            "codec": None,
+            "season_number": season if is_series else None,
+            "episode_number": ep if is_series else None,
+            "audio_languages": json.dumps(languages, ensure_ascii=False)
+            if languages else None,
+            "bridge_url": bridge["url"],
+            "origin_url": loc,
+            "raw_meta": {
+                "archives_id": bridge["archives_id"],
+                "episodes_hub": bridge.get("kind"),
+                "thenaukriadda": THENAUKRIADDA_NOTE,
+            },
+            "sources": srcs,
+        }
+
+    out: list[dict] = []
+    for entry in entries:
+        ep = entry.get("episode")
+        if ep is None:
+            continue
+        descriptor = (f"{season_label}E{ep:02d}" if season_label
+                      else f" E{ep:02d}")
+        out.append(release(f"{title}{descriptor} [{quality}]", ep, None,
+                           sources_for(entry)))
+    batch_entries = [e for e in entries if e.get("episode") is None]
+    if batch_entries:
+        # One modpro hub source + one thenaukriadda source per batch entry.
+        srcs: list[dict] = [sources_for(batch_entries[0])[0]]
+        for entry in batch_entries:
+            srcs.append(sources_for(entry)[1])
+        out.append(release(
+            f"{title}{season_label} [Batch] [{quality}]", None,
+            bridge["size_bytes"] or title_sizes_map.get(quality), srcs))
+    return out
+
+
 def build_record(loc: str, post_html: str, bridges: list[dict]) -> dict | None:
     title_match = re.search(r"<title>(.*?)</title>", post_html or "", re.S | re.I)
     raw_title = re.sub(r"\s+", " ", html_mod.unescape(
@@ -522,6 +706,10 @@ def build_record(loc: str, post_html: str, bridges: list[dict]) -> dict | None:
     poster = poster_for(post_html)
     releases: list[dict] = []
     for bridge in bridges:
+        if bridge.get("kind") in ("episodes", "batch"):
+            releases.extend(_episode_releases(
+                title, season, media_type, languages, bridge, loc, sizes))
+            continue
         quality = bridge["quality"] or quality_of(raw_title)
         size = bridge["size_bytes"]
         if size is None and quality:
@@ -664,7 +852,10 @@ def build_record(loc: str, post_html: str, bridges: list[dict]) -> dict | None:
             "episode_added": int(added.group("e")) if added else None,
             "link_source": ("post -> modpro bridge per quality -> modpro hub: "
                             "thenaukriadda (unresolved, see note) + urlflix "
-                            "(followed to file links) + gdrivepro (dead)"),
+                            "(followed to file links) + gdrivepro (dead); "
+                            "series posts -> episodes.modpro.blog hubs: one "
+                            "release per episode + one batch release per hub, "
+                            "thenaukriadda sids stored unverified"),
         },
     }
 
@@ -738,9 +929,6 @@ def fetch_record(loc: str, slug: str):
                                   exception=detail.split(":", 1)[0])
         return None, _failure(f"http-{status}", status, final, f"http-{status}")
     bridges = modpro_links(body)
-    if not bridges:
-        return None, _failure("no-links", status, final,
-                              "post carries no modpro bridge link")
     for bridge in bridges:
         status, _f, hub_html, _h = http_get(bridge["url"], timeout=PAGE_TIMEOUT,
                                             retries=1)
@@ -758,13 +946,26 @@ def fetch_record(loc: str, slug: str):
             if note:
                 notes.append(note)
         bridge["urlflix_note"] = "; ".join(notes) if notes else None
+    for bridge in episodes_links(body):
+        status, _f, hub_html, _h = http_get(bridge["url"], timeout=PAGE_TIMEOUT,
+                                            retries=1)
+        if status != 200:
+            bridge["episodes"] = []
+            bridge["episodes_note"] = f"episodes hub -> http-{status}"
+        else:
+            bridge["episodes"] = episodes_hub_links(hub_html)
+            bridge["episodes_note"] = None
+        bridges.append(bridge)
+    if not bridges:
+        return None, _failure("no-links", status, final,
+                              "post carries no modpro bridge link")
     record = build_record(loc, body, bridges)
     if record is None:
         return None, _failure("no-content", status, final,
                               "post has no usable title or slug")
     if not record["releases"]:
         return None, _failure("no-links", status, final,
-                              "modpro bridges carry no quality")
+                              "bridges carry no quality")
     return record, None
 
 # ---------------------------------------------------------------------------

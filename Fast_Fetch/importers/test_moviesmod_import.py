@@ -18,6 +18,14 @@ shapes measured live from Frankfurt on 2026-12-09:
 * thenaukriadda is NOT followed headlessly (2-hop POST chain dead-ends at a
   blog post) — stored as an unverified bridge with the chain note.
 * gdrivepro.xyz is a dead domain-for-sale page — stored with status `dead`.
+* DETAIL_RE accepts any single-segment slug (typo prefixes, no-prefix,
+  `18-download-`, alt families); only `__trashed-`, the homepage and
+  multi-segment paths are dropped (measured 2026-12-10).
+* Series posts carry `episodes.modpro.blog` hubs, not `links.modpro.blog`:
+  one "Episode Links" hub + one "Batch/Zip File" hub per quality; an
+  episode hub lists one thenaukriadda link per episode plus "All Episodes
+  Batch"; a batch hub lists the batch sid plus "Fast Server 1/2 (G-Drive)".
+  Fixtures follow the real Diagnosis S1 post + hubs fetched 2026-12-10.
 """
 
 from __future__ import annotations
@@ -68,6 +76,17 @@ POST_SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>https://moviesmod.free/download-someones-gaze-hindi-dubbed/</loc><lastmod>2026-12-08T10:00:00+00:00</lastmod></url>
   <url><loc>https://moviesmod.free/download-king-kong-1976-multi-audio-hindi-english-tamil-720p-1gb/</loc></url>
   <url><loc>https://moviesmod.free/tags/download-two-weeks-kdrama-season-1-season-1080p-hd/</loc></url>
+</urlset>"""
+WIDE_SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://moviesmod.free/</loc></url>
+  <url><loc>https://moviesmod.free/dowload-black-book-2006-dutch-esubs-bluray-480p-720p-1080p/</loc></url>
+  <url><loc>https://moviesmod.free/ownload-aarya-2021-season-1-hindi-hotstar-series-web-dl-4/</loc></url>
+  <url><loc>https://moviesmod.free/mdownload-tumbbad-2018-hindi-movie-bluray-480p-500mb-720p-800mb-1080p-1-5gb/</loc></url>
+  <url><loc>https://moviesmod.free/cobweb-2023-hindi-english-480p-720p-1080p/</loc></url>
+  <url><loc>https://moviesmod.free/18-download-hostel-2005-hindi-english-480p-720p-1080p/</loc></url>
+  <url><loc>https://moviesmod.free/__trashed-3/</loc></url>
+  <url><loc>https://moviesmod.free/download-someones-gaze-hindi-dubbed/</loc></url>
 </urlset>"""
 
 GAZE_URL = "https://moviesmod.free/download-someones-gaze-hindi-dubbed/"
@@ -124,6 +143,57 @@ URLFLIX_VIEW_HTML = (
     "</body></html>"
 )
 
+# Series-post fixtures, shaped from the real Diagnosis S1 post + its four
+# episodes.modpro.blog hubs fetched from Frankfurt on 2026-12-10 (sids
+# shortened; the real batch sid is ~940 chars, episode sids ~344).
+DIAGNOSIS_URL = ("https://moviesmod.free/download-diagnosis-season-1-"
+                 "hindi-english-720p-1080p/")
+EP_69856 = "https://episodes.modpro.blog/archives/69856"
+EP_69857 = "https://episodes.modpro.blog/archives/69857"
+EP_69858 = "https://episodes.modpro.blog/archives/69858"
+EP_69859 = "https://episodes.modpro.blog/archives/69859"
+DIAGNOSIS_HTML = (
+    "<html><head><title>Download Diagnosis (2019) Season 1 Dual Audio "
+    "(Hindi-English) Esubs WeB-DL 720p [300MB] || 1080p [900MB] - MoviesMod"
+    "</title></head><body>"
+    # The real post carries a long synopsis before the buttons, so the
+    # <title> sizes sit far outside the 500-char anchor windows; the filler
+    # below reproduces that spacing (it carries no quality tokens).
+    "<p>Diagnosis is a medical drama series following a brilliant young "
+    "doctor as she uncovers a conspiracy inside a city hospital, balancing "
+    "emergency cases with a personal mystery that stretches across the "
+    "whole first season and keeps viewers guessing until the finale. The "
+    "show features an ensemble cast, sharp writing, and tense cliffhangers "
+    "in every single episode of this opening run of the series.</p>"
+    "<p>Download Diagnosis Season 1 2019 Hindi-English 720p &amp; 1080p "
+    "S01 Hindi-English 720p 10bit [300MB] "
+    f'<a class="maxbutton-23 maxbutton maxbutton-episode-links" target="_blank" rel="nofollow noopener external noreferrer" href="{EP_69856}" data-wpel-link="external"><span class=\'mb-text\'>Episode Links</span></a></p>'
+    '<p style="text-align: center;"> Episode Links '
+    f'<a class="maxbutton-24 maxbutton maxbutton-batch-zip" target="_blank" rel="nofollow noopener external noreferrer" href="{EP_69858}" data-wpel-link="external"><span class=\'mb-text\'>Batch/Zip File</span></a></p>'
+    "<p>S01 Hindi-English 1080p x264 [900MB] "
+    f'<a class="maxbutton-23 maxbutton maxbutton-episode-links" target="_blank" rel="nofollow noopener external noreferrer" href="{EP_69857}" data-wpel-link="external"><span class=\'mb-text\'>Episode Links</span></a></p>'
+    '<p style="text-align: center;"> Episode Links '
+    f'<a class="maxbutton-24 maxbutton maxbutton-batch-zip" target="_blank" rel="nofollow noopener external noreferrer" href="{EP_69859}" data-wpel-link="external"><span class=\'mb-text\'>Batch/Zip File</span></a></p>'
+    "</body></html>"
+)
+EPISODES_HUB_HTML = """
+<html><head><title>Modpro.blog</title></head><body>
+<a href="https://en.thenaukriadda.in/?sid=U0lEQmF0Y2g3MjA="><button>All Episodes Batch</button></a>
+<a href="https://en.thenaukriadda.in/?sid=U0lERXAxNzIw">Episode 1</a>
+<a href="https://en.thenaukriadda.in/?sid=U0lERXAyNzIw">Episode 2</a>
+<a href="https://en.thenaukriadda.in/?sid=U0lERXAzNzIw">Episode 3</a>
+<a href="https://en.thenaukriadda.in/?sid=U0lEQ29tbWVudA==">our comment section</a>
+</body></html>
+"""
+BATCH_HUB_HTML = """
+<html><head><title>Modpro.blog</title></head><body>
+<a href="https://en.thenaukriadda.in/?sid=U0lEQmF0Y2g3MjA="><button>All Episodes Batch</button></a>
+<a href="https://en.thenaukriadda.in/?sid=U0lERmFzdDE3MjA=">Fast Server 1 (G-Drive)</a>
+<a href="https://en.thenaukriadda.in/?sid=U0lERmFzdDI3MjA=">Fast Server 2 (GDrive)</a>
+<a href="https://en.thenaukriadda.in/?sid=U0lEQ29tbWVudA==">our comment section</a>
+</body></html>
+"""
+
 
 def fake_http(mapping):
     def _get(url, timeout=60, retries=2, follow_redirects=True, referer=None):
@@ -139,10 +209,34 @@ class SitemapTests(unittest.TestCase):
         rows = mod.parse_sitemap(POST_SITEMAP_XML)
         self.assertEqual([loc for loc, _ in rows], [GAZE_URL, KONG_URL])
 
+    def test_parse_sitemap_keeps_typo_no_prefix_and_18_posts(self):
+        # Census 2026-12-10: the old `download-` pattern dropped 48 real
+        # posts; the wide pattern keeps them and still drops the homepage,
+        # `__trashed-`, and multi-segment paths.
+        rows = mod.parse_sitemap(WIDE_SITEMAP_XML)
+        self.assertEqual([loc for loc, _ in rows], [
+            "https://moviesmod.free/dowload-black-book-2006-dutch-esubs-bluray-480p-720p-1080p/",
+            "https://moviesmod.free/ownload-aarya-2021-season-1-hindi-hotstar-series-web-dl-4/",
+            "https://moviesmod.free/mdownload-tumbbad-2018-hindi-movie-bluray-480p-500mb-720p-800mb-1080p-1-5gb/",
+            "https://moviesmod.free/cobweb-2023-hindi-english-480p-720p-1080p/",
+            "https://moviesmod.free/18-download-hostel-2005-hindi-english-480p-720p-1080p/",
+            GAZE_URL,
+        ])
+
     def test_slug_from(self):
         self.assertEqual(mod.slug_from(GAZE_URL), "download-someones-gaze-hindi-dubbed")
         self.assertEqual(mod.slug_from("https://moviesmod.free/"), "")
         self.assertEqual(mod.slug_from(""), "")
+        self.assertEqual(
+            mod.slug_from("https://moviesmod.free/dowload-black-book-2006-dutch-esubs-bluray-480p-720p-1080p/"),
+            "dowload-black-book-2006-dutch-esubs-bluray-480p-720p-1080p")
+        self.assertEqual(
+            mod.slug_from("https://moviesmod.free/18-download-hostel-2005-hindi-english-480p-720p-1080p/"),
+            "18-download-hostel-2005-hindi-english-480p-720p-1080p")
+        self.assertEqual(mod.slug_from("https://moviesmod.free/__trashed-3/"), "")
+        self.assertEqual(
+            mod.slug_from("https://moviesmod.free/tags/download-two-weeks-kdrama-season-1-season-1080p-hd/"),
+            "")
 
     def test_title_sizes(self):
         sizes = mod.title_sizes("480p [30MB] || 720p [50MB] || 1080p [100MB]")
@@ -192,6 +286,39 @@ class ModproParseTests(unittest.TestCase):
             files, note = mod.follow_urlflix("https://urlflix.xyz/gets/d7MrSFOSk8")
         self.assertEqual(note, "")
         self.assertEqual(len(files), 5)
+
+
+class EpisodesParseTests(unittest.TestCase):
+    def test_episodes_links_kinds_and_quality(self):
+        links = mod.episodes_links(DIAGNOSIS_HTML)
+        self.assertEqual([l["archives_id"] for l in links],
+                         ["69856", "69858", "69857", "69859"])
+        self.assertEqual([l["kind"] for l in links],
+                         ["episodes", "batch", "episodes", "batch"])
+        self.assertEqual([l["quality"] for l in links],
+                         ["720p", "720p", "1080p", "1080p"])
+        # The hub labels read `720p 10bit [300MB]` / `1080p x264 [900MB]`,
+        # which TITLE_SIZE_RE does not match (a token sits between the
+        # quality and the bracket) — sizes stay None here and the batch
+        # release falls back to the title sizes instead.
+        self.assertEqual([l["size_bytes"] for l in links], [None] * 4)
+
+    def test_episodes_hub_links_per_episode(self):
+        entries = mod.episodes_hub_links(EPISODES_HUB_HTML)
+        self.assertEqual([e["episode"] for e in entries], [None, 1, 2, 3])
+        self.assertEqual([e["batch"] for e in entries],
+                         [True, False, False, False])
+        # The 'our comment section' link is the modpro hub's own sid, not
+        # an episode — it must not become a release.
+        self.assertTrue(all("comment" not in e["label"].lower()
+                            for e in entries))
+
+    def test_episodes_hub_links_batch_zip(self):
+        entries = mod.episodes_hub_links(BATCH_HUB_HTML)
+        self.assertEqual(len(entries), 3)
+        self.assertTrue(all(e["batch"] for e in entries))
+        self.assertIn("Fast Server 1", entries[1]["label"])
+        self.assertIn("Fast Server 2", entries[2]["label"])
 
 
 class BuildRecordTests(unittest.TestCase):
@@ -252,6 +379,48 @@ class BuildRecordTests(unittest.TestCase):
         assert record is not None
         self.assertEqual(record["releases"], [])
 
+    def _episode_bridges(self):
+        bridges = []
+        for link in mod.episodes_links(DIAGNOSIS_HTML):
+            hub = (BATCH_HUB_HTML if link["kind"] == "batch"
+                   else EPISODES_HUB_HTML)
+            bridges.append({**link, "episodes": mod.episodes_hub_links(hub),
+                            "episodes_note": None})
+        return bridges
+
+    def test_diagnosis_series_record(self):
+        record = mod.build_record(DIAGNOSIS_URL, DIAGNOSIS_HTML,
+                                  self._episode_bridges())
+        assert record is not None
+        self.assertEqual(record["title"], "Diagnosis")
+        self.assertEqual(record["year"], 2019)
+        self.assertEqual(record["media_type"], "series")
+        self.assertEqual(record["seasons"], "[1]")
+        # Per episode hub: 3 episode releases + 1 batch release;
+        # per batch hub: 1 batch release. 4 hubs -> 10 releases.
+        self.assertEqual(len(record["releases"]), 10)
+        by_label = {r["label"]: r for r in record["releases"]}
+        ep = by_label["Diagnosis S01E02 [720p]"]
+        self.assertEqual(ep["season_number"], 1)
+        self.assertEqual(ep["episode_number"], 2)
+        self.assertIsNone(ep["size_bytes"])  # per-episode size unknown
+        self.assertEqual(len(ep["sources"]), 2)
+        self.assertEqual(
+            sorted(s["service"] for s in ep["sources"]),
+            ["modpro", "thenaukriadda"])
+        self.assertIsNone(
+            [s for s in ep["sources"]
+             if s["service"] == "thenaukriadda"][0]["final_url"])
+        batch = by_label["Diagnosis S01 [Batch] [1080p]"]
+        self.assertIsNone(batch["episode_number"])
+        self.assertEqual(batch["size_bytes"], 900 * 1024 ** 2)
+        # The batch release on the episode hub carries 1 modpro + 1
+        # thenaukriadda source; the batch-zip hub's carries 1 + 3.
+        batch_sources = sorted(
+            len(r["sources"]) for r in record["releases"]
+            if "[Batch]" in r["label"])
+        self.assertEqual(batch_sources, [2, 2, 4, 4])
+
 
 class FetchRecordTests(unittest.TestCase):
     def _mapping(self):
@@ -297,6 +466,45 @@ class FetchRecordTests(unittest.TestCase):
         assert record is not None
         self.assertEqual(len(record["releases"]), 3)
         self.assertTrue(all(len(r["sources"]) == 1 for r in record["releases"]))
+
+    def test_fetch_record_series_full_chain(self):
+        # The series post carries no links.modpro.blog bridges at all —
+        # before the episodes fix it failed with 'no-links'.
+        mapping = {
+            DIAGNOSIS_URL: (200, DIAGNOSIS_URL, DIAGNOSIS_HTML, {}),
+            EP_69856: (200, EP_69856, EPISODES_HUB_HTML, {}),
+            EP_69857: (200, EP_69857, EPISODES_HUB_HTML, {}),
+            EP_69858: (200, EP_69858, BATCH_HUB_HTML, {}),
+            EP_69859: (200, EP_69859, BATCH_HUB_HTML, {}),
+        }
+        with mock.patch.object(mod, "http_get", fake_http(mapping)):
+            record, failure = mod.fetch_record(
+                DIAGNOSIS_URL, mod.slug_from(DIAGNOSIS_URL))
+        self.assertIsNone(failure)
+        assert record is not None
+        self.assertEqual(record["media_type"], "series")
+        self.assertEqual(len(record["releases"]), 10)
+        total_sources = sum(len(r["sources"]) for r in record["releases"])
+        # 6 episode releases x 2 + 2 ep-hub batches x 2 + 2 zip-hub batches x 4.
+        self.assertEqual(total_sources, 24)
+        labels = sorted(r["label"] for r in record["releases"])
+        self.assertIn("Diagnosis S01E01 [720p]", labels)
+        self.assertIn("Diagnosis S01 [Batch] [1080p]", labels)
+
+    def test_fetch_record_episodes_hub_down_is_no_links(self):
+        mapping = {
+            DIAGNOSIS_URL: (200, DIAGNOSIS_URL, DIAGNOSIS_HTML, {}),
+            EP_69856: (500, EP_69856, "", {}),
+            EP_69857: (500, EP_69857, "", {}),
+            EP_69858: (500, EP_69858, "", {}),
+            EP_69859: (500, EP_69859, "", {}),
+        }
+        with mock.patch.object(mod, "http_get", fake_http(mapping)):
+            record, failure = mod.fetch_record(
+                DIAGNOSIS_URL, mod.slug_from(DIAGNOSIS_URL))
+        self.assertIsNone(record)
+        assert failure is not None
+        self.assertEqual(failure["kind"], "no-links")
 
 
 class SyncCrawlTests(unittest.TestCase):
