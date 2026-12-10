@@ -229,6 +229,43 @@ class TestPlayers(unittest.TestCase):
                                               '</iframe>'), [])
         self.assertEqual(ds.players_from_page("<iframe></iframe>"), [])
 
+    def test_numbered_vkspeed_mirror_is_a_player_not_an_ad(self):
+        """vkspeed7.com serves the June–July 2026 episodes (Anupama 11th June
+        2026, Aarti Anjali Awasthi 2nd/3rd June 2026 — all three failed the
+        Phase C dry-run crawl as unattributable episodes because the host did
+        not match the allow-list). It is the same vkspeed service."""
+        page = ('<iframe src="//vkspeed7.com/embed-p4hxp247jzws.html" '
+                'height="380" width="100%" frameborder="0"></iframe>')
+        players = ds.players_from_page(page)
+        self.assertEqual(len(players), 1)
+        self.assertEqual(players[0]["service"], "vkspeed")
+        self.assertEqual(players[0]["resource_id"], "embed-p4hxp247jzws")
+        self.assertEqual(players[0]["url"],
+                         "https://vkspeed7.com/embed-p4hxp247jzws.html")
+
+    def test_numbered_mirror_and_vkprime_both_survive(self):
+        page = ('<iframe src="//vkspeed7.com/embed-p4hxp247jzws.html"></iframe>'
+                '<iframe src="https://vkprime.com/embed-9k2m4n7p1q3r.html"></iframe>')
+        players = ds.players_from_page(page)
+        self.assertEqual([p["service"] for p in players],
+                         ["vkspeed", "vkprime"])
+
+    def test_numbered_service_names_normalize(self):
+        self.assertEqual(ds.service_for_host("https://vkspeed7.com/embed-x.html"),
+                         "vkspeed")
+        self.assertEqual(ds.service_for_host("https://vkprime3.com/embed-x.html"),
+                         "vkprime")
+        self.assertEqual(ds.service_for_host("https://upbolt.to/emb-x.html"),
+                         "upbolt")
+
+    def test_allowed_source_url_accepts_numbered_mirrors(self):
+        self.assertTrue(ds._allowed_source_url(
+            "https://vkspeed7.com/embed-p4hxp247jzws.html"))
+        self.assertTrue(ds._allowed_source_url(
+            "https://vkprime2.com/embed-9k2m4n7p1q3r.html"))
+        self.assertFalse(ds._allowed_source_url(
+            "https://vkspeed7.evil.com/embed-p4hxp247jzws.html"))
+
     def test_resource_id_prefers_the_embed_segment_over_a_tracking_suffix(self):
         self.assertEqual(ds.embed_resource_id(
             "https://upbolt.to/emb-y1q5jqsfgotr?utm=ad"), "emb-y1q5jqsfgotr")

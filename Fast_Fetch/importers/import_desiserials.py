@@ -5,8 +5,9 @@ DesiSerials staging importer — https://desiserials.watch -> desiserials.db
 What this site is, measured on 2026-10-28
 -----------------------------------------
 A WordPress (theme: sahifa) catalogue of Indian and Pakistani daily serials. The
-public REST collection answers with `X-WP-Total: 4727` posts (measured
-2026-10-28: 3,646; re-measured 2026-12-09), and the unit of
+public REST collection answers with `X-WP-Total: 4755` posts (measured
+2026-10-28: 3,646; re-measured 2026-12-09: 4,727; re-measured 2026-12-10:
+4,755 — daily episode posts, the queue spans 2026-06-01 → 2026-12-09), and the unit of
 publication is not a series page but a single episode:
 
     title    "Kaun Banega Crorepati 18 28th October 2026 Full Episode 58 Watch Online"
@@ -26,6 +27,8 @@ What becomes a source row, and what does not
 Every player here is an `<iframe>` of a third-party host, published in plaintext:
 
     //vkspeed.com/embed-8i6f58m6to0g.html      (VKspeed/VKprime, the common case)
+    //vkspeed7.com/embed-p4hxp247jzws.html   (numbered mirror; June–July 2026
+                                                episodes — see PLAYER_HOST_RE)
     https://upbolt.to/emb-y1q5jqsfgotr         (measured: answers 403, Cloudflare
                                                 "Just a moment" challenge)
 
@@ -101,9 +104,12 @@ LEGAL_MEDIA_TYPES = frozenset({"movie", "series"})
 # The player hosts this catalogue was measured publishing. Anything else that
 # appears inside an <iframe> on a page is an advertisement and is dropped:
 # a scraper that stores every iframe it finds is a scraper that stores ad
-# trackers as "sources".
+# trackers as "sources". The vkspeed/vkprime stems take an optional number:
+# the site rotates numbered mirrors — vkspeed7.com serves the June–July 2026
+# episodes (measured 2026-12-10: 10/10 sampled pages in each of the two
+# oldest quartiles), vkspeed.com the September–December ones.
 PLAYER_HOST_RE = re.compile(
-    r"(?:^|\.)(?:vkspeed|vkprime|vkseed|upbolt|streamkit|hubvideo|desiash)"
+    r"(?:^|\.)(?:vkspeed\d*|vkprime\d*|vkseed|upbolt|streamkit|hubvideo|desiash)"
     r"\.(?:com|to|net|xyz|club|video|fun)$", re.I)
 PLAYER_PATH_RE = re.compile(r"^/(?:embed-|emb-|e/|v/|embed/)[A-Za-z0-9_-]{6,}", re.I)
 SITE_HOST_RE = re.compile(r"(?:^|\.)desiserials\.(?:watch|cc|com)$", re.I)
@@ -112,7 +118,8 @@ TRACKER_HOST_RE = re.compile(
     r"[a-z]+\.cloudflarestorage|adsterra|propellerads|juicyads|exoclick|popads)\.", re.I)
 
 ALLOWED_SOURCE_HOST_RE = re.compile(
-    r"(?:^|\.)(?:desiserials\.watch|vkspeed\.com|vkprime\.com|upbolt\.to)$", re.I)
+    r"(?:^|\.)(?:desiserials\.watch|vkspeed\d*\.com|vkprime\d*\.com|upbolt\.to)$",
+    re.I)
 
 EPISODE_RE = re.compile(
     r"Full Episode\s+(?P<episode>\d{1,4})|Episode\s+(?P<episode_alt>\d{1,4})", re.I)
@@ -326,6 +333,11 @@ def service_for_host(url: str) -> str:
     label = host.split(".")[-2] if host.count(".") >= 1 else host
     if not label:
         return host or "unknown"
+    # Numbered mirrors are the same service: vkspeed7.com is vkspeed, not a
+    # fourth service. Without this the per-service counts split by rotation.
+    stem = re.match(r"^(vkspeed|vkprime|vkseed)\d*$", label.lower())
+    if stem:
+        return stem.group(1)
     return re.sub(r"[^a-z0-9]+", "-", label.lower())
 
 
