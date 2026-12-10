@@ -1116,7 +1116,9 @@ class RegistryCorrections20261123Tests(unittest.TestCase):
     def test_world4ufree_moved_to_men(self):
         reg = dr.load_registry()
         entry = reg["sites"]["world4ufree"]
-        self.assertEqual(entry["active_base_url"], "https://new4.world4ufree.watch")
+        # Registry-apply 2026-12-09: posts live on new6 (was new4, then
+        # new5) — the live entry's note records the correction.
+        self.assertEqual(entry["active_base_url"], "https://new6.world4ufree.watch")
         self.assertIn("https://world4ufree.men", entry["known_mirrors"])
         self.assertIn("https://world4ufree.gay", entry["known_mirrors"])
         self.assertIn("men", entry["tld_history"])

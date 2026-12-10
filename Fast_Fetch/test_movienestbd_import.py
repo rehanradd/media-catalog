@@ -308,7 +308,11 @@ class TestMovieNestBDRegistry(unittest.TestCase):
         entry = reg["sites"]["movienestbd"]
         self.assertEqual(entry["active_base_url"], "https://movienestbd.best")
         self.assertEqual(entry["api_type"], "json_api")
-        self.assertEqual(entry["api_endpoint"], "/api/v1/search")
+        # Registry-apply 2026-12-10: the entry now names both live
+        # endpoints (search + detail), not just the search path.
+        self.assertEqual(
+            entry["api_endpoint"],
+            "/api/v1/search?q=&page= + /api/v1/movie/<slug>")
         self.assertEqual(entry["status"], "active")
 
 
