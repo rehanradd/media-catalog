@@ -59,6 +59,18 @@ class ParseTests(unittest.TestCase):
             uh.slug_from(POST_URL),
             "download-captain-america-hindi-1080p-10bit-2160p-4k-hevc-bluray")
         self.assertEqual(uh.slug_from("https://uhdmovies.ceo/"), "")
+        # Census 2026-12-10: the flagship alt family the old `download-`
+        # pattern dropped (~30 posts: 1080p/2160p Remux / HDR / DV).
+        self.assertEqual(
+            uh.slug_from("https://uhdmovies.ceo/1080p-bluray-movie-download-anaconda-3-offspring-2008-dual-audio-hindi-english-1080p-10bit-1080p-x264-remux-bluray-esubs/"),
+            "1080p-bluray-movie-download-anaconda-3-offspring-2008-dual-audio-hindi-english-1080p-10bit-1080p-x264-remux-bluray-esubs")
+        self.assertEqual(
+            uh.slug_from("https://uhdmovies.ceo/2160p-bluray-movie-download-bumblebee-2018-dual-audio-hindi-english-2160p-4k-dv-hdr-1080p-remux-1080p-x264-1080p-10bit-hevc-blu-ray-esubs/"),
+            "2160p-bluray-movie-download-bumblebee-2018-dual-audio-hindi-english-2160p-4k-dv-hdr-1080p-remux-1080p-x264-1080p-10bit-hevc-blu-ray-esubs")
+        self.assertEqual(
+            uh.slug_from("https://uhdmovies.ceo/1080p-web-dl-series-download-big-mistakes-2026-season-01-dual-audio-hindi-english-tamil-telugu-1080p-x264-hevc-hdr-dovi-web-dl-esubs/"),
+            "1080p-web-dl-series-download-big-mistakes-2026-season-01-dual-audio-hindi-english-tamil-telugu-1080p-x264-hevc-hdr-dovi-web-dl-esubs")
+        self.assertEqual(uh.slug_from("https://uhdmovies.ceo/__trashed-4/"), "")
 
 
 class BuildRecordTests(unittest.TestCase):
@@ -100,9 +112,34 @@ class FetchRecordTests(unittest.TestCase):
 
 
 class SyncCrawlTests(unittest.TestCase):
+    def test_sync_queues_alt_family_posts(self):
+        # The alt-family slugs are queued, the homepage and __trashed- are not.
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset><url><loc>https://uhdmovies.ceo/</loc></url>
+<url><loc>https://uhdmovies.ceo/1080p-bluray-movie-download-anaconda-3-offspring-2008-dual-audio-hindi-english-1080p-10bit-1080p-x264-remux-bluray-esubs/</loc></url>
+<url><loc>https://uhdmovies.ceo/__trashed-4/</loc></url></urlset>"""
+
+        def fake_get(url, **_kw):
+            if url == "https://uhdmovies.ceo/sitemap_index.xml":
+                return 200, url, INDEX_XML, {}
+            if "post-sitemap" in url:
+                return 200, url, xml, {}
+            return 404, url, "", {}
+        with patch.object(uh, "http_get", side_effect=fake_get):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                db = Path(td) / "uh.db"
+                count = uh.sync_catalog(db_path=db)
+                self.assertEqual(count, 1)
+                conn = uh.sqlite3.connect(db)
+                rows = conn.execute("SELECT loc FROM sitemap_cache").fetchall()
+                conn.close()
+        self.assertEqual(rows[0][0],
+                         "https://uhdmovies.ceo/1080p-bluray-movie-download-anaconda-3-offspring-2008-dual-audio-hindi-english-1080p-10bit-1080p-x264-remux-bluray-esubs/")
+
     def test_sync_queues_post_sitemaps_only(self):
         def fake_get(url, **_kw):
-            if url == "https://uhdmovies.ceo/sitemap":
+            if url == "https://uhdmovies.ceo/sitemap_index.xml":
                 return 200, url, INDEX_XML, {}
             if "post-sitemap" in url:
                 return 200, url, POST_SITEMAP_XML, {}
