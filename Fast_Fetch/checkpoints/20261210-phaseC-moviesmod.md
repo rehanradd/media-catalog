@@ -42,11 +42,19 @@ harvest ~52,000 releases / ~640,000 sources without the series fix,
   429 on #6, Retry-After 1–10 s) — the 8-worker crawl bursts 24 hub
   requests in ~1 s, so it 429s constantly and crawls at ~4 posts/min
   (~90 h for the full 21,862). Hub attempts are now paced globally
-  (lock + last-attempt timestamp, min 1.7 s between attempts across all
-  threads, ~0.6 hub req/s, just under the bucket refill), keeping the
-  429 retry as a safety net. Expected rate ~12 posts/min (~30 h ETA
-  for the full crawl from Frankfurt's single egress IP; a second egress
-  would be needed to beat it — parent decision, not taken here).
+  (lock + last-attempt timestamp, min 2.5 s between attempts across all
+  threads, ~0.4 hub req/s). The first pacer value, 1.7 s, still 429'd
+  constantly under the crawl's own load (106 429-lines in the crawl log)
+  because the bucket refills at only ~1 request per 2.3 s (17/40
+  succeeded at 1/s, crawl stopped); 2.5 s sits just above the refill
+  rate and the 429s have nearly vanished (1 429 in the crawl log since
+  the restart). Measured steady rate at 2.5 s: ~5.7 posts/min
+  (236 posts in the first 17.6 min of the restarted crawl) → ETA ~63 h
+  for the full 21,862 from Frankfurt's single egress IP; a second egress
+  would be needed to beat it — parent decision, not taken here.
+  **CORRECTION to the earlier estimate:** the 1.7 s pacer's "~12
+  posts/min / ~30 h" was never measured — it was the pacer cap, not the
+  observed rate; the observed rate at 2.5 s is ~5.7/min (~63 h).
 - Adult flag unchanged: no rule touched. Sample title-level count: 0/49
   `is_18_plus=1` (full-crawl count owed from the full dry run).
 
@@ -69,9 +77,13 @@ quality). Services: thenaukriadda 641, modpro 385, urlflix file links
 (`--workers 8 --delay 0.4`) first ran unpaced, stopped at 116 posts
 (1 parked: the no-quality DVDRip above, after 3 attempts), and was
 restarted detached with the pacer (PID 280910 on Frankfurt, log
-`/home/ubuntu/moviesmod-fullcrawl2.log`); final counts owed from it —
-ETA ~30 h at the measured hub rate, so the full-crawl numbers will land
-after this lane. Sample-based full-crawl projection: ~65,000 releases
+`/home/ubuntu/moviesmod-fullcrawl2.log`), then stopped again and
+restarted a second time with the 2.5 s pacer (PID 284142, log
+`/home/ubuntu/moviesmod-fullcrawl3.log`, DB unchanged); 236 posts
+banked at the last check, 0 adult-flagged so far, 1 hub 429 in the
+crawl3 log. Final counts owed from it — ETA ~63 h at the measured
+~5.7 posts/min, so the full-crawl numbers will land after this lane.
+Sample-based full-crawl projection: ~65,000 releases
 (7.86/post is series-inflated; movies-only ~3.3/post) / ~625,000
 sources at 28.6/post.
 
