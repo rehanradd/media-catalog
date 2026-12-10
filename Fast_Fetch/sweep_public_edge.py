@@ -168,6 +168,55 @@ def _without_recipe_entries(body: str) -> str:
         return body
 
 
+#: The anchor work for the /play probe — Final Destination 5, the work
+#: every live play check already uses.
+PLAY_PROBE_ANCHOR = 9917
+
+#: Evidence window the /play probe mirrors:
+#: ``recipe_engine.DEFAULT_RECIPE_TTL_SECONDS`` (24 h). A link whose
+#: latest ok-probe is older than this cannot carry a recipe, so the
+#: sample picker only trusts ok evidence inside it.
+PLAY_SAMPLE_TTL_SECONDS = 86400
+
+#: Services ``recipe_engine.transcribe`` can turn into a recipe. Vidmoly
+#: is deliberately absent: the live ledger banks vidmoly rows under
+#: service ``embed``, so ``transcribe("embed", …)`` returns None and a
+#: vidmoly pick would prove nothing until that label is fixed
+#: (a separate lane).
+PLAY_SAMPLE_SERVICES = ("pixeldrain", "hubcloud", "animetoonhindi")
+
+
+def _pick_play_sample(conn, now, limit=5):
+    """Works for the /play probe: the anchor first, then the works whose
+    most recent ok evidence on a transcribable service is freshest.
+
+    Non-adult only — the sweep never plays a flagged work. On any
+    sqlite error the anchor alone is the sample: a broken picker must
+    not take the probe down with it.
+    """
+    picked = [PLAY_PROBE_ANCHOR]
+    try:
+        placeholders = ",".join("?" for _ in PLAY_SAMPLE_SERVICES)
+        rows = conn.execute(
+            f"""SELECT w.id, MAX(e.probed_at) AS proven_at
+                FROM cat_works w
+                JOIN cat_links l ON l.work_id = w.id
+                JOIN cat_link_evidence e ON e.link_id = l.id AND e.ok = 1
+                WHERE l.service IN ({placeholders})
+                  AND e.probed_at >= ?
+                  AND (w.is_18_plus IS NULL OR w.is_18_plus = 0)
+                  AND w.id != ?
+                GROUP BY w.id
+                ORDER BY proven_at DESC
+                LIMIT ?""",
+            (*PLAY_SAMPLE_SERVICES, now - PLAY_SAMPLE_TTL_SECONDS,
+             PLAY_PROBE_ANCHOR, limit - 1)).fetchall()
+        picked.extend(int(row[0]) for row in rows)
+    except sqlite3.Error:
+        pass
+    return picked
+
+
 class Sweep:
     def __init__(self, public: int, operator: int):
         self.public = public
@@ -242,6 +291,36 @@ class Sweep:
         self.flag(f"still rate-limited after retries: {path}")
         return status, headers, body
 
+    # ── POST transport (the /play edge) ─────────────────────────────────────
+    @staticmethod
+    def _post(port: int, path: str, payload: dict):
+        """One POST, mirroring ``_get``: JSON body, 180 s timeout, and a
+        transport error answers (0, {}, "...") instead of raising."""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
+        try:
+            conn.request("POST", path, body=json.dumps(payload),
+                         headers={"Host": f"127.0.0.1:{port}",
+                                  "Content-Type": "application/json"})
+            response = conn.getresponse()
+            return (response.status, dict(response.getheaders()),
+                    response.read().decode("utf-8", "replace"))
+        except (OSError, http.client.HTTPException) as ex:
+            return 0, {}, f"{type(ex).__name__}: {ex}"
+        finally:
+            conn.close()
+
+    def post(self, port: int, path: str, payload: dict):
+        """POST mirror of ``get``: same 4-attempt 429 retry, same backoff,
+        same flag when the limiter never lets go."""
+        status, headers, body = 429, {}, ""
+        for attempt in range(4):
+            status, headers, body = self._post(port, path, payload)
+            if status != 429:
+                return status, headers, body
+            time.sleep(min(10 * (attempt + 1), 45))
+        self.flag(f"still rate-limited after retries: {path}")
+        return status, headers, body
+
     # ── the four questions every route gets asked ────────────────────────────
     def assert_clean(self, label: str, body: str) -> None:
         """The leak assertions, independent of transport: a live route body and a
@@ -288,6 +367,38 @@ class Sweep:
         status, _, _ = self.get(self.public if port is None else port, path)
         if status != 404:
             self.flag(f"public answered {why} {path} with {status}")
+
+    def probe_play(self, work_ids) -> None:
+        """POST /api/v2/play for each work and scan the bundle.
+
+        The walk never fetched /play, so the recipe-entry exception was
+        unproven on live traffic: a bundle's ``recipes`` are the one
+        place the server deliberately names upstream hosts in a public
+        body, and only a real POST proves the exception holds there
+        while a leak beside it still flags. Never raises — a work that
+        errors is noted and skipped, and a bundle carrying no recipes
+        is a legal answer, not a failure."""
+        with_recipes = 0
+        for wid in work_ids:
+            try:
+                status, _headers, body = self.post(
+                    self.public, "/api/v2/play", {"work_id": wid})
+                if status != 200:
+                    self.notes.append(f"play probe work {wid}: status {status}")
+                    continue
+                try:
+                    data = json.loads(body)
+                except (json.JSONDecodeError, ValueError):
+                    self.notes.append(f"play probe work {wid}: non-JSON 200")
+                    continue
+                if data.get("recipes"):
+                    with_recipes += 1
+                self.assert_clean(f"public /api/v2/play work {wid}", body)
+            except Exception as ex:  # noqa: BLE001 — per-work, never fatal
+                self.notes.append(
+                    f"play probe work {wid}: {type(ex).__name__}: {ex}")
+        self.notes.append(
+            f"play probe: {len(work_ids)} works, {with_recipes} carried recipes")
 
     def sweep_export(self, conn, db: str, hidden_ids, hidden_titles) -> None:
         """Ask the export the same questions as the live edge — qoder13 night order.
@@ -420,6 +531,7 @@ class Sweep:
             " AND COALESCE(NULLIF(clean_title,''), title) IS NOT NULL"
             " ORDER BY RANDOM() LIMIT 6") if r[0]]
         sample = sorted(set(ids + per_site))
+        play_sample = _pick_play_sample(conn, int(time.time()))
         raw_link_row = conn.execute(
             "SELECT s.id FROM download_sources s JOIN releases r ON r.id = s.release_id "
             "JOIN posts p ON p.id = r.post_id WHERE p.is_18_plus = 0 LIMIT 1").fetchone()
@@ -528,6 +640,14 @@ class Sweep:
                                       expect=(200, 302, 404))
             self.notes.append(f"probed {probed} handles (the JIT resolver is "
                               f"network-bound, so this stays small on one core)")
+
+            # ── the /play edge ───────────────────────────────────────────────
+            # The walk never fetched /play, so the recipe-entry exception
+            # was unproven on live traffic: a /play bundle is the one
+            # place the server deliberately names upstream hosts in a
+            # public body, and only a real POST proves the exception
+            # holds there while a leak beside it still flags.
+            self.probe_play(play_sample)
 
             for post_id in sample[:8]:
                 self.scan(f"/api/m3u?id={post_id}")

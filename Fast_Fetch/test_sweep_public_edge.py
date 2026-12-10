@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 import unittest
@@ -31,7 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import redact  # noqa: E402
 import recipe_engine  # noqa: E402
-from sweep_public_edge import Sweep, _without_recipe_entries  # noqa: E402
+from sweep_public_edge import (  # noqa: E402
+    Sweep, _pick_play_sample, _without_recipe_entries)
 
 #: Real entry URLs (live ledger, read-only, 2026-12-10).
 #: pixeldrain + hubcloud rows are banked under their own service names;
@@ -215,6 +217,96 @@ class RecipeExceptionTests(unittest.TestCase):
             any("hands out upstream host embed.vidrift.net" in f
                 for f in sweep2.failures),
             f"host outside http_headers not flagged: {sweep2.failures}")
+
+
+def _recording_post(calls, answer):
+    """A ``Sweep.post`` stand-in: records each call, answers ``answer``
+    — one tuple, or a list consumed in order."""
+    def stub(port, path, payload):
+        calls.append((port, path, payload))
+        if isinstance(answer, list):
+            return answer.pop(0)
+        return answer
+    return stub
+
+
+class PlayProbeTests(unittest.TestCase):
+    def test_probe_play_posts_and_scans_recipe_body(self):
+        """probe_play POSTs {"work_id": …} and scans the real bundle:
+        the recipes pass, so no failure."""
+        body = _play_body(_recipes(ROWS_A))
+        calls = []
+        sweep = _sweep()
+        sweep.post = _recording_post(calls, (200, {}, body))
+        sweep.probe_play([9917])
+        self.assertEqual(calls, [(8090, "/api/v2/play", {"work_id": 9917})])
+        self.assertEqual(sweep.failures, [])
+        self.assertIn("play probe: 1 works, 1 carried recipes", sweep.notes)
+
+    def test_probe_play_flags_leaking_body(self):
+        """A foreign URL outside ``recipes`` in a /play bundle flags,
+        exactly as the GET scan flags it."""
+        body = json.loads(_play_body(_recipes(ROWS_A)))
+        body["stream_url"] = "https://evil-upstream.example/file.mp4"
+        calls = []
+        sweep = _sweep()
+        sweep.post = _recording_post(calls, (200, {}, json.dumps(body)))
+        sweep.probe_play([9917])
+        self.assertTrue(
+            any("hands out upstream host evil-upstream.example" in f
+                for f in sweep.failures),
+            f"foreign host not flagged: {sweep.failures}")
+
+    def test_probe_play_tolerates_errors(self):
+        """A 404, a 409, a non-JSON 200 and an empty-recipes 200 are
+        noted and skipped — probe_play never raises, never flags."""
+        calls = []
+        sweep = _sweep()
+        sweep.post = _recording_post(calls, [
+            (404, {}, "not found"),
+            (409, {}, "download only"),
+            (200, {}, "not json"),
+            (200, {}, json.dumps({"ok": True, "recipes": []})),
+        ])
+        sweep.probe_play([1, 2, 3, 4])
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(sweep.failures, [])
+        self.assertIn("play probe: 4 works, 0 carried recipes", sweep.notes)
+
+    def test_pick_play_sample(self):
+        """The picker: anchor first, then freshest ok evidence on a
+        transcribable service, non-adult only; stale, untranscribable
+        and adult rows never pick."""
+        now = int(time.time())
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE cat_works (id INTEGER PRIMARY KEY, "
+                     "work_key TEXT, title TEXT, is_18_plus INTEGER)")
+        conn.execute("CREATE TABLE cat_links (id INTEGER PRIMARY KEY, "
+                     "release_id INTEGER, work_id INTEGER, service TEXT, "
+                     "final_url TEXT)")
+        conn.execute("CREATE TABLE cat_link_evidence (id INTEGER PRIMARY KEY, "
+                     "link_id INTEGER, probed_at REAL, ok INTEGER)")
+        works = [
+            # (id, is_18_plus, service, probed_at, ok)
+            (100, 0, "pixeldrain", now - 60, 1),    # fresh: picked first
+            (101, 0, "pixeldrain", now - 90000, 1),  # stale: never
+            (102, 0, "gofile", now - 30, 1),         # untranscribable: never
+            (103, 1, "pixeldrain", now - 30, 1),     # adult: never
+            (104, 0, "hubcloud", now - 120, 1),      # fresh: picked second
+            (105, 0, "pixeldrain", now - 30, 0),     # failed probe: never
+        ]
+        for wid, adult, service, probed_at, ok in works:
+            conn.execute("INSERT INTO cat_works VALUES (?, ?, ?, ?)",
+                         (wid, f"w{wid}", f"Work {wid}", adult))
+            conn.execute("INSERT INTO cat_links VALUES (?, 1, ?, ?, ?)",
+                         (wid, wid, service, f"https://example.com/{wid}"))
+            conn.execute("INSERT INTO cat_link_evidence VALUES (?, ?, ?, ?)",
+                         (wid, wid, probed_at, ok))
+        self.assertEqual(_pick_play_sample(conn, now), [9917, 100, 104])
+        self.assertEqual(_pick_play_sample(conn, now, limit=2), [9917, 100])
+        # A connection without the tables answers anchor-only, never raises.
+        broken = sqlite3.connect(":memory:")
+        self.assertEqual(_pick_play_sample(broken, now), [9917])
 
 
 if __name__ == "__main__":
