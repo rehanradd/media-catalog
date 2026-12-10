@@ -463,6 +463,25 @@ CONTINUE_ADS_ONLY = (
     '<a href="https://linkshub.website/url.php?id=deadbeef">self</a>')
 
 
+# Real live continue.php shape (Frankfurt, 2026-12-10, bridge 4bfecdf):
+# the server anchors use SINGLE quotes — the old double-quote-only
+# ANCHOR_RE matched 0 of them, so unlock returned [] on all 200 sampled
+# bridges while a raw fetch of the same bridge showed 13 servers.
+CONTINUE_BODY_SINGLE_QUOTES = (
+    "<a id='downloadLink' href='https://megaup.net/4lzF7r26HzM' target='_blank'>MegaUp</a>"
+    "<a href='https://frdl.io/f/abc'>frdl</a>"
+    "<a href='https://clicknupload.cam/f/1'>ClicknUpload</a>"
+    "<a href='https://dsvplay.com/e/2'>DsvPlay</a>"
+    "<a href='https://gofile.io/d/xyz'>gofile</a>"
+    "<a href='https://luluvdo.com/e/3'>Luluvdo</a>"
+    "<a href='https://mixdrop.top/e/4'>MixDrop</a>"
+    "<a href='https://send.now/f/5'>SendNow</a>"
+    "<a href='https://streamtape.to/e/6'>Streamtape</a>"
+    "<a href='https://vikingfile.com/f/7'>VikingFile</a>"
+    "<a href='https://abscloud.org/ad'>ad</a>"
+    "<a href='https://linkshub.website/url.php?id=deadbeef'>self</a>")
+
+
 class UnlockTests(unittest.TestCase):
     def test_url_php_token_then_continue_returns_servers(self):
         def fake(url):
@@ -474,6 +493,29 @@ class UnlockTests(unittest.TestCase):
         self.assertEqual(servers, ["https://frdl.to/f/abc",
                                    "https://megaup.net/f1.mkv",
                                    "https://gofile.io/d/xyz"])
+
+    def test_continue_page_single_quoted_anchors(self):
+        # Live 10 Dec 2026: continue.php quotes hrefs with single quotes.
+        # The old pattern matched 0; the fix must return the servers.
+        def fake(url):
+            if "url.php" in url:
+                return 200, URL_PHP_BODY
+            self.assertIn("continue.php?id=5965", url)
+            return 200, CONTINUE_BODY_SINGLE_QUOTES
+        servers = km.unlock_linkshub("4bfecdf", fetch=fake)
+        self.assertEqual(len(servers), 10)
+        self.assertIn("https://megaup.net/4lzF7r26HzM", servers)
+        self.assertIn("https://clicknupload.cam/f/1", servers)
+        self.assertNotIn("https://abscloud.org/ad", servers)
+        self.assertNotIn("https://linkshub.website/url.php?id=deadbeef",
+                         servers)
+
+    def test_anchor_re_matches_both_quote_styles(self):
+        html = ('<a href="https://frdl.to/f/a">double</a>'
+                "<a href='https://megaup.net/f1.mkv'>single</a>")
+        found = [m.group("href") for m in km.ANCHOR_RE.finditer(html)]
+        self.assertEqual(found, ["https://frdl.to/f/a",
+                                 "https://megaup.net/f1.mkv"])
 
     def test_token_hop_empty_falls_back_to_the_original_id(self):
         seen = []

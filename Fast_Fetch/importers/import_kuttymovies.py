@@ -143,7 +143,14 @@ DETAIL_RE = re.compile(
     r"-(?:480p|720p|1080p|2160p))/?$",
     re.I)
 ANCHOR_RE = re.compile(
-    r'<a[^>]+href="(?P<href>[^"]+)"[^>]*>(?P<text>.*?)</a>', re.S | re.I)
+    # linkshub's continue.php page quotes hrefs with SINGLE quotes
+    # (<a id='downloadLink' href='https://megaup.net/...'>) — the old
+    # double-quote-only pattern matched 0 of its 13-15 server anchors, so
+    # unlock_linkshub() returned [] on every bridge (verified live 10 Dec
+    # 2026, Frankfurt: 0 servers via the importer, 13 via raw fetch of
+    # the same bridge). Both quote styles, matched quotes only.
+    r"""<a[^>]+href=(?P<q>["'])(?P<href>[^"']+)(?P=q)[^>]*>(?P<text>.*?)</a>""",
+    re.S | re.I)
 H3_RE = re.compile(r"<h3[^>]*>(?P<text>.*?)</h3>", re.S | re.I)
 TOKEN_RE = re.compile(
     r'(?P<h3><h3[^>]*>.*?</h3>)'
