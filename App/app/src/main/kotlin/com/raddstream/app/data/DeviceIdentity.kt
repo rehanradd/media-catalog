@@ -36,9 +36,7 @@ object DeviceIdentity {
      * outlive the account it was minted for.
      */
     fun trialDeviceId(context: Context): String? {
-        val androidId = runCatching {
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-        }.getOrNull()
+        val androidId = readAndroidId(context)
         return DeviceTrial.deviceId(
             androidId = androidId,
             hardware = Build.HARDWARE,
@@ -54,13 +52,21 @@ object DeviceIdentity {
      * skips reporting instead of inventing an id.
      */
     fun recipeReportDeviceId(context: Context): String? {
-        val androidId = runCatching {
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-        }.getOrNull()
+        val androidId = readAndroidId(context)
         return DeviceTrial.recipeReportDeviceId(
             androidId = androidId,
             hardware = Build.HARDWARE,
             fingerprint = Build.FINGERPRINT,
         )
     }
+
+    /**
+     * The one `Settings.Secure` read in this file, shared by both ids
+     * above: the raw ANDROID_ID is read once and goes straight into the
+     * hash, with nothing else to do with it (OnboardHonestyTest pins
+     * this — exactly one read site after `trialDeviceId`).
+     */
+    private fun readAndroidId(context: Context): String? = runCatching {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+    }.getOrNull()
 }
