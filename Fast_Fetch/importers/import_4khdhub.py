@@ -6,13 +6,31 @@ Measured live from Frankfurt on 2026-12-09:
 
 * Homepage paginates `/?pagex=N` (max_page 422; 18 post links per page).
   Post links are relative `/<slug>-movie-<id>/` / `/<slug>-series-<id>/`.
-* A post page (`1917 (2019) - 4K-HDHub`) lists one `download-header` row per
-  file: `1917 (2160p BluRay REMUX DV HDR HEVC)` with badges for the size
-  (`68.09 GB`), the languages (`Hindi, English`) and the print (`BluRay`).
-  Each row's buttons are `greenmotors.club/?id=<base64>` anchors labelled
-  "Download HubCloud" / "Download HubDrive" (16 on the sampled post, plus
-  hubcloud mentions). greenmotors needs JS (repo AGENTS.md) — the links are
-  stored as-is, unverified, never resolved with urllib.
+  Re-measured live from Frankfurt 2026-12-10: 7,592 posts queued (421 x 18
+  + 14 on page 422; page 423 serves 200 with 0 links, canonical back to 422),
+  of which 2,257 (29.7%) are series posts.
+* A movie post page (`1917 (2019) - 4K-HDHub`) lists one `download-header`
+  row per file: `1917 (2160p BluRay REMUX DV HDR HEVC)` with badges for the
+  size (`68.09 GB`), the languages (`Hindi, English`) and the print
+  (`BluRay`). Each row's buttons are `greenmotors.club/?id=<base64>` anchors
+  labelled "Download HubCloud" / "Download HubDrive" (16 on the sampled
+  post, plus hubcloud mentions). greenmotors needs JS (repo AGENTS.md) — the
+  links are stored as-is, unverified, never resolved with urllib.
+* A series post page (Dark, 2026-12-10) has NO download-header rows at all —
+  the string only occurs in the page's CSS. Its downloads live under
+  "Download Individual Episodes": per-quality groups (`S01 2160p WEB-DL SDR
+  HEVC`, badges "Episodes 9" + "Hindi, English, German") holding
+  `episode-download-item` blocks — file title (`Dark S01E09 2160p ... .mkv`),
+  `badge-size` (`9.09 GB`), two greenmotors buttons per file (90 distinct ids
+  on Dark: 9 episodes x 5 qualities x 2 hosts). One release per episode file,
+  with season/episode numbers. The "Download Complete Season" tab is EMPTY in
+  the served HTML on both sampled series pages (0 buttons) — season packs are
+  not harvested; the fact is recorded in raw_meta, not silently dropped.
+* Every sampled post page carries `<meta property="og:image">` (the post's own
+  poster, hosted on catimages.org) and a `#trailer-btn` with
+  `data-trailer-url="https://www.youtube.com/embed/<id>?..."` — both are
+  captured. The `image.tmdb.org` images on a post page belong to OTHER titles
+  (the "You May Also Like" rail), never this post — they are not the poster.
 * Sizes run 7.12-68.09 GB; qualities 1080p / 2160p / 4K.
   Stdlib only."""
 
@@ -107,7 +125,7 @@ FORMAT_TOKEN_RE = re.compile(
     re.I)
 LANGUAGE_NAMES = ("Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada",
                   "Punjabi", "Bengali", "Marathi", "Gujarati", "Korean",
-                  "Japanese", "Urdu")
+                  "Japanese", "Urdu", "German")  # German: live on Dark badges, 2026-12-10
 
 
 def _signal_handler(signum, frame):
@@ -297,6 +315,31 @@ ROW_RE = re.compile(
     re.S | re.I)
 GREENMOTORS_RE = re.compile(
     r"https://greenmotors\.club/\?id=(?P<id>[A-Za-z0-9+/=]+)", re.I)
+OG_IMAGE_RE = re.compile(
+    r"""<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']""",
+    re.I)
+# The trailer button is the only element carrying data-trailer-url (measured on
+# 1917 + Dark, 2026-12-10): <button id="trailer-btn" ...
+# data-trailer-url="https://www.youtube.com/embed/<id>?autoplay=1...">.
+TRAILER_URL_RE = re.compile(r"""data-trailer-url=["']([^"']+)["']""", re.I)
+YOUTUBE_ID_RE = re.compile(
+    r"(?:youtube(?:-nocookie)?\.com/embed/|youtu\.be/)([A-Za-z0-9_-]{6,})", re.I)
+# Series pages: per-quality groups headed by <h3 class="episode-title">S01 2160p
+# WEB-DL SDR HEVC</h3>, each holding episode-download-item blocks. Group and item
+# boundaries are located by their start tags (nested divs defeat a single
+# non-greedy match), and each item is read from the segment up to the next item
+# or group start.
+EPISODE_GROUP_TITLE_RE = re.compile(
+    r"""<h3[^>]*class=["'][^"']*episode-title[^"']*["'][^>]*>(?P<title>.*?)</h3>""",
+    re.S | re.I)
+EPISODE_ITEM_START_RE = re.compile(
+    r"""<div[^>]*class=["'][^"']*episode-download-item[^"']*["'][^>]*>""", re.I)
+EPISODE_FILE_TITLE_RE = re.compile(
+    r"""<div[^>]*class=["'][^"']*episode-file-title[^"']*["'][^>]*>(?P<title>.*?)</div>""",
+    re.S | re.I)
+EPISODE_SIZE_RE = re.compile(
+    r"""<span[^>]*class=["'][^"']*badge-size[^"']*["'][^>]*>(?P<size>.*?)</span>""",
+    re.S | re.I)
 ANCHOR_RE = re.compile(
     r"""<a[^>]+href=['"](?P<href>[^'"]+)['"][^>]*>(?P<text>.*?)</a>""",
     re.S | re.I)
@@ -370,6 +413,100 @@ def download_rows(post_html: str) -> list[dict]:
     return rows
 
 
+    return rows
+
+
+def _og_image(post_html: str) -> str | None:
+    match = OG_IMAGE_RE.search(post_html or "")
+    return html_mod.unescape(match.group(1).strip()) if match else None
+
+
+def _trailer(post_html: str) -> tuple[str | None, str | None]:
+    """(trailer embed URL, YouTube id) from #trailer-btn, else (None, None)."""
+    match = TRAILER_URL_RE.search(post_html or "")
+    if not match:
+        return None, None
+    url = html_mod.unescape(match.group(1).strip())
+    id_match = YOUTUBE_ID_RE.search(url)
+    return url, id_match.group(1) if id_match else None
+
+
+def _greenmotors_links(section: str) -> list[dict]:
+    links: list[dict] = []
+    seen: set[str] = set()
+    for anchor in ANCHOR_RE.finditer(section or ""):
+        href = html_mod.unescape(anchor.group("href").strip())
+        gm = GREENMOTORS_RE.match(href)
+        if not gm or href in seen:
+            continue
+        seen.add(href)
+        links.append({
+            "url": href,
+            "id": gm.group("id"),
+            "label": _plain(anchor.group("text")) or "greenmotors",
+        })
+    return links
+
+
+def series_rows(post_html: str) -> list[dict]:
+    """One dict per episode file on a series page (Dark shape, 2026-12-10).
+
+    Groups are the per-quality `episode-title` headers; items are the
+    `episode-download-item` blocks under them. An item with no file title or no
+    greenmotors links is skipped (a header-only group is not a file). Returns
+    [] when the page carries no series markup at all.
+    """
+    html = post_html or ""
+    groups = [(m.start(), _plain(m.group("title")))
+              for m in EPISODE_GROUP_TITLE_RE.finditer(html)]
+    starts = [(m.start(), m.end()) for m in EPISODE_ITEM_START_RE.finditer(html)]
+    if not groups or not starts:
+        return []
+    rows: list[dict] = []
+    for index, (item_start, item_body_start) in enumerate(starts):
+        # The item ends at the next item, the next group header, or the page end
+        # — whichever comes first (the last item must not swallow the page tail).
+        ends = [len(html)]
+        if index + 1 < len(starts):
+            ends.append(starts[index + 1][0])
+        for g_start, _g_title in groups:
+            if g_start > item_start:
+                ends.append(g_start)
+        item_end = min(ends)
+        segment = html[item_body_start:item_end]
+        title_match = EPISODE_FILE_TITLE_RE.search(segment)
+        file_title = _plain(title_match.group("title")) if title_match else ""
+        links = _greenmotors_links(segment)
+        if not file_title or not links:
+            continue
+        # The group is the nearest preceding episode-title header.
+        group_title = ""
+        group_header_end = 0
+        for g_start, g_title in groups:
+            if g_start < item_start:
+                group_title, group_header_end = g_title, g_start
+            else:
+                break
+        header_text = _plain(html[group_header_end:item_start]) \
+            if group_header_end else group_title
+        size_match = EPISODE_SIZE_RE.search(segment)
+        size = size_bytes(_plain(size_match.group("size"))) if size_match else None
+        season, episode, _end = season_episode_of(file_title)
+        if season is None:
+            season, episode, _end = season_episode_of(group_title)
+        rows.append({
+            "file_title": file_title,
+            "group_title": group_title,
+            "quality": quality_of(file_title) or quality_of(group_title),
+            "size_bytes": size,
+            "languages": languages_for(header_text, file_title),
+            "season": season,
+            "episode": episode,
+            "links": links,
+        })
+    return rows
+
+
 def build_record(loc: str, post_html: str) -> dict | None:
     slug = slug_from(loc)
     title_match = re.search(r"<title>(.*?)</title>", post_html or "", re.S | re.I)
@@ -378,59 +515,121 @@ def build_record(loc: str, post_html: str) -> dict | None:
     title, year, rest = split_title(raw_title)
     if not slug or not title:
         return None
+    poster_url = _og_image(post_html)
+    trailer_url, trailer_id = _trailer(post_html)
+    # The slug names the kind (-movie- / -series-); the title need not contain
+    # the word (series titles are bare: "Dark (2017)").
+    is_series = "-series-" in slug.lower()
+    media_type = "series" if is_series else "movie"
     rows = download_rows(post_html)
+    srows: list[dict] = []
     if not rows:
-        return None
+        srows = series_rows(post_html)
+        if not srows:
+            return None
     releases: list[dict] = []
-    for row in rows:
-        quality = row["quality"] or quality_of(rest) or "2160p"
-        header = row["header"]
-        codec_match = re.search(r"\b(HEVC|x265|x264|AV1)\b", header, re.I)
-        flags = [f for f in ("DV", "HDR", "REMUX", "BluRay", "10Bit")
-                 if re.search(rf"\b{f}\b", header, re.I)]
-        sources = [{
-            "source_name": SITE,
-            "service": SERVICE_GREENMOTORS,
-            "resource_id": link["id"],
-            "source_url": link["url"],
-            "final_url": None,
-            "playback_type": PLAYBACK_DOWNLOAD,
-            "status": DEFAULT_SOURCE_STATUS,
-            "is_temporary": 0,
-            "quality": quality,
-            "last_checked": None,
-            "label": link["label"],
-        } for link in row["links"]]
-        releases.append({
-            "label": f"{title} [{quality}]",
-            "quality": quality,
-            "resolution": quality,
-            "size_bytes": row["size_bytes"],
-            "codec": codec_match.group(1).upper() if codec_match else None,
-            "season_number": None,
-            "episode_number": None,
-            "audio_languages": json.dumps(row["languages"], ensure_ascii=False)
-            if row["languages"] else None,
-            "bridge_url": loc,
-            "origin_url": loc,
-            "raw_meta": {
-                "file_id": row["file_id"],
-                "header": header,
-                "badges": row["badges"],
-                "flags": flags,
-                "greenmotors_note": ("greenmotors.club needs JS (repo AGENTS.md); "
-                                     "links stored as-is, never resolved with urllib."),
-            },
-            "sources": sources,
-        })
-    media_type = "series" if re.search(r"\bseries\b", raw_title, re.I) else "movie"
+    if srows:
+        for row in srows:
+            quality = row["quality"] or quality_of(rest) or "2160p"
+            header = row["group_title"] or row["file_title"]
+            codec_match = re.search(r"\b(HEVC|x265|x264|AV1)\b", row["file_title"], re.I)
+            flags = [f for f in ("DV", "HDR", "REMUX", "BluRay", "10Bit")
+                     if re.search(rf"\b{f}\b", header, re.I)]
+            sources = [{
+                "source_name": SITE,
+                "service": SERVICE_GREENMOTORS,
+                "resource_id": link["id"],
+                "source_url": link["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": link["label"],
+            } for link in row["links"]]
+            season = row["season"]
+            episode = row["episode"]
+            label = title
+            if season is not None and episode is not None:
+                label += f" S{season:02d}E{episode:02d}"
+            elif episode is not None:
+                label += f" E{episode:02d}"
+            releases.append({
+                "label": f"{label} [{quality}]",
+                "quality": quality,
+                "resolution": quality,
+                "size_bytes": row["size_bytes"],
+                "codec": codec_match.group(1).upper() if codec_match else None,
+                "season_number": season,
+                "episode_number": episode,
+                "audio_languages": json.dumps(row["languages"], ensure_ascii=False)
+                if row["languages"] else None,
+                "bridge_url": loc,
+                "origin_url": loc,
+                "raw_meta": {
+                    "file_title": row["file_title"],
+                    "group_title": row["group_title"] or None,
+                    "flags": flags,
+                    "greenmotors_note": ("greenmotors.club needs JS (repo AGENTS.md); "
+                                         "links stored as-is, never resolved with urllib."),
+                },
+                "sources": sources,
+            })
+        link_source = ("series episode-download-item blocks -> greenmotors.club "
+                       "links; complete-season tab empty in served HTML")
+        languages = sorted({lang for r in srows for lang in r["languages"]})
+    else:
+        for row in rows:
+            quality = row["quality"] or quality_of(rest) or "2160p"
+            header = row["header"]
+            codec_match = re.search(r"\b(HEVC|x265|x264|AV1)\b", header, re.I)
+            flags = [f for f in ("DV", "HDR", "REMUX", "BluRay", "10Bit")
+                     if re.search(rf"\b{f}\b", header, re.I)]
+            sources = [{
+                "source_name": SITE,
+                "service": SERVICE_GREENMOTORS,
+                "resource_id": link["id"],
+                "source_url": link["url"],
+                "final_url": None,
+                "playback_type": PLAYBACK_DOWNLOAD,
+                "status": DEFAULT_SOURCE_STATUS,
+                "is_temporary": 0,
+                "quality": quality,
+                "last_checked": None,
+                "label": link["label"],
+            } for link in row["links"]]
+            releases.append({
+                "label": f"{title} [{quality}]",
+                "quality": quality,
+                "resolution": quality,
+                "size_bytes": row["size_bytes"],
+                "codec": codec_match.group(1).upper() if codec_match else None,
+                "season_number": None,
+                "episode_number": None,
+                "audio_languages": json.dumps(row["languages"], ensure_ascii=False)
+                if row["languages"] else None,
+                "bridge_url": loc,
+                "origin_url": loc,
+                "raw_meta": {
+                    "file_id": row["file_id"],
+                    "header": header,
+                    "badges": row["badges"],
+                    "flags": flags,
+                    "greenmotors_note": ("greenmotors.club needs JS (repo AGENTS.md); "
+                                         "links stored as-is, never resolved with urllib."),
+                },
+                "sources": sources,
+            })
+        link_source = "post download-header rows -> greenmotors.club links"
+        languages = sorted({lang for r in rows for lang in r["languages"]})
     return {
         "canonical_key": slug,
         "title": title,
         "clean_title": title,
         "year": year,
         "media_type": media_type,
-        "poster_url": None,
+        "poster_url": poster_url,
         "backdrop_url": None,
         "backdrop_urls": None,
         "imdb_id": None,
@@ -442,9 +641,7 @@ def build_record(loc: str, post_html: str) -> dict | None:
         "cast_names": None,
         "duration": None,
         "release_date": None,
-        "languages": json.dumps(
-            sorted({lang for r in rows for lang in r["languages"]}),
-            ensure_ascii=False) or None,
+        "languages": json.dumps(languages, ensure_ascii=False) or None,
         "industry": None,
         "country": None,
         "seasons": None,
@@ -458,7 +655,9 @@ def build_record(loc: str, post_html: str) -> dict | None:
             "sitemap_loc": loc,
             "raw_title": raw_title,
             "title_suffix": rest or None,
-            "link_source": "post download-header rows -> greenmotors.club links",
+            "link_source": link_source,
+            "trailer_url": trailer_url,
+            "trailer_youtube_id": trailer_id,
         },
     }
 
@@ -536,7 +735,8 @@ def fetch_record(loc: str, slug: str):
     record = build_record(loc, body)
     if record is None:
         return None, _failure("no-content", status, final,
-                              "post has no download-header rows or title")
+                              "post has no download-header rows, series "
+                              "episode rows, or title")
     if not any(r["sources"] for r in record["releases"]):
         return None, _failure("no-links", status, final,
                               "download rows carry no greenmotors links")
