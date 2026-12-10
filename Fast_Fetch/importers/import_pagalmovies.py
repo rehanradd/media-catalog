@@ -187,6 +187,10 @@ AMBIGUOUS_ADULT_KEYWORDS = ("sexy", "lust", "sensual", "adult", "hot short film"
 PROSE_ADULT_KEYWORDS = tuple(k for k in ADULT_KEYWORDS
                              if k not in AMBIGUOUS_ADULT_KEYWORDS)
 
+# The site's adult shelf, by its own label and shelf id (see is_adult_category).
+ADULT_CATEGORIES = ("hot short films",)
+ADULT_CATEGORY_HREF_RE = re.compile(r"/movielist/24(?:/|$)", re.I)
+
 AGE_CERT_RE = re.compile(
     r"[\(\[\{]\s*(?:18\s*\+|18\s*plus|u\s*/?\s*a|a\s*/\s*c|adult)\s*[\)\]\}]", re.I)
 
@@ -416,6 +420,22 @@ def _adult_mark(text: str) -> bool:
 def _has_keyword(text: str, keywords) -> bool:
     padded = f" {re.sub(r'[^a-z ]+', ' ', text.lower())} "
     return any(f" {kw} " in padded for kw in keywords if kw not in ("18+", "18 plus"))
+
+
+def is_adult_category(category: str | None, category_href: str | None = "") -> bool:
+    """True when the post sits on the site's adult shelf, by label or shelf id.
+
+    The shelf is /movielist/24/Hot_short_films/ (verified live 2026-12-10:
+    37 pages, 370 posts). The label is plural ("Hot Short Films") while the
+    keyword list holds the singular ("hot short film"), so the padded-word
+    check never fires on the label alone — a neutral-titled shelf post (live:
+    "AC Ke Bahane (2026) Hindi Short Film", genres Romance/Drama) slipped
+    through unflagged. The shelf id is the exact marker: no mainstream
+    category uses movielist/24.
+    """
+    if (category or "").strip().lower() in ADULT_CATEGORIES:
+        return True
+    return bool(ADULT_CATEGORY_HREF_RE.search(category_href or ""))
 
 
 def is_adult_content(*labels: str | None, prose: tuple = ()) -> bool:
@@ -1004,8 +1024,10 @@ def _parse_page(html_or_url: str, url: str | None = None,
             identity["languages"]
             + [w for w in LANGUAGE_WORDS if re.search(rf"\b{w}\b", category, re.I)])) or "Unknown",
         "category": category,
-        "is_18_plus": 1 if is_adult_content(*labels_for_adult,
-                                            prose=(synopsis,)) else 0,
+        "is_18_plus": 1 if (is_adult_content(*labels_for_adult,
+                                             prose=(synopsis,))
+                            or is_adult_category(category,
+                                                 info.get("__category_href", ""))) else 0,
         "is_animated": 1 if looks_animated(raw_title, category, ", ".join(genres),
                                            post_m.group(2)) else 0,
         "source_site": SITE,
