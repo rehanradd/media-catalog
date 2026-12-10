@@ -35,8 +35,24 @@ branch code, no live/merged DB writes):** sync queues 5,541;
 10.0/release), 0 failed, 7 s. Services: thenaukriadda 1,033 only
 (direct links per quality/mirror, no hub fetches — nothing to 429).
 Sample-based full-crawl projection: ~11,400 releases / ~114,000
-sources. Full crawl (`--workers 8 --delay 0.4`) running detached on
-Frankfurt after this commit; final counts owed from it.
+sources.
+
+**Full crawl COMPLETE (Frankfurt, scratch DB
+`/home/ubuntu/uhdmovies-dryrun.db`):** sync 5,541; crawl
+`--workers 8 --delay 0.4` → 5,541/5,541 posts (4,116 movies, 1,425
+series), 11,434 releases (2.06/post), 100,392 sources (18.1/post,
+8.78/release), 0 dead, 0 retryable, ~16 min wall. Services:
+thenaukriadda 100,392 only. **Exact title-level adult-flag count:
+13/5,541 `is_18_plus=1`** — Sex Education (S1–4), Sex Life S1 + S2,
+Dying for Sex, How to Have Sex, Money Shot: The Pornhub Story, The
+Threesome, Sex, Party and Lies, sex, lies, and videotape, Ashley
+Madison: Sex, Lies & Scandal, Days with My Stepsister, Friends Sex and
+Games, The Ugly Stepsister. All fire on the importer's existing
+ADULT_RE (`sex` / `threesome` / `porn` / `step-sister`); "The Ugly
+Stepsister" is a mainstream 2025 horror film flagged only by the
+`step(?:sis|…)` token — a possible over-flag for the merge-time adult
+audit (`is_adult_title()` / `audit_adult_flags.py`), NOT a rule change
+here (no flag rule was touched on this lane).
 
 **Not done / notes:** thenaukriadda final hop stays unverified
 (browser/JS — known, stored as an unverified bridge, no invented final
