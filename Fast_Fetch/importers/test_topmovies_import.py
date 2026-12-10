@@ -64,6 +64,48 @@ POST_SITEMAP_XML = f"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset><url><loc>{POST_URL}</loc></url></urlset>"""
 
 
+class ParseTests(unittest.TestCase):
+    def test_slug_from_typo_prefixes(self):
+        # Census 2026-12-10: 9 real posts carry typo prefixes the old
+        # `download-` pattern dropped (ownload- x8, mdownload- x1).
+        self.assertEqual(
+            tm.slug_from("https://moviesleech.help/ownload-qala-2022-hindi-netflix-movie-web-dl/"),
+            "ownload-qala-2022-hindi-netflix-movie-web-dl")
+        self.assertEqual(
+            tm.slug_from("https://moviesleech.help/mdownload-tumbbad-2018-hindi-movie-bluray-480p-500mb-720p-800mb-1080p-1-5gb/"),
+            "mdownload-tumbbad-2018-hindi-movie-bluray-480p-500mb-720p-800mb-1080p-1-5gb")
+        self.assertEqual(tm.slug_from("https://moviesleech.help/"), "")
+        self.assertEqual(tm.slug_from("https://moviesleech.help/__trashed-2/"), "")
+
+    def test_parse_sitemap_keeps_typo_posts(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset><url><loc>https://moviesleech.help/</loc></url>
+<url><loc>https://moviesleech.help/ownload-dhokha-2022-hindi-movie/</loc></url>
+<url><loc>https://moviesleech.help/download-vakeel-saab-2021-hindi-dubbed/</loc></url>
+<url><loc>https://moviesleech.help/__trashed-2/</loc></url></urlset>"""
+        # sync_catalog filters through DETAIL_RE; parse via a sync run.
+        def fake_get(url, **_kw):
+            if url == "https://moviesleech.help/sitemap_index.xml":
+                return 200, url, INDEX_XML, {}
+            if "post-sitemap" in url:
+                return 200, url, xml, {}
+            return 404, url, "", {}
+        with patch.object(tm, "http_get", side_effect=fake_get):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                db = Path(td) / "tm.db"
+                count = tm.sync_catalog(db_path=db)
+                self.assertEqual(count, 2)
+                conn = tm.sqlite3.connect(db)
+                rows = conn.execute(
+                    "SELECT loc FROM sitemap_cache ORDER BY loc").fetchall()
+                conn.close()
+        self.assertEqual([r[0] for r in rows], [
+            "https://moviesleech.help/download-vakeel-saab-2021-hindi-dubbed/",
+            "https://moviesleech.help/ownload-dhokha-2022-hindi-movie/",
+        ])
+
+
 class LeechproParseTests(unittest.TestCase):
     def test_leechpro_links_with_quality_from_context(self):
         links = tm.leechpro_links(POST_HTML)
@@ -145,7 +187,7 @@ class FetchRecordTests(unittest.TestCase):
 class SyncCrawlTests(unittest.TestCase):
     def test_sync_queues_post_sitemaps_only(self):
         def fake_get(url, **_kw):
-            if url == "https://moviesleech.help/sitemap":
+            if url == "https://moviesleech.help/sitemap_index.xml":
                 return 200, url, INDEX_XML, {}
             if "post-sitemap" in url:
                 return 200, url, POST_SITEMAP_XML, {}

@@ -5,8 +5,11 @@
 Measured live from Frankfurt on 2026-12-09:
 
 * `moviesleech.top` is DNS-dead; `moviesleech.help` serves the catalogue.
-  Sitemap index `/sitemap` -> 19 sub-sitemaps; post-sitemaps hold the
-  download posts (3,315 total).
+  Sitemap index `/sitemap_index.xml` -> 19 sub-sitemaps; post-sitemaps hold
+  the download posts (3,315 total). NOTE (2026-12-10): the importer's
+  original `/sitemap` index URL is the site homepage (200, 0 `<loc>`s) —
+  `sync` queued 0 posts until the index was corrected to
+  `/sitemap_index.xml` (the registry value, verified live).
 * A post (Vakeel Saab 2021) carries `leechpro.blog/archives/<id>` bridges,
   one per quality, with sizes in the title (`720p [800MB] || 1080p [2.7GB]`)
   and a WEB-DL print label. The leechpro hub is the same five-button shape
@@ -42,7 +45,7 @@ from pathlib import Path
 
 SITE = "topmovies"
 BASE_URL = "https://moviesleech.help"
-SITEMAP_INDEX_URL = "https://moviesleech.help/sitemap"
+SITEMAP_INDEX_URL = "https://moviesleech.help/sitemap_index.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/topmovies.db")
 SERVICE_LEECHPRO = "leechpro"
 SERVICE_THENAUKRIADDA = "thenaukriadda"
@@ -290,8 +293,13 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://moviesleech\.help/(?P<slug>download-[A-Za-z0-9][A-Za-z0-9._\-]*)/$",
-    re.I)
+    # Post-sitemaps hold only post URLs, so any single-segment slug is a
+    # post: the `download-` prefix is not universal. Measured 2026-12-10
+    # (full sitemap census, 3,316 locs): the old pattern dropped 9 real
+    # posts with typo prefixes (ownload- x8, mdownload- x1). `__trashed-`
+    # stays dropped (negative lookahead); the homepage has no slug segment
+    # so it never matches; multi-segment paths still do not match.
+    r"^https://moviesleech\.help/(?P<slug>(?!__trashed-)[^/]+)/$", re.I)
 LEECHPRO_RE = re.compile(
     r"https://leechpro\.blog/archives/(?P<id>\d+)", re.I)
 THENAUKRIADDA_RE = re.compile(
