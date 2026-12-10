@@ -59,6 +59,10 @@ name: 🐍 Backend CI — Stdlib Python Tests
 #                                             pass, IMDb-datasets join, multi-API
 #                                             pass; staging SQL only, never
 #                                             writes the input DB)
+#     - Fast_Fetch/test_work_metadata_migration.py (Multimovies work-metadata
+#                                             schema v3: 8 scalars + 4 relation
+#                                             tables; frozen pre-v3 fixture,
+#                                             idempotent up, working down)
 #     - Fast_Fetch/test_site_scout.py        (site discovery / spec phases)
 #     - Fast_Fetch/test_backup_manager.py    (offsite backup tooling)
 #     - Fast_Fetch/test_auto_crawl_cron.py  (autocrawl cycle: a failing step fails the cycle; no HF backup step)
@@ -691,6 +695,14 @@ jobs:
       # stdlib, temp-file DB, no network.
       - name: 🧪 test_metadata_backfill.py
         run: python3 -S Fast_Fetch/test_metadata_backfill.py
+
+      # Multimovies work-metadata schema v3 (2026-12-10, D3 audit): 8 scalar
+      # columns on cat_works + cast/franchise/recommendation tables.
+      # Frozen pre-v3 fixture, idempotent up-migration, working
+      # down-migration, rows survive both. Offline, stdlib, temp-file DBs,
+      # no network, never touches a real database.
+      - name: 🧪 test_work_metadata_migration.py
+        run: python3 -S Fast_Fetch/test_work_metadata_migration.py
 
       # Simkl Phase-2 fallback enricher: pure extraction (list-shaped
       # answers, verified poster/fanart URL suffixes, IMDb-beats-Simkl

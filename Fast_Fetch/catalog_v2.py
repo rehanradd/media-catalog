@@ -65,7 +65,9 @@ def _stage(conn: sqlite3.Connection, label: str) -> None:
 #: v2 -> the link-state vocabulary changed under `link_state.py`: `cat_links.state`
 #: now defaults to 'unchecked' (never probed) instead of claiming 'active', and every
 #: projected link carries `ledger_link_id` so a verdict can reach it without a rebuild.
-SCHEMA_VERSION = 2
+#: v3 -> Multimovies work-metadata columns (2026-12-10, D3 audit): the 8 scalars
+#: on `cat_works` plus the 4 relation tables in WORK_METADATA_DDL.
+SCHEMA_VERSION = 3
 MAX_ENUMERATED_EPISODES = 120
 
 #: The four §16.2 version groups, exactly as `api_v2.py` folds them into an ETag.
@@ -199,6 +201,66 @@ ADULT_DENYLIST_DDL = """CREATE TABLE IF NOT EXISTS adult_denylist (
 );"""
 
 
+#: Multimovies work-metadata relations (2026-12-10, D3 audit): the three
+#: fields that are relations, not scalars — cast-with-roles, franchise
+#: membership, and "You Might Also Like" recommendations. Kept as its own
+#: constant, like ADULT_DENYLIST_DDL, so `ensure_schema()` (fresh DBs) and
+#: `_migrate_work_metadata()` (existing DBs) execute exactly the same
+#: statements. No REFERENCES clauses, matching the other cat_* tables:
+#: the app runs with foreign keys off and resolves ids in code.
+#: `cat_work_cast` keeps `cast_names` (names only) as the list/search
+#: column; this table is the detail-page structure (actor -> character).
+#: `character_name` is NULL when only the actor is known. `cat_franchise`
+#: is the registry of MM /collection/* pages (Marvel, DC, ...); a work can
+#: sit in several. Recommendations reference works only — a "You Might
+#: Also Like" target that has no cat_works row yet is skipped at import
+#: and logged, never stored as a dangling id.
+WORK_METADATA_DDL = """CREATE TABLE IF NOT EXISTS cat_work_cast (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id INTEGER NOT NULL,
+    actor_name TEXT NOT NULL,
+    character_name TEXT,
+    billing_order INTEGER,
+    source_site TEXT,
+    updated_at REAL NOT NULL,
+    UNIQUE (work_id, actor_name, character_name)
+);
+CREATE TABLE IF NOT EXISTS cat_franchise (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    source_site TEXT,
+    created_at REAL
+);
+CREATE TABLE IF NOT EXISTS cat_work_franchise (
+    work_id INTEGER NOT NULL,
+    franchise_id INTEGER NOT NULL,
+    source_site TEXT,
+    updated_at REAL,
+    PRIMARY KEY (work_id, franchise_id)
+);
+CREATE TABLE IF NOT EXISTS cat_work_recommendation (
+    work_id INTEGER NOT NULL,
+    recommended_work_id INTEGER NOT NULL,
+    rank INTEGER NOT NULL DEFAULT 0,
+    source_site TEXT,
+    updated_at REAL,
+    PRIMARY KEY (work_id, recommended_work_id),
+    CHECK (work_id <> recommended_work_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cat_work_cast_work
+    ON cat_work_cast(work_id, billing_order);
+CREATE INDEX IF NOT EXISTS idx_cat_work_franchise_work
+    ON cat_work_franchise(work_id);
+CREATE INDEX IF NOT EXISTS idx_cat_work_franchise_franchise
+    ON cat_work_franchise(franchise_id);
+CREATE INDEX IF NOT EXISTS idx_cat_work_recommendation_work
+    ON cat_work_recommendation(work_id, rank);
+CREATE INDEX IF NOT EXISTS idx_cat_work_recommendation_target
+    ON cat_work_recommendation(recommended_work_id);
+"""
+
+
 DDL = f"""
 CREATE TABLE IF NOT EXISTS cat_works (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,6 +291,30 @@ CREATE TABLE IF NOT EXISTS cat_works (
     imdb_rating REAL,
     imdb_id TEXT,
     tmdb_id INTEGER,
+    -- Multimovies metadata scalars (2026-12-10, D3 audit
+    -- ~/workspace/metadata-lane-D3-multimovies-audit-20261210.md): filled
+    -- from title-page scrapes (JSON-LD / spec block), NOT from /api/search
+    -- (which returns a rating and nothing else). All nullable: a work
+    -- without the field keeps NULL, never a guessed value.
+    -- trailer_youtube_id stores the 11-char YouTube ID only (the app
+    -- embeds it); the full URL is rebuildable and never stored.
+    -- first_aired is ISO YYYY-MM-DD TEXT, matching posts.release_date /
+    -- cat_episodes.air_date. series_status is the MM spec-block Status
+    -- ("TV Series" / "Playing"); the name is `series_status`, not `status`,
+    -- because `status` already means operational state on download_sources
+    -- and friends. writer is Cinemeta-only (MM publishes no writer) and
+    -- stays NULL until that enrichment lands — see
+    -- ~/workspace/multimovies-schema-design-20261210.md.
+    -- None of these columns is published to the API: a new column is
+    -- invisible until deliberately added to a VIEWS allowlist (redact.py).
+    tmdb_rating REAL,
+    vote_count INTEGER,
+    trailer_youtube_id TEXT,
+    network TEXT,
+    content_rating TEXT,
+    writer TEXT,
+    series_status TEXT,
+    first_aired TEXT,
     tvdb_id TEXT,
     runtime_minutes INTEGER,
     director TEXT,
@@ -259,6 +345,7 @@ CREATE TABLE IF NOT EXISTS cat_works (
     source_rev INTEGER NOT NULL DEFAULT 0
 );
 
+{WORK_METADATA_DDL}
 CREATE TABLE IF NOT EXISTS cat_work_aliases (
     work_id INTEGER NOT NULL,
     alias TEXT NOT NULL,
@@ -795,6 +882,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     _migrate_link_state(conn)
     _migrate_evidence_journal(conn)
     _migrate_projection_columns(conn)
+    _migrate_work_metadata(conn)
     conn.execute(
         "INSERT OR REPLACE INTO cat_projection_meta (key, value) VALUES ('schema_version', ?)",
         (str(SCHEMA_VERSION),),
@@ -847,6 +935,82 @@ def _migrate_projection_columns(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cat_works_safety"
                      " ON cat_works(id, is_18_plus, has_flagged_source,"
                      " safety_change_id)")
+
+
+#: Multimovies work-metadata scalars (2026-12-10, D3 audit), in the order
+#: they appear in the `cat_works` CREATE TABLE. `(name, declaration)` —
+#: the declaration is the exact text after the column name in DDL.
+WORK_METADATA_SCALARS = (
+    ("tmdb_rating", "REAL"),
+    ("vote_count", "INTEGER"),
+    ("trailer_youtube_id", "TEXT"),
+    ("network", "TEXT"),
+    ("content_rating", "TEXT"),
+    ("writer", "TEXT"),
+    ("series_status", "TEXT"),
+    ("first_aired", "TEXT"),
+)
+
+#: The relation tables `WORK_METADATA_DDL` creates, for the down-migration.
+WORK_METADATA_TABLES = (
+    "cat_work_cast",
+    "cat_franchise",
+    "cat_work_franchise",
+    "cat_work_recommendation",
+)
+
+
+def _migrate_work_metadata(conn: sqlite3.Connection) -> list:
+    """Add the v3 work-metadata columns + relation tables (idempotent).
+
+    Same guarded-ALTER pattern as `_migrate_projection_columns`: SQLite
+    has no `ADD COLUMN IF NOT EXISTS`, so each column is added only when
+    `PRAGMA table_info` says it is missing — a second run is a no-op and
+    returns []. `ALTER TABLE ... ADD COLUMN` on SQLite is metadata-only
+    (no table rewrite), so this is cheap even on the 186k-row / 11 GB
+    merged catalog; the new columns are all nullable with no default,
+    so existing rows keep their values and read NULL for the new fields.
+    The relation tables are `CREATE TABLE IF NOT EXISTS`, so they are
+    idempotent by construction. Returns the list of columns added.
+    """
+    added = []
+    if _has_table(conn, "cat_works"):
+        existing = _columns(conn, "cat_works")
+        for name, decl in WORK_METADATA_SCALARS:
+            if name not in existing:
+                conn.execute(
+                    f"ALTER TABLE cat_works ADD COLUMN {name} {decl}")
+                added.append(name)
+    conn.executescript(WORK_METADATA_DDL)
+    return added
+
+
+def downgrade_work_metadata(conn: sqlite3.Connection) -> list:
+    """Reverse `_migrate_work_metadata` (down-migration, destructive).
+
+    Drops the 8 scalar columns and the 4 relation tables, and pins
+    `schema_version` back to 2. Data in the dropped columns/tables is
+    lost — that is the point of a down-migration — but every other column
+    and every row survives untouched. `DROP COLUMN` needs SQLite >= 3.35
+    (2021-03); anything older raises sqlite3.OperationalError and the
+    caller must upgrade SQLite instead. Run only against a backup-verified
+    copy: the apply path is backup first, migrate, verify counts exactly.
+    Returns the list of columns dropped.
+    """
+    dropped = []
+    if _has_table(conn, "cat_works"):
+        existing = _columns(conn, "cat_works")
+        for name, _decl in WORK_METADATA_SCALARS:
+            if name in existing:
+                conn.execute(f"ALTER TABLE cat_works DROP COLUMN {name}")
+                dropped.append(name)
+    for table in WORK_METADATA_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    if _has_table(conn, "cat_projection_meta"):
+        conn.execute(
+            "INSERT OR REPLACE INTO cat_projection_meta (key, value)"
+            " VALUES ('schema_version', '2')")
+    return dropped
 
 
 # ── Version groups (§16.2) ───────────────────────────────────────────────────
