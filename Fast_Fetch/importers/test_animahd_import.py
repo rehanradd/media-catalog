@@ -435,6 +435,20 @@ class TestNoPlayTimeUrlIsStored(unittest.TestCase):
         self.assertEqual(len(record["releases"]), 1)
         self.assertEqual(len(record["releases"][0]["sources"]), 2)
 
+    def test_a_season_title_with_no_episode_rows_is_still_a_series(self):
+        # Live 10 Dec 2026: from-old-country-bumpkin-to-master-swordsman
+        # carries 0 sec_route rows in its static HTML yet its title says
+        # "Season 1" — it was filed as a movie before this fallback.
+        post = wp_post()
+        post["title"] = {"rendered": "From Old Country Bumpkin to Master "
+                                     "Swordsman Season 1 [English-Jap] Dual "
+                                     "Audio [Complete]"}
+        self.assertEqual(ah.media_type_for(post, [], []), "series")
+        # A movie title with no season marker stays a movie.
+        post2 = wp_post()
+        post2["title"] = {"rendered": "Your Name (2016) Hindi Dubbed Movie"}
+        self.assertEqual(ah.media_type_for(post2, [], []), "movie")
+
 
 # ---------------------------------------------------------------------------
 # Staging isolation

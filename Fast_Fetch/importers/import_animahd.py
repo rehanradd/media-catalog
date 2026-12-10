@@ -658,7 +658,17 @@ def media_type_for(wp_post: dict, categories: list[str], rows: list[dict]) -> st
                                                            _unescape(wp_post.get("title", {}).get("rendered") or ""), re.I):
         return "movie"
     numbered = [row for row in rows if row.get("episode")]
-    return "series" if numbered or len(rows) > 1 else "movie"
+    if numbered or len(rows) > 1:
+        return "series"
+    # A series whose episode table is empty in the static HTML (live:
+    # from-old-country-bumpkin-to-master-swordsman, 10 Dec 2026 — 0
+    # sec_route rows, yet the title says "Season 1") was filed as a
+    # movie. The title's own Season marker is the fallback; a bare
+    # "Season" without a number does not count.
+    title = _unescape(wp_post.get("title", {}).get("rendered") or "")
+    if re.search(r"\bSeason\s+\d{1,2}\b", title, re.I):
+        return "series"
+    return "movie"
 
 
 def year_from(wp_post: dict, header: dict) -> tuple[int | None, str]:
