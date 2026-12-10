@@ -500,6 +500,13 @@ def transcribe(service: str, url: str):
         return transcribe_hubcloud_drive(url)
     if "animetoonhindi" in service:
         return transcribe_animetoonhindi(url)
+    # Fallback for banked rows whose importer stored a generic label
+    # ("embed") instead of the host: the URL is the evidence, the label
+    # is the fallback — the same host-first order host_classifier uses.
+    # transcribe_vidmoly() still validates the URL, so a non-vidmoly
+    # "embed" link returns None exactly as before.
+    if "vidmoly" in (url or "").lower():
+        return transcribe_vidmoly(url)
     return None
 
 

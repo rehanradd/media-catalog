@@ -151,6 +151,25 @@ class ValidateRecipeTests(unittest.TestCase):
         }
         self.assertEqual(engine.validate_recipe(recipe), [])
 
+    def test_embed_label_vidmoly_url_recipe_is_valid(self):
+        # Banked rows whose importer stored the generic "embed" label
+        # instead of the host still transcribe: the URL is the evidence.
+        body = engine.transcribe(
+            "embed", "https://vidmoly.example/embed-abc123.html")
+        self.assertIsNotNone(body)
+        self.assertEqual(body["host"], "vidmoly")
+        recipe = {
+            "recipe_id": engine.recipe_id_for(body["steps"]),
+            "recipe_version": 1, "rank": 1, "host": body["host"],
+            "band": "1080p", "proven_at": 1796851200,
+            "recipe_ttl_seconds": 86400,
+            "mint_ttl_seconds": body["mint_ttl_seconds"],
+            "max_attempts": 1,
+            "resume_supported": body["resume_supported"],
+            "headers": body["headers"], "steps": body["steps"],
+        }
+        self.assertEqual(engine.validate_recipe(recipe), [])
+
     def test_hubcloud_drive_recipe_is_valid(self):
         body = engine.transcribe(
             "hubcloud", "https://hubcloud.mov/drive/rn_37lnqqexentk")
@@ -422,6 +441,18 @@ class TranscribeTests(unittest.TestCase):
         self.assertIsNone(engine.transcribe(
             "unknownhost", "https://example.com/x"))
 
+    def test_embed_label_falls_back_to_url_host_only(self):
+        # The URL-host fallback fires only for a vidmoly URL: a
+        # non-vidmoly "embed" link returns None exactly as before.
+        body = engine.transcribe(
+            "embed", "https://vidmoly.example/embed-abc123.html")
+        self.assertIsNotNone(body)
+        self.assertEqual(body["host"], "vidmoly")
+        for url in ("https://example.com/embed-abc123.html",
+                    "https://streamtape.com/e/abc",
+                    "https://vidhide.example/e/abc"):
+            self.assertIsNone(engine.transcribe("embed", url), url)
+
 
 class VerifyRecipeTests(unittest.TestCase):
 
@@ -690,6 +721,26 @@ class RecipesForPlayTests(unittest.TestCase):
             self.assertEqual(engine.validate_recipe(recipe), [])
             self.assertEqual(recipe["band"], "1080p")
             self.assertEqual(recipe["recipe_version"], 1)
+
+    def test_embed_label_vidmoly_row_emits_recipe(self):
+        # A banked row with service "embed" and a vidmoly URL emits a
+        # vidmoly recipe — the URL-host fallback covers already-banked
+        # rows with zero DB writes.
+        rows = [
+            {"service": "pixeldrain",
+             "final_url": "https://pixeldrain.com/u/AbC123",
+             "proven_at": self.NOW - 60},
+            {"service": "embed",
+             "final_url": "https://vidmoly.example/embed-abc123.html",
+             "proven_at": self.NOW - 120},
+        ]
+        recipes = engine.recipes_for_play(rows, "1080p", now=self.NOW)
+        self.assertEqual(len(recipes), 2)
+        self.assertEqual([r["rank"] for r in recipes], [1, 2])
+        self.assertEqual([r["host"] for r in recipes],
+                         ["pixeldrain", "vidmoly"])
+        for recipe in recipes:
+            self.assertEqual(engine.validate_recipe(recipe), [])
 
     def test_demoted_sorts_last_retired_drops(self):
         rows = self._rows()[:2]
