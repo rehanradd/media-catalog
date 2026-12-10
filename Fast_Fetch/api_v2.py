@@ -5675,8 +5675,8 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
     # time and never stored. Privacy note (see recipe_engine module
     # docstring): the entry URLs intentionally name their host — the
     # app must fetch them — which is a deliberate, spec-mandated
-    # exception to the no-upstream-host public-edge rule, to be
-    # recorded at the sweep before recipes go live.
+    # exception to the no-upstream-host public-edge rule, recorded at
+    # the sweep (sweep_public_edge._without_recipe_entries).
     bundle["recipes"] = _recipes_for_bundle(conn, bundle)
     bundle["server_time"] = int(time.time())
     bundle["recommended_recipe_id"] = (

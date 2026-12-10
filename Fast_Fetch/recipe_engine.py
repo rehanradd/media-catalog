@@ -63,8 +63,11 @@ the hybrid design. That is functional mint data, not provenance
 leakage, but it IS an exception to the no-upstream-host public-edge
 rule: ``redact.PROVENANCE`` forbids a ``url`` key and the needle
 vocabulary contains ``pixeldrain``/``vidmoly``, so the public-edge
-sweep will flag a recipe-carrying /play response until the exception
-is recorded there. The report endpoint carries ids and error classes
+sweep records the exception in ``_without_recipe_entries``
+(sweep_public_edge.py): inside a ``recipes`` list only, the ``host``
+label, step ``url``/``pattern`` values and http(s) header values are
+removed before the scan, and anything else naming an upstream host
+still flags. The report endpoint carries ids and error classes
 only — no URLs, headers or tokens ever leave the device in a report.
 """
 

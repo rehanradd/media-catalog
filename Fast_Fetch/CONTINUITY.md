@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 457 session files (454 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 458 session files (455 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -71,9 +71,10 @@
 ## Rotated session history
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
+- **2026-12-10:** Sweep exception for recipe entry URLs (parent: GRANT) — `_without_recipe_entries` strips, inside `recipes` only, `host`, step `url` key / `pattern` value and http(s) header values before the scan; anything else naming an upstream host still flags. Real ledger URLs: predicate 9 failures → 0; foreign URL / needle / `url` key outside `recipes` still flag. `test_sweep_public_edge.py` 7/7, CI step added. Branch `fix/sweep-exception-recipe-entry`. Owed: walk never fetches /play; vidmoly banked as `embed`, so no vidmoly recipe is emitted.
 - **2026-12-10:** Phase C movies4u harvest prep — WP-JSON live (X-WP-Total 10,999); full dry-run crawl from Frankfurt staged 10,898 posts / 37,519 releases / 274,375 sources (mdrive 37,519 + vcloud 77,932 + fastdl 59,312 + filebee 57,333 + gdflix 21,542 + hubcloud 16,103 + vegadrive 4,588 + ziobox 46; 0 held in merged catalog). Importer extended: hub pages fan out to hubcloud/gdflix/fastdl/filebee/vcloud/vegadrive (Dark S1 bridge: 24 links; ziobox on only 3/37,514 bridges) — now one source per downstream link; DETAIL_RE accepts %-encoded slugs (+5 posts, trashed still out). Wiring: movies4u into domain_registry.json (37 sites), SITE_CHOICES (38), fleet_worker IMPORTER_SITES (34 runnable), panel fleet (crawler-31). Branch `fix/phaseC-movies4u-wiring`. Full note: `checkpoints/20261210-phaseC-movies4u.md`.
 - **2026-12-10:** Hybrid recipe engine, server half (wire spec v1) — new `Fast_Fetch/recipe_engine.py` (validate / transcribe / verify / select / report / demote), `POST /api/v2/recipe/report` answering `{"ok": true}` into ops-journal `client_recipe_reports` (demote 3 / retire 5 distinct devices), and the /play attach (`recipes` max 3, `server_time`, `recommended_recipe_id`, `report_endpoint`, no file URLs). v1 transcribers: pixeldrain + vidmoly only; hubcloud/streamtape/xCloud untranscribable (spec gaps, need extensions). 47 engine tests + 6 API tests, `test_api_v2.py` 202 OK, CI step added (274→275 suites). Branch `fix/hybrid-recipe-server`. Owed: public-edge sweep exception for recipe entry URLs (parent decision); app half is a separate build.
-- **2026-12-10:** Recipe transcribers: moviesdrive + animetoonhindi — `transcribe_hubcloud_drive` (drive page → gamerxyt → first R2 button href → GET probe; R2 HEAD 403s, Range GET 206, verified live on archive 26148) and `transcribe_animetoonhindi` (episode-page meta csrf-token → switch_episode → player_sources googleusercontent URL → GET probe; HEAD 400s, Range ignored, verified live; old argon route dead). Moviesdrive post/archive URLs return None (9/7 steps > v1 limit of 6) — the importer banks the drive anchor, so /play sees the drive. 15 new engine tests (62 total). Branch `fix/recipe-moviesdrive-animetoonhindi`.
+- **2026-12-10 — rotated out:** the recipe-transcribers entry — verbatim in `checkpoints/20261210-continuity-rotation-recipe-transcribers.md`.
 - **2026-12-10 — rotated out:** the cm7 ingest-gap and mover staging-cleanup entries — verbatim in `checkpoints/20261210-continuity-rotation-recipe-md-ath.md`.
 ## Moved out (reference prose, verbatim)
 
