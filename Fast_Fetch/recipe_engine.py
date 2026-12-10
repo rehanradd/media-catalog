@@ -8,7 +8,8 @@ standalone:
 * :func:`validate_recipe` — the §1 schema, limits and safety rules.
 * :func:`transcribe` — turn one internal candidate link (service + raw
   URL) into a recipe, for the hosts whose mint is proven in the repo and
-  expressible in v1 steps (pixeldrain, vidmoly).
+  expressible in v1 steps (pixeldrain, vidmoly, hubcloud-drive,
+  animetoonhindi).
 * :func:`verify_recipe` — execute a recipe's steps server-side (fake
   opener injectable) and prove it mints a working file. CI's prover for
   transcriber output; the live /play path does NOT call it per press
@@ -34,11 +35,26 @@ builds against the same reading):
    is still rejected as an embedded file URL.
 2. The ``post`` step is form-encoded only (spec §1). Hosts whose mint
    needs a JSON body (xCloud ``/api/encode``) or a JS evaluation
-   (streamtape's signed ``get_video`` rebuild, hubcloud's redirect
-   chain whose file URL lives in the final URL's ``link=`` param) are
+   (streamtape's signed ``get_video`` rebuild, the vCloud HubCloud
+   flow whose file URL lives in the final URL's ``link=`` param) are
    NOT transcribable in v1. They are skipped, not faked — see
-   :func:`transcribe` — and the spec needs an ``extract from <var>.url``
-   source and a JSON post body before they can join.
+   :func:`transcribe`. The HubCloud *Drive* flow IS transcribable
+   (the gamerxyt page's R2 button href is a body extract); the
+   moviesdrive post → archive → drive chain is NOT — 9 steps against
+   the v1 limit of 6. The importer already resolves that chain at
+   ingest (it banks the drive anchor as the source, service
+   ``hubcloud``), so the recipe starts at the banked drive URL, which
+   is what :func:`recipes_for_play` actually sees.
+3. A ``get`` step that probes a minted URL (``out == "file_url"`` with
+   ``expect_status``) is executed as a capped short read — at most
+   64 KiB, then the connection is aborted, never a full download.
+   :func:`verify_recipe` already caps this way. It matters because
+   the two hosts added 2026-12-10 cannot be HEAD-probed: the R2 edge
+   answers HEAD with 403 while a Range GET returns 206 (verified
+   live), and googleusercontent ignores Range and answers HEAD with
+   400 — so both recipes probe with a GET, and the app engine MUST
+   cap that read the same way. A GET probe that downloads the whole
+   file is a recipe-execution bug, not a recipe bug.
 
 Privacy boundary, stated plainly: a recipe intentionally names its
 host (the ``host`` label and the entry URLs in its steps) — the app
@@ -105,6 +121,33 @@ _PIXELDRAIN_ID_RE = re.compile(r"/(?:u|d|api/file)/([A-Za-z0-9_-]+)")
 _VIDMOLY_FILE_RE = (
     r"""sources\s*:\s*\[\s*\{\s*file\s*:\s*['"]([^'"]+\.m3u8[^'"]*)['"]"""
 )
+#: A HubCloud drive URL as the ledger banks it (service ``hubcloud``):
+#: ``hubcloud.<tld>/drive/<id>`` or the ``search-recover.php`` variant
+#: newer moviesdrive posts bank. The vCloud ``/d/<id>`` landing and the
+#: pixel ``10Gbps`` landing are NOT drive URLs and never match.
+_HUBCLOUD_DRIVE_RE = re.compile(
+    r"https?://hubcloud\.[a-z0-9.-]+/drive/"
+    r"(?:search-recover\.php\?[^\"'\s]+|[A-Za-z0-9_\-]+/?)")
+#: The gamerxyt mint link on a drive page — the exact regex the
+#: resolver uses (``fast_fetch.unwrap_hubcloud_drive``). Live pages
+#: use raw ``&`` separators (verified 2026-12-10); an ``&amp;``-encoded
+#: href would bind verbatim and fail honestly at the next GET.
+_GAMERXYT_HREF_RE = (
+    r"""href=["'](https?://gamerxyt\.com/hubcloud\.php\?[^"']+)["']""")
+#: The first FSL R2 button href on a gamerxyt page — the presigned
+#: file URL itself. (The page may carry a second R2 button; the first
+#: is the top [FSLv2 Server] button.)
+_R2_HREF_RE = (
+    r"""href=["'](https://[a-z0-9]+\.r2\.cloudflarestorage\.com/[^"']+)["']""")
+#: The CSRF token on an animetoonhindi episode page — the ``<meta>``
+#: value is identical to the page JSON's ``csrfToken`` (verified live
+#: 2026-12-10); the meta tag is the stabler anchor.
+_ATH_CSRF_RE = r"""name="csrf-token" content="([^"]+)"""
+#: The Google Drive direct file inside ``player_sources`` — anchored
+#: on the key so a ``download_sources`` URL can never win the match.
+_ATH_FILE_RE = (
+    r"""player_sources[^]]*"url"\s*:\s*"""
+    r"""\"(https://video-downloads\.googleusercontent\.com/[^"]+)\"""")
 
 
 def recipe_id_for(steps) -> str:
@@ -333,19 +376,127 @@ def transcribe_vidmoly(url: str):
     }
 
 
+def transcribe_hubcloud_drive(url: str):
+    """HubCloud Drive (proven: ``fast_fetch.unwrap_hubcloud_drive``).
+
+    The drive page links the gamerxyt mint page, whose first FSL R2
+    button href IS the presigned file URL — so the recipe GETs the
+    drive page, extracts the gamerxyt URL, GETs it, extracts the R2
+    href, and probes it. The probe is a GET, not a HEAD: the R2 edge
+    answers HEAD with 403 while a Range GET returns 206 (verified
+    live 2026-12-10 on a moviesdrive archive chain) — the executor
+    reads only a prefix and aborts (clarification 3). The R2 mint
+    lives 5–8 h (``X-Amz-Expires`` 18000–28800 in the repo's
+    fixtures); the 4 h TTL re-mints conservatively early. This is
+    the recipe that serves moviesdrive titles: the importer banks
+    the drive anchor as the source (service ``hubcloud``), so the
+    post → archive → drive hops are ingest-time work, not recipe
+    steps — a post URL needs 9 steps against the v1 limit of 6.
+    """
+    if not url:
+        return None
+    match = _HUBCLOUD_DRIVE_RE.search(url)
+    if not match:
+        return None
+    drive = match.group(0)
+    return {
+        "host": "hubcloud",
+        "mint_ttl_seconds": 14400,
+        "resume_supported": True,
+        "headers": {"Referer": drive},
+        "steps": [
+            {"step": 1, "type": "get", "url": drive, "method": "GET",
+             "follow_redirects": True, "out": "drive_page"},
+            {"step": 2, "type": "extract", "from": "drive_page.body",
+             "pattern": _GAMERXYT_HREF_RE, "out": "gamerxyt"},
+            {"step": 3, "type": "get", "url": "${gamerxyt}", "method": "GET",
+             "follow_redirects": True, "out": "gamerxyt_page"},
+            {"step": 4, "type": "extract", "from": "gamerxyt_page.body",
+             "pattern": _R2_HREF_RE, "out": "file_url"},
+            {"step": 5, "type": "get", "url": "${file_url}", "method": "GET",
+             "follow_redirects": True, "expect_status": [200, 206],
+             "out": "file_url"},
+        ],
+    }
+
+
+def transcribe_animetoonhindi(url: str):
+    """Animetoonhindi (proven: CF-crack Lane A, 2026-12-10, live
+    re-verified for this transcriber the same day).
+
+    The site rebuilt its player; the old argon/groovy route is DEAD
+    and is never used here. The episode page carries a
+    ``<meta name="csrf-token">`` (identical to the page JSON's
+    ``csrfToken``); that token mints the file via same-origin
+    ``switch_episode``. The recipe GETs the episode page, extracts
+    the meta token, calls switch_episode with the episode id baked
+    in at transcribe time, extracts the Google Drive direct URL
+    from ``player_sources``, and probes it with a GET:
+    googleusercontent ignores Range and answers HEAD with 400, so
+    a capped GET-200 is the only probe (clarification 3).
+    ``resume_supported`` is False — a Range request returns the
+    whole file from 0, so the app must never resume this host from
+    an offset. Mint fresh at Play; the googleusercontent URL is
+    never stored — only these steps are.
+    """
+    if not url:
+        return None
+    parsed = urllib.parse.urlparse(url)
+    if "animetoonhindi.com" not in parsed.netloc.lower():
+        return None
+    if "/streambeta/" not in parsed.path \
+            and "/zipper/" not in parsed.path:
+        return None
+    fid = urllib.parse.parse_qs(parsed.query).get("url", [""])[0]
+    if not fid:
+        return None
+    episode = f"https://animetoonhindi.com/streambeta/?url={fid}"
+    switch = ("https://animetoonhindi.com/streambeta/"
+              "?action=switch_episode&prefetch=1"
+              f"&fid={fid}&token=${{csrf}}")
+    return {
+        "host": "animetoonhindi",
+        "mint_ttl_seconds": 3600,
+        "resume_supported": False,
+        "headers": {"Referer": episode},
+        "steps": [
+            {"step": 1, "type": "get", "url": episode, "method": "GET",
+             "follow_redirects": True, "out": "page"},
+            {"step": 2, "type": "extract", "from": "page.body",
+             "pattern": _ATH_CSRF_RE, "out": "csrf"},
+            {"step": 3, "type": "get", "url": switch, "method": "GET",
+             "follow_redirects": True, "out": "switch"},
+            {"step": 4, "type": "extract", "from": "switch.body",
+             "pattern": _ATH_FILE_RE, "out": "file_url"},
+            {"step": 5, "type": "get", "url": "${file_url}", "method": "GET",
+             "follow_redirects": True, "expect_status": [200, 206],
+             "out": "file_url"},
+        ],
+    }
+
+
 def transcribe(service: str, url: str):
     """One candidate link → a recipe body (no id/rank/proven_at yet).
 
     Returns None when the host's mint is not transcribable in v1 steps —
-    hubcloud (file URL lives in the redirect chain's final URL),
     streamtape (signed ``get_video`` needs JS evaluation), xCloud
-    (``/api/encode`` needs a JSON post body). Skipped, never faked.
+    (``/api/encode`` needs a JSON post body), the vCloud HubCloud flow
+    (file URL in the final URL's ``link=`` param), and a moviesdrive
+    post/archive URL (the chain to the drive page needs 9/7 steps
+    against the v1 limit of 6 — the importer banks the drive anchor,
+    so pass the drive URL). Skipped, never faked.
     """
     service = (service or "").lower()
     if "pixeldrain" in service:
         return transcribe_pixeldrain(url)
     if "vidmoly" in service:
         return transcribe_vidmoly(url)
+    if "hubcloud" in service:
+        return transcribe_hubcloud_drive(url)
+    if "moviesdrive" in service:
+        return transcribe_hubcloud_drive(url)
+    if "animetoonhindi" in service:
+        return transcribe_animetoonhindi(url)
     return None
 
 
