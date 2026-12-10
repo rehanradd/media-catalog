@@ -37,14 +37,24 @@ harvest ~52,000 releases / ~640,000 sources without the series fix,
   series posts; the limit clears within seconds once the burst stops.
   After the fix the sample banks 28.6 sources/post with 5/385 releases
   still 429'd. No Retry-After header is sent on the 429s (measured).
+- `_pace_hub()`: a second measurement (40 hub fetches at 1/s, crawl
+  stopped) shows the bucket holds ~6 requests per ~10 s window (first
+  429 on #6, Retry-After 1–10 s) — the 8-worker crawl bursts 24 hub
+  requests in ~1 s, so it 429s constantly and crawls at ~4 posts/min
+  (~90 h for the full 21,862). Hub attempts are now paced globally
+  (lock + last-attempt timestamp, min 1.7 s between attempts across all
+  threads, ~0.6 hub req/s, just under the bucket refill), keeping the
+  429 retry as a safety net. Expected rate ~12 posts/min (~30 h ETA
+  for the full crawl from Frankfurt's single egress IP; a second egress
+  would be needed to beat it — parent decision, not taken here).
 - Adult flag unchanged: no rule touched. Sample title-level count: 0/49
   `is_18_plus=1` (full-crawl count owed from the full dry run).
 
 **Tests:** `python3 -S Fast_Fetch/importers/test_moviesmod_import.py` →
-27 tests OK (16 existing + 11 new: wide-sitemap census, typo/`18-`
+28 tests OK (16 existing + 12 new: wide-sitemap census, typo/`18-`
 slug_from, episodes kinds/qualities, hub parsing incl. the skipped
 comment link, series build_record, full fetch_record chain for a series
-post, hub-429 retry incl. Retry-After).
+post, hub-429 retry incl. Retry-After, hub pacing).
 `python3 -S Fast_Fetch/test_docs_invariants.py` → 22 tests OK.
 
 **Dry-run (Frankfurt, scratch DB `/home/ubuntu/moviesmod-dryrun.db`,
@@ -56,8 +66,14 @@ branch code, no live/merged DB writes):** sync queues 21,862;
 anywhere — bridge kept, release skipped by design, no fabricated
 quality). Services: thenaukriadda 641, modpro 385, urlflix file links
 ~280 across 20+ hosts, gdrivepro 48 (dead). Full crawl
-(`--workers 8 --delay 0.4`) running detached on Frankfurt after this
-commit; final counts owed from it.
+(`--workers 8 --delay 0.4`) first ran unpaced, stopped at 116 posts
+(1 parked: the no-quality DVDRip above, after 3 attempts), and was
+restarted detached with the pacer (PID 280910 on Frankfurt, log
+`/home/ubuntu/moviesmod-fullcrawl2.log`); final counts owed from it —
+ETA ~30 h at the measured hub rate, so the full-crawl numbers will land
+after this lane. Sample-based full-crawl projection: ~65,000 releases
+(7.86/post is series-inflated; movies-only ~3.3/post) / ~625,000
+sources at 28.6/post.
 
 **Not done / notes:** thenaukriadda final hop stays unverified
 (browser/JS — known, stored as an unverified bridge, no invented final
