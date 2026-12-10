@@ -506,6 +506,72 @@ class FetchRecordTests(unittest.TestCase):
         assert failure is not None
         self.assertEqual(failure["kind"], "no-links")
 
+    def test_fetch_record_modpro_hub_429_then_ok(self):
+        # A burst 429 on the first hub fetch must not thin the release:
+        # the retry repopulates the servers.
+        mapping = dict(self._mapping())
+        state = {"n": 0}
+        real_get = fake_http(mapping)
+
+        def flaky(url, timeout=60, retries=2, follow_redirects=True,
+                  referer=None):
+            if url == MODPRO_192 and state["n"] == 0:
+                state["n"] += 1
+                return 429, url, "", {}
+            return real_get(url, timeout, retries, follow_redirects, referer)
+
+        with (mock.patch.object(mod, "http_get", side_effect=flaky),
+              mock.patch.object(mod.time, "sleep")):
+            record, failure = mod.fetch_record(GAZE_URL, mod.slug_from(GAZE_URL))
+        self.assertIsNone(failure)
+        assert record is not None
+        self.assertEqual(len(record["releases"]), 3)
+        self.assertEqual(
+            sum(len(r["sources"]) for r in record["releases"]), 3 * 10)
+
+
+class HubRetryTests(unittest.TestCase):
+    def test_hub_get_retries_429_then_succeeds(self):
+        calls = {"n": 0}
+
+        def flaky(url, timeout=60, retries=1):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return 429, url, "", {}
+            return 200, url, MODPRO_HTML, {}
+
+        with (mock.patch.object(mod, "http_get", side_effect=flaky),
+              mock.patch.object(mod.time, "sleep") as slept):
+            status, _final, body, _h = mod._hub_get(MODPRO_192)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, MODPRO_HTML)
+        self.assertEqual(calls["n"], 2)
+        slept.assert_called_once_with(5.0)
+
+    def test_hub_get_gives_up_after_retries(self):
+        def always_429(url, timeout=60, retries=1):
+            return 429, url, "", {}
+
+        with (mock.patch.object(mod, "http_get", side_effect=always_429),
+              mock.patch.object(mod.time, "sleep") as slept):
+            status, _final, _body, _h = mod._hub_get(MODPRO_192)
+        self.assertEqual(status, 429)
+        self.assertEqual([c.args[0] for c in slept.call_args_list],
+                         [5.0, 15.0])
+
+    def test_hub_get_honours_retry_after(self):
+        def once_429(url, timeout=60, retries=1):
+            if not hasattr(once_429, "seen"):
+                once_429.seen = True
+                return 429, url, "", {"Retry-After": "3"}
+            return 200, url, MODPRO_HTML, {}
+
+        with (mock.patch.object(mod, "http_get", side_effect=once_429),
+              mock.patch.object(mod.time, "sleep") as slept):
+            status, _final, _body, _h = mod._hub_get(MODPRO_192)
+        self.assertEqual(status, 200)
+        slept.assert_called_once_with(3.0)
+
 
 class SyncCrawlTests(unittest.TestCase):
     def setUp(self):

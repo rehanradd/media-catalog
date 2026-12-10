@@ -82,6 +82,14 @@ USER_AGENT = (
 
 SITEMAP_TIMEOUT = 60
 PAGE_TIMEOUT = 60
+# The modpro hubs (links./episodes.) answer 429 on bursts — measured
+# 2026-12-10: a 50-post sample at 4 workers / 0.4 s delay 429'd 117 of
+# 138 hub fetches, thinning releases to the bridge alone and zeroing
+# series posts (their only route is the episodes hub). The limit clears
+# within seconds (a lone hub fetch 200s right after), so a hub fetch
+# retries a 429 with backoff instead of banking the thin row.
+HUB_429_RETRIES = 2
+HUB_429_BACKOFF = (5.0, 15.0)
 QUEUED_SCRAPE_STATES = (0, 2)
 MAX_SCRAPE_ATTEMPTS = 3
 FAILURE_LEDGER_LIMIT = 8
@@ -580,6 +588,29 @@ def follow_urlflix(url: str) -> tuple[list[str], str]:
     return files, ""
 
 
+def _hub_get(url: str):
+    """GET a modpro/episodes hub, retrying a 429 burst-limit with backoff.
+    Returns (status, final, body, headers) like http_get. A Retry-After
+    header wins over the backoff table; the wait is capped at 120 s."""
+    status, final, body, headers = http_get(url, timeout=PAGE_TIMEOUT,
+                                            retries=1)
+    attempt = 0
+    while status == RATE_LIMIT_STATUS and attempt < HUB_429_RETRIES:
+        retry_after = headers.get("Retry-After") or headers.get("retry-after") or ""
+        try:
+            wait = float(retry_after)
+        except (TypeError, ValueError):
+            wait = HUB_429_BACKOFF[attempt]
+        wait = min(wait, 120.0)
+        print(f"[!] [{SITE}] hub 429, waiting {wait:.0f}s before retry "
+              f"{attempt + 1}/{HUB_429_RETRIES}: {url}", flush=True)
+        time.sleep(wait)
+        status, final, body, headers = http_get(url, timeout=PAGE_TIMEOUT,
+                                                retries=1)
+        attempt += 1
+    return status, final, body, headers
+
+
 def poster_for(post_html: str) -> str | None:
     match = OG_IMAGE_RE.search(post_html or "")
     if match:
@@ -930,8 +961,7 @@ def fetch_record(loc: str, slug: str):
         return None, _failure(f"http-{status}", status, final, f"http-{status}")
     bridges = modpro_links(body)
     for bridge in bridges:
-        status, _f, hub_html, _h = http_get(bridge["url"], timeout=PAGE_TIMEOUT,
-                                            retries=1)
+        status, _f, hub_html, _h = _hub_get(bridge["url"])
         if status != 200:
             bridge["servers"] = {"thenaukriadda": [], "urlflix": [],
                                  "gdrivepro": []}
@@ -947,8 +977,7 @@ def fetch_record(loc: str, slug: str):
                 notes.append(note)
         bridge["urlflix_note"] = "; ".join(notes) if notes else None
     for bridge in episodes_links(body):
-        status, _f, hub_html, _h = http_get(bridge["url"], timeout=PAGE_TIMEOUT,
-                                            retries=1)
+        status, _f, hub_html, _h = _hub_get(bridge["url"])
         if status != 200:
             bridge["episodes"] = []
             bridge["episodes_note"] = f"episodes hub -> http-{status}"
