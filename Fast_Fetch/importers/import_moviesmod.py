@@ -90,10 +90,12 @@ PAGE_TIMEOUT = 60
 # retries a 429 with backoff instead of banking the thin row. A second
 # measurement (40 fetches at 1/s, crawl stopped) shows the bucket holds
 # ~6 requests per ~10 s window (first 429 on #6, Retry-After 1–10 s),
-# so hub attempts are also paced globally to stay under it.
+# so hub attempts are also paced globally to stay under it. The refill
+# is ~1 request per 2.3 s (17/40 succeeded at 1/s), so the interval sits
+# just above it; 1.7 s still 429'd constantly under the crawl's own load.
 HUB_429_RETRIES = 2
 HUB_429_BACKOFF = (5.0, 15.0)
-HUB_MIN_INTERVAL = 1.7
+HUB_MIN_INTERVAL = 2.5
 _HUB_LOCK = threading.Lock()
 _HUB_LAST = [0.0]
 QUEUED_SCRAPE_STATES = (0, 2)

@@ -532,7 +532,7 @@ class FetchRecordTests(unittest.TestCase):
 
 class HubRetryTests(unittest.TestCase):
     def test_hub_pace_spaces_attempts(self):
-        # Two hub attempts 0.2 s apart must sleep ~1.5 s before the second.
+        # Two hub attempts 0.2 s apart must sleep ~2.3 s before the second.
         clock = {"now": 1000.0}
         sleeps = []
 
@@ -549,7 +549,7 @@ class HubRetryTests(unittest.TestCase):
             mod._pace_hub()
             clock["now"] += 0.2
             mod._pace_hub()
-        self.assertEqual(sleeps, [1.5])
+        self.assertEqual(sleeps, [2.3])
 
     def test_hub_get_retries_429_then_succeeds(self):
         calls = {"n": 0}
