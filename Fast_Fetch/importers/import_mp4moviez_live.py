@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """import_mp4moviez_live.py — LIVE staging importer for mp4moviez
-(https://mp4moviez11.mobi; sitemap on mp4moviez.si / mp4moviez.locker).
+(live base https://www.mp4moviez.software, 301 from mp4moviez11.mobi;
+sitemap on mp4moviez.si / mp4moviez.locker).
 
 The existing `import_mp4moviez.py` is a legacy-DB converter, not a scraper: it
 transforms a stored mp4moviez SQLite DB and has no live-fetch mode. This file
-is the NEW live harvester. Measured live from Frankfurt on 2026-12-09:
+is the NEW live harvester. Measured live from Frankfurt on 2026-12-09,
+re-verified 2026-12-10 (Phase C dry run):
 
 * `robots.txt` on `mp4moviez.si` names `https://mp4moviez.si/sitemap.xml`,
   a 2-entry sitemap index pointing at `www.mp4moviez.locker/sitemap-movies-1.xml`
   (30,000 `<loc>`) and `sitemap-movies-2.xml` (2,966 `<loc>`) — 32,966 URLs,
   8x the 4,125 the legacy DB held. Detail posts are `/c<digits>/<slug>.html`
-  (~29,387); the rest are category/listing pages, which the filter drops.
+  (16,079 distinct posts; the bare `-hd-<id>.html` locs are the same posts'
+  variant pages, not extra posts); the rest are category/listing pages,
+  which the filter drops. Slugs carry punctuation and non-ASCII (`:`, full-width
+  `＋`, accented and small-caps letters), so the detail filter accepts any
+  non-`/` slug — the earlier `[A-Za-z0-9._()-]` charset silently dropped
+  2,183 posts (2,036 of them new to the catalog).
 * A detail post page is nearly EMPTY (7.6 kB, 16 anchors, all category links,
   no `dl.php` anywhere) — the same emptied-page cohort the converter's
   docstring measured (14,730 link-less legacy pages). The download links live
@@ -23,7 +30,14 @@ is the NEW live harvester. Measured live from Frankfurt on 2026-12-09:
 * `dl.php` is the site's own redirect endpoint (to fastxmp4, Range 206
   verified twice by the audit). It is stored as the durable source URL and
   NEVER followed by this importer: the redirect is resolved at play time.
-  `final_url` stays NULL, status `unverified`.
+  `final_url` stays NULL, status `unverified`. The mint is title-sensitive:
+  an exact title mints a live file (200, real MP4, verified for ids 317,
+  50000, 60000 and 60944 on 2026-12-10); a wrong title mints a URL that
+  404s on fastxmp4 — never guess the title, always store the href verbatim
+  from the `-hd-` page.
+* The 1080p route via links4mad is still dead on 2026-12-10: links4mad.com
+  resolves but 301s to links4mad.online, which does not resolve from
+  Frankfurt — no working 1080p route exists and none is stored.
 
 Pages with no `-hd-` variant or no `dl.php` anchors are recorded as
 `no-links` failures (retried below the three-attempt cap, then parked) — the
@@ -53,7 +67,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 SITE = "mp4moviez"
-BASE_URL = "https://mp4moviez11.mobi"
+BASE_URL = "https://www.mp4moviez.software"
 ROBOTS_URL = "https://mp4moviez.si/robots.txt"
 SITEMAP_URL = "https://mp4moviez.si/sitemap.xml"
 DEFAULT_DB_PATH = Path("/home/ubuntu/radd-stream-data/mp4moviez_live.db")
@@ -170,6 +184,19 @@ def transport_error() -> str:
     return getattr(_TRANSPORT_ERROR, "last", "")
 
 
+def _quote_url(url: str) -> str:
+    """Percent-encode a URL's non-ASCII (and stray unsafe ASCII) characters.
+
+    Sitemap slugs carry non-ASCII (`＋`, accented and small-caps letters,
+    en/em dashes); urllib encodes a Request URL as ASCII and raises
+    UnicodeEncodeError on them, which the retry loop records as a transport
+    failure. Quote everything outside the URL-safe ASCII set, keeping the
+    URL's own structure characters intact so an already-valid URL is
+    returned unchanged.
+    """
+    return urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%")
+
+
 def _request(url: str, referer: str | None = None) -> urllib.request.Request:
     headers = {
         "User-Agent": USER_AGENT,
@@ -177,8 +204,8 @@ def _request(url: str, referer: str | None = None) -> urllib.request.Request:
         "Accept-Language": "en-US,en;q=0.9",
     }
     if referer:
-        headers["Referer"] = referer
-    return urllib.request.Request(url, headers=headers)
+        headers["Referer"] = _quote_url(referer)
+    return urllib.request.Request(_quote_url(url), headers=headers)
 
 
 def http_get(url: str, timeout: int = PAGE_TIMEOUT, retries: int = 2,
@@ -301,7 +328,7 @@ def split_names(value: str | None) -> list[str]:
 
 
 DETAIL_RE = re.compile(
-    r"^https://www\.mp4moviez\.locker/c\d+/(?P<slug>[A-Za-z0-9][A-Za-z0-9._\-\(\)]*?\.html)$",
+    r"^https://www\.mp4moviez\.locker/c\d+/(?P<slug>[^/]+?\.html)$",
     re.I)
 LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 LASTMOD_RE = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
