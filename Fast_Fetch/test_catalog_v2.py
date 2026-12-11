@@ -2925,6 +2925,141 @@ def build_fixture(path):
     return conn
 
 
+
+class PosterEpisodeData3413Tests(ProjectionTestCase):
+    """2026-12-11 defects: (1) /api/v1/posts served the Masterplan
+    backdrop as poster_url for unrelated titles because the v1 path read
+    posts.poster_url with no shared-poster guard (12,106 canonical keys
+    carry it in posts; cat_works holds none); (2) Peaky Blinders showed
+    a 480-episode season — the resolution-as-range misread ("1-108" off
+    "1080p") was parser-fixed 2026-11-30, but incremental projection
+    never reconciled the stored derivation, so phantom prints/episodes
+    survived every re-projection."""
+
+    BAD_POSTER = SharedPosterGuardTests.BAD_POSTER
+    GOOD_POSTER = SharedPosterGuardTests.GOOD_POSTER
+
+    def test_v1_posts_suppresses_shared_poster_keeps_own(self):
+        for n in range(11):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Shared Film {n}", year=2000 + n,
+                          poster_url=self.BAD_POSTER)
+        self.add_post("site-good", "https://good.example/own-film/",
+                      clean_title="Own Film", year=2024,
+                      poster_url=self.GOOD_POSTER)
+        self.conn.commit()
+        shared = viewer.api_v1_get_posts(query="Shared Film 3", limit=5)
+        self.assertTrue(shared["results"])
+        for item in shared["results"]:
+            self.assertNotEqual(item.get("poster_url"), self.BAD_POSTER,
+                                "a poster shared by 11 works must not ship "
+                                "as this work's poster on /api/v1/posts")
+        own = viewer.api_v1_get_posts(query="Own Film", limit=5)
+        self.assertEqual(own["results"][0].get("poster_url"),
+                         self.GOOD_POSTER,
+                         "the work's own poster still ships")
+
+    def test_reset_false_replaces_stored_shared_poster(self):
+        for n in range(11):
+            self.add_post(f"site-{n}", f"https://site-{n}.example/film-{n}/",
+                          clean_title=f"Shared Film {n}", year=2000 + n,
+                          poster_url=self.BAD_POSTER)
+        self.project()
+        # Simulate the pre-guard stamp surviving in cat_works.
+        self.conn.execute("UPDATE cat_works SET poster_url = ?",
+                          (self.BAD_POSTER,))
+        self.conn.commit()
+        self.project(reset=False)
+        for n in range(11):
+            rows = self.works(f"Shared Film {n}", 2000 + n)
+            self.assertIsNone(rows[0]["poster_url"],
+                              "fill-only-empty must not keep a stored "
+                              "shared poster forever")
+
+    def _series_with_phantom_range(self, duplicate=False):
+        self.add_post("site-a", "https://a.example/phantom-show/",
+                      clean_title="Phantom Show", year=2022,
+                      content_type="series",
+                      releases=[{
+                          "release_title": "Phantom Show S01 Episode 01 - 1080p 10bit",
+                          "season": "1", "episode": "1", "quality": "1080p",
+                          "sources": [{"source_name": "g",
+                                       "service": "google_cdn",
+                                       "resource_id": "PH-E1",
+                                       "source_url": "https://video-downloads.googleusercontent.com/PH-E1",
+                                       "final_url": "https://video-downloads.googleusercontent.com/PH-E1",
+                                       "playback_type": "direct",
+                                       "is_temporary": 0, "status": "active"}]}])
+        self.project()
+        work = self.works("Phantom Show", 2022)[0]
+        release = self.releases(work["id"])[0]
+        self.assertEqual(release["coverage_type"], "single_episode")
+        season_id = self.conn.execute(
+            "SELECT id FROM cat_seasons WHERE work_id = ? AND number = 1",
+            (work["id"],)).fetchone()[0]
+        if duplicate:
+            cur = self.conn.execute(
+                "INSERT INTO cat_releases (work_id, season_number, label,"
+                " source_site, origin_url, coverage_type, episode_range,"
+                " resolution, source_tag, codec, size_bytes, created_at)"
+                " SELECT work_id, season_number, label, source_site,"
+                " origin_url, 'episode_range', '1-108', resolution,"
+                " source_tag, codec, size_bytes, created_at"
+                " FROM cat_releases WHERE id = ?", (release["id"],))
+            phantom_id = cur.lastrowid
+        else:
+            phantom_id = release["id"]
+            self.conn.execute(
+                "UPDATE cat_releases SET coverage_type = 'episode_range',"
+                " episode_range = '1-108' WHERE id = ?", (phantom_id,))
+        for number in range(2, 109):
+            cur = self.conn.execute(
+                "INSERT INTO cat_episodes (work_id, season_id, number)"
+                " VALUES (?, ?, ?)", (work["id"], season_id, number))
+            self.conn.execute(
+                "INSERT INTO cat_release_episodes"
+                " (release_id, episode_id, ordinal) VALUES (?, ?, ?)",
+                (phantom_id, cur.lastrowid, number))
+        ep1 = self.conn.execute(
+            "SELECT id FROM cat_episodes WHERE season_id = ? AND number = 1",
+            (season_id,)).fetchone()[0]
+        self.conn.execute(
+            "INSERT OR IGNORE INTO cat_release_episodes"
+            " (release_id, episode_id, ordinal) VALUES (?, ?, 1)",
+            (phantom_id, ep1))
+        self.conn.commit()
+        return work, release
+
+    def _episode_numbers(self, work_id):
+        return [int(r[0]) for r in self.conn.execute(
+            "SELECT number FROM cat_episodes WHERE work_id = ?"
+            " ORDER BY number", (work_id,))]
+
+    def test_reset_false_reconciles_phantom_range_print(self):
+        work, release = self._series_with_phantom_range()
+        self.assertEqual(len(self._episode_numbers(work["id"])), 108)
+        summary = self.project(reset=False)
+        rows = self.releases(work["id"])
+        self.assertEqual(len(rows), 1, "same print reclaimed, no duplicate")
+        self.assertEqual(rows[0]["id"], release["id"])
+        self.assertEqual(rows[0]["coverage_type"], "single_episode")
+        self.assertEqual(rows[0]["episode_range"], "")
+        self.assertEqual(self._episode_numbers(work["id"]), [1],
+                         "phantom episodes 2..108 pruned")
+        self.assertEqual(summary["episodes_pruned"], 107)
+
+    def test_reset_false_prunes_duplicate_phantom_print(self):
+        work, release = self._series_with_phantom_range(duplicate=True)
+        self.assertEqual(len(self.releases(work["id"])), 2)
+        summary = self.project(reset=False)
+        rows = self.releases(work["id"])
+        self.assertEqual(len(rows), 1, "phantom duplicate deleted")
+        self.assertEqual(rows[0]["id"], release["id"])
+        self.assertEqual(self._episode_numbers(work["id"]), [1])
+        self.assertEqual(summary["stale_prints_pruned"], 1)
+        self.assertEqual(summary["episodes_pruned"], 107)
+
+
 class RepairPenguinTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

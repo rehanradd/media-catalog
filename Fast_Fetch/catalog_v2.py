@@ -1471,7 +1471,8 @@ def _guard_shared_posters(works: dict[str, _WorkAccumulator]) -> dict:
     if blocked:
         _progress(f"poster guard: {len(blocked)} shared poster(s) blocked, "
                   f"{reattached} works re-attached, {cleared} cleared to no poster")
-    return {"blocked": len(blocked), "reattached": reattached, "cleared": cleared}
+    return {"blocked": len(blocked), "blocked_urls": blocked,
+            "reattached": reattached, "cleared": cleared}
 
 
 def _has_flagged_source(posts) -> int:
@@ -1623,7 +1624,21 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
 
     _progress(f"ledger read: {post_count} posts -> {len(works)} works "
               f"({time.time() - started:.0f}s)")
-    _guard_shared_posters(works)
+    poster_guard_result = _guard_shared_posters(works)
+    blocked_posters = poster_guard_result["blocked_urls"]
+    # Incremental re-projection: the stored poster per work, so a stored
+    # shared/logo poster (stamped before the guard existed) can be
+    # replaced by this run's guarded pick instead of surviving forever
+    # under the fill-only-empty COALESCE (2026-12-11). A stored poster
+    # that is neither shared nor a logo still wins — fill-only-empty is
+    # unchanged for honest art.
+    prior_posters = {}
+    if not reset:
+        try:
+            prior_posters = {row[0]: row[1] for row in conn.execute(
+                "SELECT work_key, poster_url FROM cat_works")}
+        except Exception:  # noqa: BLE001 — no prior table, no prior posters
+            prior_posters = {}
 
     work_ids: dict[str, int] = {}
     adult_keys: set[str] = set()
@@ -1699,6 +1714,12 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         # Trade-off, stated plainly: a work
         # keeps its first-ever metadata value and never upgrades it; a
         # "best donor wins" upgrade is a separate, later enhancement.
+        stored_poster = prior_posters.get(key)
+        if stored_poster and stored_poster not in blocked_posters \
+                and not poster_guard.is_logo_poster(stored_poster):
+            final_poster = stored_poster
+        else:
+            final_poster = acc.best.get("poster_url")
         cur = conn.execute(
             """
             INSERT INTO cat_works (work_key, title, original_title, year, work_type,
@@ -1725,7 +1746,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                 imdb_rating = COALESCE(cat_works.imdb_rating, excluded.imdb_rating),
                 imdb_id = COALESCE(NULLIF(cat_works.imdb_id, ''), excluded.imdb_id),
                 tmdb_id = COALESCE(NULLIF(cat_works.tmdb_id, ''), excluded.tmdb_id),
-                poster_url = COALESCE(NULLIF(cat_works.poster_url, ''), excluded.poster_url),
+                poster_url = excluded.poster_url,
                 backdrop_urls = COALESCE(NULLIF(cat_works.backdrop_urls, ''), excluded.backdrop_urls),
                 runtime_minutes = COALESCE(cat_works.runtime_minutes, excluded.runtime_minutes),
                 director = COALESCE(NULLIF(cat_works.director, ''), excluded.director),
@@ -1752,7 +1773,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
                 _post_column(head, "country", default=None),
                 _post_column(head, "industry", default=None), rating,
                 acc.best.get("imdb_id"), acc.best.get("tmdb_id"),
-                acc.best.get("poster_url"), acc.best.get("backdrop_urls"),
+                final_poster, acc.best.get("backdrop_urls"),
                 acc.best.get("runtime_minutes"), acc.best.get("director"),
                 acc.best.get("cast_names"),
                 len({str(_post_column(p, "source_site", default="unknown")) for p in acc.posts}),
@@ -1816,6 +1837,8 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         "release_dups": counters["release_dups"],
         "ledger_release_mapped": counters["ledger_release_mapped"],
         "ledger_release_pruned": counters["ledger_release_pruned"],
+        "stale_prints_pruned": counters["stale_prints_pruned"],
+        "episodes_pruned": counters["episodes_pruned"],
         "unattributed_links": counters["unattributed"],
         "catalog_rev": catalog_rev,
         "seconds": round(time.time() - started, 2),
@@ -1927,11 +1950,72 @@ def projection_gap(conn: sqlite3.Connection) -> dict:
     }
 
 
+def _materialise_covered_episodes(conn, counters, episode_index, *, work_id,
+                                  season_number, season_type, coverage, desc,
+                                  ep_count, release_id, label) -> None:
+    """Mint/link the concrete episodes one print covers.
+
+    Shared by the fresh-print path and the cross-run reconciliation path
+    (a reused print whose derived coverage changed): both must leave the
+    same `cat_episodes` + `cat_release_episodes` shape for the same
+    ledger row, or a parser fix would heal new prints and strand old
+    ones with their phantom links."""
+    season_id = _season_id(conn, work_id, season_number, counters,
+                           season_type=season_type)
+    ep_facts = (_episode_tail_facts(str(label or ""))
+                if coverage == "single_episode" else (None, None, None))
+    for ep_number in _covered_episodes(desc, coverage, ep_count):
+        ekey = (work_id, season_number, ep_number)
+        episode_id = episode_index.get(ekey)
+        if episode_id is None:
+            # ON CONFLICT DO NOTHING + RETURNING tells an insert apart
+            # from a reuse: a cross-run episode already exists (the
+            # UNIQUE(season_id, number) row from the earlier run), so the
+            # insert is skipped and the existing id is read back instead
+            # of crashing.
+            ecur = conn.execute(
+                "INSERT INTO cat_episodes (work_id, season_id, number,"
+                " title, air_date, runtime_minutes) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(season_id, number) DO NOTHING RETURNING id",
+                (work_id, season_id, ep_number) + ep_facts,
+            )
+            inserted = ecur.fetchone()
+            if inserted is not None:
+                episode_id = inserted[0]
+                counters["episodes"] += 1
+            else:
+                episode_id = conn.execute(
+                    "SELECT id FROM cat_episodes WHERE season_id = ? AND number = ?",
+                    (season_id, ep_number),
+                ).fetchone()[0]
+                if any(ep_facts):
+                    conn.execute(
+                        "UPDATE cat_episodes SET title = COALESCE(title, ?),"
+                        " air_date = COALESCE(air_date, ?),"
+                        " runtime_minutes = COALESCE(runtime_minutes, ?) WHERE id = ?",
+                        ep_facts + (episode_id,),
+                    )
+            episode_index[ekey] = episode_id
+        elif any(ep_facts):
+            conn.execute(
+                "UPDATE cat_episodes SET title = COALESCE(title, ?),"
+                " air_date = COALESCE(air_date, ?),"
+                " runtime_minutes = COALESCE(runtime_minutes, ?) WHERE id = ?",
+                ep_facts + (episode_id,),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO cat_release_episodes"
+            " (release_id, episode_id, ordinal) VALUES (?, ?, ?)",
+            (release_id, episode_id, ep_number),
+        )
+
+
 def _project_pages(conn, works, work_ids, release_descriptor, now,
                    adult_keys: frozenset[str] | set[str] = frozenset(),
                    catalog_rev: int | None = None, reset: bool = True) -> dict:
     counters = {"releases": 0, "links": 0, "episodes": 0, "seasons": 0, "suspect": 0,
                 "unattributed": 0, "release_dups": 0, "parts": 0,
+                "stale_prints_pruned": 0, "episodes_pruned": 0,
                 # Session 107: ledger->cat release pairs written to
                 # cat_id_map (kind 'ledger_release') in this pass, so the
                 # play path can translate a legacy `releases.id`.
@@ -1945,6 +2029,18 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
     # (work_id, natural print key) -> release_id, so the same print mirrored by a
     # scraper that re-emitted a page collapses onto one row instead of two siblings.
     print_index: dict[tuple[int, tuple], int] = {}
+    # Cross-run reconciliation (2026-12-11): coverage/season/episode_range
+    # are DERIVED from the label, so when the derivation changes (the
+    # resolution-as-range parser guard: "Episode 01 - 1080p" minted
+    # "1-108", now single_episode) the seeded print's stored key no longer
+    # matches the fresh key and a duplicate print was minted while the
+    # phantom range print — and its 108 episode links — lived forever
+    # (Peaky Blinders: 108 episodes per season live). The identity index
+    # keys a seeded print WITHOUT the derived fields, so the same ledger
+    # row reclaims its print and the derived fields refresh in place.
+    seeded_identity: dict[tuple, list[int]] = {}
+    seeded_rows: dict[int, dict] = {}
+    claimed_seeded: set[int] = set()
 
     seen = 0
     for key, acc in works.items():
@@ -1980,6 +2076,18 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                 )
                 print_index[skey] = int(row["id"])
                 seeded_ids.add(int(row["id"]))
+                ikey = (work_id, str(row["label"] or "").strip().casefold(),
+                        str(row["source_site"] or ""),
+                        str(row["origin_url"] or ""),
+                        str(row["resolution"] or ""),
+                        str(row["source_tag"] or ""),
+                        str(row["codec"] or ""),
+                        int(row["size_bytes"] or 0))
+                seeded_identity.setdefault(ikey, []).append(int(row["id"]))
+                seeded_rows[int(row["id"])] = {
+                    "label": str(row["label"] or ""),
+                    "episode_range": str(row["episode_range"] or ""),
+                }
         family = work_family(str(conn.execute(
             "SELECT work_type FROM cat_works WHERE id = ?", (work_id,)).fetchone()[0]))
         pages = {}
@@ -2034,7 +2142,24 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                     int(desc.get("size_bytes") or 0), desc.get("episode_range") or "",
                 )
                 release_id = print_index.get(pkey)
+                derived_changed = False
+                if release_id is None and not reset:
+                    ikey = (work_id,
+                            str(rel["release_title"] or "").strip().casefold(),
+                            rel_site, origin_url, desc.get("resolution"),
+                            desc.get("source_tag"), desc.get("codec"),
+                            int(desc.get("size_bytes") or 0))
+                    candidates = [rid for rid in seeded_identity.get(ikey, [])
+                                  if rid not in claimed_seeded]
+                    if len(candidates) == 1:
+                        # Same print, new derivation: reclaim it instead
+                        # of minting a duplicate beside the phantom.
+                        release_id = candidates[0]
+                        derived_changed = True
+                        print_index[pkey] = release_id
                 if release_id is not None:
+                    if release_id in seeded_ids:
+                        claimed_seeded.add(release_id)
                     # Same print re-emitted by a second scraper pass: keep one row,
                     # its links are still attached below.
                     counters["release_dups"] += 1
@@ -2047,6 +2172,8 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                         conn.execute(
                             """
                             UPDATE cat_releases SET
+                                coverage_type = ?, season_number = ?,
+                                episode_range = ?, label = ?,
                                 quality_label = ?, bit_depth = ?, hdr = ?, container = ?,
                                 edition = ?, print_version = ?, release_group = ?,
                                 size_per_episode_bytes = ?, audio_languages = ?,
@@ -2057,6 +2184,9 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                             WHERE id = ?
                             """,
                             (
+                                coverage, season_number or None,
+                                desc.get("episode_range") or "",
+                                rel["release_title"],
                                 desc.get("quality_label") or "", int(desc.get("bit_depth") or 0),
                                 json.dumps(desc.get("hdr") or []), desc.get("container") or "unknown",
                                 desc.get("edition") or "unknown", int(desc.get("version") or 0),
@@ -2074,6 +2204,27 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                                 json.dumps(desc, default=str), release_id,
                             ),
                         )
+                        if derived_changed:
+                            # The stored derivation was wrong (phantom
+                            # range): its episode links are wrong too.
+                            # Drop them and materialise what the print
+                            # actually covers; episodes no print covers
+                            # any more are pruned in _finalize.
+                            conn.execute(
+                                "DELETE FROM cat_release_episodes"
+                                " WHERE release_id = ?", (release_id,))
+                            raw_season = str(rel["season"] or "")
+                            is_special = (
+                                season_number == 0 and family == "series"
+                                and _looks_special(
+                                    raw_season, rel["release_title"] or ""))
+                            _materialise_covered_episodes(
+                                conn, counters, episode_index,
+                                work_id=work_id, season_number=season_number,
+                                season_type="special" if is_special else "regular",
+                                coverage=coverage, desc=desc,
+                                ep_count=ep_count, release_id=release_id,
+                                label=rel["release_title"])
                 else:
                     raw_season = str(rel["season"] or "")
                     is_special = (season_number == 0 and family == "series"
@@ -2127,54 +2278,12 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                     if displayable:
                         counters["releases_safe"] += 1
 
-                    season_id = _season_id(conn, work_id, season_number, counters,
-                                           season_type="special" if is_special else "regular")
-                    ep_facts = (_episode_tail_facts(str(rel["release_title"] or ""))
-                                if coverage == "single_episode" else (None, None, None))
-                    for ep_number in _covered_episodes(desc, coverage, ep_count):
-                        ekey = (work_id, season_number, ep_number)
-                        episode_id = episode_index.get(ekey)
-                        if episode_id is None:
-                            # ON CONFLICT DO NOTHING + RETURNING tells an insert
-                            # apart from a reuse: a cross-run episode already
-                            # exists (the UNIQUE(season_id, number) row from the
-                            # earlier run), so the insert is skipped and the
-                            # existing id is read back instead of crashing.
-                            ecur = conn.execute(
-                                "INSERT INTO cat_episodes (work_id, season_id, number,"
-                                " title, air_date, runtime_minutes) VALUES (?, ?, ?, ?, ?, ?)"
-                                " ON CONFLICT(season_id, number) DO NOTHING RETURNING id",
-                                (work_id, season_id, ep_number) + ep_facts,
-                            )
-                            inserted = ecur.fetchone()
-                            if inserted is not None:
-                                episode_id = inserted[0]
-                                counters["episodes"] += 1
-                            else:
-                                episode_id = conn.execute(
-                                    "SELECT id FROM cat_episodes WHERE season_id = ? AND number = ?",
-                                    (season_id, ep_number),
-                                ).fetchone()[0]
-                                if any(ep_facts):
-                                    conn.execute(
-                                        "UPDATE cat_episodes SET title = COALESCE(title, ?),"
-                                        " air_date = COALESCE(air_date, ?),"
-                                        " runtime_minutes = COALESCE(runtime_minutes, ?) WHERE id = ?",
-                                        ep_facts + (episode_id,),
-                                    )
-                            episode_index[ekey] = episode_id
-                        elif any(ep_facts):
-                            conn.execute(
-                                "UPDATE cat_episodes SET title = COALESCE(title, ?),"
-                                " air_date = COALESCE(air_date, ?),"
-                                " runtime_minutes = COALESCE(runtime_minutes, ?) WHERE id = ?",
-                                ep_facts + (episode_id,),
-                            )
-                        conn.execute(
-                            "INSERT OR IGNORE INTO cat_release_episodes"
-                            " (release_id, episode_id, ordinal) VALUES (?, ?, ?)",
-                            (release_id, episode_id, ep_number),
-                        )
+                    _materialise_covered_episodes(
+                        conn, counters, episode_index, work_id=work_id,
+                        season_number=season_number,
+                        season_type="special" if is_special else "regular",
+                        coverage=coverage, desc=desc, ep_count=ep_count,
+                        release_id=release_id, label=rel["release_title"])
 
                 # Session 107: the play path translates legacy release ids
                 # through cat_id_map — but the map only ever held cat->cat
@@ -2254,6 +2363,33 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
                     )
                     counters["links"] += 1
 
+    if not reset:
+        # A seeded print no ledger row claimed this run, whose stored
+        # range is the resolution misread ("1-108" off "1080p", "1-480"
+        # off "480p", "1-720" off "720p"), is the phantom duplicate a
+        # pre-guard projection minted beside the corrected print: the
+        # corrected print carries the same links, so deleting the
+        # phantom (links + episode links + row) loses nothing and stops
+        # it serving a 108/480/720-episode season. Narrow on purpose:
+        # an unclaimed print of any other shape is left exactly as it
+        # was — absence from one run is not proof of anything else.
+        for rid, row in seeded_rows.items():
+            if rid in claimed_seeded:
+                continue
+            match = re.fullmatch(r"\d+-(108|480|720)", row["episode_range"])
+            if not match:
+                continue
+            token = {"108": "1080p", "480": "480p", "720": "720p"}[match.group(1)]
+            if token not in row["label"].casefold():
+                continue
+            conn.execute("DELETE FROM cat_release_episodes WHERE release_id = ?",
+                         (rid,))
+            conn.execute("DELETE FROM cat_links WHERE release_id = ?", (rid,))
+            conn.execute("DELETE FROM cat_releases WHERE id = ?", (rid,))
+            counters["stale_prints_pruned"] += 1
+        if counters["stale_prints_pruned"]:
+            _progress(f"stale resolution-range prints pruned: "
+                      f"{counters['stale_prints_pruned']}")
     conn.commit()
     counters["_episode_index"] = episode_index
     return counters
@@ -2716,6 +2852,20 @@ def _finalize(conn, works, work_ids, now, counters) -> None:
     _stage(conn, "link counts")
     conn.execute(f"UPDATE cat_links SET rank_score = {RANK_SCORE_EXPR}")
     _stage(conn, "rank scores")
+    # Phantom-episode prune (2026-12-11): an episode row no print covers
+    # is not an episode — it is the residue of a derivation that changed
+    # (the 1-108 resolution range enumerated 108 rows; after the print
+    # reconciles to single_episode, 7..108 are covered by nothing).
+    # Prune BEFORE pack expansion, or a pack's max_known span would
+    # re-link the phantoms and keep the inflated season alive. Pack-
+    # materialised episodes carry their pack link, so they survive.
+    cursor = conn.execute(
+        "DELETE FROM cat_episodes WHERE NOT EXISTS ("
+        " SELECT 1 FROM cat_release_episodes re"
+        " WHERE re.episode_id = cat_episodes.id)")
+    counters["episodes_pruned"] = cursor.rowcount if cursor.rowcount > 0 else 0
+    if counters["episodes_pruned"]:
+        _progress(f"phantom episodes pruned: {counters['episodes_pruned']}")
     _expand_season_packs(conn, counters, now)
     _raise_identity_reviews(conn, now)
     _stage(conn, "season packs expanded, identity reviews raised")

@@ -181,6 +181,54 @@ def shared_poster_counts(conn: sqlite3.Connection, *,
     return [(row[0], int(row[1])) for row in rows]
 
 
+def blocked_poster_urls(conn: sqlite3.Connection, urls, *,
+                        table: str = "posts",
+                        threshold: int = SHARED_POSTER_THRESHOLD) -> set[str]:
+    """Which of `urls` are shared by >= `threshold` distinct works.
+
+    The serve-layer half of the guard (2026-12-11): the projection guard
+    keeps a shared poster off ``cat_works``, but ``/api/v1/posts`` serves
+    ``posts.poster_url`` directly, so the Masterplan backdrop stamped on
+    thousands of ledger posts still shipped as the poster of Predator
+    2025, The Love Hypothesis, The Loved One and The Lovers. A caller
+    holding one page of rows asks about just that page's URLs; with
+    ``idx_posts_poster_url`` each answer is an index seek, never a scan.
+
+    Distinctness is by work identity, not row count: ``posts`` counts
+    distinct ``canonical_key`` (one work's many pages legitimately share
+    its poster), ``cat_works`` counts distinct ``work_key``. A database
+    without the identity column (hand-built fixtures) falls back to row
+    count. Any read failure answers empty — the guard suppresses art, it
+    must never break the page that carries it.
+    """
+    if table not in _COUNTABLE_TABLES:
+        raise ValueError(f"cannot count shared posters on table {table!r}")
+    wanted = sorted({url for url in urls
+                     if isinstance(url, str) and url.strip()})
+    if not wanted:
+        return set()
+    identity = "canonical_key" if table == "posts" else "work_key"
+    blocked: set[str] = set()
+    try:
+        columns = {row[1] for row in
+                   conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        count_expr = (f"COUNT(DISTINCT {identity})" if identity in columns
+                      else "COUNT(*)")
+        for start in range(0, len(wanted), 400):
+            chunk = wanted[start:start + 400]
+            marks = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT poster_url FROM {table} "
+                f"WHERE poster_url IN ({marks}) "
+                f"GROUP BY poster_url HAVING {count_expr} >= ?",
+                (*chunk, int(threshold)),
+            ).fetchall()
+            blocked.update(row[0] for row in rows)
+    except sqlite3.Error:
+        return set()
+    return blocked
+
+
 def work_poster_candidates(conn: sqlite3.Connection, work_id: int, *,
                            blocked=()) -> list[str]:
     """The distinct usable posters on this work's own pages, best first.
