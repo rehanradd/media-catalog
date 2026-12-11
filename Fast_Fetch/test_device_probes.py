@@ -628,7 +628,12 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
 
 
 class FrankfurtPriorityTests(unittest.TestCase):
-    """Assign priority: zero-working first, parked all-dead, diverse hosts."""
+    """Assign priority: zero-working first, parked all-dead, diverse hosts.
+
+    first_seen_at is TEXT 'YYYY-MM-DD HH:MM:SS' in production (both
+    catalogs); the fixture stores it that way so a str-vs-float tier
+    comparison can never pass here and crash live again.
+    """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -639,7 +644,7 @@ class FrankfurtPriorityTests(unittest.TestCase):
         self.conn.execute(
             "CREATE TABLE cat_works (id INTEGER PRIMARY KEY, work_key TEXT,"
             " title TEXT, is_18_plus INTEGER NOT NULL DEFAULT 0,"
-            " release_count INTEGER NOT NULL DEFAULT 0, first_seen_at REAL)")
+            " release_count INTEGER NOT NULL DEFAULT 0, first_seen_at TEXT)")
         self.conn.execute(
             "CREATE TABLE cat_releases (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, quality_label TEXT, resolution TEXT)")
@@ -652,6 +657,9 @@ class FrankfurtPriorityTests(unittest.TestCase):
         self._link = 0
 
     def _work(self, work_id, releases=1, first_seen=None):
+        if isinstance(first_seen, (int, float)):
+            first_seen = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.gmtime(first_seen))
         self.conn.execute(
             "INSERT INTO cat_works VALUES (?, ?, ?, 0, ?, ?)",
             (work_id, "w:%d" % work_id, "Work %d" % work_id, releases,

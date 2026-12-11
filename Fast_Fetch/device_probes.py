@@ -190,7 +190,14 @@ def _frankfurt_priority(ledger_conn, *, now: float) -> dict:
         return entry["map"]
     try:
         rows = ledger_conn.execute(
-            "SELECT w.id, w.release_count, w.first_seen_at,"
+            # first_seen_at is TEXT 'YYYY-MM-DD HH:MM:SS' in production
+            # (both catalogs, measured 2026-12-12); convert to epoch so
+            # tier math never compares str with float. Numeric values
+            # (fixtures / future migration) pass through unchanged.
+            "SELECT w.id, w.release_count,"
+            " CASE WHEN typeof(w.first_seen_at) = 'text'"
+            " THEN CAST(strftime('%s', w.first_seen_at) AS REAL)"
+            " ELSE w.first_seen_at END,"
             " SUM(l.state = 'active'),"
             " SUM(l.state = 'active'"
             "     AND l.playability IN ('download', 'both')),"

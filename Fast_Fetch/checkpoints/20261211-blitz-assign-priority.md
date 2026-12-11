@@ -21,3 +21,10 @@ fills. Leases, cap 150, adult/kind/host filters, 429/503 unchanged.
 Tests: test_device_probes 58 OK (4 new priority tests),
 test_api_v2.V2FrankfurtTests 7 OK. Branch `fix/blitz-assign-priority`.
 Not merged/deployed — parent after poster repair.
+
+Fix 2026-12-12 (deploy proof): `cat_works.first_seen_at` is TEXT
+'YYYY-MM-DD HH:MM:SS' in both production catalogs, not epoch REAL
+as the fixture had it — first live assign crashed TypeError
+(str >= float) in `_frankfurt_priority`. SQL now converts text to
+epoch via strftime, numeric passes through; fixture stores TEXT
+like production. test_device_probes 58 OK.
