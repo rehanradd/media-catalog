@@ -149,6 +149,80 @@ FRANKFURT_UNRELIABLE_HOSTS = ("vidbolt.xyz", "vidbolt.pro", "1fichier.com",
 FRANKFURT_RANK_TTL_S = 600
 _FRANKFURT_RANK_CACHE: dict = {}
 
+#: Blitz assign priority (owner order 2026-12-11: every shown title
+#: must play + download; prove zero-working titles first, park the
+#: proven-dead, never waste checks). Tiers, best first:
+#:   1 zero verified-active links, most releases first
+#:   2 new titles (first seen within the window) still unproven
+#:   3 plays but no verified download path
+#:   4 aging verified-active links due a recheck
+#:   5 long tail (unchecked / stale)
+#: A work whose links are ALL dead/expired is parked: dead/expired
+#: links are never assigned, so it leaves the queue until a re-source
+#: adds a fresh link. The per-work aggregates are one index-only
+#: GROUP BY over `idx_cat_links_work` (work_id, playability, state),
+#: cached for the rank TTL — the assign call itself only seeks the
+#: top slices by work_id, so it stays cheap on the 1-CPU box.
+FRANKFURT_NEW_WORK_WINDOW_S = 14 * 86400
+FRANKFURT_PRIORITY_SLICES = {1: 4000, 2: 1000, 3: 1000}
+_FRANKFURT_PRIORITY_CACHE: dict = {}
+
+
+def _frankfurt_db_path(ledger_conn) -> str:
+    try:
+        rows = ledger_conn.execute("PRAGMA database_list").fetchall()
+        return next((str(row[2]) for row in rows
+                     if row[1] == "main" and row[2]), "")
+    except sqlite3.Error:
+        return ""
+
+
+def _frankfurt_priority(ledger_conn, *, now: float) -> dict:
+    """{work_id: (tier, rank)} for the top priority slices, cached.
+
+    Rank is the position inside the tier (0 = prove first). On a
+    failed aggregate the last good map wins; with none, {} — the
+    queue then falls back to aging/long-tail order, never empty.
+    """
+    db_path = _frankfurt_db_path(ledger_conn)
+    entry = _FRANKFURT_PRIORITY_CACHE.get(db_path)
+    if entry and now - entry["at"] < FRANKFURT_RANK_TTL_S:
+        return entry["map"]
+    try:
+        rows = ledger_conn.execute(
+            "SELECT w.id, w.release_count, w.first_seen_at,"
+            " SUM(l.state = 'active'),"
+            " SUM(l.state = 'active'"
+            "     AND l.playability IN ('download', 'both')),"
+            " SUM(l.state IN ('unchecked', 'unknown'))"
+            " FROM cat_works w JOIN cat_links l ON l.work_id = w.id"
+            " WHERE w.is_18_plus = 0 GROUP BY w.id").fetchall()
+    except sqlite3.Error:
+        return entry["map"] if entry else {}
+    tiers: dict[int, list] = {1: [], 2: [], 3: []}
+    new_since = now - FRANKFURT_NEW_WORK_WINDOW_S
+    for row in rows:
+        work_id, releases, first_seen = int(row[0]), int(row[1] or 0), row[2]
+        active, download_active, candidates = (int(row[3] or 0),
+                                               int(row[4] or 0),
+                                               int(row[5] or 0))
+        if candidates == 0:
+            continue  # parked (all dead/expired) or fully proven
+        if active == 0:
+            tiers[1].append((-releases, -(first_seen or 0.0), work_id))
+        elif first_seen is not None and first_seen >= new_since:
+            tiers[2].append((-(first_seen or 0.0), -releases, work_id))
+        elif download_active == 0:
+            tiers[3].append((-releases, -(first_seen or 0.0), work_id))
+    priority: dict[int, tuple] = {}
+    for tier, items in tiers.items():
+        items.sort()
+        for rank, item in enumerate(
+                items[:FRANKFURT_PRIORITY_SLICES[tier]]):
+            priority[item[2]] = (tier, rank)
+    _FRANKFURT_PRIORITY_CACHE[db_path] = {"at": now, "map": priority}
+    return priority
+
 
 def _frankfurt_ranked_ids(ledger_conn, *, now: float | None = None) -> list[int]:
     """Top-1000 ranked live work ids, cached for `FRANKFURT_RANK_TTL_S`.
@@ -727,104 +801,130 @@ def issue_assignment(ledger_conn, ops_conn, *, token_hash: str,
 def pick_frankfurt_candidates(ledger_conn, *, config: dict,
                               now: float | None = None,
                               limit: int = PROBE_CANDIDATE_POOL) -> list[dict]:
-    """The Frankfurt blitz queue (link-priority design §3.4).
+    """The Frankfurt blitz queue, priority-ordered (owner 2026-12-11).
 
-    The queue is a query, not a table — derived from the live catalog
-    on each assign call, pool capped at 500. Blitz order:
-    (1) top-200 warm titles, (2) top-1,000 most-demanded titles —
-    both from the warmer's own pick
-    (`prefetch_worker.select_priority_works_live`, the same popularity
-    proxy the warmer uses); (3) unchecked (`last_evidence_at IS
-    NULL`); (4) stale (`recheck_due` — last evidence older than
-    `probe_min_recheck_interval`). Within each tier, oldest-check
-    first. Adult-excluded: only works with `is_18_plus = 0`, the same
-    exclusion the warmer's pick already applies.
+    Prove zero-working titles first: tier 1 = works with no
+    verified-active link (most releases first), tier 2 = new titles,
+    tier 3 = plays but no verified download, tier 4 = aging
+    verified-active recheck, tier 5 = long tail. Tier membership
+    comes from the cached `_frankfurt_priority` aggregate; each tier
+    is fetched by work_id seeks and the pool is sorted in Python by
+    (tier, work rank, link rank_score desc, latency asc, oldest
+    evidence) — fastest/most reliable host first inside a work.
 
-    Two hard filters keep the blitz honest (worker integration, Dec
-    2026): only directly-probeable kinds (`FRANKFURT_DIRECT_KINDS` —
-    a bridge/API link classifies as `bridge` / `cloud_page` / `embed`
-    and is never assigned, because the worker probes with no resolver
-    and a page URL is not evidence a link plays), and never a
-    WARP-only or residential-only host (`FRANKFURT_UNRELIABLE_HOSTS`
-    — VidBolt, FilePress/FileBee, 1fichier — which the worker would
-    skip, so assigning them would re-lease them every 900 s forever).
-    The host exclusion is enforced twice: the query pre-filters with
-    LIKE so the 500-row pool is not spent on blocked links, and
-    `frankfurt_blocked_host` re-checks every row that leaves the pool.
-
-    One `select_priority_works_live(..., 1000)` call serves both
-    tiers: the top-200 is the prefix of the top-1000 under the same
-    ORDER BY. `band` comes from the link's `cat_releases` quality
-    (`quality_label`, else `resolution`) when the release row exists,
-    else "" — the checker must never depend on it.
+    Hard filters unchanged: adult-excluded, only directly-probeable
+    kinds (`FRANKFURT_DIRECT_KINDS`), never a WARP/residential-only
+    host (LIKE pre-filter + `frankfurt_blocked_host` re-check).
+    Dead/expired links are never assigned: an all-dead work is
+    parked until re-sourced instead of burning checks forever.
+    `band` is the release quality when known, else "".
     """
     moment = time.time() if now is None else float(now)
     cutoff = moment - float(config["probe_min_recheck_interval"])
-    ranked_ids = _frankfurt_ranked_ids(ledger_conn, now=moment)
-    warm_ids = ranked_ids[:200]
-    demanded_ids = ranked_ids
-    params: list = []
-    if warm_ids:
-        warm_in = "l.work_id IN (%s)" % ",".join("?" * len(warm_ids))
-        params.extend(warm_ids)
-    else:
-        warm_in = "0"
-    if demanded_ids:
-        demanded_in = "l.work_id IN (%s)" % ",".join("?" * len(demanded_ids))
-        params.extend(demanded_ids)
-    else:
-        demanded_in = "0"
+    priority = _frankfurt_priority(ledger_conn, now=moment)
     kind_in = "l.kind IN (%s)" % ",".join("?" * len(FRANKFURT_DIRECT_KINDS))
-    params.extend(FRANKFURT_DIRECT_KINDS)
     host_clauses = []
+    host_params: list = []
     for sub in FRANKFURT_UNRELIABLE_HOSTS:
         pattern = "%://%" + sub + "%"
         host_clauses.append("COALESCE(l.url, '') NOT LIKE ?")
         host_clauses.append("COALESCE(l.final_url, '') NOT LIKE ?")
-        params.extend([pattern, pattern])
-    params.extend([cutoff, int(limit)])
-    rows = ledger_conn.execute(
+        host_params.extend([pattern, pattern])
+    base_where = (
+        "w.is_18_plus = 0 AND " + kind_in +
+        " AND " + " AND ".join(host_clauses) +
+        " AND l.state NOT IN ('dead', 'expired')"
+        " AND (l.last_evidence_at IS NULL OR l.last_evidence_at < ?)")
+    select = (
         "SELECT l.id, l.ledger_link_id, l.work_id, l.url, l.final_url,"
         " l.source_site, l.last_evidence_at,"
         " COALESCE(NULLIF(r.quality_label, ''),"
         " NULLIF(r.resolution, ''), '') AS band,"
-        " CASE WHEN " + warm_in + " THEN 1"
-        " WHEN " + demanded_in + " THEN 2"
-        " WHEN l.last_evidence_at IS NULL THEN 3 ELSE 4 END AS tier"
+        " l.rank_score, l.latency_ms, l.state"
         " FROM cat_links l"
         " JOIN cat_works w ON w.id = l.work_id"
-        " LEFT JOIN cat_releases r ON r.id = l.release_id"
-        " WHERE w.is_18_plus = 0"
-        " AND " + kind_in +
-        " AND " + " AND ".join(host_clauses) +
-        " AND (l.last_evidence_at IS NULL OR l.last_evidence_at < ?)"
-        " ORDER BY tier ASC, l.last_evidence_at ASC, l.id ASC LIMIT ?",
-        params).fetchall()
+        " LEFT JOIN cat_releases r ON r.id = l.release_id WHERE ")
+
+    def fetch(extra_where, extra_params, cap, order="l.work_id ASC,"):
+        # Tier fetches order by work_id so a capped pool truncates the
+        # lowest-ranked works, never a top work with stale evidence.
+        if cap <= 0:
+            return []
+        params = list(FRANKFURT_DIRECT_KINDS) + host_params + [cutoff]
+        params.extend(extra_params)
+        params.append(int(cap))
+        return ledger_conn.execute(
+            select + base_where + extra_where +
+            " ORDER BY " + order +
+            " l.last_evidence_at ASC, l.id ASC LIMIT ?",
+            params).fetchall()
+
+    rows = []
+    seen: set = set()
+    by_tier: dict[int, list] = {}
+    for work_id, (tier, rank) in priority.items():
+        by_tier.setdefault(tier, []).append((rank, work_id))
+    for tier in (1, 2, 3):
+        if len(rows) >= limit:
+            break
+        ids = [work_id for _, work_id in sorted(by_tier.get(tier, []))]
+        if not ids:
+            continue
+        marks = ",".join("?" * len(ids))
+        for row in fetch(" AND l.work_id IN (%s)" % marks, ids,
+                         limit - len(rows)):
+            if int(row[0]) not in seen:
+                seen.add(int(row[0]))
+                rows.append(row)
+    if len(rows) < limit:  # tier 4: aging verified-active recheck
+        for row in fetch(" AND l.state = 'active'", [],
+                         limit - len(rows), order=""):
+            if int(row[0]) not in seen:
+                seen.add(int(row[0]))
+                rows.append(row)
+    if len(rows) < limit:  # tier 5: long tail, oldest evidence first
+        for row in fetch("", [], limit - len(rows), order=""):
+            if int(row[0]) not in seen:
+                seen.add(int(row[0]))
+                rows.append(row)
+
     out = []
     for row in rows:
         try:
-            # Index access, not names: the caller may not have set a
-            # row factory, and a silent skip would empty the queue.
             url = str(row[3] or "")
             final_url = str(row[4] or "")
             if frankfurt_blocked_host(url) \
                     or frankfurt_blocked_host(final_url):
                 continue
+            work_id = int(row[2])
+            tier, rank = priority.get(work_id, (5, 0))
+            if tier == 5 and row[10] == "active":
+                tier = 4  # aging verified-active recheck
             out.append({
                 "link_id": int(row[0]),
                 "ledger_link_id": int(row[1])
                 if row[1] is not None else None,
-                "work_id": int(row[2]),
+                "work_id": work_id,
                 "url": url,
                 "final_url": final_url,
                 "source_site": str(row[5] or ""),
                 "last_evidence_at": row[6],
                 "band": str(row[7] or ""),
-                "tier": int(row[8]),
+                "tier": tier,
+                "_rank": rank,
+                "_score": int(row[8] or 0),
+                "_latency": row[9],
             })
         except (TypeError, ValueError, IndexError):
             continue
-    return out
+    out.sort(key=lambda r: (
+        r["tier"], r["_rank"], -r["_score"],
+        r["_latency"] is None, r["_latency"] or 0.0,
+        r["last_evidence_at"] is not None, r["last_evidence_at"] or 0.0,
+        r["link_id"]))
+    for row in out:
+        del row["_rank"], row["_score"], row["_latency"]
+    return out[:int(limit)]
 
 
 def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
@@ -857,17 +957,32 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
     pool = pick_frankfurt_candidates(
         ledger_conn, config=config, now=moment,
         limit=PROBE_CANDIDATE_POOL)
+    # One link per (work, host) first: proving a title needs one
+    # working host, and five mirrors on one dead host waste four
+    # checks. A second pass fills the batch if diversity starves it.
     chosen = []
-    for row in pool:
-        if len(chosen) >= wanted:
-            break
-        if row["link_id"] in leased:
-            continue
-        if row["link_id"] in pending:
-            continue
-        if row["ledger_link_id"] is None:
-            continue
-        chosen.append(row)
+    chosen_ids: set = set()
+    seen_work_host: set = set()
+    for diverse in (True, False):
+        for row in pool:
+            if len(chosen) >= wanted:
+                break
+            if row["link_id"] in chosen_ids:
+                continue
+            if row["link_id"] in leased:
+                continue
+            if row["link_id"] in pending:
+                continue
+            if row["ledger_link_id"] is None:
+                continue
+            if diverse:
+                key = (row["work_id"],
+                       host_of_url(row["final_url"] or row["url"]))
+                if key in seen_work_host:
+                    continue
+                seen_work_host.add(key)
+            chosen.append(row)
+            chosen_ids.add(row["link_id"])
     assignments = []
     for row in chosen:
         # Re-check inside this transaction: a lease written after the

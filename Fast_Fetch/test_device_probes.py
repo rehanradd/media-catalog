@@ -317,7 +317,8 @@ class FrankfurtQueueTests(unittest.TestCase):
             "CREATE TABLE cat_works (id INTEGER PRIMARY KEY,"
             " work_key TEXT, title TEXT, is_18_plus INTEGER NOT NULL"
             " DEFAULT 0, available_stream INTEGER NOT NULL DEFAULT 0,"
-            " best_quality_score REAL, imdb_rating REAL, updated_at REAL)")
+            " best_quality_score REAL, imdb_rating REAL, updated_at REAL,"
+            " release_count INTEGER NOT NULL DEFAULT 0, first_seen_at REAL)")
         self.conn.execute(
             "CREATE TABLE cat_releases (id INTEGER PRIMARY KEY,"
             " work_id INTEGER, quality_label TEXT, resolution TEXT)")
@@ -325,10 +326,13 @@ class FrankfurtQueueTests(unittest.TestCase):
             "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
             " ledger_link_id INTEGER, work_id INTEGER, release_id INTEGER,"
             " url TEXT, final_url TEXT, source_site TEXT,"
-            " last_evidence_at REAL, kind TEXT)")
+            " last_evidence_at REAL, kind TEXT,"
+            " state TEXT NOT NULL DEFAULT 'unchecked',"
+            " playability TEXT NOT NULL DEFAULT 'unknown',"
+            " rank_score INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER)")
         for work_id in range(1, 251):
             self.conn.execute(
-                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 1, ?, 8.0, ?)",
+                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 1, ?, 8.0, ?, 0, NULL)",
                 (work_id, "w:%d" % work_id, "Work %d" % work_id,
                  1000 - work_id, self.now))
             quality = "1080p" if work_id == 1 else "720p"
@@ -343,66 +347,67 @@ class FrankfurtQueueTests(unittest.TestCase):
                     "download_only" if work_id == 3 else "cdn_direct")
             self.conn.execute(
                 "INSERT INTO cat_links VALUES (?, ?, ?, ?, ?, '',"
-                " 'site-a', ?, ?)",
+                " 'site-a', ?, ?, 'unchecked', 'unknown', 0, NULL)",
                 (work_id, 10000 + work_id, work_id, work_id,
                  "https://hub.example/w%d" % work_id, evidence, kind))
         # Tier 3: unchecked, not warmable.
         self.conn.execute(
             "INSERT INTO cat_works VALUES (251, 'w:251', 'Cold A',"
-            " 0, 0, 0, 0, ?)", (self.now,))
+            " 0, 0, 0, 0, ?, 0, NULL)", (self.now,))
         self.conn.execute(
             "INSERT INTO cat_releases VALUES (251, 251, '480p', '')")
         self.conn.execute(
             "INSERT INTO cat_links VALUES (251, 10251, 251, 251,"
-            " 'https://hub.example/w251', '', 'site-a', NULL, 'cdn_direct')")
+            " 'https://hub.example/w251', '', 'site-a', NULL, 'cdn_direct', 'unchecked', 'unknown', 0, NULL)")
         # Tier 4: stale, not warmable.
         self.conn.execute(
             "INSERT INTO cat_works VALUES (252, 'w:252', 'Cold B',"
-            " 0, 0, 0, 0, ?)", (self.now,))
+            " 0, 0, 0, 0, ?, 0, NULL)", (self.now,))
         self.conn.execute(
             "INSERT INTO cat_releases VALUES (252, 252, '480p', '')")
         self.conn.execute(
             "INSERT INTO cat_links VALUES (252, 10252, 252, 252,"
-            " 'https://hub.example/w252', '', 'site-a', ?, 'cdn_direct')",
+            " 'https://hub.example/w252', '', 'site-a', ?, 'cdn_direct',"
+            " 'unchecked', 'unknown', 0, NULL)",
             (self.now - 2 * 86400,))
         # Adult: never a candidate, however unchecked.
         self.conn.execute(
             "INSERT INTO cat_works VALUES (253, 'w:253', 'Adult',"
-            " 1, 1, 9999, 9.9, ?)", (self.now,))
+            " 1, 1, 9999, 9.9, ?, 0, NULL)", (self.now,))
         self.conn.execute(
             "INSERT INTO cat_releases VALUES (253, 253, '1080p', '')")
         self.conn.execute(
             "INSERT INTO cat_links VALUES (253, 10253, 253, 253,"
-            " 'https://hub.example/w253', '', 'site-a', NULL, 'cdn_direct')")
+            " 'https://hub.example/w253', '', 'site-a', NULL, 'cdn_direct', 'unchecked', 'unknown', 0, NULL)")
         # Tier 3 with no release row: the band is "".
         self.conn.execute(
             "INSERT INTO cat_works VALUES (254, 'w:254', 'No Release',"
-            " 0, 0, 0, 0, ?)", (self.now,))
+            " 0, 0, 0, 0, ?, 0, NULL)", (self.now,))
         self.conn.execute(
             "INSERT INTO cat_links VALUES (254, 10254, 254, NULL,"
-            " 'https://hub.example/w254', '', 'site-a', NULL, 'cdn_direct')")
+            " 'https://hub.example/w254', '', 'site-a', NULL, 'cdn_direct', 'unchecked', 'unknown', 0, NULL)")
         # Tier 3 with no ledger id: never assigned, only queued.
         self.conn.execute(
             "INSERT INTO cat_works VALUES (255, 'w:255', 'No Ledger',"
-            " 0, 0, 0, 0, ?)", (self.now,))
+            " 0, 0, 0, 0, ?, 0, NULL)", (self.now,))
         self.conn.execute(
             "INSERT INTO cat_releases VALUES (255, 255, '480p', '')")
         self.conn.execute(
             "INSERT INTO cat_links VALUES (255, NULL, 255, 255,"
-            " 'https://hub.example/w255', '', 'site-a', NULL, 'cdn_direct')")
+            " 'https://hub.example/w255', '', 'site-a', NULL, 'cdn_direct', 'unchecked', 'unknown', 0, NULL)")
         # Never assignable: unresolvable kinds, WARP-only /
         # residential-only hosts, and the cold control (262) that
         # still queues. All unchecked, none warmable.
         def cold(work_id, title, kind, url, final_url=""):
             self.conn.execute(
-                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 0, 0, 0, ?)",
+                "INSERT INTO cat_works VALUES (?, ?, ?, 0, 0, 0, 0, ?, 0, NULL)",
                 (work_id, "w:%d" % work_id, title, self.now))
             self.conn.execute(
                 "INSERT INTO cat_releases VALUES (?, ?, '480p', '')",
                 (work_id, work_id))
             self.conn.execute(
                 "INSERT INTO cat_links VALUES (?, ?, ?, ?, ?, ?,"
-                " 'site-a', NULL, ?)",
+                " 'site-a', NULL, ?, 'unchecked', 'unknown', 0, NULL)",
                 (work_id, 10000 + work_id, work_id, work_id, url,
                  final_url, kind))
 
@@ -431,14 +436,14 @@ class FrankfurtQueueTests(unittest.TestCase):
         return device_probes.pick_frankfurt_candidates(
             self.conn, config=self._config(), now=self.now)
 
-    def test_blitz_order_is_warm_then_demanded_then_unchecked_then_stale(self):
+    def test_blitz_order_proves_zero_active_works_first(self):
+        # Every fixture work is zero-active with an unchecked link,
+        # so all queue in tier 1 (release_count ties break by id).
         rows = self._queue()
         got = [row["link_id"] for row in rows]
-        expected = (list(range(2, 201)) + [1] + list(range(201, 251))
-                    + [251, 254, 255, 262, 252])
+        expected = list(range(1, 253)) + [254, 255, 262]
         self.assertEqual(got, expected)
-        tiers = [row["tier"] for row in rows]
-        self.assertEqual(tiers, [1] * 200 + [2] * 50 + [3] * 4 + [4])
+        self.assertEqual({row["tier"] for row in rows}, {1})
 
     def test_adult_works_are_never_candidates(self):
         rows = self._queue()
@@ -480,7 +485,7 @@ class FrankfurtQueueTests(unittest.TestCase):
     def test_pool_is_capped_by_limit(self):
         rows = device_probes.pick_frankfurt_candidates(
             self.conn, config=self._config(), now=self.now, limit=5)
-        self.assertEqual([row["link_id"] for row in rows], [2, 3, 4, 5, 6])
+        self.assertEqual([row["link_id"] for row in rows], [1, 2, 3, 4, 5])
 
     def test_ranked_works_are_cached_for_the_ttl_then_recomputed(self):
         # The ranked pick is a ~14-31 s GROUP BY; the assign endpoint
@@ -502,9 +507,8 @@ class FrankfurtQueueTests(unittest.TestCase):
         recomputed = device_probes._frankfurt_ranked_ids(
             self.conn, now=self.now + device_probes.FRANKFURT_RANK_TTL_S + 1)
         self.assertEqual(recomputed[0], 250)  # past TTL: the new rank wins
-        # The queue itself follows the same rule: after the TTL the
-        # promoted work moves from the demanded tier (2) to the warm
-        # tier (1).
+        # The queue no longer tiers by popularity rank: work 250 is
+        # zero-active, so it queues in tier 1 regardless of rank.
         rows = {row["link_id"]: row for row in
                 device_probes.pick_frankfurt_candidates(
                     self.conn, config=self._config(),
@@ -545,7 +549,7 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
             self.assertIn("lease_id", item)
             self.assertAlmostEqual(item["expires_at"], self.now + 900,
                                    delta=1)
-        self.assertEqual({item["link_id"] for item in batch}, {2, 3})
+        self.assertEqual({item["link_id"] for item in batch}, {1, 2})
 
     def test_a_frankfurt_leased_link_is_not_reassigned(self):
         first = self._issue(50)
@@ -566,7 +570,7 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
         self.ops_conn.commit()
         batch = self._issue(3)
         self.assertNotIn(2, {item["link_id"] for item in batch})
-        self.assertEqual({item["link_id"] for item in batch}, {3, 4, 5})
+        self.assertEqual({item["link_id"] for item in batch}, {1, 3, 4})
 
     def test_limit_clamps_to_1_to_150(self):
         self.assertEqual(len(self._issue(500)), 150)
@@ -586,7 +590,7 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
         # stale, so the next assign re-picks it. Excluding links with
         # an unfolded report closes the window.
         first = self._issue(2)
-        self.assertEqual({item["link_id"] for item in first}, {2, 3})
+        self.assertEqual({item["link_id"] for item in first}, {1, 2})
         # Simulate the report landing: lease -> 'reported', row folded=0.
         self.ops_conn.execute(
             "UPDATE probe_assignments SET status = 'reported'"
@@ -605,22 +609,132 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
         self.ops_conn.commit()
         second = self._issue(3)
         self.assertNotIn(2, {item["link_id"] for item in second})
-        # Link 3 is still leased, so the batch moves on to 4, 5, 6.
-        self.assertEqual({item["link_id"] for item in second}, {4, 5, 6})
+        # Link 1 is still leased, so the batch moves on to 3, 4, 5.
+        self.assertEqual({item["link_id"] for item in second}, {3, 4, 5})
         # Once the fold marks it folded, the link is assignable again.
-        # (Links 4, 5, 6 were leased by the second batch, so the third
-        # batch is 2, 7, 8.)
+        # (Links 3, 4, 5 were leased by the second batch, so the third
+        # batch is 2, 6, 7.)
         self.ops_conn.execute(
             "UPDATE device_probe_reports SET folded = 1 WHERE link_id = 2")
         self.ops_conn.commit()
         third = self._issue(3)
-        self.assertEqual({item["link_id"] for item in third}, {2, 7, 8})
+        self.assertEqual({item["link_id"] for item in third}, {2, 6, 7})
 
     def test_a_link_without_a_ledger_id_is_never_assigned(self):
         self.conn.execute(
             "DELETE FROM cat_links WHERE ledger_link_id IS NOT NULL")
         self.conn.commit()
         self.assertEqual(self._issue(50), [])
+
+
+class FrankfurtPriorityTests(unittest.TestCase):
+    """Assign priority: zero-working first, parked all-dead, diverse hosts."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = time.time()
+        self.conn = sqlite3.connect(Path(self.tmp.name) / "prio.db")
+        self.addCleanup(self.conn.close)
+        self.conn.execute(
+            "CREATE TABLE cat_works (id INTEGER PRIMARY KEY, work_key TEXT,"
+            " title TEXT, is_18_plus INTEGER NOT NULL DEFAULT 0,"
+            " release_count INTEGER NOT NULL DEFAULT 0, first_seen_at REAL)")
+        self.conn.execute(
+            "CREATE TABLE cat_releases (id INTEGER PRIMARY KEY,"
+            " work_id INTEGER, quality_label TEXT, resolution TEXT)")
+        self.conn.execute(
+            "CREATE TABLE cat_links (id INTEGER PRIMARY KEY,"
+            " ledger_link_id INTEGER, work_id INTEGER, release_id INTEGER,"
+            " url TEXT, final_url TEXT, source_site TEXT,"
+            " last_evidence_at REAL, kind TEXT, state TEXT,"
+            " playability TEXT, rank_score INTEGER, latency_ms INTEGER)")
+        self._link = 0
+
+    def _work(self, work_id, releases=1, first_seen=None):
+        self.conn.execute(
+            "INSERT INTO cat_works VALUES (?, ?, ?, 0, ?, ?)",
+            (work_id, "w:%d" % work_id, "Work %d" % work_id, releases,
+             first_seen))
+
+    def _add(self, work_id, state="unchecked", playability="stream",
+             host="a.example", score=0, evidence=None):
+        self._link += 1
+        self.conn.execute(
+            "INSERT INTO cat_links VALUES (?, ?, ?, NULL, ?, '', 's', ?,"
+            " 'cdn_direct', ?, ?, ?, NULL)",
+            (self._link, 20000 + self._link, work_id,
+             "https://%s/%d" % (host, self._link), evidence, state,
+             playability, score))
+        return self._link
+
+    def _queue(self):
+        self.conn.commit()
+        return device_probes.pick_frankfurt_candidates(
+            self.conn, config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now)
+
+    def test_tier_order_and_most_releases_first(self):
+        self._work(1, releases=5)               # zero-active, fewer
+        self._add(1)
+        self._work(2, releases=50)              # zero-active, most
+        self._add(2)
+        self._work(3, releases=1, first_seen=self.now - 3600)  # new
+        self._add(3, state="active", evidence=self.now - 90000)
+        self._add(3)                            # unproven extra
+        self._work(4, releases=9)               # plays, no download
+        self._add(4, state="active", evidence=self.now - 90000)
+        self._add(4, playability="download")
+        self._work(5, releases=9)               # fully proven, aging
+        self._add(5, state="active", playability="both",
+                  evidence=self.now - 90000)
+        self._work(6, releases=9)               # long tail unchecked
+        self._add(6, state="active", playability="both",
+                  evidence=self.now - 60)
+        tail = self._add(6)
+        rows = self._queue()
+        works = [row["work_id"] for row in rows]
+        self.assertEqual(works[:2], [2, 1])     # most releases first
+        self.assertEqual([row["tier"] for row in rows],
+                         [1, 1, 2, 2, 3, 3, 4, 5])
+        self.assertEqual(rows[-1]["link_id"], tail)
+
+    def test_all_dead_work_is_parked(self):
+        self._work(1, releases=99)
+        self._add(1, state="dead", evidence=self.now - 90000)
+        self._add(1, state="expired", evidence=self.now - 90000)
+        self._work(2, releases=1)
+        live = self._add(2)
+        rows = self._queue()
+        self.assertEqual([row["link_id"] for row in rows], [live])
+
+    def test_best_host_first_inside_a_work(self):
+        self._work(1, releases=3)
+        self._add(1, host="slow.example", score=100)
+        best = self._add(1, host="fast.example", score=900)
+        rows = self._queue()
+        self.assertEqual(rows[0]["link_id"], best)
+
+    def test_batch_is_one_link_per_work_host_first(self):
+        import ops_db
+        self._work(1, releases=3)
+        self._add(1, host="a.example", score=900)
+        self._add(1, host="a.example", score=800)
+        other_host = self._add(1, host="b.example", score=100)
+        self.conn.commit()
+        ops = sqlite3.connect(Path(self.tmp.name) / "ops.db")
+        self.addCleanup(ops.close)
+        ops_db.ensure_ops_schema(ops)
+        batch = device_probes.issue_frankfurt_assignment(
+            self.conn, ops, config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=2)
+        self.assertIn(other_host, {item["link_id"] for item in batch})
+        # Lease uniqueness: a second batch never repeats a held link.
+        batch2 = device_probes.issue_frankfurt_assignment(
+            self.conn, ops, config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=2)
+        self.assertFalse({i["link_id"] for i in batch}
+                         & {i["link_id"] for i in batch2})
 
 
 if __name__ == "__main__":
