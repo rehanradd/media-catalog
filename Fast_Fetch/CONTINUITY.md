@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 464 session files (461 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 465 session files (462 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -81,6 +81,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-10 — rotated out:** the cm7 ingest-gap and mover staging-cleanup entries — verbatim in `checkpoints/20261210-continuity-rotation-recipe-md-ath.md`.
 - **2026-12-11:** Shared-poster v1 guard + phantom-episode reconciliation — full note `checkpoints/20261211-poster-episode-data-3413.md`. Branch `fix/poster-episode-data-3413`.
 - **2026-12-11:** Pack-linked phantom prune + poster-only posts repair — full note `checkpoints/20261211-pack-phantom-poster-repair.md`. Branch `fix/pack-phantom-poster-repair`.
+- **2026-12-11:** Serve gate proven-only, default OFF — `checkpoints/20261211-serve-gate-proven-only.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

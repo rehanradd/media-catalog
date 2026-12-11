@@ -57,6 +57,7 @@ import urllib.parse
 from pathlib import Path
 
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
+import serve_gate  # proven-only serve gate (2026-12-11, default OFF)
 import title_clean  # shared display-title / synopsis / rating cleaning
 
 # ── the vocabulary that must never be public ─────────────────────────────────
@@ -1803,10 +1804,16 @@ def post_visibility_clause(conn, alias: str = "p") -> str:
     directly, so the list, the detail-by-id, the search helpers, the
     rails and the counts cannot drift apart. `conn` is the caller's open
     connection; the check is three `sqlite_master` probes, no table read.
+
+    Serve gate (2026-12-11): while `feature_serve_gate` is on, the
+    proven-only post leg rides along, so v1 search/browse/rails/counts
+    hide unproven titles exactly as v2 does. Flag off (default) the leg
+    is `1 = 1` and this predicate is byte-for-byte the adult rule.
     """
+    gate = serve_gate.post_clause(conn, alias) if conn is not None else "1 = 1"
     if conn is not None and _has_projection(conn):
-        return adult_post_clause(alias)
-    return adult_clause(alias)
+        return f"({adult_post_clause(alias)} AND {gate})"
+    return f"({adult_clause(alias)} AND {gate})"
 
 
 def link_is_adult(source_id: int, db_path) -> bool:

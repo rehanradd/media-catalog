@@ -55,6 +55,7 @@ import panel_feed  # the operator's tuning knobs (candidate_cap)
 import per_url_headers
 import recipe_engine
 import redact
+import serve_gate
 import release_descriptor
 import serve_verify
 import tiers
@@ -315,7 +316,7 @@ def session(db_path):
 
 # ── the one adult rule, and the wire denial of the flag ──────────────────────
 
-def adult_scope(alias: str = "w") -> str:
+def adult_scope(alias: str = "w", conn=None) -> str:
     """The single adult where-clause (§13), shared with every public emitter.
 
     Every query this module writes starts from here. A route that forgot it still
@@ -326,8 +327,16 @@ def adult_scope(alias: str = "w") -> str:
     G1.1: this is `redact.adult_work_clause`, not `redact.adult_clause` — the
     public-visibility predicate for works also excludes the `adult_denylist`
     (public works containing a flagged folded post). See `redact.py`.
+
+    Serve gate (2026-12-11): with `conn`, the proven-only clause rides
+    along (`serve_gate.work_clause`) so listings, rails, counts, sync and
+    play ladders all hide unproven works together while the operator
+    flag is on. Flag off (the default) the clause is `1 = 1`.
     """
-    return redact.adult_work_clause(alias)
+    clause = redact.adult_work_clause(alias)
+    if conn is not None:
+        clause += f" AND {serve_gate.work_clause(conn, alias)}"
+    return clause
 
 
 def deny_flag_keys(obj):
@@ -939,7 +948,7 @@ def public_catalog_counts(conn, state_counts: dict) -> dict:
     counts = {key: value for key, value in (state_counts or {}).items()
               if key not in ("link_states", "last_projection", "open_review_queue",
                              "offsets")}
-    scope = adult_scope("w")
+    scope = adult_scope("w", conn)
     counts["link_states"] = {
         row["state"]: row["n"] for row in conn.execute(
             f"""
@@ -1068,7 +1077,7 @@ def stats_payload(conn) -> dict:
     publishes (§16.9) — so the breakdown is by behaviour instead: state,
     playability, tier, band, language.
     """
-    scope = adult_scope("w")
+    scope = adult_scope("w", conn)
     versions = version_vector(conn)
     counts = {
         "works": conn.execute(
@@ -1264,7 +1273,7 @@ def sync_payload(conn, *, scope: str, since, limit: int, secret: str,
     scope = (scope or "catalog").lower()
     if scope not in ("catalog", "health", "entitlements"):
         return {"__error__": "invalid_params"}
-    where = "" if operator else f" AND {adult_scope('w')}"
+    where = "" if operator else f" AND {adult_scope('w', conn)}"
     items: list[dict] = []
     after = (cur_rev, cur_id)
     if scope == "catalog":
@@ -1372,7 +1381,7 @@ def feed_playlist_rows(conn, *, work_id):
     an IPTV client has no failover logic, so a token that expired between the
     projection and the playlist load is a dead channel rather than a retry.
     """
-    clauses = [adult_scope("w"), "l.ephemeral = 0",
+    clauses = [adult_scope("w", conn), "l.ephemeral = 0",
                "l.playability IN ('stream', 'both')", "l.state = 'active'"]
     params: dict = {"lim": MAX_FEED_ITEMS}
     if work_id is not None:
@@ -1439,7 +1448,7 @@ def link_row(conn, link_id: int, *, operator: bool):
     A row that is not published and a row that does not exist both answer `None`,
     so the caller cannot tell them apart — which is the whole of §13.
     """
-    where = "l.id = :id" if operator else f"l.id = :id AND {adult_scope('w')}"
+    where = "l.id = :id" if operator else f"l.id = :id AND {adult_scope('w', conn)}"
     return conn.execute(
         f"""
         SELECT l.*, w.is_18_plus, w.title AS work_title,
@@ -1462,7 +1471,7 @@ def link_row_by_ledger(conn, ledger_id: int, *, operator: bool):
     twice.
     """
     where = "l.ledger_link_id = :id" if operator else \
-        f"l.ledger_link_id = :id AND {adult_scope('w')}"
+        f"l.ledger_link_id = :id AND {adult_scope('w', conn)}"
     return conn.execute(
         f"""
         SELECT l.*, w.is_18_plus FROM cat_links l
@@ -1952,7 +1961,7 @@ def route_probes_assign(handler, conn, query, *, rid: str, path: str,
             assignments = device_probes.issue_assignment(
                 conn, ops_conn, token_hash=token_hash, config=config,
                 secret=secret, now=now,
-                adult_where="" if operator else adult_scope("w"),
+                adult_where="" if operator else adult_scope("w", conn),
                 limit=requested)
     except ops_db.OpsLockBusy:
         problem(handler, code="unavailable", rid=rid, instance=path,
@@ -3066,7 +3075,7 @@ def _episode_sibling_prints(conn, episode_id, best_release_id, *, operator):
     (`catalog_v2.py`), so the first print of the walk is the projector's
     best and the siblings are the prints it passed over.
     """
-    where = "" if operator else f" AND {adult_scope('w')}"
+    where = "" if operator else f" AND {adult_scope('w', conn)}"
     rows = conn.execute(
         f"""
         SELECT r.id FROM cat_release_episodes re
@@ -3107,7 +3116,7 @@ def _same_coverage_sibling_prints(conn, named_release_id, *, operator):
     print_version DESC, id DESC); the cap leaves room for the named print,
     so at most `_candidate_cap() - 1` siblings come back.
     """
-    where = "" if operator else f" AND {adult_scope('w')}"
+    where = "" if operator else f" AND {adult_scope('w', conn)}"
     named = conn.execute(
         f"""
         SELECT r.id, r.work_id, r.coverage_type,
@@ -4594,7 +4603,7 @@ def _prepare_candidate_prints(conn, *, release_id, work_id, operator,
         # (Google user-content outranks worker links here, the reverse
         # of the play table) — see `host_priority_rank`.
         return _band_order(conn, ids, job="download")
-    where = "" if operator else f" AND {adult_scope('w')}"
+    where = "" if operator else f" AND {adult_scope('w', conn)}"
     row = conn.execute(
         f"SELECT id FROM cat_works w WHERE w.id = ?{where}",
         (int(work_id),)).fetchone()
@@ -5397,7 +5406,7 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
         # filtered by `play_bundle`), but a hidden row reaching *any* branch of a
         # route is the shape that turns into a leak the next time somebody edits the
         # branch — §13 puts the scope on the read, not on the reply.
-        where = "" if operator else f" AND {adult_scope('w')}"
+        where = "" if operator else f" AND {adult_scope('w', conn)}"
         row = conn.execute(
             f"""
             SELECT e.best_release_id FROM cat_episodes e
@@ -5408,7 +5417,7 @@ def route_play(handler, conn, body: dict, *, rid: str, path: str, operator: bool
             candidate_ids = [best] + _episode_sibling_prints(
                 conn, episode_id, best, operator=operator)
     if not candidate_ids and release_id is None and work_id is not None:
-        where = "" if operator else f" AND {adult_scope('w')}"
+        where = "" if operator else f" AND {adult_scope('w', conn)}"
         rows = conn.execute(
             f"""
             SELECT r.id FROM cat_releases r JOIN cat_works w ON w.id = r.work_id
@@ -5764,7 +5773,7 @@ def route_offset(handler, conn, body: dict, raw_episode_id: str, *, rid: str,
         problem(handler, code="invalid_params", rid=rid, instance=path,
                 detail=f"`offset_seconds` must be an integer between 0 and {MAX_OFFSET_SECONDS}.")
         return
-    where = "" if operator else f" AND {adult_scope('w')}"
+    where = "" if operator else f" AND {adult_scope('w', conn)}"
     row = conn.execute(
         f"""
         SELECT e.id, e.number, e.work_id, s.number AS season_number, w.work_key
