@@ -5408,3 +5408,4 @@ Fixes for the two oddities the Revyl test of build 3413 found (Pixel 7, session 
 **Local runs:** none — no local Gradle per the owner order; Android CI workflow 398476977 is the gate. Not merged — merging is the parent's gate call. Device re-test (Revyl: Search -> title -> back -> Home tab; scroll "Most available" across a remote-config poll) still owed. No Paparazzi golden change expected (no composable output changed).
 
 CI follow-up: run 48733600854 FAILED only on the new `SearchExitKeyboardTest` (4,146 tests, 1 failed; lintDebug green) — the merged-semantics finder could not see the PosterCard caption text; the finder now reads the unmerged tree. No production change.
+CI follow-up 2: run 48734989644 FAILED only on `SearchExitKeyboardTest` again (lintDebug green) — the title opened but the field stayed focused: plain `clearFocus()` does not clear a captured focus. Every new dismiss call now uses `clearFocus(force = true)`.

@@ -652,7 +652,7 @@ fun RaddStreamNavGraph(
                                 // same-tab tap a harmless no-op at the
                                 // controller level.
                                 if (navController.currentDestination?.route != item.route) {
-                                    focusManager.clearFocus()
+                                    focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
                                     navController.navigate(item.navigateRoute) {
                                         popUpTo(Screen.Home.route) {

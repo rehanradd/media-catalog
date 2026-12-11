@@ -395,7 +395,10 @@ fun SearchScreen(
         // (see SearchContent's wrappers), or the IME returns over the
         // bottom nav when the viewer comes back.
         viewModel.openPostEvents.collect { post ->
-            focusManager.clearFocus()
+            // force: a plain clearFocus() leaves a captured focus
+            // (text field + IME) in place — CI 48734989644 proved the
+            // field stayed focused after the tap that opened a title.
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
             onPostClick(post)
         }
@@ -418,7 +421,7 @@ fun SearchScreen(
             ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             ?.firstOrNull()?.trim().orEmpty()
         if (heard.isNotBlank()) {
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
             viewModel.onQueryChanged(heard)
             viewModel.submitCurrentQuery()
@@ -549,7 +552,7 @@ fun SearchScreen(
                         onPlay = {
                             // Revyl 3413: leaving for the player
                             // dismisses the keyboard too.
-                            focusManager.clearFocus()
+                            focusManager.clearFocus(force = true)
                             keyboardController?.hide()
                             onPlayDirectUrl(pasted.url, pasted.title)
                         },
@@ -2460,7 +2463,10 @@ internal fun SearchContent(
     // deliberately does not, so typing is never interrupted.
     val keyboardController = LocalSoftwareKeyboardController.current
     val dismissKeyboard: () -> Unit = {
-        focusManager.clearFocus()
+        // force: plain clearFocus() leaves a captured focus (text
+        // field + IME) in place — CI 48734989644 proved the field
+        // stayed focused after the tap that opened a title.
+        focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }
     val openPost: (Post) -> Unit = { post ->
