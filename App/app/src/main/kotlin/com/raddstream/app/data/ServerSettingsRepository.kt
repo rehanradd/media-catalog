@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -53,6 +54,21 @@ import kotlinx.coroutines.launch
 // ServerSettingsCorruptionTest can pin it: the test builds a fresh
 // DataStore over a corrupted scratch file with exactly this handler.
 internal val settingsCorruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+
+/**
+ * One boolean preference as a flow that emits only on a real change.
+ * DataStore re-emits the whole map on every edit — including edits to
+ * unrelated keys — so a plain `map` reports the same value again and
+ * again, and any collector that rebuilds work per emission (the Browse
+ * and Search Pagers ride [ServerSettingsRepository.kidsModeActive])
+ * rebuilds it for nothing. Internal so a test can pin the suppression
+ * without the process-wide settings store.
+ */
+internal fun Flow<Preferences>.distinctBoolean(
+    key: Preferences.Key<Boolean>,
+    default: Boolean,
+): Flow<Boolean> = map { preferences -> preferences[key] ?: default }
+    .distinctUntilChanged()
 
 private val Context.serverSettingsDataStore by preferencesDataStore(
     name = "radd_stream_settings",
@@ -1268,9 +1284,17 @@ class ServerSettingsRepository @Inject constructor(
      * The mode survives a restart by design (a lock that drops on reboot
      * is a suggestion), and only the PIN turns it off.
      */
-    val kidsModeActive: Flow<Boolean> = dataStore.data.map { preferences ->
-        preferences[KIDS_MODE_ACTIVE_KEY] ?: false
-    }
+    // Revyl 3413: distinct — DataStore re-emits the whole preferences
+    // map on EVERY edit, and RemoteConfigWatcher writes flags/theme/
+    // disclaimer/cap on each 5-minute poll (plus once at startup), so
+    // without this the flag "changed" to the same value several times
+    // per poll. Every collector paid for it: Browse/Search rebuild
+    // their Pager from page 1 on each emission (the "Most available"
+    // grid visibly reloaded, skeletons and a new order, mid-scroll),
+    // and Home/Detail/Player re-ran their kids-mode reactions. Only a
+    // real flip may emit now.
+    val kidsModeActive: Flow<Boolean> =
+        dataStore.data.distinctBoolean(KIDS_MODE_ACTIVE_KEY, default = false)
 
     /** Set a new PIN (minting a fresh salt), replacing any PIN before it. */
     suspend fun saveKidsLockPin(pin: String) {

@@ -1,0 +1,98 @@
+package com.raddstream.app.ui.screens
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.paging.PagingData
+import androidx.paging.compose.collectAsLazyPagingItems
+import com.raddstream.app.network.models.Post
+import com.raddstream.app.ui.theme.RaddStreamTheme
+import com.raddstream.app.viewmodel.SearchUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * Revyl 3413: after Peaky Blinders -> back to Search, a white
+ * keyboard/inset bar covered the bottom-nav labels and Home taps did
+ * not leave Search, while taps above the bar worked. Cause: opening a
+ * title from Search neither hid the keyboard nor cleared the search
+ * field's focus, so the field kept focus under Detail and the IME
+ * came back over the bottom bar on return — the taps landed on the
+ * keyboard window, not the tabs.
+ *
+ * This pins the exit half of the fix: tapping a title in Search
+ * content clears focus (the field above the content is the search
+ * field's stand-in here) before the title opens. The hide() call
+ * rides the same wrapper; focus is what a JVM test can observe, and
+ * a cleared focus is what stops the IME resurrecting on return.
+ */
+@RunWith(RobolectricTestRunner::class)
+class SearchExitKeyboardTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun openingATitleClearsSearchFocus() {
+        var clicked: Post? = null
+        val pagingDataFlow = MutableStateFlow(PagingData.empty<Post>())
+        compose.setContent {
+            RaddStreamTheme {
+                Column {
+                    var query by remember { mutableStateOf("peaky") }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.testTag("searchFieldStandIn"),
+                    )
+                    val pagingItems = pagingDataFlow.collectAsLazyPagingItems()
+                    SearchContent(
+                        state = SearchUiState(
+                            trending = listOf(
+                                Post(
+                                    id = 7,
+                                    title = "Peaky Blinders",
+                                    cleanTitle = "Peaky Blinders",
+                                    year = 2013,
+                                    contentType = "series",
+                                    posterUrl = null,
+                                ),
+                            ),
+                        ),
+                        pagingItems = pagingItems,
+                        groups = emptyList(),
+                        onRunQuery = {},
+                        onRemoveRecent = {},
+                        onResetFilters = {},
+                        onQueryChanged = {},
+                        onShowCloseMatches = {},
+                        onShowExactOnly = {},
+                        onRunSuggestion = {},
+                        onPostClick = { clicked = it },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("searchFieldStandIn").performClick().assertIsFocused()
+        compose.onNodeWithText("Peaky Blinders").performClick()
+
+        assertEquals(7, clicked?.id)
+        compose.onNodeWithTag("searchFieldStandIn").assertIsNotFocused()
+    }
+}
