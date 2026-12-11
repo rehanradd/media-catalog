@@ -1,17 +1,14 @@
 package com.raddstream.app.ui.screens
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.paging.PagingData
@@ -36,8 +33,7 @@ import org.robolectric.RobolectricTestRunner
  * keyboard window, not the tabs.
  *
  * This pins the exit half of the fix: tapping a title in Search
- * content clears focus (the field above the content is the search
- * field's stand-in here) before the title opens. The hide() call
+ * content clears the real search field's focus before the title opens. The hide() call
  * rides the same wrapper; focus is what a JVM test can observe, and
  * a cleared focus is what stops the IME resurrecting on return.
  */
@@ -55,10 +51,15 @@ class SearchExitKeyboardTest {
             RaddStreamTheme {
                 Column {
                     var query by remember { mutableStateOf("peaky") }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.testTag("searchFieldStandIn"),
+                    // The real field, not a stand-in: a deprecated
+                    // BasicTextField kept reporting Focused after
+                    // clearFocus(force = true) under Robolectric
+                    // (CI 48736451999), which is not the production
+                    // field's behaviour to pin.
+                    SearchField(
+                        query = query,
+                        onQueryChanged = { query = it },
+                        onSubmit = {},
                     )
                     val pagingItems = pagingDataFlow.collectAsLazyPagingItems()
                     SearchContent(
@@ -89,12 +90,13 @@ class SearchExitKeyboardTest {
             }
         }
 
-        compose.onNodeWithTag("searchFieldStandIn").performClick().assertIsFocused()
+        compose.onNodeWithContentDescription("Search titles or people").performClick().assertIsFocused()
         // PosterCard merges its semantics, so the caption text lives only
         // in the unmerged tree (CI 48733600854: merged finder found none).
         compose.onNodeWithText("Peaky Blinders", useUnmergedTree = true).performClick()
 
         assertEquals(7, clicked?.id)
-        compose.onNodeWithTag("searchFieldStandIn").assertIsNotFocused()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Search titles or people").assertIsNotFocused()
     }
 }
