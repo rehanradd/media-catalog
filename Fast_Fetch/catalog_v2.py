@@ -697,6 +697,10 @@ CREATE INDEX IF NOT EXISTS idx_cat_works_source_rev ON cat_works(source_rev);
 CREATE INDEX IF NOT EXISTS idx_cat_releases_work ON cat_releases(work_id, quality_score DESC);
 CREATE INDEX IF NOT EXISTS idx_cat_links_release ON cat_links(release_id, rank_score DESC);
 CREATE INDEX IF NOT EXISTS idx_cat_links_state ON cat_links(state, playability);
+-- Blitz assign tier 4 (aging verified-active recheck) seeks
+-- state='active' AND last_evidence_at < cutoff, oldest first.
+CREATE INDEX IF NOT EXISTS idx_cat_links_state_evidence
+    ON cat_links(state, last_evidence_at);
 -- v2-listing two-step (2026-11-10): the grid's three live-link COUNTs and the
 -- `available` facet's EXISTS all filter `cat_links` by work_id, and no index
 -- led with it — each COUNT was a full scan (or a bad state-index walk: one
