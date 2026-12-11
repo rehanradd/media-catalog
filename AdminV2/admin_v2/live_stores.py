@@ -151,12 +151,15 @@ V1_ONLY_LIVE_FIELDS = [
     "probe_enabled", "probe_frequency", "probe_batch_size",
     "probe_daily_cap", "probe_assign_policy", "probe_assign_target",
     "probe_min_recheck_interval",
+    # Serve gate (2026-12-11): proven-only serving flag, v1-only by
+    # the same decision — flipped at the v4 publish gate, no v2 writer.
+    "feature_serve_gate",
 ]
 
 # Every field on the live app_remote_config row (19 v2-writable + 4
-# release-owned + 29 v1-only = 52). The startup migration adds all of
-# them (the v1 read path SELECTs all 52); the coverage test pins the
-# 52 against admin_panel.MONETIZATION_FIELDS.
+# release-owned + 30 v1-only = 53). The startup migration adds all of
+# them (the v1 read path SELECTs all 53); the coverage test pins the
+# 53 against admin_panel.MONETIZATION_FIELDS.
 ALL_LIVE_REMOTE_CONFIG_FIELDS = (REMOTE_CONFIG_FIELDS
                                  + RELEASE_OWNED_LIVE_FIELDS
                                  + V1_ONLY_LIVE_FIELDS)
@@ -171,7 +174,7 @@ V2_ONLY_SNAPSHOT_FIELDS = [
 REMOTE_CONFIG_SECRETS = ("shrinkme_api_token", "droplink_api_token")
 
 # Columns stored as INTEGER (everything else in the live-row field
-# sets is TEXT). Covers all 52 live-row fields: the startup migration
+# sets is TEXT). Covers all 53 live-row fields: the startup migration
 # adds every live-row column, and the TEXT v1-only fields are streak_tz
 # plus the three device-prober text keys (probe_frequency,
 # probe_assign_policy, probe_assign_target).
@@ -221,7 +224,7 @@ _LIVE_COLUMN_DEFAULTS = {
 _REMOTE_CONFIG_INT_FIELDS = frozenset({
     "vip_monthly_pkr", "vip_yearly_pkr", "maintenance_mode",
     "feature_downloads", "feature_pure_cinema", "feature_chromecast",
-    "feature_quality_gate", "coins_enabled",
+    "feature_quality_gate", "coins_enabled", "feature_serve_gate",
     "ads_enabled", "clean_ads_only",
     "apk_update_size_bytes", "apk_update_version_code",
     "feature_link_shorteners",
@@ -312,12 +315,12 @@ def _has_table(conn, name):
 def ensure_live_remote_config_columns(catalog_path):
     """Startup migration for the live app_remote_config row (PNL-01 D7).
 
-    Adds every column in ALL_LIVE_REMOTE_CONFIG_FIELDS (all 52 live-row
+    Adds every column in ALL_LIVE_REMOTE_CONFIG_FIELDS (all 53 live-row
     fields — the 19 v2-writable plus the 4 release-owned plus the 29
     v1-only) plus config_version
     that the catalog predates, idempotently. The v1-only columns must
     be here too: the v1 read path (`admin_panel.remote_config`) SELECTs
-    all 52, so a catalog that only ever saw the v2 migration would
+    all 53, so a catalog that only ever saw the v2 migration would
     answer settings_unavailable on every poll. Runs at panel startup —
     Service construction calls it when a live catalog is wired — never
     in the request path, so a publish never takes an exclusive schema

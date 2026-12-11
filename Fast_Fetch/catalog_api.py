@@ -61,6 +61,7 @@ import mood_search
 import per_url_headers
 import redact
 import release_descriptor
+import serve_gate
 import subtitle_tracks
 import tiers
 import title_clean
@@ -340,6 +341,13 @@ def _adult_clause(alias: str) -> str:
     != work ids); see `redact.adult_work_clause`.
     """
     return redact.adult_work_clause(alias)
+
+
+def _serve_gate_clause(conn, alias: str = "w", *, include_adult: bool = False) -> str:
+    """Proven-only serve gate (2026-12-11): `w.proven = 1` while the
+    operator flag is on, inert (`1 = 1`) while it is off — the default.
+    ANDed beside `_adult_clause`, never a replacement for it."""
+    return serve_gate.work_clause(conn, alias, include_adult=include_adult)
 
 
 def is_denylisted(conn, work_id: int) -> bool:
@@ -1826,6 +1834,7 @@ def _run_listing_guarded(conn, *, sort, order, limit, include_adult, cursor,
     exactly as before. The total is capped for a search (see below).
     """
     clauses = ["1 = 1"] if include_adult else [_adult_clause("w")]
+    clauses.append(_serve_gate_clause(conn, "w", include_adult=include_adult))
     clauses.extend(facet_clauses)
     params = dict(facet_params)
     expr = _sort_expr(sort)
@@ -2282,6 +2291,7 @@ def suggest(conn, *, q, limit=10, include_adult=False) -> dict:
                 "note": "suggest requires at least 2 characters"}
     limit = _clamp_limit(limit, default=10, ceiling=20)
     where = "w.title IS NOT NULL" if include_adult else f"{_adult_clause('w')}"
+    where += f" AND {_serve_gate_clause(conn, 'w', include_adult=include_adult)}"
 
     def _prefix_rows_scan(norm):
         # The full-table scan: the fallback when the FTS index is absent
@@ -3010,6 +3020,8 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
     if not include_adult and (int(work.get("is_18_plus") or 0)
                               or is_denylisted(conn, wid)):
         return _not_found(_NOT_FOUND_WORK)
+    if not serve_gate.work_is_shown(conn, wid, include_adult=include_adult):
+        return _not_found(_NOT_FOUND_WORK)
 
     release_rows = conn.execute(
         "SELECT * FROM cat_releases WHERE work_id = ?"
@@ -3444,6 +3456,9 @@ def episode_detail(conn, *, episode_id, include_adult=False) -> dict:
     if row is None or (not include_adult and ((row["is_18_plus"] or 0)
                                                or is_denylisted(conn, row["work_id"]))):
         return _not_found("Episode not found")
+    if not serve_gate.work_is_shown(conn, row["work_id"],
+                                     include_adult=include_adult):
+        return _not_found("Episode not found")
     episode = _as_dict(row)
     work = {"id": episode["work_id"], "work_key": episode["work_key"],
             "title": episode["work_title"], "work_type": episode["work_type"]}
@@ -3593,6 +3608,11 @@ def release_detail(conn, *, release_id, include_adult=False) -> dict:
         """, (rid,)).fetchone()
     if row is None or (not include_adult and ((row["is_18_plus"] or 0)
                                                or is_denylisted(conn, row["work_id"]))):
+        return _not_found(_NOT_FOUND_RELEASE)
+    # Serve gate: play_bundle/prepare flow through here, so an unproven
+    # work's prints answer the same not_found as a missing print.
+    if not serve_gate.work_is_shown(conn, row["work_id"],
+                                     include_adult=include_adult):
         return _not_found(_NOT_FOUND_RELEASE)
     release = _as_dict(row)
     links_by_release = _ordered_links(conn, [release["id"]])
@@ -4324,7 +4344,7 @@ def catalog_state(conn) -> dict:
     the listings — otherwise the totals would advertise hidden rows.
     """
     _require_row_factory(conn)
-    adult_sql = _adult_clause("w")
+    adult_sql = f"{_adult_clause('w')} AND {_serve_gate_clause(conn, 'w')}"
     rev_row = conn.execute("SELECT COALESCE(MAX(source_rev), 0) AS v FROM cat_works").fetchone()
     works = conn.execute(
         f"SELECT COUNT(*) AS n FROM cat_works w WHERE {adult_sql}").fetchone()["n"]

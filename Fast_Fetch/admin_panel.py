@@ -1705,7 +1705,7 @@ SETTINGS_UNAVAILABLE = "the settings row is unavailable"
 _V1_READ_ONLY_FLAGS = frozenset({
     "maintenance_mode", "feature_pure_cinema", "feature_chromecast",
     "feature_downloads", "feature_quality_gate", "coins_enabled",
-    "ads_enabled",
+    "ads_enabled", "feature_serve_gate",
 })
 
 _TEXT = "text"
@@ -1813,6 +1813,11 @@ MONETIZATION_FIELDS = (
     # `_ensure_monetization` only adds a missing row, so an existing
     # deployment keeps whatever its operator set.
     ("feature_quality_gate", "Charge VIP for 1080p/4K", _FLAG, 0),
+    # Serve gate (2026-12-11, owner perfection order): OFF by default.
+    # When ON, only proven titles are shown (verified working
+    # play+download path + core metadata; see serve_gate.py). Flipped
+    # by the operator at the v4 publish gate, never by a deploy.
+    ("feature_serve_gate", "Serve gate: proven titles only", _FLAG, 0),
     # Coins master switch (2026-11-17, coins removal): OFF by default, like
     # the gate. When 0, the account routes grant nothing and spend nothing —
     # `accounts_api` refuses every mint/spend route with 403 and the

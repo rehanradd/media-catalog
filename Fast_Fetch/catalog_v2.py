@@ -345,6 +345,13 @@ CREATE TABLE IF NOT EXISTS cat_works (
     best_quality_score INTEGER NOT NULL DEFAULT 0,
     available_stream INTEGER NOT NULL DEFAULT 0,
     available_download INTEGER NOT NULL DEFAULT 0,
+    -- Serve gate (2026-12-11, owner perfection order): 1 only when the
+    -- work is proven — core metadata present (title/year/guard-clean
+    -- poster) AND >= 1 verified-active link with a real play+download
+    -- path on a non-suspect print. Maintained by serve_gate.refresh_proven
+    -- (projection finalize + link-state sync); read by the serve clause
+    -- only while app_remote_config.feature_serve_gate = 1 (default OFF).
+    proven INTEGER NOT NULL DEFAULT 0,
     identity_suspect INTEGER NOT NULL DEFAULT 0,
     entitlement_model TEXT NOT NULL DEFAULT 'free',
     first_seen_at REAL,
@@ -946,6 +953,17 @@ def _migrate_projection_columns(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cat_works_safety"
                      " ON cat_works(id, is_18_plus, has_flagged_source,"
                      " safety_change_id)")
+    # Serve gate (2026-12-11): `proven` + its partial index live HERE, not
+    # in DDL — DDL runs before these ALTERs, so an index over the column
+    # would fail on a database built before it existed (same reason as
+    # idx_cat_works_safety above). The partial index holds only proven
+    # works, so a gated browse/search seeks the shown set directly.
+    if _has_table(conn, "cat_works") and "proven" not in _columns(conn, "cat_works"):
+        conn.execute("ALTER TABLE cat_works ADD COLUMN proven"
+                     " INTEGER NOT NULL DEFAULT 0")
+    if _has_table(conn, "cat_works") and "proven" in _columns(conn, "cat_works"):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cat_works_proven"
+                     " ON cat_works(id) WHERE proven = 1")
 
 
 #: Multimovies work-metadata scalars (2026-12-10, D3 audit), in the order
@@ -3106,6 +3124,18 @@ def _finalize(conn, works, work_ids, now, counters) -> None:
     )
     _reapply_entitlement_rules(conn, now)
     _stage(conn, "work roll-ups and entitlements")
+    # Serve gate (2026-12-11): materialise `proven` now that links,
+    # suspect flags and posters are final. One grouped pass at projection
+    # time; link-state sync keeps it fresh between projections. A failure
+    # here must not fail the projection — the gate is OFF by default and
+    # the column simply stays at its previous values.
+    try:
+        import serve_gate
+
+        _stage(conn, "serve-gate proven: %d works" % (
+            serve_gate.refresh_proven(conn),))
+    except Exception as ex:      # noqa: BLE001 — gate is opt-in, not a gate
+        _progress(f"serve-gate proven refresh skipped: {ex}")
     # Re-apply the durable offset ledger onto the freshly built episode links.
     conn.execute(
         """

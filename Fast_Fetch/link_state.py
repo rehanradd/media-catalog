@@ -1044,6 +1044,20 @@ def _sync_updates(conn, updates: list, *, evidence: bool = True) -> None:
         marks = ",".join(str(int(value)) for value in touched)
         conn.execute(f"UPDATE cat_links SET rank_score = {RANK_SCORE_EXPR}"
                      f" WHERE id IN ({marks})")
+        # Serve gate (2026-12-11): a fresh verdict can prove (or un-prove)
+        # its work. Refresh just the touched works so a title appears the
+        # moment its first link is proven — no re-projection needed. The
+        # gate is OFF by default; this only maintains the column.
+        try:
+            try:
+                import serve_gate
+            except ImportError:  # pragma: no cover - package fallback
+                from Fast_Fetch import serve_gate  # type: ignore
+            work_ids = [row[0] for row in conn.execute(
+                f"SELECT DISTINCT work_id FROM cat_links WHERE id IN ({marks})")]
+            serve_gate.refresh_proven(conn, work_ids)
+        except Exception:      # noqa: BLE001 — verdicts already landed
+            pass
 
 
 def state_for(status: str) -> str:
