@@ -319,4 +319,43 @@ class SilentFailoverTest {
         )
         assertFalse(isRateLimitedError(timeout))
     }
+
+    @Test
+    fun `isUpstreamRateLimitedError rejects a message-only 429`() {
+        // Inception (11 Dec 2026, build 3395): a bare "Response code:
+        // 429" with no exception to inspect cannot prove the 429 is
+        // upstream — it stays our bucket (fail safe, Batch C), never an
+        // upstream hop. Only the cause chain can prove upstream.
+        val error = androidx.media3.common.PlaybackException(
+            "Response code: 429", null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        )
+        assertFalse(isUpstreamRateLimitedError(error))
+        assertTrue(isRateLimitedError(error))
+    }
+
+    @Test
+    fun `an upstream 429 hops at once and says the copy is gone, not slow down`() {
+        // Inception (11 Dec 2026, build 3395): a 429 from the file's own
+        // host (no Retry-After) is a dead handle, so the machine hops to
+        // the runner-up at once — never RetrySame, never the
+        // RATE_LIMITED pause — and the failover trail must say the copy
+        // is gone, not that the server asked us to slow down (that
+        // wording belongs to OUR bucket's 429, which hands off).
+        val subject = machine(
+            rung(1, "h-a", backups = listOf("b-a1")),
+            rung(2, "h-b"),
+        )
+        assertEquals(0, subject.selectInitial())
+        val decision = subject.onFailure(
+            "ERROR_CODE_IO_BAD_HTTP_STATUS Response code: 429",
+            isDeadHandle = true,
+        )
+        decision as FailoverDecision.AdvanceBackup
+        assertEquals("b-a1", decision.streamId)
+        assertEquals(
+            "This copy is no longer on the server.",
+            subject.log.last().reason,
+        )
+    }
 }

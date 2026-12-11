@@ -2047,8 +2047,13 @@ class PlaybackService : MediaSessionService() {
             val gateRefusal = isGateRefusalError(error)
             // Session 158 (S5): a dead handle (404/403/410 from our own
             // redirector) is not a blip — the failover machine must hop,
-            // never retry the same address.
-            val deadHandle = isDeadHandleError(error)
+            // never retry the same address. An upstream 429 joins it
+            // (Inception, 11 Dec 2026, build 3395): a 429 with no
+            // Retry-After is the file's own host refusing after our 302,
+            // not our play bucket, so the move is a hop to another copy,
+            // never a pause — and the mid-playback report then files it
+            // as a dead handle, so the server demotes the link.
+            val deadHandle = isDeadHandleError(error) || isUpstreamRateLimitedError(error)
             // 9 Dec 2026 (re-mint, G2): a 403/410 on a handle that already
             // played is an expired mint, not a dead handle — the mint's
             // window closed under playback, and the machine re-presses the
@@ -2060,9 +2065,12 @@ class PlaybackService : MediaSessionService() {
             // dead, whenever it answers.
             val expiredMidPlay = !beforeFirstFrame && isExpiredHandleError(error) &&
                 !lastLoadedWasLocalCopy
-            // Batch C (2026-11-14, 429-storm audit): a 429 from our own
-            // redirector means the per-IP play bucket is full — the machine
-            // must pause, never hop or retry into the same refused bucket.
+            // Batch C (2026-11-14, 429-storm audit), refined 11 Dec 2026
+            // (Inception): a 429 from our own redirector — Retry-After
+            // present, see isRateLimitedError — means the per-IP play
+            // bucket is full, and the machine must pause, never hop or
+            // retry into the same refused bucket. A 429 without
+            // Retry-After is upstream and never reaches this flag.
             val rateLimited = isRateLimitedError(error)
             if (gateRefusal) {
                 // Salaar (2026-11-12): the gate refused the rung now opening, and
