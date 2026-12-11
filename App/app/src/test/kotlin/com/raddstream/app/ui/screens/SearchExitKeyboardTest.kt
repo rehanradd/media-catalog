@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -51,15 +54,20 @@ class SearchExitKeyboardTest {
             RaddStreamTheme {
                 Column {
                     var query by remember { mutableStateOf("peaky") }
-                    // The real field, not a stand-in: a deprecated
-                    // BasicTextField kept reporting Focused after
-                    // clearFocus(force = true) under Robolectric
-                    // (CI 48736451999), which is not the production
-                    // field's behaviour to pin.
+                    // The real field with its requester, wired the way
+                    // SearchScreen wires it: the exit callback dismisses
+                    // through dismissSearchKeyboard (freeFocus on this
+                    // requester) before the title opens. A plain
+                    // clearFocus(force = true) from the content left
+                    // the field reporting Focused (CI 48737624178).
+                    val focusRequester = remember { FocusRequester() }
+                    val focusManager = LocalFocusManager.current
+                    val keyboardController = LocalSoftwareKeyboardController.current
                     SearchField(
                         query = query,
                         onQueryChanged = { query = it },
                         onSubmit = {},
+                        focusRequester = focusRequester,
                     )
                     val pagingItems = pagingDataFlow.collectAsLazyPagingItems()
                     SearchContent(
@@ -84,7 +92,10 @@ class SearchExitKeyboardTest {
                         onShowCloseMatches = {},
                         onShowExactOnly = {},
                         onRunSuggestion = {},
-                        onPostClick = { clicked = it },
+                        onPostClick = { post ->
+                            dismissSearchKeyboard(focusManager, keyboardController, focusRequester)
+                            clicked = post
+                        },
                     )
                 }
             }
