@@ -111,6 +111,7 @@ const val RATE_LIMITED_HTTP_STATUS: Int = 429
  * re-presses the same refused bucket. The only honest move for OURS
  * is to stop pressing and hand the viewer the choice.
  */
+@UnstableApi
 internal fun isRateLimitedError(error: PlaybackException): Boolean {
     var cause: Throwable? = error.cause
     while (cause != null) {
@@ -139,6 +140,7 @@ internal fun isRateLimitedError(error: PlaybackException): Boolean {
  * (no chain) is NOT upstream: with nothing to inspect, fail safe
  * toward our bucket (see [isRateLimitedError]).
  */
+@UnstableApi
 internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
     var cause: Throwable? = error.cause
     while (cause != null) {
@@ -153,7 +155,7 @@ internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
 }
 
 /** True when this response carries a `Retry-After` header (any casing). */
-@OptIn(UnstableApi::class)
+@UnstableApi
 private fun hasRetryAfterHeader(
     cause: HttpDataSource.InvalidResponseCodeException,
 ): Boolean = cause.headerFields.any { (name, _) ->
