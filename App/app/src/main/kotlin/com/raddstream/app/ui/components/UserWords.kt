@@ -434,15 +434,22 @@ object UserWords {
             val existingIndex = (if (key.isNotBlank()) keptIndexByKey[key] else null)
                 ?: (if (key2.isNotBlank()) keptIndexByKey[key2] else null)
             // A row is new only when NEITHER key was seen before — from
-            // this rail or an earlier one. Both adds must run (no
-            // short-circuit): a dropped twin still records its fresh key,
-            // so a third twin under the same ref drops too.
-            val keyFresh = key.isBlank() || next.add(key)
-            val key2Fresh = key2.isBlank() || next.add(key2)
-            if (existingIndex == null && keyFresh && key2Fresh) {
+            // this rail or an earlier one. The freshness check must read
+            // BEFORE adding: when the two keys are the same string (a
+            // ref-less row, where workKey already falls through to
+            // title + year), `next.add(key)` then `next.add(key2)` returns
+            // false the second time and the row wrongly drops (CI run
+            // 48715038981: every ref-less rail emptied after its first
+            // tile). Both keys are still recorded even for a dropped
+            // twin, so a third twin under the same ref drops too.
+            val keySeen = key.isNotBlank() && key in next
+            val key2Seen = key2.isNotBlank() && key2 != key && key2 in next
+            if (key.isNotBlank()) next.add(key)
+            if (key2.isNotBlank()) next.add(key2)
+            if (existingIndex == null && !keySeen && !key2Seen) {
                 val idx = kept.size
                 if (key.isNotBlank()) keptIndexByKey[key] = idx
-                if (key2.isNotBlank()) keptIndexByKey[key2] = idx
+                if (key2.isNotBlank() && key2 != key) keptIndexByKey[key2] = idx
                 kept.add(item)
             } else if (existingIndex != null && prefer != null) {
                 kept[existingIndex] = prefer(kept[existingIndex], item)
