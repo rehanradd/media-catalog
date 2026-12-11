@@ -5733,6 +5733,16 @@ fun formatRuntimeMinutes(minutes: Int?): String? {
 /**
  * Filters related titles so the currently viewed work (matched by id, workRef,
  * or normalized title+year) and duplicate works never repeat in the Similar rail.
+ *
+ * Revyl 3395 (f8): the server files one TMDB poster path on several
+ * unrelated works (Inception, The Marvels, Captain Marvel, Monster Island
+ * and America Is Sinking all carry
+ * .../t/p/original/7ULXMNvmZSi13zN3EZjz8wbER9B.jpg), so a rail of
+ * different titles can still paint the same poster three times — which
+ * reads as a duplicate bug. A rail keeps one card per poster image too:
+ * a candidate whose poster was already kept is dropped, whatever its
+ * title. A blank poster URL tracks nothing (a missing poster is not a
+ * duplicate).
  */
 internal fun filterSimilarTitles(candidates: List<Post>, current: PostDetail): List<Post> {
     val selfTitle = current.cleanTitle?.takeIf { it.isNotBlank() } ?: current.title
@@ -5743,6 +5753,7 @@ internal fun filterSimilarTitles(candidates: List<Post>, current: PostDetail): L
     val selfKey = UserWords.workKey(current.workRef, selfTitle, current.year)
     val selfTitleKey = UserWords.workKey(null, selfTitle, current.year)
     val seen = mutableSetOf(selfKey, selfTitleKey)
+    val seenPosters = mutableSetOf<String>()
     val out = ArrayList<Post>(candidates.size)
     for (post in candidates) {
         if (current.id > 0 && post.id == current.id) continue
@@ -5750,9 +5761,24 @@ internal fun filterSimilarTitles(candidates: List<Post>, current: PostDetail): L
         val key = UserWords.workKey(post.workRef, post.displayTitle, post.year)
         val titleKey = UserWords.workKey(null, post.displayTitle, post.year)
         if (key in seen || titleKey in seen) continue
+        val posterKey = posterIdentity(post.posterUrl)
+        if (posterKey != null && !seenPosters.add(posterKey)) continue
         seen.add(key)
         seen.add(titleKey)
         out.add(post)
     }
     return out
+}
+
+/**
+ * The visual identity of a poster URL for rail dedupe: the URL lowercased
+ * with a TMDB size segment collapsed, so one image filed at two sizes
+ * (`/t/p/w342/x.jpg` vs `/t/p/original/x.jpg`) still reads as one
+ * poster. Other hosts keep their full URL — only the TMDB size segment
+ * is normalized, so two different images never share a key. Null for a
+ * blank URL (a missing poster is not a duplicate).
+ */
+internal fun posterIdentity(url: String?): String? {
+    val trimmed = url?.trim()?.takeIf { it.isNotBlank() }?.lowercase() ?: return null
+    return trimmed.replace(Regex("/t/p/[^/]+/"), "/t/p/")
 }

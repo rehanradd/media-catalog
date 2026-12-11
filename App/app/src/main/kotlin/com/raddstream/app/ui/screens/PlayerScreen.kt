@@ -416,10 +416,21 @@ private fun PlayerScreenContent(
     // after ~2 s — so toggling fullscreen off looked like nothing
     // happened in landscape. The behaviour is per state now: transient
     // while immersive, default while normal, so off stays off.
-    LaunchedEffect(state.fullscreen, state.startPhase) {
+    // Revyl 3395 (f9): the first frame DID land, so immersive fired —
+    // and then the video stalled, and the give-up card appeared UNDER
+    // the still-visible system hint ("Viewing full screen"), which
+    // covered Retry — "Got it" taps did not dismiss it. The app cannot
+    // dismiss the system hint or draw above it, so a blocking card
+    // exits immersive first: showing the system bars clears the hint
+    // and the card is tappable. Immersive re-engages when the card
+    // leaves (retry resumes, or keep-waiting dismisses it) and the
+    // first frame is in.
+    val blockingCardVisible = state.giveUp != null || state.deadlineGiveUp ||
+        state.connectionError != null || state.isOffline
+    LaunchedEffect(state.fullscreen, state.startPhase, blockingCardVisible) {
         val window = activity?.window ?: return@LaunchedEffect
         val insets = WindowInsetsControllerCompat(window, window.decorView)
-        if (state.fullscreen && state.startPhase == StartPhase.NONE) {
+        if (state.fullscreen && state.startPhase == StartPhase.NONE && !blockingCardVisible) {
             insets.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             insets.hide(WindowInsetsCompat.Type.systemBars())
