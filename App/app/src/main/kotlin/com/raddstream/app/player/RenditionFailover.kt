@@ -86,29 +86,76 @@ internal fun isExpiredHandleError(error: PlaybackException): Boolean {
 const val RATE_LIMITED_HTTP_STATUS: Int = 429
 
 /**
- * Batch C (2026-11-14, 429-storm audit): did this player error come from OUR
- * redirector answering 429 — the per-IP play bucket (30/min) is full — rather
- * than from a copy that merely failed? The same two signals Media3 1.3.1
- * carries for the gate refusal (see [isGateRefusalError]): the message of
- * [HttpDataSource.InvalidResponseCodeException] is exactly
- * "Response code: 429", and the cause chain holds the exception itself. A
- * 429 is NOT a dead handle and NOT a gate refusal: the bucket is per IP,
- * not per rung, so hopping to a runner-up or stepping down a rank only
- * re-presses the same refused bucket. The only honest move is to stop
- * pressing and hand the viewer the choice.
+ * Batch C (2026-11-14, 429-storm audit), refined 11 Dec 2026 (Inception,
+ * build 3395): did this player error come from OUR redirector answering
+ * 429 — the per-IP play bucket (30/min) is full — rather than from a
+ * copy that merely failed? Two signals, and they are no longer equal:
+ *
+ * - The cause chain is AUTHORITATIVE when it holds an
+ *   [HttpDataSource.InvalidResponseCodeException]: our own redirector
+ *   always answers its 429 with a `Retry-After` header (viewer.py
+ *   `_public_gate`, and §16.5 of the server spec), while an upstream
+ *   host's 429 — the file's own CDN refusing after our 302 — carries
+ *   none. So a 429 WITH `Retry-After` is our bucket (stop), and a 429
+ *   WITHOUT it is the file's host (hop, see [isUpstreamRateLimitedError]).
+ * - The message half — a bare "Response code: 429" with no exception
+ *   to inspect — still counts as our bucket: with nothing to prove the
+ *   429 upstream, fail safe toward "stop" (Batch C).
+ *
+ * Before this fix every 429 stopped the player at once, so a single
+ * dead upstream file (Inception 1080p: hakunaymatata 429, no
+ * Retry-After) black-screened the player and never tried the 720p
+ * rung. A 429 is NOT a dead handle and NOT a gate refusal ONLY when
+ * it is ours: the bucket is per IP, not per rung, so hopping only
+ * re-presses the same refused bucket. The only honest move for OURS
+ * is to stop pressing and hand the viewer the choice.
  */
 internal fun isRateLimitedError(error: PlaybackException): Boolean {
-    if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
-        error.message?.contains("Response code: $RATE_LIMITED_HTTP_STATUS") == true
-    ) return true
     var cause: Throwable? = error.cause
     while (cause != null) {
         if (cause is HttpDataSource.InvalidResponseCodeException &&
             cause.responseCode == RATE_LIMITED_HTTP_STATUS
-        ) return true
+        ) {
+            // Chain half: our bucket's 429 always carries Retry-After;
+            // an upstream 429 after the 302 carries none.
+            return hasRetryAfterHeader(cause)
+        }
+        cause = cause.cause
+    }
+    // Message half: no chain to inspect, so nothing can prove the 429
+    // is upstream — fail safe toward "stop" (Batch C).
+    return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+        error.message?.contains("Response code: $RATE_LIMITED_HTTP_STATUS") == true
+}
+
+/**
+ * Inception (11 Dec 2026, build 3395): did this player error come from
+ * the file's OWN host answering 429 after our redirector's 302 — the
+ * host refusing this file — rather than from our play bucket? The
+ * response carries no `Retry-After`, which our redirector always sends
+ * on its own 429 (§16.5). The host is refusing this file, so the move
+ * is a hop to another copy — never a pause. A bare message-only 429
+ * (no chain) is NOT upstream: with nothing to inspect, fail safe
+ * toward our bucket (see [isRateLimitedError]).
+ */
+internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
+    var cause: Throwable? = error.cause
+    while (cause != null) {
+        if (cause is HttpDataSource.InvalidResponseCodeException &&
+            cause.responseCode == RATE_LIMITED_HTTP_STATUS
+        ) {
+            return !hasRetryAfterHeader(cause)
+        }
         cause = cause.cause
     }
     return false
+}
+
+/** True when this response carries a `Retry-After` header (any casing). */
+private fun hasRetryAfterHeader(
+    cause: HttpDataSource.InvalidResponseCodeException,
+): Boolean = cause.responseHeaders.any { (name, _) ->
+    name.equals("Retry-After", ignoreCase = true)
 }
 
 /**
@@ -641,7 +688,17 @@ class FailoverStateMachine(
         // single funnel every failure passes through, so translate it here — the Handoff
         // detail (the give-up card's message) and the FailoverRecord reason (the print
         // sheet's failover log) are both user-visible and both get human words.
-        val displaySummary = humanizeErrorSummary(errorSummary)
+        // An upstream 429 (no Retry-After) is a dead handle, not our
+        // bucket — but humanizeErrorSummary's 429 branch says "slow
+        // down", which is wrong for a hop. The flags tell them apart:
+        // our bucket sets isRateLimited, an upstream 429 sets
+        // isDeadHandle (see PlaybackService). Give the hop the
+        // dead-link words instead.
+        val displaySummary = if (isDeadHandle && errorSummary.contains("Response code: 429")) {
+            "This copy is no longer on the server."
+        } else {
+            humanizeErrorSummary(errorSummary)
+        }
         val index = activeIndex
         val current = renditions.getOrNull(index)
             ?: return FailoverDecision.Handoff(HandoffWhy.NO_CANDIDATE_LEFT, displaySummary, null)

@@ -31,9 +31,12 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class SilentFailoverCauseChainTest {
 
-    private fun causeChainError(status: Int): PlaybackException {
+    private fun causeChainError(
+        status: Int,
+        headers: Map<String, List<String>> = emptyMap(),
+    ): PlaybackException {
         val cause = HttpDataSource.InvalidResponseCodeException(
-            status, null, null, emptyMap(),
+            status, null, null, headers,
             DataSpec(Uri.parse("https://127.0.0.1:8080/api/v1/stream?id=h-$status")),
             ByteArray(0),
         )
@@ -44,8 +47,32 @@ class SilentFailoverCauseChainTest {
     }
 
     @Test
-    fun `isRateLimitedError recognizes a 429 through the cause chain`() {
-        assertTrue(isRateLimitedError(causeChainError(429)))
+    fun `isRateLimitedError recognizes a 429 with Retry-After through the cause chain`() {
+        // Our own redirector always answers its 429 with a Retry-After
+        // (viewer.py _public_gate, §16.5): that header is what makes a
+        // 429 OURS, and the machine must pause, never hop.
+        val error = causeChainError(429, mapOf("Retry-After" to listOf("60")))
+        assertTrue(isRateLimitedError(error))
+        assertFalse(isUpstreamRateLimitedError(error))
+    }
+
+    @Test
+    fun `isRateLimitedError rejects a 429 without Retry-After through the cause chain`() {
+        // Inception (11 Dec 2026, build 3395): a 429 with no Retry-After
+        // is the file's own host refusing after our 302, not our bucket
+        // — the machine must hop to another copy, never pause.
+        val error = causeChainError(429)
+        assertFalse(isRateLimitedError(error))
+        assertTrue(isUpstreamRateLimitedError(error))
+    }
+
+    @Test
+    fun `isUpstreamRateLimitedError matches Retry-After case-insensitively`() {
+        // Media3 keeps the casing the server sent; a lowercase
+        // "retry-after" is still our bucket.
+        val error = causeChainError(429, mapOf("retry-after" to listOf("60")))
+        assertTrue(isRateLimitedError(error))
+        assertFalse(isUpstreamRateLimitedError(error))
     }
 
     @Test
