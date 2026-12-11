@@ -1260,35 +1260,12 @@ class PaparazziPreviewTest {
         }
     }
 
-    private val searchDiscovery = SearchUiState(
-        recents = listOf("Jawan", "Salaar", "Money Heist"),
-        trending = homePosts,
-        // P1-12 (Nov 2026): the discovery page leads with Continue
-        // Watching now, and the "For you" grid sits above the recents —
-        // 4 posts exercises the grid's incomplete last row (3 + 1) in
-        // the golden. The one resume tile exercises the CW row (thumb
-        // plate, rating, resume label, progress bar) in the same shot.
-        // Revyl 3395: the four "For you" posts MUST differ from
-        // Trending — the discovery dedupe drops anything Trending
-        // already shows, so reusing homePosts here (as this fixture
-        // used to) now renders an empty grid instead of the 3 + 1 row.
-        recommended = discoveryForYou,
-        continueWatching = listOf(
-            ResumeTile(
-                post = jawan,
-                season = 1,
-                episode = 2,
-                positionMs = 1_800_000L,
-                durationMs = 3_600_000L,
-                workRef = "jawan",
-            ),
-        ),
-    )
-
     // Revyl 3395: the "For you" grid's own four posts — distinct titles
     // from Trending (see the searchDiscovery comment). Fresh ids too:
     // No Hard Feelings already carries id 4 in this file, the same id
-    // as Pushpa 2 in Trending, so it stays out of this list.
+    // as Pushpa 2 in Trending, so it stays out of this list. Declared
+    // before searchDiscovery: a property used in another property's
+    // initializer must be declared first.
     private val discoveryForYou = listOf(
         moneyHeist,
         fakePost(
@@ -1320,6 +1297,31 @@ class PaparazziPreviewTest {
             genres = "Action",
             industry = "Bollywood",
             language = "Hindi",
+        ),
+    )
+
+    private val searchDiscovery = SearchUiState(
+        recents = listOf("Jawan", "Salaar", "Money Heist"),
+        trending = homePosts,
+        // P1-12 (Nov 2026): the discovery page leads with Continue
+        // Watching now, and the "For you" grid sits above the recents —
+        // 4 posts exercises the grid's incomplete last row (3 + 1) in
+        // the golden. The one resume tile exercises the CW row (thumb
+        // plate, rating, resume label, progress bar) in the same shot.
+        // Revyl 3395: the four "For you" posts MUST differ from
+        // Trending — the discovery dedupe drops anything Trending
+        // already shows, so reusing homePosts here (as this fixture
+        // used to) now renders an empty grid instead of the 3 + 1 row.
+        recommended = discoveryForYou,
+        continueWatching = listOf(
+            ResumeTile(
+                post = jawan,
+                season = 1,
+                episode = 2,
+                positionMs = 1_800_000L,
+                durationMs = 3_600_000L,
+                workRef = "jawan",
+            ),
         ),
     )
 
