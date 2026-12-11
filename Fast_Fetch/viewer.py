@@ -44,6 +44,7 @@ import payments
 import admin_panel
 import media_search
 import panel_feed
+import poster_guard
 import contact_intake
 import fts_posts
 import search_fuzzy
@@ -911,12 +912,36 @@ def quality_gate_block_reason(source_id, headers, query_params):
         else "premium_quality_requires_vip"
 
 
-def _art_pair(row, base_url: str) -> dict:
+def _blocked_posters(conn, rows) -> set:
+    """The page's poster URLs that are shared by many works (bad imports).
+
+    One batched, indexed lookup per page — see
+    `poster_guard.blocked_poster_urls`. Rows may be sqlite rows or dicts;
+    a row without a poster column contributes nothing."""
+    urls = []
+    for row in rows or []:
+        try:
+            urls.append(row["poster_url"])
+        except (KeyError, IndexError, TypeError):
+            continue
+    return poster_guard.blocked_poster_urls(conn, urls)
+
+
+def _art_pair(row, base_url: str, blocked_posters=None, conn=None) -> dict:
     """Poster + backdrops as our own handles, unless the art already sits on a
     public CDN (TMDB and friends name nothing about us).
 
     The v1 wire keys stay, so the shipped app and the PWA render art exactly as
-    before — only the value changes. Empty when the row has no artwork at all."""
+    before — only the value changes. Empty when the row has no artwork at all.
+
+    A poster shared by many works is a bad import, not this work's art
+    (2026-12-11: the Masterplan backdrop served as poster_url for Predator
+    2025 and three unrelated titles, because this path read
+    `posts.poster_url` with none of the projection's T5 guard). Such a
+    poster — and a site logo — serves as no poster at all: a missing
+    poster is honest, another work's is not. Callers holding a page pass
+    the batched `blocked_posters` set; a single-row caller passes `conn`
+    and the one URL is checked directly."""
     keys = set(row.keys())
 
     def column(name, default=None):
@@ -924,7 +949,14 @@ def _art_pair(row, base_url: str) -> dict:
 
     secret = signing_secret()
     pid = row["id"]
-    poster = redact.public_art_value(column("poster_url"), pid, secret, base_url, "poster")
+    raw_poster = column("poster_url")
+    if raw_poster and (poster_guard.is_logo_poster(raw_poster)
+                       or raw_poster in (blocked_posters or ())
+                       or (blocked_posters is None and conn is not None
+                           and raw_poster in poster_guard.blocked_poster_urls(
+                               conn, [raw_poster]))):
+        raw_poster = None
+    poster = redact.public_art_value(raw_poster, pid, secret, base_url, "poster")
     raw = column("backdrop_urls")
     try:
         items = json.loads(raw) if raw else []
@@ -1267,7 +1299,7 @@ def fetch_database_payload(search_query: str = "", full: bool = False,
                 ]
             else:
                 p_dict = redact.project(p, "post_detail")
-                p_dict.update(_art_pair(p, base_url))
+                p_dict.update(_art_pair(p, base_url, conn=conn))
             p_dict["releases"] = releases
             posts.append(p_dict)
 
@@ -3735,10 +3767,11 @@ def _enrich_post_rows(conn, rows, base_url: str) -> list[dict]:
     """Project page rows the way /api/v1/posts does: the `post_brief`
     view, the art pair, the work handle, and the subtitled flag."""
     subtitled = _subtitled_posts(conn, [r["id"] for r in rows])
+    blocked = _blocked_posters(conn, rows)
     results = []
     for r in rows:
         item = redact.project(r, "post_brief")
-        item.update(_art_pair(r, base_url))
+        item.update(_art_pair(r, base_url, blocked_posters=blocked))
         item["work_ref"] = _work_ref(r)
         item["subtitled"] = bool(subtitled.get(int(r["id"]), False))
         results.append(item)
@@ -6270,7 +6303,7 @@ def api_v1_get_work_detail(work_id, full: bool = False,
                 (int(rep["id"]),)).fetchall()]
         else:
             p_dict = redact.project(rep_full, "post_detail")
-            p_dict.update(_art_pair(rep_full, base_url))
+            p_dict.update(_art_pair(rep_full, base_url, conn=conn))
             p_dict["work_ref"] = _work_ref(rep_full)
         try:
             title = rep_full["clean_title"] or rep_full["title"] or ""
@@ -6921,7 +6954,7 @@ def api_v1_search_by_media(query: str = "", duration_s=None, resolution: str = "
     _ensure_schema()
 
     def enrich(item, row):
-        item.update(_art_pair(row, base_url))
+        item.update(_art_pair(row, base_url, conn=conn))
         item["work_ref"] = _work_ref(row)
 
     with get_db() as conn:
@@ -7195,7 +7228,7 @@ def api_v1_get_post_detail(post_id: int, full: bool = False,
             ).fetchall()]
         else:
             p_dict = redact.project(post, "post_detail")
-            p_dict.update(_art_pair(post, base_url))
+            p_dict.update(_art_pair(post, base_url, conn=conn))
             p_dict["work_ref"] = _work_ref(post)
 
         # Runtime comes from the v2 work row, keyed exactly the way
@@ -10552,10 +10585,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 all_ids = [int(r["id"]) for s in feed["sections"]
                            for r in s["rows"]]
                 subtitled = _subtitled_posts(conn, all_ids)
+                blocked = _blocked_posters(
+                    conn, [r for s in feed["sections"] for r in s["rows"]])
 
                 def _project_panel_post(row):
                     item = redact.project(row, "post_brief")
-                    item.update(_art_pair(row, base_url))
+                    item.update(_art_pair(row, base_url,
+                                          blocked_posters=blocked))
                     item["work_ref"] = _work_ref(row)
                     item["subtitled"] = bool(
                         subtitled.get(int(row["id"]), False))

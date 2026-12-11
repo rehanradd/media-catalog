@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 462 session files (459 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 463 session files (460 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -79,7 +79,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-10 — rotated out:** the hybrid recipe engine entry — verbatim in `checkpoints/20261210-continuity-rotation-vidmoly.md`.
 - **2026-12-10 — rotated out:** the recipe-transcribers entry — verbatim in `checkpoints/20261210-continuity-rotation-recipe-transcribers.md`.
 - **2026-12-10 — rotated out:** the cm7 ingest-gap and mover staging-cleanup entries — verbatim in `checkpoints/20261210-continuity-rotation-recipe-md-ath.md`.
-- **2026-12-10 — rotated out:** the Phase C movies4u harvest-prep entry — verbatim in `checkpoints/20261210-continuity-rotation-adult-markers.md`.
+- **2026-12-11:** Shared-poster v1 guard + phantom-episode reconciliation — full note `checkpoints/20261211-poster-episode-data-3413.md`. Branch `fix/poster-episode-data-3413`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

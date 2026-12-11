@@ -2261,6 +2261,15 @@ def _init_db(db_path: Path | None = None) -> None:
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_source_ind ON posts(source_site, industry)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_canonical_key ON posts(canonical_key)")
+        # Shared-poster serve guard (2026-12-11): /api/v1/posts suppresses a
+        # poster_url stamped on >=10 distinct works (the Masterplan backdrop
+        # sat on 12,106 canonical keys in posts while cat_works held none).
+        # The covering index answers that page-batched distinct-count from
+        # the index alone; without it every v1 page would scan the ledger.
+        # One-time build on the first init after restart.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_posts_poster_url"
+            " ON posts(poster_url, canonical_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_releases_source_site ON releases(source_site)")
         # Session posts503: the quality filter in `api_v1_get_posts` is an
         # EXISTS probe per post (`rq.post_id = p.id AND upper(rq.quality)
