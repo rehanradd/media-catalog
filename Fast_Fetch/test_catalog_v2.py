@@ -3059,6 +3059,101 @@ class PosterEpisodeData3413Tests(ProjectionTestCase):
         self.assertEqual(summary["stale_prints_pruned"], 1)
         self.assertEqual(summary["episodes_pruned"], 107)
 
+    def _series_with_pack(self, title, per_episode_count, pack_label):
+        """A series with `per_episode_count` single-episode prints + 1 pack."""
+        def src(tag):
+            return {"source_name": "g", "service": "google_cdn",
+                    "resource_id": tag,
+                    "source_url": f"https://video-downloads.googleusercontent.com/{tag}",
+                    "final_url": f"https://video-downloads.googleusercontent.com/{tag}",
+                    "playback_type": "direct", "is_temporary": 0,
+                    "status": "active"}
+        releases = [{
+            "release_title": f"{title} S01E{n:02d} 720p", "season": "1",
+            "episode": str(n), "quality": "720p",
+            "sources": [src(f"{title[:2].upper()}-E{n}")],
+        } for n in range(1, per_episode_count + 1)]
+        releases.append({
+            "release_title": pack_label, "season": "1", "episode": "Batch",
+            "quality": "720p", "sources": [src(f"{title[:2].upper()}-PACK")]})
+        self.add_post("site-a",
+                      f"https://a.example/{title.casefold().replace(' ', '-')}/",
+                      clean_title=title, year=2022, content_type="series",
+                      releases=releases)
+        self.project()
+        work = self.works(title, 2022)[0]
+        pack = self.conn.execute(
+            "SELECT id FROM cat_releases WHERE work_id = ?"
+            " AND coverage_type = 'season_pack'", (work["id"],)).fetchone()
+        self.assertIsNotNone(pack, "fixture must project a season_pack print")
+        return work, int(pack[0])
+
+    def _pack_link_count(self, pack_id):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM cat_release_episodes WHERE release_id = ?",
+            (pack_id,)).fetchone()[0]
+
+    def test_pack_linked_phantom_episodes_pruned_to_proven_span(self):
+        # Peaky Blinders S1 shape: per-episode prints prove 6, an
+        # empty-range pack is linked to all 108 phantom episodes.
+        work, pack_id = self._series_with_pack(
+            "Pack Phantom Show", 6, "Pack Phantom Show S01 Complete 720p")
+        season_id = self.conn.execute(
+            "SELECT id FROM cat_seasons WHERE work_id = ? AND number = 1",
+            (work["id"],)).fetchone()[0]
+        for number in range(7, 109):
+            cur = self.conn.execute(
+                "INSERT INTO cat_episodes (work_id, season_id, number)"
+                " VALUES (?, ?, ?)", (work["id"], season_id, number))
+            self.conn.execute(
+                "INSERT INTO cat_release_episodes"
+                " (release_id, episode_id, ordinal) VALUES (?, ?, ?)",
+                (pack_id, cur.lastrowid, number))
+        self.conn.commit()
+        self.assertEqual(len(self._episode_numbers(work["id"])), 108)
+        self.assertEqual(self._pack_link_count(pack_id), 108)
+        summary = self.project(reset=False)
+        self.assertEqual(self._episode_numbers(work["id"]),
+                         [1, 2, 3, 4, 5, 6],
+                         "pack links must not keep phantom episodes alive")
+        self.assertEqual(self._pack_link_count(pack_id), 6,
+                         "pack links pruned to the proven span")
+        self.assertEqual(summary["pack_phantom_links_pruned"], 102)
+        self.assertEqual(summary["episodes_pruned"], 102)
+
+    def test_legit_pack_covering_real_episodes_unchanged(self):
+        work, pack_id = self._series_with_pack(
+            "Harbor Pack Show", 24, "Harbor Pack Show S01 Complete 24EP 720p")
+        self.assertEqual(len(self._episode_numbers(work["id"])), 24)
+        summary = self.project(reset=False)
+        self.assertEqual(self._episode_numbers(work["id"]),
+                         list(range(1, 25)))
+        self.assertEqual(self._pack_link_count(pack_id), 24)
+        self.assertEqual(summary["pack_phantom_links_pruned"], 0)
+        self.assertEqual(summary["episodes_pruned"], 0)
+
+    def test_legit_long_season_with_pack_unchanged(self):
+        work, pack_id = self._series_with_pack(
+            "Long Runner Show", 120, "Long Runner Show S01 Complete 720p")
+        self.assertEqual(len(self._episode_numbers(work["id"])), 120)
+        summary = self.project(reset=False)
+        self.assertEqual(len(self._episode_numbers(work["id"])), 120)
+        self.assertEqual(self._pack_link_count(pack_id), 120)
+        self.assertEqual(summary["pack_phantom_links_pruned"], 0)
+        self.assertEqual(summary["episodes_pruned"], 0)
+
+    def test_pack_only_108_hint_season_unchanged(self):
+        # A pack whose own label claims 108 episodes, with no per-episode
+        # prints to contradict it, is evidence — not a phantom.
+        work, pack_id = self._series_with_pack(
+            "Pack Only Show", 0, "Pack Only Show S01 Complete 108EP 720p")
+        self.assertEqual(len(self._episode_numbers(work["id"])), 108)
+        summary = self.project(reset=False)
+        self.assertEqual(len(self._episode_numbers(work["id"])), 108)
+        self.assertEqual(self._pack_link_count(pack_id), 108)
+        self.assertEqual(summary["pack_phantom_links_pruned"], 0)
+        self.assertEqual(summary["episodes_pruned"], 0)
+
 
 class RepairPenguinTests(unittest.TestCase):
     def setUp(self):

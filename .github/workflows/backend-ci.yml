@@ -994,6 +994,13 @@ jobs:
       - name: 🧪 test_posts_query_plan.py
         run: python3 -S Fast_Fetch/test_posts_query_plan.py
 
+      # Poster-only posts repair (2026-12-11): blocked shared poster URLs
+      # restored from sibling art / keyless Cinemeta / NULL, writing only
+      # posts.poster_url and skipping adult-flagged posts. Scratch DB,
+      # stub resolver — no network.
+      - name: 🧪 test_repair_posts_posters.py
+        run: python3 -S Fast_Fetch/test_repair_posts_posters.py
+
       # The adult-twin probe from docs/ADULT_TWIN_PROBE.md. In-memory fixture only: the
       # production count is deliberately NOT taken here, because the file is 6.4 GB and
       # this runner is not allowed to decide when a heavy read is polite.

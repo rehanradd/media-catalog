@@ -70,6 +70,13 @@ def _stage(conn: sqlite3.Connection, label: str) -> None:
 SCHEMA_VERSION = 3
 MAX_ENUMERATED_EPISODES = 120
 
+#: Season spans the resolution-as-range misread minted ("Episode 01 - 1080p"
+#: -> range 1-108; 480p -> 1-480; 720p -> 1-720). A season whose highest
+#: episode is exactly one of these, while per-episode prints (and any pack
+#: label's own span hint) prove a shorter season, carries phantom episodes
+#: beyond the proven span — see `_prune_pack_phantom_links`.
+PHANTOM_EPISODE_SPANS = (108, 480, 720)
+
 #: The four §16.2 version groups, exactly as `api_v2.py` folds them into an ETag.
 #: Stored in `cat_projection_meta` under `catalog_rev` / `health` / `offsets_rev`
 #: / `entitlements_rev`; `projection_versions()` republishes the health group
@@ -1839,6 +1846,7 @@ def project(conn: sqlite3.Connection, *, rev: int | None = None, reset: bool = T
         "ledger_release_pruned": counters["ledger_release_pruned"],
         "stale_prints_pruned": counters["stale_prints_pruned"],
         "episodes_pruned": counters["episodes_pruned"],
+        "pack_phantom_links_pruned": counters["pack_phantom_links_pruned"],
         "unattributed_links": counters["unattributed"],
         "catalog_rev": catalog_rev,
         "seconds": round(time.time() - started, 2),
@@ -2016,6 +2024,7 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
     counters = {"releases": 0, "links": 0, "episodes": 0, "seasons": 0, "suspect": 0,
                 "unattributed": 0, "release_dups": 0, "parts": 0,
                 "stale_prints_pruned": 0, "episodes_pruned": 0,
+                "pack_phantom_links_pruned": 0,
                 # Session 107: ledger->cat release pairs written to
                 # cat_id_map (kind 'ledger_release') in this pass, so the
                 # play path can translate a legacy `releases.id`.
@@ -2564,6 +2573,80 @@ def _raise_review(conn, *, kind: str, work_id, work_key: str, detail: dict,
     return bool(resolved)
 
 
+def _trusted_season_span(conn, work_id: int, season_number, season_id: int) -> int:
+    """Highest episode a season's own evidence proves, ignoring pack links.
+
+    Per-episode prints (any coverage but `season_pack`) covering episodes
+    in the season are the primary evidence; a pack label's explicit span
+    hint (`EP(01-24)`, `24EP`) is the pack's own claim and also counts.
+    Pack episode-links deliberately do not: they are what pack expansion
+    materialised from a possibly-phantom span, so letting them prove the
+    span would be circular. 0 when neither names anything.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(MAX(e.number), 0) FROM cat_release_episodes re"
+        " JOIN cat_episodes e ON e.id = re.episode_id"
+        " JOIN cat_releases r ON r.id = re.release_id"
+        " WHERE e.season_id = ? AND r.coverage_type != 'season_pack'",
+        (int(season_id),)).fetchone()
+    trusted = int(row[0] or 0)
+    for (label,) in conn.execute(
+            "SELECT label FROM cat_releases WHERE work_id = ?"
+            " AND season_number IS ? AND coverage_type = 'season_pack'",
+            (int(work_id), season_number)):
+        hint = _pack_span(str(label or ""))
+        if hint:
+            trusted = max(trusted, hint[1])
+    return trusted
+
+
+def _prune_pack_phantom_links(conn, counters) -> None:
+    """Cut pack links to phantom episodes beyond a season's proven span.
+
+    The 2026-12-11 dry-run: pruning resolution-range prints took Peaky
+    Blinders 648 -> 444, not 36. Seasons 3/4 reconciled (108 -> 6), but
+    S1/S2/S5/S6 each carry a surviving empty-range `season_pack` print
+    whose episode-links cover all 108 phantom episodes, so the orphan
+    prune kept every phantom and pack expansion's `max_known=108`
+    preserved the span. The pack link is the only thing keeping those
+    episodes alive; cutting it lets the orphan prune finish the job.
+
+    Narrow on purpose, same spirit as the stale-duplicate prune: only a
+    season whose highest episode is exactly a resolution-misread span
+    (108/480/720) AND whose proven span (`_trusted_season_span`) is
+    shorter loses pack links, and only beyond that proven span. A legit
+    108-episode season with per-episode prints proves 108 and is
+    untouched; a legit long season (120 real prints) is not a phantom
+    span at all; a pack-only season with no per-episode evidence proves
+    nothing and keeps its links — absence of evidence is not proof the
+    pack is lying. Episodes themselves are deleted by the orphan prune
+    that runs right after this.
+    """
+    marks = ", ".join("?" for _ in PHANTOM_EPISODE_SPANS)
+    candidates = conn.execute(
+        "SELECT s.id, s.work_id, s.number, MAX(e.number) AS span"
+        " FROM cat_seasons s JOIN cat_episodes e ON e.season_id = s.id"
+        f" GROUP BY s.id HAVING span IN ({marks})",
+        PHANTOM_EPISODE_SPANS).fetchall()
+    for season_id, work_id, season_number, span in candidates:
+        trusted = _trusted_season_span(conn, int(work_id), season_number,
+                                       int(season_id))
+        if not 0 < trusted < int(span):
+            continue
+        cursor = conn.execute(
+            "DELETE FROM cat_release_episodes WHERE release_id IN"
+            " (SELECT id FROM cat_releases WHERE work_id = ?"
+            "  AND season_number IS ? AND coverage_type = 'season_pack')"
+            " AND episode_id IN (SELECT id FROM cat_episodes"
+            "  WHERE season_id = ? AND number > ?)",
+            (int(work_id), season_number, int(season_id), trusted))
+        if cursor.rowcount > 0:
+            counters["pack_phantom_links_pruned"] += cursor.rowcount
+    if counters["pack_phantom_links_pruned"]:
+        _progress("pack phantom episode links pruned: "
+                  f"{counters['pack_phantom_links_pruned']}")
+
+
 def _expand_season_packs(conn, counters, now) -> None:
     """Materialize the episodes a season pack stands for (G-2), so a pack-only
     season is enumerable and `best_release_id` can point at the pack.
@@ -2589,6 +2672,17 @@ def _expand_season_packs(conn, counters, now) -> None:
         max_known = int(conn.execute(
             "SELECT COALESCE(MAX(number), 0) FROM cat_episodes WHERE season_id = ?",
             (int(pack["season_id"]),)).fetchone()[0])
+        if max_known in PHANTOM_EPISODE_SPANS:
+            # A phantom span must not prove itself: when per-episode
+            # prints / pack hints prove a shorter season, cap the span
+            # there instead of re-linking (or re-creating) phantoms the
+            # prune just cut. No proven span -> max_known stands, as
+            # before: a pack-only season keeps its materialised span.
+            trusted = _trusted_season_span(
+                conn, int(pack["work_id"]), pack["season_number"],
+                int(pack["season_id"]))
+            if 0 < trusted < max_known:
+                max_known = trusted
         lo, hi = hint if hint else (1, max_known)
         if hint and max_known > hi:
             hi = max_known
@@ -2858,7 +2952,11 @@ def _finalize(conn, works, work_ids, now, counters) -> None:
     # reconciles to single_episode, 7..108 are covered by nothing).
     # Prune BEFORE pack expansion, or a pack's max_known span would
     # re-link the phantoms and keep the inflated season alive. Pack-
-    # materialised episodes carry their pack link, so they survive.
+    # materialised episodes carry their pack link, so they survive —
+    # except phantom-span seasons, where the pack link is the residue
+    # keeping the phantoms alive and is cut first (Peaky Blinders
+    # S1/S2/S5/S6 stayed at 108 in the 2026-12-11 dry-run).
+    _prune_pack_phantom_links(conn, counters)
     cursor = conn.execute(
         "DELETE FROM cat_episodes WHERE NOT EXISTS ("
         " SELECT 1 FROM cat_release_episodes re"
