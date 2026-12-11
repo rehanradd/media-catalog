@@ -142,8 +142,14 @@ class HeaderAwareHttpDataSource(
         lastSetNames = applied
         val length = delegate.open(dataSpec)
         runCatching {
+            // Revyl 3407 (11 Dec 2026): HttpURLConnection stores the
+            // status line under a NULL header key, so `it.key.equals`
+            // threw NPE here — swallowed by this runCatching, but it
+            // silently dropped the session cookie. Compare from the
+            // literal (null safe), same as RenditionFailover's
+            // hasRetryAfterHeader.
             val setCookie = delegate.responseHeaders.entries
-                .firstOrNull { it.key.equals("set-cookie", ignoreCase = true) }?.value
+                .firstOrNull { "set-cookie".equals(it.key, ignoreCase = true) }?.value
                 .orEmpty()
             if (setCookie.isNotEmpty()) {
                 cookieSession.storeFromSetCookie(dataSpec.uri.toString(), setCookie)

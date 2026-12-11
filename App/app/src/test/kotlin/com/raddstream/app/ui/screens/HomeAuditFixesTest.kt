@@ -135,6 +135,25 @@ class HomeAuditFixesTest {
     }
 
     @Test
+    fun heroExcludesContinueWatchingTwinUnderAnotherWorkRef() {
+        // Revyl 3407 (11 Dec 2026): the hero twin filed under a
+        // different work ref never matched on the ref key alone, so the
+        // hero repeated the Continue Watching title. Title + year is the
+        // second lock — same title + year drops whatever the ref says.
+        val jawan = post(1, "Jawan", 2023, workRef = "work:jawan-a")
+        val jawanTwin = post(2, "Jawan", 2023, workRef = "work:jawan-b")
+        val salaars = post(3, "Salaar", 2023, workRef = "work:salaar")
+        val section = HomeSection(
+            key = "trending",
+            title = "Most available",
+            type = null,
+            items = listOf(jawanTwin, salaars),
+        )
+        val result = heroItemsExcludingContinueWatching(section, listOf(resumeTile(jawan)), heroMax = 6)
+        assertEquals(listOf(salaars), result)
+    }
+
+    @Test
     fun heroExclusionFallsBackToTitleAndYearWithoutWorkRefs() {
         // A Continue Watching row built from a local row carries no work
         // ref on its post — the match is title + year then, the same

@@ -237,6 +237,15 @@ object UserWords {
     }
 
     /**
+     * The title + year half of the work identity — the key two rows of
+     * one film share even when the server filed them under DIFFERENT
+     * work refs. [workKey] prefers the ref, so twins with different refs
+     * never match on it; the title + year key is the second lock (Revyl
+     * 3407: "Bodycam" 2026 twice in "For you" under different refs).
+     */
+    fun titleYearKey(title: String, year: Int?): String = workKey(null, title, year)
+
+    /**
      * The title to paint for a detail page: the server's own display
      * title when it sent one, else the clean title, else the raw title —
      * each stripped of any year/language/type suffix the meta line
@@ -389,6 +398,15 @@ object UserWords {
      * Returns the kept items and the grown seen set, so rails filter in
      * order, first rail wins.
      *
+     * [keyOf2] (Revyl 3407, 11 Dec 2026): the second identity — the
+     * title + year key — tracked alongside [keyOf]. A row is a duplicate
+     * when EITHER key was seen, because the newest feed files one film
+     * under several DIFFERENT work refs ("Bodycam" 2026 twice), so the
+     * ref key alone never matched the twins. Both keys land in the seen
+     * set and in the same-rail index, so the [prefer] swap and the
+     * cross-rail drop both answer on either key. Null keeps the old
+     * single-key behaviour.
+     *
      * [prefer] (video audit issue 39, Nov 2026): when a later row in the
      * same rail carries the same key, the winner of
      * `prefer(kept, candidate)` takes the slot — the position stays the
@@ -401,19 +419,37 @@ object UserWords {
         seen: Set<String>,
         keyOf: (T) -> String,
         prefer: ((existing: T, candidate: T) -> T)? = null,
+        keyOf2: ((T) -> String)? = null,
     ): Pair<List<T>, Set<String>> {
         val kept = ArrayList<T>(items.size)
         val keptIndexByKey = HashMap<String, Int>()
         val next = seen.toMutableSet()
         for (item in items) {
             val key = keyOf(item)
-            if (key.isBlank()) {
+            val key2 = keyOf2?.invoke(item).orEmpty()
+            if (key.isBlank() && key2.isBlank()) {
                 kept.add(item)
                 continue
             }
-            val existingIndex = keptIndexByKey[key]
-            if (existingIndex == null && next.add(key)) {
-                keptIndexByKey[key] = kept.size
+            val existingIndex = (if (key.isNotBlank()) keptIndexByKey[key] else null)
+                ?: (if (key2.isNotBlank()) keptIndexByKey[key2] else null)
+            // A row is new only when NEITHER key was seen before — from
+            // this rail or an earlier one. The freshness check must read
+            // BEFORE adding: when the two keys are the same string (a
+            // ref-less row, where workKey already falls through to
+            // title + year), `next.add(key)` then `next.add(key2)` returns
+            // false the second time and the row wrongly drops (CI run
+            // 48715038981: every ref-less rail emptied after its first
+            // tile). Both keys are still recorded even for a dropped
+            // twin, so a third twin under the same ref drops too.
+            val keySeen = key.isNotBlank() && key in next
+            val key2Seen = key2.isNotBlank() && key2 != key && key2 in next
+            if (key.isNotBlank()) next.add(key)
+            if (key2.isNotBlank()) next.add(key2)
+            if (existingIndex == null && !keySeen && !key2Seen) {
+                val idx = kept.size
+                if (key.isNotBlank()) keptIndexByKey[key] = idx
+                if (key2.isNotBlank() && key2 != key) keptIndexByKey[key2] = idx
                 kept.add(item)
             } else if (existingIndex != null && prefer != null) {
                 kept[existingIndex] = prefer(kept[existingIndex], item)

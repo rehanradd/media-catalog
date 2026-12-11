@@ -81,4 +81,53 @@ class SilentFailoverCauseChainTest {
         // InvalidResponseCodeException": a 404 hops, it never pauses.
         assertFalse(isRateLimitedError(causeChainError(404)))
     }
+
+    /**
+     * A header map as HttpURLConnection really builds it: the status
+     * line under a NULL key. Kotlin forbids `put(null, …)` on a
+     * `HashMap<String, …>` (the key type is non-null), so the map is
+     * built with a nullable key type and cast — the cast is unchecked
+     * on purpose, because the null key is exactly the runtime shape
+     * under test, and the declared `Map<String, …>` type is what the
+     * production code sees.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun headersWithNullStatusLine(
+        vararg pairs: Pair<String?, List<String>>,
+    ): Map<String, List<String>> =
+        java.util.HashMap<String?, List<String>>().apply {
+            pairs.forEach { (key, value) -> put(key, value) }
+        } as Map<String, List<String>>
+
+    @Test
+    fun `isRateLimitedError survives a null-key status line entry without Retry-After`() {
+        // Revyl 3407 (11 Dec 2026): HttpURLConnection.getHeaderFields
+        // stores the status line under a NULL key, and the old
+        // name.equals(...) threw NPE on it inside onPlayerError — the
+        // app exited instead of showing the Retry dialog. A 429 with no
+        // Retry-After and a null-key status line is still upstream: hop,
+        // never pause, and never throw.
+        val headers = headersWithNullStatusLine(
+            null to listOf("HTTP/1.1 429 Too Many Requests"),
+        )
+        val error = causeChainError(429, headers)
+        assertFalse(isRateLimitedError(error))
+        assertTrue(isUpstreamRateLimitedError(error))
+    }
+
+    @Test
+    fun `isRateLimitedError finds Retry-After past a null-key status line entry`() {
+        // Same null-key map, but our bucket's 429 carries Retry-After —
+        // the detector must reach it instead of dying on the status
+        // line. The status-line entry sorts first in
+        // HttpURLConnection's map, so it is always hit before any real
+        // header.
+        val headers = headersWithNullStatusLine(
+            null to listOf("HTTP/1.1 429 Too Many Requests"),
+            "Retry-After" to listOf("60"),
+        )
+        val error = causeChainError(429, headers)
+        assertTrue(isRateLimitedError(error))
+        assertFalse(isUpstreamRateLimitedError(error))
+    }
 }

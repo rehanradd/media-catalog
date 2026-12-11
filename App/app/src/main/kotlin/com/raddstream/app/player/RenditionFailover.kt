@@ -154,13 +154,26 @@ internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
     return false
 }
 
-/** True when this response carries a `Retry-After` header (any casing). */
+/**
+ * True when this response carries a `Retry-After` header (any casing).
+ *
+ * Revyl 3407 (11 Dec 2026): [HttpURLConnection.getHeaderFields] stores
+ * the HTTP status line under a NULL key, and Media3 passes that map
+ * through untouched — so reading the status-line entry threw NPE and
+ * killed the app process inside `onPlayerError` before any failover or
+ * Retry dialog could show. Compare from the literal (null safe) and
+ * treat a null map as "no Retry-After". The key is read as `entry.key`,
+ * never destructured: Kotlin's `(name, _)` destructure null-checks the
+ * component, so it throws `component1(...) must not be null` on the
+ * status-line entry (CI run 48715038981 proved it) — the destructure
+ * IS the crash, not the equals call.
+ */
 @UnstableApi
 private fun hasRetryAfterHeader(
     cause: HttpDataSource.InvalidResponseCodeException,
-): Boolean = cause.headerFields.any { (name, _) ->
-    name.equals("Retry-After", ignoreCase = true)
-}
+): Boolean = cause.headerFields?.any { entry ->
+    "Retry-After".equals(entry.key, ignoreCase = true)
+} ?: false
 
 /**
  * Pure failover policy for a [PlayBundle], implementing API_V2.md §5:

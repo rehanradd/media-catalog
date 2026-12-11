@@ -1498,11 +1498,20 @@ internal fun dedupeDiscoveryRails(
     val keyOf: (Post) -> String = { post ->
         UserWords.workKey(post.workRef, post.displayTitle, post.year)
     }
+    // Revyl 3407 (11 Dec 2026): the live twins carry DIFFERENT work
+    // refs, so the ref key alone never matched them and "For you" showed
+    // the same poster twice. The title + year key is the second lock —
+    // same title + year collapses whatever the refs say.
+    val keyOf2: (Post) -> String = { post ->
+        UserWords.titleYearKey(post.displayTitle, post.year)
+    }
     val (keptTrending, seen) = UserWords.dedupeAcrossRails(
         trending, emptySet(), keyOf = keyOf, prefer = UserWords::preferCompletePost,
+        keyOf2 = keyOf2,
     )
     val (keptRecommended, _) = UserWords.dedupeAcrossRails(
         recommended, seen, keyOf = keyOf, prefer = UserWords::preferCompletePost,
+        keyOf2 = keyOf2,
     )
     return keptTrending to keptRecommended
 }

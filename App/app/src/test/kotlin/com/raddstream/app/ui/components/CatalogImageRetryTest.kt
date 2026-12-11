@@ -38,13 +38,18 @@ class CatalogImageRetryTest {
     // ── Video audit issue 22 (Nov 2026): the delayed retry ────────────
 
     @Test
-    fun delayedRetryFiresOnce() {
+    fun delayedRetryFiresThreeTimes() {
+        // Revyl 3407 (11 Dec 2026): one delayed retry stranded a poster
+        // that stalled past the deadline twice — three gives a visible
+        // tile ~60 s of second chances before it rests on the fallback.
         assertTrue(shouldDelayedRetryImage(delayedAttempts = 0))
+        assertTrue(shouldDelayedRetryImage(delayedAttempts = 1))
+        assertTrue(shouldDelayedRetryImage(delayedAttempts = 2))
     }
 
     @Test
-    fun delayedRetryStopsAfterTheOne() {
-        assertFalse(shouldDelayedRetryImage(delayedAttempts = 1))
+    fun delayedRetryStopsAfterThree() {
+        assertFalse(shouldDelayedRetryImage(delayedAttempts = 3))
         assertFalse(shouldDelayedRetryImage(delayedAttempts = 99))
     }
 }
