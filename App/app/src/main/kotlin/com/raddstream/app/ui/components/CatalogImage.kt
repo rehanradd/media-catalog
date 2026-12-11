@@ -394,10 +394,11 @@ fun CatalogImage(
     // immediate retries above all fire inside the same bad moment, so a
     // flaky connection spends them and the tile is stuck on the fallback
     // for the whole visit even after the network recovers. Once they are
-    // spent the tile is marked failed, and the effect below re-issues one
+    // spent the tile is marked failed, and the effect below re-issues a
     // request 20 s later — long enough for the network to recover,
-    // bounded to one, so a permanently dead URL never re-requests
-    // forever. Keyed on the URL, so a new URL gets a fresh budget. A
+    // bounded to [MAX_DELAYED_IMAGE_RETRIES], so a permanently dead URL
+    // never re-requests forever. Keyed on the URL, so a new URL gets a
+    // fresh budget. A
     // frozen-clock Robolectric test never advances the 20 s, so it still
     // observes the fallback state — the delay parks the effect, it never
     // fires, and no test hangs on it.
@@ -704,14 +705,22 @@ internal fun shouldAutoRetryImage(attempt: Int, maxAutoRetries: Int = MAX_IMAGE_
     attempt < maxAutoRetries
 
 /**
- * Video audit issue 22 (Nov 2026): the delayed retry — one re-request 20 s
+ * Video audit issue 22 (Nov 2026): the delayed retry — a re-request 20 s
  * after the immediate retries are spent, so a tile that failed in a bad
  * moment gets a second chance once the network has had time to recover.
  * Pure so the bound is testable without Coil.
+ *
+ * Revyl 3407 (11 Dec 2026): one delayed retry was not enough — a poster
+ * on the slow art proxy stalled past the 30 s deadline twice (the
+ * deadline arms the delayed retry too), spent its single retry, and sat
+ * on the error slot for the rest of the visit ("never loaded in the time
+ * observed"). Three delayed retries give a visible tile ~60 s of second
+ * chances; a permanently dead URL still stops after six fetches total
+ * (1 + 2 immediate + 3 delayed), never forever.
  */
 internal const val DELAYED_IMAGE_RETRY_MS: Long = 20_000L
 
-internal const val MAX_DELAYED_IMAGE_RETRIES = 1
+internal const val MAX_DELAYED_IMAGE_RETRIES = 3
 
 internal fun shouldDelayedRetryImage(delayedAttempts: Int): Boolean =
     delayedAttempts < MAX_DELAYED_IMAGE_RETRIES

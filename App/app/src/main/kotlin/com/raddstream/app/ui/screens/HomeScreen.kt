@@ -166,11 +166,22 @@ internal fun heroItemsExcludingContinueWatching(
     heroMax: Int,
 ): List<Post> {
     if (heroSection == null || heroMax <= 0) return emptyList()
-    val cwKeys = continueWatching.mapTo(HashSet()) {
-        UserWords.workKey(it.post.workRef, it.post.displayTitle, it.post.year)
+    // Revyl 3407 (11 Dec 2026): the same twin-blindness as the rail
+    // dedupe — one film filed under two different work refs never
+    // matched on the ref key alone. Both keys seed the exclusion, so a
+    // hero twin of a Continue Watching title is dropped on title + year
+    // even when its ref differs.
+    val cwKeys = continueWatching.flatMapTo(HashSet()) {
+        listOf(
+            UserWords.workKey(it.post.workRef, it.post.displayTitle, it.post.year),
+            UserWords.titleYearKey(it.post.displayTitle, it.post.year),
+        )
     }
     return heroSection.items
-        .filterNot { UserWords.workKey(it.workRef, it.displayTitle, it.year) in cwKeys }
+        .filterNot {
+            UserWords.workKey(it.workRef, it.displayTitle, it.year) in cwKeys ||
+                UserWords.titleYearKey(it.displayTitle, it.year) in cwKeys
+        }
         .take(heroMax)
 }
 
@@ -573,9 +584,16 @@ internal fun HomeContent(
     // own rail) is now a special case of the same rule, by work
     // identity — not by row id, because one film filed twice has
     // two row ids.
-    var seenWorks = visibleContinueWatching
-        .map { UserWords.workKey(it.post.workRef, it.post.displayTitle, it.post.year) }
-        .toSet() + heroItems.map { UserWords.workKey(it.workRef, it.displayTitle, it.year) }
+    // Revyl 3407 (11 Dec 2026): the seed carries BOTH keys — a rail
+    // twin of a Continue Watching or hero title drops on title + year
+    // even when the server filed it under a different work ref.
+    var seenWorks = (visibleContinueWatching.map { it.post } + heroItems)
+        .flatMap { post ->
+            listOf(
+                UserWords.workKey(post.workRef, post.displayTitle, post.year),
+                UserWords.titleYearKey(post.displayTitle, post.year),
+            )
+        }.toSet()
     // Mockup (Nov 2026): the filter chips hide non-matching rails in
     // place — the hero, Continue Watching, Pick 3 and the library
     // above are not rails and are never filtered, only these rows.
@@ -593,6 +611,9 @@ internal fun HomeContent(
                 // metadata-complete row wins the slot — a tile never reads
                 // "2026" with no star while its twin carries a rating.
                 prefer = UserWords::preferCompletePost,
+                // Revyl 3407 (11 Dec 2026): second key, title + year —
+                // twins filed under different work refs collapse on it.
+                keyOf2 = { post -> UserWords.titleYearKey(post.displayTitle, post.year) },
             )
             seenWorks = next
             // S-2 (Dec 2026): keep the section's own instance when the

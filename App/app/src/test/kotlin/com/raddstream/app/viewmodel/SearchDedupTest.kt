@@ -86,6 +86,46 @@ class SearchDedupTest {
     }
 
     @Test
+    fun `dedupeDiscoveryRails drops twins filed under different workRefs`() {
+        // Revyl 3407 (11 Dec 2026): the live twins carry DIFFERENT work
+        // refs ("Bodycam" 2026 twice), so the work-ref key never matched
+        // and "For you" showed the same poster twice in a row. The
+        // title + year key is the second lock: same title + year
+        // collapses whatever the refs say.
+        val trending = listOf(post(1, "Dune", year = 2024))
+        val recommended = listOf(
+            post(2, "Bodycam", year = 2026, workRef = "ref-aa11"),
+            post(3, "Bodycam", year = 2026, workRef = "ref-bb22"),
+            post(4, "Oppenheimer", year = 2023, workRef = "ref-cc33"),
+        )
+
+        val (keptTrending, keptRecommended) = dedupeDiscoveryRails(trending, recommended)
+
+        assertEquals(listOf(1), keptTrending.map { it.id })
+        assertEquals(listOf(2, 4), keptRecommended.map { it.id })
+    }
+
+    @Test
+    fun `dedupeDiscoveryRails drops a For you title already in Trending under another workRef`() {
+        // Same twin-blindness across rails: Trending's Bodycam and "For
+        // you"'s Bodycam are one film under two refs — "For you" must
+        // drop its copy, not show the poster twice on one screen.
+        val trending = listOf(
+            post(1, "Bodycam", year = 2026, workRef = "ref-aa11"),
+            post(2, "Dune", year = 2024),
+        )
+        val recommended = listOf(
+            post(3, "Bodycam", year = 2026, workRef = "ref-bb22"),
+            post(4, "Oppenheimer", year = 2023),
+        )
+
+        val (keptTrending, keptRecommended) = dedupeDiscoveryRails(trending, recommended)
+
+        assertEquals(listOf(1, 2), keptTrending.map { it.id })
+        assertEquals(listOf(4), keptRecommended.map { it.id })
+    }
+
+    @Test
     fun `visibleRecommended reads the deduped For you list`() {
         val state = SearchUiState(
             trending = listOf(post(1, "Dune", year = 2024)),

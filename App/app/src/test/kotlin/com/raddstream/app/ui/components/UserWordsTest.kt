@@ -268,6 +268,63 @@ class UserWordsTest {
     }
 
     @Test
+    fun railDedupeSecondKeyCollapsesTwinsWithDifferentWorkRefs() {
+        // Revyl 3407 (11 Dec 2026): one film filed under two different
+        // work refs never matched on the ref key alone. The title + year
+        // second key collapses them — the first row keeps the slot.
+        val first = dedupePost(1, "https://example.test/poster.jpg", "8.6")
+            .copy(workRef = "ref-aa11")
+        val twin = dedupePost(2, "https://example.test/other.jpg", "8.6")
+            .copy(workRef = "ref-bb22")
+        val (kept, _) = UserWords.dedupeAcrossRails(
+            listOf(first, twin), emptySet(),
+            keyOf = { UserWords.workKey(it.workRef, it.displayTitle, it.year) },
+            prefer = UserWords::preferCompletePost,
+            keyOf2 = { UserWords.titleYearKey(it.displayTitle, it.year) },
+        )
+        assertEquals(listOf(first), kept)
+    }
+
+    @Test
+    fun railDedupeSecondKeyPrefersTheCompleteTwinInTheSameRail() {
+        // The prefer swap answers on either key: a bare first row loses
+        // its slot to the complete twin even when the refs differ.
+        val bare = dedupePost(1, null, null).copy(workRef = "ref-aa11")
+        val complete = dedupePost(2, "https://example.test/poster.jpg", "8.6")
+            .copy(workRef = "ref-bb22")
+        val (kept, _) = UserWords.dedupeAcrossRails(
+            listOf(bare, complete), emptySet(),
+            keyOf = { UserWords.workKey(it.workRef, it.displayTitle, it.year) },
+            prefer = UserWords::preferCompletePost,
+            keyOf2 = { UserWords.titleYearKey(it.displayTitle, it.year) },
+        )
+        assertEquals(listOf(complete), kept)
+    }
+
+    @Test
+    fun railDedupeSecondKeyDropsCrossRailTwinsWithDifferentWorkRefs() {
+        // A title + year already seen on an earlier rail drops outright
+        // — even the complete row — first rail wins the work, whatever
+        // the refs say.
+        val first = dedupePost(1, null, null).copy(workRef = "ref-aa11")
+        val (_, seen) = UserWords.dedupeAcrossRails(
+            listOf(first), emptySet(),
+            keyOf = { UserWords.workKey(it.workRef, it.displayTitle, it.year) },
+            prefer = UserWords::preferCompletePost,
+            keyOf2 = { UserWords.titleYearKey(it.displayTitle, it.year) },
+        )
+        val complete = dedupePost(2, "https://example.test/poster.jpg", "8.6")
+            .copy(workRef = "ref-bb22")
+        val (kept, _) = UserWords.dedupeAcrossRails(
+            listOf(complete), seen,
+            keyOf = { UserWords.workKey(it.workRef, it.displayTitle, it.year) },
+            prefer = UserWords::preferCompletePost,
+            keyOf2 = { UserWords.titleYearKey(it.displayTitle, it.year) },
+        )
+        assertEquals(emptyList<Post>(), kept)
+    }
+
+    @Test
     fun trimToWordBoundaryBacksOffAMidWordCut() {
         // "Strange New W…" — the layout cut inside "World".
         assertEquals(

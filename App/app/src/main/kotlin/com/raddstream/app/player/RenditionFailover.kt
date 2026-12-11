@@ -154,13 +154,22 @@ internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
     return false
 }
 
-/** True when this response carries a `Retry-After` header (any casing). */
+/**
+ * True when this response carries a `Retry-After` header (any casing).
+ *
+ * Revyl 3407 (11 Dec 2026): [HttpURLConnection.getHeaderFields] stores
+ * the HTTP status line under a NULL key, and Media3 passes that map
+ * through untouched — so `name.equals(...)` threw NPE on the status-line
+ * entry and killed the app process inside `onPlayerError` before any
+ * failover or Retry dialog could show. Compare from the literal (null
+ * safe) and treat a null map as "no Retry-After".
+ */
 @UnstableApi
 private fun hasRetryAfterHeader(
     cause: HttpDataSource.InvalidResponseCodeException,
-): Boolean = cause.headerFields.any { (name, _) ->
-    name.equals("Retry-After", ignoreCase = true)
-}
+): Boolean = cause.headerFields?.any { (name, _) ->
+    "Retry-After".equals(name, ignoreCase = true)
+} ?: false
 
 /**
  * Pure failover policy for a [PlayBundle], implementing API_V2.md §5:
