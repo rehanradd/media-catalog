@@ -90,7 +90,9 @@ class SearchExitKeyboardTest {
         }
 
         compose.onNodeWithTag("searchFieldStandIn").performClick().assertIsFocused()
-        compose.onNodeWithText("Peaky Blinders").performClick()
+        // PosterCard merges its semantics, so the caption text lives only
+        // in the unmerged tree (CI 48733600854: merged finder found none).
+        compose.onNodeWithText("Peaky Blinders", useUnmergedTree = true).performClick()
 
         assertEquals(7, clicked?.id)
         compose.onNodeWithTag("searchFieldStandIn").assertIsNotFocused()
