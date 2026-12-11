@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
@@ -594,6 +596,14 @@ fun RaddStreamNavGraph(
 
     val showBottomBar = currentRoute in bottomNavItems.map { it.route }
 
+    // Revyl 3413: a tab switch dismisses the keyboard and clears
+    // focus first. A field left focused on the tab being left (the
+    // Search field above all) brought the IME back over the bottom
+    // nav on return, and taps on the bar landed on the keyboard
+    // window instead of the tabs.
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -642,6 +652,8 @@ fun RaddStreamNavGraph(
                                 // same-tab tap a harmless no-op at the
                                 // controller level.
                                 if (navController.currentDestination?.route != item.route) {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
                                     navController.navigate(item.navigateRoute) {
                                         popUpTo(Screen.Home.route) {
                                             saveState = true

@@ -92,6 +92,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -103,6 +104,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -315,6 +317,25 @@ internal fun browseTypeForSeeAll(type: String?): String? = when (type) {
     else -> null
 }
 
+/**
+ * Revyl 3413: leaving Search dismisses the keyboard and frees the
+ * search field's focus, so the IME cannot come back over the bottom
+ * nav when the viewer returns from Detail/Browse. `freeFocus()` on
+ * the field's own requester is the direct release; the force-clear
+ * and hide cover any other focused field and the IME window itself.
+ * Internal so SearchExitKeyboardTest pins the same call the screen
+ * makes, with the real field.
+ */
+internal fun dismissSearchKeyboard(
+    focusManager: FocusManager,
+    keyboardController: SoftwareKeyboardController?,
+    focusRequester: FocusRequester?,
+) {
+    focusRequester?.freeFocus()
+    focusManager.clearFocus(force = true)
+    keyboardController?.hide()
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 // Session 121 (P-30): Search is a bottom-nav tab root — there is nowhere to go back
@@ -380,6 +401,14 @@ fun SearchScreen(
     // so a rotation never re-fires it (the field already holds focus) and
     // a tab-tap entry (focusOnEntry false) never steals focus.
     val searchFocusRequester = remember { FocusRequester() }
+    // Revyl 3413: every exit from this screen dismisses first (see
+    // dismissSearchKeyboard). SearchContent's wrappers cover its own
+    // exits; these cover the ones only this screen owns — the
+    // local-row event, direct-video play, and the callbacks handed
+    // down, so the field's requester is freed whichever door is used.
+    val dismissKeyboard: () -> Unit = {
+        dismissSearchKeyboard(focusManager, keyboardController, searchFocusRequester)
+    }
     LaunchedEffect(focusOnEntry) {
         if (focusOnEntry) {
             searchFocusRequester.requestFocus()
@@ -390,7 +419,14 @@ fun SearchScreen(
     // SR-1: a local row the ViewModel resolved to a page opens Detail
     // through the same door every server row uses.
     LaunchedEffect(viewModel) {
-        viewModel.openPostEvents.collect { post -> onPostClick(post) }
+        // Revyl 3413: a local row resolves, then opens Detail through
+        // this event — dismiss first, like every other Search exit
+        // (see SearchContent's wrappers), or the IME returns over the
+        // bottom nav when the viewer comes back.
+        viewModel.openPostEvents.collect { post ->
+            dismissKeyboard()
+            onPostClick(post)
+        }
     }
 
     // SE-3 (round 2): voice entry. The mic opens the platform speech
@@ -410,7 +446,7 @@ fun SearchScreen(
             ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             ?.firstOrNull()?.trim().orEmpty()
         if (heard.isNotBlank()) {
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
             viewModel.onQueryChanged(heard)
             viewModel.submitCurrentQuery()
@@ -538,7 +574,12 @@ fun SearchScreen(
                     DirectVideoRow(
                         url = pasted.url,
                         title = pasted.title,
-                        onPlay = { onPlayDirectUrl(pasted.url, pasted.title) },
+                        onPlay = {
+                            // Revyl 3413: leaving for the player
+                            // dismisses the keyboard too.
+                            dismissKeyboard()
+                            onPlayDirectUrl(pasted.url, pasted.title)
+                        },
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -659,10 +700,10 @@ fun SearchScreen(
                     // SR-1: a local row opens its title, it does not
                     // re-run the search for it.
                     onOpenLocalResult = viewModel::openLocalResult,
-                    onPostClick = onPostClick,
-                    onOpenSettings = onOpenSettings,
-                    onSeeAllTrending = { onBrowse(browseTypeForSeeAll(state.filters.type)) },
-                    onSeeAllRecommended = { onBrowse(browseTypeForSeeAll(state.filters.type)) },
+                    onPostClick = { post -> dismissKeyboard(); onPostClick(post) },
+                    onOpenSettings = { dismissKeyboard(); onOpenSettings() },
+                    onSeeAllTrending = { dismissKeyboard(); onBrowse(browseTypeForSeeAll(state.filters.type)) },
+                    onSeeAllRecommended = { dismissKeyboard(); onBrowse(browseTypeForSeeAll(state.filters.type)) },
                     // SE-1 (round 2): the category tabs scope the results —
                     // genre, language and year, one tap each.
                     onSelectGenre = viewModel::selectGenre,
@@ -670,7 +711,7 @@ fun SearchScreen(
                     onSetYearRange = viewModel::setYearRange,
                     // MM top-10 #7: Surprise me — a random pick from the
                     // discovery pool, opened straight on Detail.
-                    onSurpriseMe = { viewModel.surprisePick()?.let(onPostClick) },
+                    onSurpriseMe = { viewModel.surprisePick()?.let { post -> dismissKeyboard(); onPostClick(post) } },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                 )
@@ -2435,6 +2476,45 @@ internal fun SearchContent(
     // remembered unconditionally, not inside the branch that renders the list.
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
+    // Revyl 3413: leaving Search dismisses the keyboard AND clears the
+    // field's focus. Opening a title used to do neither, so the field
+    // kept focus under Detail and the IME (or its white inset bar)
+    // came back over the bottom nav on return — Home taps landed on
+    // the keyboard window and navigation looked dead, while taps
+    // above the bar still worked. Every exit from this content —
+    // a title, a See-all, Surprise me, Open Settings — goes through
+    // these wrappers; staying on Search (chips, suggestions, recents)
+    // deliberately does not, so typing is never interrupted.
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboard: () -> Unit = {
+        // force: plain clearFocus() leaves a captured focus (text
+        // field + IME) in place — CI 48734989644 proved the field
+        // stayed focused after the tap that opened a title.
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    val openPost: (Post) -> Unit = { post ->
+        dismissKeyboard()
+        onPostClick(post)
+    }
+    val openSettings: () -> Unit = {
+        dismissKeyboard()
+        onOpenSettings()
+    }
+    val seeAllTrending: () -> Unit = {
+        dismissKeyboard()
+        onSeeAllTrending()
+    }
+    val seeAllRecommended: () -> Unit = {
+        dismissKeyboard()
+        onSeeAllRecommended()
+    }
+    val surpriseMe: (() -> Unit)? = onSurpriseMe?.let { surprise ->
+        {
+            dismissKeyboard()
+            surprise()
+        }
+    }
     LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
             focusManager.clearFocus()
@@ -2478,16 +2558,16 @@ internal fun SearchContent(
                 state = state,
                 onRunQuery = onRunQuery,
                 onRemoveRecent = onRemoveRecent,
-                onPostClick = onPostClick,
+                onPostClick = openPost,
                 // SR-4: K-pop is a query preset, not a content_type the
                 // Browse route can carry — a "See all" here would open the
                 // whole trending catalog, not K-pop. The section keeps its
                 // rows and loses only the action that would lie about its
                 // scope. Every other type passes its own See-all through.
-                onSeeAllTrending = onSeeAllTrending.takeIf { state.filters.type != "kpop" },
-                onSeeAllRecommended = onSeeAllRecommended.takeIf { state.filters.type != "kpop" },
+                onSeeAllTrending = seeAllTrending.takeIf { state.filters.type != "kpop" },
+                onSeeAllRecommended = seeAllRecommended.takeIf { state.filters.type != "kpop" },
                 onSelectGenre = onSelectGenre,
-                onSurpriseMe = onSurpriseMe,
+                onSurpriseMe = surpriseMe,
             )
         }
         isRefreshing && groups.isEmpty() && !state.hasLocalResults -> SearchResultsSkeleton(
@@ -2505,7 +2585,7 @@ internal fun SearchContent(
             // Audit Search #3: the message sends the viewer to Settings —
             // the screen offers the door, not just the direction.
             secondaryLabel = "Open Settings",
-            onSecondary = onOpenSettings,
+            onSecondary = openSettings,
         )
         // Feel-instant S3a/S3c: the instant local answer — titles this
         // device already knows, painted while the server search is still
@@ -2525,9 +2605,9 @@ internal fun SearchContent(
             onQueryChanged = onQueryChanged,
             onResetFilters = onResetFilters,
             onRunSuggestion = onRunSuggestion,
-            onPostClick = onPostClick,
-            onSeeAllTrending = onSeeAllTrending,
-            onSurpriseMe = onSurpriseMe,
+            onPostClick = openPost,
+            onSeeAllTrending = seeAllTrending,
+            onSurpriseMe = surpriseMe,
         )
         state.isFuzzy && state.showExactOnly -> EmptyState(
             // Exact-only on a fuzzy page is the empty state: every row the
@@ -2675,7 +2755,7 @@ internal fun SearchContent(
                                 // no-ops when either is null.
                                 SearchResultRow(
                                     post = post,
-                                    onClick = { onPostClick(post) },
+                                    onClick = { openPost(post) },
                                     sharedTransitionScope = sharedTransitionScope,
                                     animatedVisibilityScope = animatedVisibilityScope,
                                 )
