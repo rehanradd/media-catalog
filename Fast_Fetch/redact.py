@@ -1812,8 +1812,11 @@ def post_visibility_clause(conn, alias: str = "p") -> str:
     """
     gate = serve_gate.post_clause(conn, alias) if conn is not None else "1 = 1"
     if conn is not None and _has_projection(conn):
-        return f"({adult_post_clause(alias)} AND {gate})"
-    return f"({adult_clause(alias)} AND {gate})"
+        base = adult_post_clause(alias)
+    else:
+        base = adult_clause(alias)
+    # Gate off: byte-for-byte the adult rule, no decorative AND 1 = 1.
+    return base if gate == "1 = 1" else f"({base} AND {gate})"
 
 
 def link_is_adult(source_id: int, db_path) -> bool:

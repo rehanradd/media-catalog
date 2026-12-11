@@ -538,18 +538,19 @@ class TestCoverageMap(RedesignBase):
                          live_route | panel_feed)
 
     def test_45_fields_partition(self):
-        """(f)/N1: the live row's 52 fields partition exactly into the
+        """(f)/N1: the live row's 53 fields partition exactly into the
         19 v2-writable fields, the 4 release-owned (v1-edited) fields,
-        and the 29 v1-only fields — pinned against the v1 field spec.
+        and the 30 v1-only fields — pinned against the v1 field spec.
         (Mega-wave4: 24/15 was PNL-01; PNL-03 moved the 19 coin fields
         out of the v2-writable set into v1-only, keeping the 43 total;
         PNL-05 then added the 2 ads switches to the v2 set, 43 -> 45;
-        the device prober then added its 7 keys to v1-only, 45 -> 52.)"""
+        the device prober then added its 7 keys to v1-only, 45 -> 52;
+        the serve gate added feature_serve_gate to v1-only, 52 -> 53.)"""
         v1_keys = [row[0] for row in admin_panel.MONETIZATION_FIELDS]
-        self.assertEqual(len(v1_keys), 52)
+        self.assertEqual(len(v1_keys), 53)
         self.assertEqual(len(REMOTE_CONFIG_FIELDS), 19)
         self.assertEqual(len(RELEASE_OWNED_LIVE_FIELDS), 4)
-        self.assertEqual(len(V1_ONLY_LIVE_FIELDS), 29)
+        self.assertEqual(len(V1_ONLY_LIVE_FIELDS), 30)
         self.assertEqual(
             set(REMOTE_CONFIG_FIELDS) | set(RELEASE_OWNED_LIVE_FIELDS)
             | set(V1_ONLY_LIVE_FIELDS), set(v1_keys))
