@@ -471,7 +471,18 @@ fun PosterCard(
                         posterBitmap = bitmap
                         whiteLogoArt = bitmap?.let(::isWhiteLogoArt) ?: false
                     },
-                    accentTint = posterAccent,
+                    // Revyl 3395 (f6): the accent is sampled from a
+                    // loaded bitmap — before that there is no accent,
+                    // only the brand floor (RaddCurrent500), and passing
+                    // the floor as the tint paints the loading slot as a
+                    // bare flat tint with no mark, which reads as a blank
+                    // green block whenever the fetch stalls (CID's art
+                    // proxy takes ~8 s). No bitmap yet means no tint:
+                    // the slot shows the branded mark instead. Once a
+                    // bitmap has landed the sampled accent paints again,
+                    // so reloads keep their own palette — the same
+                    // no-bitmap-no-accent rule the border above follows.
+                    accentTint = if (posterBitmap != null) posterAccent else null,
                 )
             }
 

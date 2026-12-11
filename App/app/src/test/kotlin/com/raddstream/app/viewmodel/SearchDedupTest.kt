@@ -60,4 +60,42 @@ class SearchDedupTest {
         assertEquals(2, deduped.first().id)
         assertEquals(8, (deduped.first().releaseCount ?: 0) + (deduped.first().sourceCount ?: 0))
     }
+
+    @Test
+    fun `dedupeDiscoveryRails drops twin rows in For you and titles already in Trending`() {
+        // Revyl 3395 (f6): the newest feed files one film under several
+        // row ids ("Bodycam" 2026 twice, "Mcoca" 3x, "Speed Demon" 4x),
+        // so "For you" showed the same poster twice in a row — and a
+        // title can sit in both sections. Trending wins its slots
+        // first; "For you" drops anything Trending already shows.
+        val trending = listOf(
+            post(1, "Dune", year = 2024),
+            post(2, "Inception", year = 2010),
+        )
+        val recommended = listOf(
+            post(3, "Bodycam", year = 2026),
+            post(4, "Bodycam", year = 2026),
+            post(5, "Inception", year = 2010),
+            post(6, "Oppenheimer", year = 2023),
+        )
+
+        val (keptTrending, keptRecommended) = dedupeDiscoveryRails(trending, recommended)
+
+        assertEquals(listOf(1, 2), keptTrending.map { it.id })
+        assertEquals(listOf(3, 6), keptRecommended.map { it.id })
+    }
+
+    @Test
+    fun `visibleRecommended reads the deduped For you list`() {
+        val state = SearchUiState(
+            trending = listOf(post(1, "Dune", year = 2024)),
+            recommended = listOf(
+                post(2, "Bodycam", year = 2026),
+                post(3, "Bodycam", year = 2026),
+            ),
+        )
+
+        assertEquals(listOf(2), state.visibleRecommended.map { it.id })
+        assertEquals(listOf(1), state.visibleTrending.map { it.id })
+    }
 }

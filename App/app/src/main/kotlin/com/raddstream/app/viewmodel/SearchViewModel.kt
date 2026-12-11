@@ -24,6 +24,7 @@ import com.raddstream.app.repository.CatalogPagingSource
 import com.raddstream.app.repository.CatalogRepository
 import com.raddstream.app.repository.FavoritesRepository
 import com.raddstream.app.sync.SyncAccountRepository
+import com.raddstream.app.ui.components.UserWords
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -464,8 +465,15 @@ data class SearchUiState(
     val visibleRecents: List<String> get() = if (!kidsMode) recents else emptyList()
     val visibleSuggestions: List<SuggestItem> get() = if (!kidsMode) suggestions else emptyList()
     val visibleLocalResults: List<LocalSearchResult> get() = if (!kidsMode) localResults else emptyList()
-    val visibleTrending: List<Post> get() = if (!kidsMode) trending else emptyList()
-    val visibleRecommended: List<Post> get() = if (!kidsMode) recommended else emptyList()
+    // Revyl 3395 (f6): the newest feed files one film twice ("Bodycam"
+    // 2026 twice, "Mcoca" 3x, "Speed Demon" 4x) — twin posts for one
+    // work, different row ids — and the sections rendered them raw, so
+    // "For you" showed the same poster twice in a row. Both sections
+    // read through the dedupe, Trending first, so a title never repeats
+    // inside a section or across the two. The raw lists stay whole
+    // underneath (kids mode still reads empty, no re-fetch).
+    val visibleTrending: List<Post> get() = if (!kidsMode) dedupeDiscoveryRails(trending, recommended).first else emptyList()
+    val visibleRecommended: List<Post> get() = if (!kidsMode) dedupeDiscoveryRails(trending, recommended).second else emptyList()
     /**
      * P1-12: Continue Watching is the viewer's own history on this device,
      * not unvetted catalog content — Home shows it in kids mode too, so
@@ -825,7 +833,12 @@ class SearchViewModel @Inject constructor(
      */
     fun surprisePick(random: Random = Random.Default): Post? =
         surprisePickFrom(
-            (_uiState.value.trending + _uiState.value.recommended).distinctBy { it.id },
+            // Revyl 3395 (f6): the pool is the deduped discovery the
+            // screen shows — the raw lists hold twin rows for one film,
+            // so a distinctBy-id pool could still pick the same title
+            // twice in a row. The visible lists are also kids-gated,
+            // so the pick never draws from a list the screen hides.
+            (_uiState.value.visibleTrending + _uiState.value.visibleRecommended),
             random,
         )
 
@@ -1467,6 +1480,32 @@ internal data class CompletedSearchKey(
  */
 internal fun discoveryLoading(trendingSettled: Boolean, recommendedSettled: Boolean): Boolean =
     !(trendingSettled && recommendedSettled)
+
+/**
+ * Revyl 3395 (f6): dedupe the discovery rails before the screen reads
+ * them. The newest feed files one film under several row ids ("Bodycam"
+ * 2026 twice, "Mcoca" 3x, "Speed Demon" 4x), so "For you" showed the
+ * same poster twice in a row — and a title can sit in both Trending
+ * and "For you". Trending wins its slots first; "For you" drops
+ * anything Trending already shows. Within a rail the metadata-complete
+ * row wins the slot (the Home pattern, [UserWords.dedupeAcrossRails]).
+ * Pure, so the getters and Surprise me share it.
+ */
+internal fun dedupeDiscoveryRails(
+    trending: List<Post>,
+    recommended: List<Post>,
+): Pair<List<Post>, List<Post>> {
+    val keyOf: (Post) -> String = { post ->
+        UserWords.workKey(post.workRef, post.displayTitle, post.year)
+    }
+    val (keptTrending, seen) = UserWords.dedupeAcrossRails(
+        trending, emptySet(), keyOf = keyOf, prefer = UserWords::preferCompletePost,
+    )
+    val (keptRecommended, _) = UserWords.dedupeAcrossRails(
+        recommended, seen, keyOf = keyOf, prefer = UserWords::preferCompletePost,
+    )
+    return keptTrending to keptRecommended
+}
 
 /**
  * MM UI/UX top-10 #7 — Surprise me: one uniform pick from the discovery

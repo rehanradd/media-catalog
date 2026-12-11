@@ -2469,8 +2469,15 @@ private fun PosterHeader(
 
                     // S5: the loading slot paints in the poster's own
                     // accent, like the rail tiles — the accent is already
-                    // sampled here for the border.
-                    accentTint = posterAccent,
+                    // sampled here for the border. Revyl 3395 (f6): only
+                    // once a bitmap has actually landed. Before that the
+                    // accent is just the brand floor, and passing the floor
+                    // as the tint paints a bare flat block with no mark
+                    // whenever the fetch stalls — the same blank-green
+                    // tile the rails showed. No bitmap yet means no tint:
+                    // the slot shows the branded mark instead, the same
+                    // no-bitmap-no-accent rule the border above follows.
+                    accentTint = if (posterBitmap != null) posterAccent else null,
                 )
             } else {
                 ImageFallbackCard(

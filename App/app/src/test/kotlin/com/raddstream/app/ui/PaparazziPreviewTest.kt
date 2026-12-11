@@ -1260,6 +1260,46 @@ class PaparazziPreviewTest {
         }
     }
 
+    // Revyl 3395: the "For you" grid's own four posts — distinct titles
+    // from Trending (see the searchDiscovery comment). Fresh ids too:
+    // No Hard Feelings already carries id 4 in this file, the same id
+    // as Pushpa 2 in Trending, so it stays out of this list. Declared
+    // before searchDiscovery: a property used in another property's
+    // initializer must be declared first.
+    private val discoveryForYou = listOf(
+        moneyHeist,
+        fakePost(
+            id = 6,
+            title = "Dunki",
+            year = 2023,
+            contentType = "movie",
+            rating = "6.5",
+            genres = "Comedy, Drama",
+            industry = "Bollywood",
+            language = "Hindi",
+        ),
+        fakePost(
+            id = 7,
+            title = "Animal",
+            year = 2023,
+            contentType = "movie",
+            rating = "7.2",
+            genres = "Action, Crime",
+            industry = "Bollywood",
+            language = "Hindi",
+        ),
+        fakePost(
+            id = 8,
+            title = "Fighter",
+            year = 2024,
+            contentType = "movie",
+            rating = "6.8",
+            genres = "Action",
+            industry = "Bollywood",
+            language = "Hindi",
+        ),
+    )
+
     private val searchDiscovery = SearchUiState(
         recents = listOf("Jawan", "Salaar", "Money Heist"),
         trending = homePosts,
@@ -1268,7 +1308,11 @@ class PaparazziPreviewTest {
         // 4 posts exercises the grid's incomplete last row (3 + 1) in
         // the golden. The one resume tile exercises the CW row (thumb
         // plate, rating, resume label, progress bar) in the same shot.
-        recommended = homePosts,
+        // Revyl 3395: the four "For you" posts MUST differ from
+        // Trending — the discovery dedupe drops anything Trending
+        // already shows, so reusing homePosts here (as this fixture
+        // used to) now renders an empty grid instead of the 3 + 1 row.
+        recommended = discoveryForYou,
         continueWatching = listOf(
             ResumeTile(
                 post = jawan,
