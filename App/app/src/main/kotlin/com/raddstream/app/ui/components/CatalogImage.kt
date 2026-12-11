@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -490,6 +491,12 @@ fun CatalogImage(
                         drawImage(
                             blurredFillImage,
                             dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                            // Revyl 3411 (Dec 2026): the 32px fill is upscaled
+                            // ~10x — the default Low filter renders it as
+                            // chunky blocks, not a soft blur. The design
+                            // comment already assumes "the bilinear upscale
+                            // IS the blur", so make it bilinear.
+                            filterQuality = FilterQuality.High,
                         )
                         drawRect(Color.Black.copy(alpha = 0.45f))
                     }
@@ -766,24 +773,33 @@ internal fun isWideArtForSlot(bitmapWidth: Int, bitmapHeight: Int, slotAspect: F
  * Pure, so the test pins the size without Coil.
  */
 internal fun blurredFillBitmap(bitmap: Bitmap, slotAspect: Float): Bitmap {
-    // Chunk-0 launch crash (29 Nov 2026): Coil 3 decodes hardware bitmaps
-    // by default, and createScaledBitmap is a software-rendering op — it
-    // throws IllegalStateException on a hardware bitmap, on the main
-    // thread, the moment the first rail poster decodes. The input bitmap
-    // is the safe fallback: the fill is unblurred but still paints, and no
-    // second fetch runs. The try/catch is the second lock (a recycled
-    // bitmap throws the same way). Same guard as ArtworkAccent.kt's
-    // rememberArtworkAccent. The SDK check comes first: HARDWARE exists
-    // only from API 26 (minSdk 24), and the field reference itself would
+    // Revyl 3411 (Dec 2026): the hardware guard below used to return the
+    // input bitmap unchanged — "the fill is unblurred but still paints".
+    // That was written when the fill was a nicety, but on a real device
+    // Coil decodes hardware bitmaps by default, so the guard fired on
+    // EVERY wide-art tile: the "blurred fill" was the full sharp image
+    // stretched to the slot, and with the fitted image in the middle the
+    // card rendered as three horizontal bands (The Runner, Insidious,
+    // Predator: Badlands, The Love... — Revyl 3411 f1). A hardware
+    // bitmap cannot be downscaled directly (createScaledBitmap throws), so copy
+    // it to a software bitmap first — the copy is a GPU readback of a
+    // small (<=360px) tile bitmap, cheap — then downscale as before.
+    // A failure falls back to the input (the old unblurred behaviour),
+    // never a crash. The SDK check comes first: HARDWARE exists only
+    // from API 26 (minSdk 24), and the field reference itself would
     // throw below 26 — short-circuit && keeps it unread there, and the
     // check also satisfies lint's NewApi rule.
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+    val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
         bitmap.config == Bitmap.Config.HARDWARE
-    ) return bitmap
+    ) {
+        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return bitmap
+    } else {
+        bitmap
+    }
     return try {
         val width = 32
         val height = (width / slotAspect.coerceAtLeast(0.1f)).toInt().coerceAtLeast(16)
-        Bitmap.createScaledBitmap(bitmap, width, height, true)
+        Bitmap.createScaledBitmap(software, width, height, true)
     } catch (_: Exception) {
         bitmap
     }

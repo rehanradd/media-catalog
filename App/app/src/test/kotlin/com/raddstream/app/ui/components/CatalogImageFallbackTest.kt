@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -117,15 +116,19 @@ class CatalogImageFallbackTest {
         assertFalse(isWhiteLogoArt(hardware))
     }
 
-    // Same crash, second site: createScaledBitmap is also a
-    // software-rendering op and throws on a hardware bitmap. The guard
-    // returns the input bitmap — the fill is unblurred but still paints,
-    // and no second fetch runs.
+    // Revyl 3411 (Dec 2026): the old guard returned a hardware bitmap
+    // unchanged, so the "blurred fill" was the full sharp image stretched
+    // to the slot — the card rendered as three horizontal bands (The
+    // Runner, Insidious, Predator: Badlands, The Love...). A hardware
+    // bitmap is copied to software first, then downscaled like any other.
     @Test
-    fun hardwareBitmapBlurredFillReturnsInput() {
+    fun hardwareBitmapBlurredFillDownscales() {
         val source = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         val hardware = requireNotNull(source.copy(Bitmap.Config.HARDWARE, false))
-        assertSame(hardware, blurredFillBitmap(hardware, 2f / 3f))
+        val fill = blurredFillBitmap(hardware, 2f / 3f)
+        assertEquals(32, fill.width)
+        assertEquals(48, fill.height)
+        assertFalse(fill.config == Bitmap.Config.HARDWARE)
     }
 
     // No recycled-bitmap test here on purpose: under Robolectric,
