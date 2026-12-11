@@ -5351,3 +5351,5 @@ What it does NOT do: it does NOT make Inception play today — both its stream l
 Backend re-probe-before-302 was considered and REJECTED: the VM's network != the device's network, so a VM probe that 429s could wrongly 404 a link a residential phone would play.
 
 **Local runs:** none — no local Gradle per the owner order; Android CI workflow 398476977 is the gate. Not merged — merging is the parent's gate call.
+
+CI on the branch, run 48704288771 (tip f5b11fdd): FAILED at compileDebugKotlin — `RenditionFailover.kt:157: Unresolved reference 'responseHeaders'`. The field on `InvalidResponseCodeException` is named `headerFields` in the pinned Media3 1.11.1, not `responseHeaders` (`responseHeaders` is only the `HttpDataSource` interface's `getResponseHeaders()`). Fixed in the next commit: `hasRetryAfterHeader` now reads `cause.headerFields` with `@OptIn(UnstableApi::class)` (the field is @UnstableApi; the codebase's pattern is `@OptIn` on the declaration that touches it). No logic change.

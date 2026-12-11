@@ -1,5 +1,6 @@
 package com.raddstream.app.player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import com.raddstream.app.network.models.Playability
 
@@ -152,9 +153,10 @@ internal fun isUpstreamRateLimitedError(error: PlaybackException): Boolean {
 }
 
 /** True when this response carries a `Retry-After` header (any casing). */
+@OptIn(UnstableApi::class)
 private fun hasRetryAfterHeader(
     cause: HttpDataSource.InvalidResponseCodeException,
-): Boolean = cause.responseHeaders.any { (name, _) ->
+): Boolean = cause.headerFields.any { (name, _) ->
     name.equals("Retry-After", ignoreCase = true)
 }
 
