@@ -992,8 +992,11 @@ internal fun LiveTvChannelCard(
                         Icon(
                             painter = painterResource(if (isFavorite) R.drawable.ic_action_star_filled else R.drawable.ic_action_star),
                             contentDescription = null,
+                            // UI review 12 Dec 2026: favourite star in
+                            // brand jade (primary), not secondary salmon —
+                            // brand is jade, never red-toned.
                             tint = if (isFavorite) {
-                                MaterialTheme.colorScheme.secondary
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
