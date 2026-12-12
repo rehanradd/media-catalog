@@ -1,0 +1,13 @@
+[package]
+name = "frankfurt-checker"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of frankfurt_checker.py v2 (shadow-ready, Python kept as backup)"
+
+[dependencies]
+ureq = { version = "2", features = ["tls"] }
+serde_json = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[profile.release]
+opt-level = 3
