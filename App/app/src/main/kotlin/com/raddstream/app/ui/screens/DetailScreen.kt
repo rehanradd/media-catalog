@@ -3714,22 +3714,37 @@ private fun DetailQualityBatchRow(
 internal fun favoriteActionLabel(isFavorite: Boolean): String =
     if (isFavorite) "Saved in My List" else "Save to My List"
 
+/** Revyl 3424: collapsed synopsis cut at a word boundary, never mid-word. */
+internal fun wordBoundaryEllipsis(text: String, visibleEnd: Int): String {
+    val cut = text.take(visibleEnd.coerceIn(0, text.length))
+    val lastSpace = cut.lastIndexOf(' ')
+    return (if (lastSpace > 0) cut.take(lastSpace) else cut).trimEnd() + "\u2026"
+}
+
 @Composable
 private fun ExpandableSynopsis(text: String) {
     var expanded by remember { mutableStateOf(false) }
     var hasOverflow by remember { mutableStateOf(false) }
+    var collapsedText by remember(text) { mutableStateOf<String?>(null) }
     Column {
         Text(
-            text = text,
+            text = if (expanded) text else (collapsedText ?: text),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = if (expanded) Int.MAX_VALUE else 3,
-            overflow = TextOverflow.Ellipsis,
+            overflow = if (collapsedText != null && !expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
             // D-31: the "Read more" affordance appears exactly when the text
             // is actually cut — a length gate hid it on short-but-tall text
             // and showed it on long-but-fitting text. The layout result is
             // the truth; a short synopsis that fits shows no button at all.
-            onTextLayout = { result -> hasOverflow = result.hasVisualOverflow },
+            onTextLayout = { result ->
+                hasOverflow = result.hasVisualOverflow || collapsedText != null
+                if (!expanded && collapsedText == null && result.hasVisualOverflow && result.lineCount >= 3) {
+                    val end = result.getLineEnd(2, visibleEnd = true)
+                    val cut = wordBoundaryEllipsis(text, end)
+                    if (cut != collapsedText) collapsedText = cut
+                }
+            },
         )
         if (expanded || hasOverflow) {
             TextButton(

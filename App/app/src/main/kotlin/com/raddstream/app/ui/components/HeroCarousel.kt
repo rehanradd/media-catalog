@@ -206,11 +206,15 @@ fun HeroCarousel(
     // gradient. Reset with the list: art from a re-dealt hero must not
     // linger under the new list's slides.
     var lastArtUrl by remember { mutableStateOf<String?>(null) }
+    var lastHeroFirstId by remember { mutableStateOf<Int?>(null) }
     val heroIds = posts.map { it.id }
     LaunchedEffect(heroIds) {
         if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
         lastChangeMs = SystemClock.uptimeMillis()
-        lastArtUrl = null
+        // Revyl 3424: same first hero (scroll-back re-deal) keeps its
+        // loaded art behind the pager instead of blanking to green.
+        if (lastHeroFirstId != heroIds.firstOrNull()) lastArtUrl = null
+        lastHeroFirstId = heroIds.firstOrNull()
     }
 
     // Frame-audit H3: warm the next two slides' art on every page

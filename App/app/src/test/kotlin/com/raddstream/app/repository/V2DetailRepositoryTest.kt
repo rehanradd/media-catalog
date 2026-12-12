@@ -116,11 +116,10 @@ class V2DetailRepositoryTest {
     }
 
     @Test
-    fun `an embedded v1 bridge skips both bridge calls`() = runBlocking {
-        // Fix 7 (Dec 2026): the v2 detail embeds v1_post_id / cast_names /
-        // season_artwork, so the detail open is one call instead of three —
-        // neither GET /api/v1/posts?work_ref=… nor GET /api/v1/posts/{id}
-        // may run when the server sent them. The mapped detail still keys
+    fun `an embedded v1 bridge skips posts bridge but fires warm`() = runBlocking {
+        // Fix 7 (Dec 2026): embedded bridge skips the work_ref posts call.
+        // Revyl 3424: the warm=1 post-detail call DOES run in background —
+        // skipping it left Play pressing a cold resolve (~60s). Detail keys
         // on the real v1 post id and still shows cast + season art.
         val embedded = WireWorkDetailResponse(
             ok = true,
@@ -148,7 +147,12 @@ class V2DetailRepositoryTest {
             detail.seasonArtwork[0].url,
         )
         assertFalse(provider.bridgePostsCalled)
-        assertFalse(provider.bridgePostDetailCalled)
+        // Warm is background (refreshScope): poll briefly for it.
+        repeat(50) {
+            if (provider.bridgePostDetailCalled) return@repeat
+            kotlinx.coroutines.delay(20)
+        }
+        assertTrue(provider.bridgePostDetailCalled)
     }
 
     @Test

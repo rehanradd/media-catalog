@@ -330,6 +330,7 @@ internal fun LiveTvContent(
                 // accessible name rides on semantics. Live TV has no submit
                 // action — the list filters as you type — so the search key
                 // only dismisses the keyboard.
+                val visibleChannels = state.visibleChannels // Revyl 3424: filter 759 once per recomposition
                 SearchField(
                     query = state.query,
                     onQueryChanged = onQueryChanged,
@@ -357,15 +358,15 @@ internal fun LiveTvContent(
                 // subheading, not floating grey body text — the count is
                 // the section's own header, so it reads at the same weight
                 // as the category row above it.
-                if (state.visibleChannels.isNotEmpty()) {
+                if (visibleChannels.isNotEmpty()) {
                     LiveTvChannelCountHeading(
-                        visible = state.visibleChannels.size,
+                        visible = visibleChannels.size,
                         total = state.channels.size,
                         filtered = state.query.isNotBlank() || state.selectedCategory != null ||
                             state.showFavoritesOnly,
                     )
                 }
-                if (state.visibleChannels.isEmpty()) {
+                if (visibleChannels.isEmpty()) {
                     // E2 slice 1: "No favourites yet" is only the
                     // nothing-starred case — a starred list narrowed by a
                     // query that matches nothing is still "No channels
@@ -424,7 +425,7 @@ internal fun LiveTvContent(
                     )
                 } else {
                     LiveTvChannelGrid(
-                        channels = state.visibleChannels,
+                        channels = visibleChannels,
                         // E2 slice 1: the star state rides with the card,
                         // and the tap writes Room through the ViewModel.
                         favoriteChannelIds = state.favoriteChannelIds,
@@ -535,7 +536,7 @@ internal fun LiveTvChannelGrid(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            items(channels, key = { it.id }) { channel ->
+            items(channels, key = { it.id }, contentType = { "channel" }) { channel ->
                 LiveTvChannelCard(
                     channel = channel,
                     onClick = { onChannelClick(channel) },

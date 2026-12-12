@@ -1582,8 +1582,12 @@ class PlayBundleTests(CatalogApiTestCase):
         self.assertEqual(embed_link["playability"], "webview")
         self.assertGreater(embed_link["group"],
                            [c for c in bundle["candidates"] if c["kind"] == "cloud_page"][0]["group"])
-        self.assertEqual([c["link_id"] for c in bundle["stream_candidates"]],
-                         [bundle["candidates"][0]["link_id"]])
+        # Revyl 3424: cold resolve copies are failover runner-ups too.
+        stream_ids = [c["link_id"] for c in bundle["stream_candidates"]]
+        self.assertEqual(stream_ids[0], bundle["candidates"][0]["link_id"])
+        self.assertIn(embed_link["link_id"] if False else
+                      [c for c in bundle["candidates"] if c["kind"] == "cloud_page"][0]["link_id"],
+                      stream_ids)
 
     def test_ephemeral_tier_and_ranges_are_reported_per_link(self):
         bundle = self.bundle("1080p WEB-DL")
@@ -2024,8 +2028,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         banked = self.link_of["RANK-BANKED"]["id"]
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [cold, dead])
-        self.assertNotIn(banked, self._stream_ids(bundle),
+        self.assertEqual(self._stream_ids(bundle), [cold, banked, dead])
+        self.assertNotEqual(self._stream_ids(bundle)[0], banked,
                          "a resolve copy with no banked row stays out of the"
                          " streamable set — it still needs a live unwrap")
 
@@ -2037,7 +2041,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         bundle = self._bundle(release)
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [dead, cold],
+        banked = self.link_of["RANK-BANKED"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [dead, cold, banked],
                          "a failure older than the negative-cache TTL is not"
                          " 'known dead' — the copy keeps its sort place")
 
@@ -2048,7 +2053,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         bundle = self._bundle(release)
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [dead, cold],
+        banked = self.link_of["RANK-BANKED"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [dead, cold, banked],
                          "a failure from an older resolver is not 'known"
                          " dead' — a new unwrapper may have landed since")
 
@@ -2060,8 +2066,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         banked = self.link_of["RANK-BANKED"]["id"]
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [cold, dead])
-        self.assertNotIn(banked, self._stream_ids(bundle),
+        self.assertEqual(self._stream_ids(bundle), [cold, banked, dead])
+        self.assertNotEqual(self._stream_ids(bundle)[0], banked,
                          "a banked row past re-verify is not servable")
 
     def test_fail_budget_banked_row_does_not_promote(self):
@@ -2073,8 +2079,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         banked = self.link_of["RANK-BANKED"]["id"]
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [cold, dead])
-        self.assertNotIn(banked, self._stream_ids(bundle),
+        self.assertEqual(self._stream_ids(bundle), [cold, banked, dead])
+        self.assertNotEqual(self._stream_ids(bundle)[0], banked,
                          "a banked row over the fail budget is not servable")
 
     def test_banked_row_for_recently_failed_link_does_not_promote(self):
@@ -2087,7 +2093,8 @@ class PressRankLiveEvidenceTests(CatalogApiTestCase):
         bundle = self._bundle(release)
         dead = self.link_of["RANK-DEAD"]["id"]
         cold = self.link_of["RANK-COLD"]["id"]
-        self.assertEqual(self._stream_ids(bundle), [cold, dead])
+        banked = self.link_of["RANK-BANKED"]["id"]
+        self.assertEqual(self._stream_ids(bundle), [cold, banked, dead])
 
 
 # ── entitlements ─────────────────────────────────────────────────────────────

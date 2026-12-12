@@ -37,3 +37,12 @@ class SearchLanguageFilterTest {
         assertTrue(SearchUiState(filters = filters).hasFacetFilters)
     }
 }
+
+class Revyl3424SearchTypeFilterTest {
+    @Test
+    fun `type alone is discovery not a blank search`() {
+        assertFalse(SearchFilters(type = "movie").anyServerFilterActive)
+        assertFalse(SearchUiState(filters = SearchFilters(type = "movie")).hasSearchIntent)
+        assertTrue(SearchUiState(query = "wednesday", filters = SearchFilters()).hasSearchIntent)
+    }
+}
