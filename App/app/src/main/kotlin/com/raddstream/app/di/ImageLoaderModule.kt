@@ -24,7 +24,7 @@ import okio.Path.Companion.toPath
  * numbers below are the same ones the spec asked for, now deliberate:
  *
  * - memory: 25% of the app's available memory ([IMAGE_MEMORY_CACHE_PERCENT]).
- * - disk: a flat 250 MB cap ([IMAGE_DISK_CACHE_MAX_BYTES]), not 2% of
+ * - disk: a flat 256 MB cap ([IMAGE_DISK_CACHE_MAX_BYTES]), not 2% of
  *   whatever storage the device happens to have free — a phone with a
  *   nearly-full 128 GB disk and one with a fresh 512 GB disk now keep the
  *   same poster budget.
@@ -71,8 +71,8 @@ object ImageLoaderModule {
     /** Memory cache: 25% of the app's available memory. */
     const val IMAGE_MEMORY_CACHE_PERCENT = 0.25
 
-    /** Disk cache: a flat 250 MB cap, independent of free storage. */
-    const val IMAGE_DISK_CACHE_MAX_BYTES = 250L * 1024 * 1024
+    /** Disk cache: a flat 256 MB cap, independent of free storage. */
+    const val IMAGE_DISK_CACHE_MAX_BYTES = 256L * 1024 * 1024
 
     /** Coil's default disk-cache directory, named so it survives this change. */
     const val IMAGE_DISK_CACHE_DIR_NAME = "image_cache"

@@ -801,6 +801,11 @@ dependencies {
     // The `:baselineprofile` module produces it; without this line the
     // profile is generated and then thrown away.
     baselineProfile(project(":baselineprofile"))
+    // Polish 12 Dec 2026: ProfileInstaller installs the bundled profile
+    // (ours once generated on a device + libraries' own) at first launch;
+    // direct APK has no Play cloud delivery. Generation itself stays a
+    // device run (:app:generateBaselineProfile) — CI has no device/KVM.
+    implementation(libs.androidx.profileinstaller)
 }
 
 // APP-13 (review B-2): the debug-only guard. Fails the build if any class
