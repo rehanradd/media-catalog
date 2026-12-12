@@ -4183,6 +4183,42 @@ _TRENDING_ORDER_TOP_N = POSTS_MAX_OFFSET + 100
 _TRENDING_PAGE_SLACK = 32
 _TRENDING_ORDER_CACHE: dict = {}
 
+#: Exact-total cache for `/api/v1/posts` (2026-12-12 speed lane, post-v4).
+#: The plain-browse COUNT(*) walks all ~238k posts through the adult-fold
+#: and serve-gate EXISTS legs: measured 6.5-10.3 s origin live (503
+#: search_timeout under fold) while the nginx micro-cache HIT answered
+#: 0.027 s — repeat URLs were fine, every distinct query shape paid the
+#: full count. The page rows stay exact and adult-checked per request;
+#: only the *total* may lag, by at most the TTL, and only for large
+#: result sets (small totals are cheap to count and tests/fixtures that
+#: insert-then-list must see exact numbers). Keyed by the full WHERE
+#: text + params + database path, so a different filter set or a swapped
+#: catalog never shares an entry. Same trade the trending order cache
+#: already makes (120 s), at half the window.
+_POSTS_TOTAL_CACHE_TTL_SECONDS = 60.0
+_POSTS_TOTAL_CACHE_MIN_TOTAL = 5000
+_POSTS_TOTAL_CACHE_MAX_ENTRIES = 128
+_POSTS_TOTAL_CACHE: dict = {}
+
+
+def _posts_total_cached(conn, where_sql, params):
+    """COUNT(*) for the v1 list, cached 60 s for large totals only."""
+    key = (str(DB_PATH), where_sql, tuple(params))
+    entry = _POSTS_TOTAL_CACHE.get(key)
+    if entry is not None and time.monotonic() <= entry[0]:
+        return entry[1]
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM posts p WHERE {where_sql}",
+        params).fetchone()[0]
+    if total >= _POSTS_TOTAL_CACHE_MIN_TOTAL:
+        if len(_POSTS_TOTAL_CACHE) >= _POSTS_TOTAL_CACHE_MAX_ENTRIES:
+            oldest = min(_POSTS_TOTAL_CACHE,
+                         key=lambda k: _POSTS_TOTAL_CACHE[k][0])
+            del _POSTS_TOTAL_CACHE[oldest]
+        _POSTS_TOTAL_CACHE[key] = (
+            time.monotonic() + _POSTS_TOTAL_CACHE_TTL_SECONDS, total)
+    return total
+
 #: The last startup warm's outcome, so a failed warm is visible to
 #: anything that can import this module instead of living only in one
 #: stderr line nobody watches (B4, 2026-11-18). `_trending_warm`
@@ -5039,7 +5075,7 @@ def api_v1_get_posts(query: str = "", content_type: str = "", page: int = 1,
                     "p.release_date >= date('now', '-7 days')")
                 where_sql = " AND ".join(where_clauses)
         if _trending_total is None:
-            total = conn.execute(f"SELECT COUNT(*) FROM posts p WHERE {where_sql}", params).fetchone()[0]
+            total = _posts_total_cached(conn, where_sql, params)
         else:
             total = _trending_total
 

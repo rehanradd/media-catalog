@@ -928,6 +928,11 @@ jobs:
       - name: 🧪 test_scale_pragmas.py
         run: python3 -S Fast_Fetch/test_scale_pragmas.py
 
+      # Speed lane 2026-12-12 (post-v4): covering indexes for the v1
+      # visibility COUNT + the 60 s large-total cache. Offline fixtures.
+      - name: 🧪 test_speed_indexes_total_cache.py
+        run: python3 -S Fast_Fetch/test_speed_indexes_total_cache.py
+
       - name: 🧪 test_site_scout.py
         run: python3 -S Fast_Fetch/test_site_scout.py
 
