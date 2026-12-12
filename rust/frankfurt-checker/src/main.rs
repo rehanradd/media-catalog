@@ -481,7 +481,9 @@ fn probe_many(agent: &ureq::Agent, gate: &Arc<HostGate>, urls: Vec<String>,
         }));
     }
     for h in handles { let _ = h.join(); }
-    results.lock().unwrap().iter_mut().map(|r| r.take().unwrap()).collect()
+    let out: Vec<ProbeResult> = results.lock().unwrap().iter_mut()
+        .map(|r| r.take().unwrap()).collect();
+    out
 }
 
 // ---------- checker (frankfurt_checker.py v2) ----------
