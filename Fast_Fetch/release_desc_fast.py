@@ -7,7 +7,7 @@ regex parsing, so a batch Rust twin wins big.
 
 * release_descriptor.py UNTOUCHED, authoritative fallback.
 * Rust only when RADD_RUST_RELEASE_DESC=1 and extension imports.
-  Default OFF. Callers NOT switched yet.
+  Default OFF. Callers: catalog_v2 projection + tiers audio fallback.
 * Exactness guard: any row with a non-str field, non-ASCII, or control
   chars (Python \\s/strip/lower unicode semantics) is answered by
   Python even when the flag is on.

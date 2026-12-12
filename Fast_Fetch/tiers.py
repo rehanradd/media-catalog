@@ -649,12 +649,11 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
     audio = _split_languages(row.get("languages"))
     if not audio:
         try:
-            import release_descriptor
-            described = release_descriptor.describe(
-                release_title=row.get("release_title") or "",
-                quality=row.get("quality") or "",
-                codec=row.get("codec") or "",
-                languages=row.get("languages") or "")
+            import release_desc_fast
+            described = release_desc_fast.describe_batch([(
+                row.get("release_title") or "", row.get("quality") or "",
+                row.get("codec") or "", "", "", "",
+                row.get("languages") or "", "")])[0]
             audio = list((described.get("audio") or {}).get("languages") or [])
         except Exception:      # noqa: BLE001 — a parser fault must not break the ladder
             audio = []

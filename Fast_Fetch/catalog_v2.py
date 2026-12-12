@@ -2162,14 +2162,28 @@ def _project_pages(conn, works, work_ids, release_descriptor, now,
         for page in acc.posts:
             page_url = page["url"] or ""
             page_site = _post_column(page, "source_site", default="") or ""
-            for rel in conn.execute(
+            rel_rows = conn.execute(
                 "SELECT * FROM releases WHERE post_id = ? ORDER BY id", (page["post_id"],)
-            ).fetchall():
-                desc = release_descriptor.describe(
-                    rel["release_title"] or "", rel["quality"] or "", rel["codec"] or "",
-                    rel["size"] or "", rel["season"] or "", rel["episode"] or "",
-                    rel["languages"] or "", page_site,
-                )
+            ).fetchall()
+            # Rust release-desc batch (gradual #6): wrapper answers exact
+            # Python when flag off / extension missing / unsafe row.
+            try:
+                import release_desc_fast as _rdf
+                _descs = _rdf.describe_batch([
+                    (rel["release_title"] or "", rel["quality"] or "",
+                     rel["codec"] or "", rel["size"] or "",
+                     rel["season"] or "", rel["episode"] or "",
+                     rel["languages"] or "", page_site)
+                    for rel in rel_rows])
+                if len(_descs) != len(rel_rows):
+                    raise ValueError("describe_batch length mismatch")
+            except Exception:
+                _descs = [release_descriptor.describe(
+                    rel["release_title"] or "", rel["quality"] or "",
+                    rel["codec"] or "", rel["size"] or "",
+                    rel["season"] or "", rel["episode"] or "",
+                    rel["languages"] or "", page_site) for rel in rel_rows]
+            for rel, desc in zip(rel_rows, _descs):
                 coverage, season_number, ep_count = _release_coverage(desc, rel["season"], family)
                 rel_site = rel["source_site"] or page_site
                 origin_url = (rel["origin_url"] if "origin_url" in rel.keys() else None) or page_url
