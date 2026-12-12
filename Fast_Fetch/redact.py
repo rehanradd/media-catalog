@@ -381,6 +381,8 @@ def _rebuild_needle_indexes() -> None:
     change, so a test that swaps needles can never read a stale index.
     """
     global _NEEDLES_BY_LENGTH, _NEEDLE_PATTERNS, _GLUED_NEEDLES, _GLUED_RE
+    global _NEEDLES_VERSION
+    _NEEDLES_VERSION += 1
     _NEEDLES_BY_LENGTH = sorted(_TEXT_NEEDLES, key=len, reverse=True)
     _NEEDLE_PATTERNS = {
         needle: re.compile(
@@ -393,6 +395,7 @@ def _rebuild_needle_indexes() -> None:
 
 
 _NEEDLES_BY_LENGTH: list = []
+_NEEDLES_VERSION = 0
 _NEEDLE_PATTERNS: dict = {}
 _GLUED_NEEDLES: frozenset = frozenset()
 _GLUED_RE = re.compile("(?!)")

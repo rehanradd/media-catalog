@@ -220,6 +220,31 @@ class RustParityTests(unittest.TestCase):
                    _fuzz_dates(10_000))
 
 
+class DedupeMemoTests(unittest.TestCase):
+    """Repeats cross once and memoize; needle change invalidates."""
+
+    def test_repeats_exact_and_mutable_copy(self):
+        values = ['["Action", "NETFLIX"]'] * 50 + ['["Drama"]'] * 50
+        out = fast.curate_genres_batch(values)
+        self.assertEqual(out, [redact.curate_genres(v) for v in values])
+        out[0].append("MUTATED")
+        again = fast.curate_genres_batch(values[:1])
+        self.assertNotIn("MUTATED", again[0])
+
+    def test_needle_change_invalidates_memo(self):
+        before = fast.scrub_text_batch(["Movie Zzzbrandx"] * 3)
+        self.assertEqual(before, [redact.scrub_text("Movie Zzzbrandx")] * 3)
+        old = redact.needles()
+        try:
+            redact.set_needles(set(old) | {"zzzbrandx"})
+            after = fast.scrub_text_batch(["Movie Zzzbrandx"] * 3)
+            self.assertEqual(
+                after, [redact.scrub_text("Movie Zzzbrandx")] * 3)
+            self.assertNotEqual(after, before)
+        finally:
+            redact.set_needles(old)
+
+
 class CallerSwitchTests(unittest.TestCase):
     """redact.project/project_many/scrub + catalog list fields ride the
     batch boundary; answers identical flag off (Python) or on (Rust)."""

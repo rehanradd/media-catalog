@@ -88,39 +88,84 @@ def _guarded(value) -> bool:
     return not text.isascii() and _has_surrogate(text)
 
 
-def _batch_opt(values, rust_call, py_call):
+# Repeat memo: whole-API bench 2026-12-12 proved the first live enable
+# slower than Python OFF — real pages repeat the same genre/language/
+# title strings, Python scrub is lru_cached (~0.2us repeat) while the
+# Rust batch re-cleaned every repeat. Fix: dedupe strings pre-batch
+# (unique values cross once) + memo repeats across calls, bounded.
+# Needle-dependent answers key on redact._NEEDLES_VERSION, bumped by
+# set_needles on every vocabulary change, so no stale answer survives.
+_MEMO: dict = {}
+_MEMO_CAP = 8192
+
+
+def _memo_key(value):
+    if value is None or isinstance(value, (str, int, bool)):
+        return (type(value), value)
+    if isinstance(value, float):
+        return (float, repr(value))
+    if isinstance(value, (list, tuple)):
+        return (type(value), tuple(_memo_key(v) for v in value))
+    return (type(value), repr(value))
+
+
+def _copy(result):
+    return list(result) if isinstance(result, list) else result
+
+
+def _run_batch(values, rust_call, py_call, guard, opt, cache_name,
+               needle_bound):
+    values = list(values)
+    if _rs is None:
+        return [py_call(v) for v in values]
+    version = _redact._NEEDLES_VERSION if needle_bound else 0
+    memo = _MEMO.setdefault(cache_name, {}) if cache_name else {}
+    out = [None] * len(values)
+    # Dedupe pre-batch: first index per unique uncached value.
+    unique = {}
+    for i, v in enumerate(values):
+        key = (version, _memo_key(v))
+        if key in memo:
+            out[i] = _copy(memo[key])
+        elif key not in unique:
+            unique[key] = (i, v, [i])
+        else:
+            unique[key][2].append(i)
+    todo = [(k, v, idxs) for k, (_, v, idxs) in unique.items()
+            if not guard(v)]
+    if todo:
+        results = rust_call([v for _, v, _ in todo])
+        for (key, v, idxs), result in zip(todo, results):
+            if opt and result is None:
+                result = py_call(v)
+            if cache_name:
+                memo[key] = _copy(result)
+            for i in idxs:
+                out[i] = _copy(result)
+    todo_keys = {k for k, _, _ in todo}
+    for key, (_, v, idxs) in unique.items():
+        if key not in todo_keys:
+            result = py_call(v)
+            if cache_name:
+                memo[key] = _copy(result)
+            for i in idxs:
+                out[i] = _copy(result)
+    if cache_name and len(memo) > _MEMO_CAP:
+        memo.clear()
+    return out
+
+
+def _batch_opt(values, rust_call, py_call, cache_name=None,
+               needle_bound=False):
     """Like _batch, but Rust may answer None per item -> Python."""
-    values = list(values)
-    if _rs is None:
-        return [py_call(v) for v in values]
-    out = [None] * len(values)
-    todo = [i for i, v in enumerate(values) if not _guarded(v)]
-    if todo:
-        results = rust_call([values[i] for i in todo])
-        for i, result in zip(todo, results):
-            out[i] = result if result is not None else py_call(values[i])
-    todo_set = set(todo)
-    for i, v in enumerate(values):
-        if i not in todo_set:
-            out[i] = py_call(v)
-    return out
+    return _run_batch(values, rust_call, py_call, _guarded, True,
+                      cache_name, needle_bound)
 
 
-def _batch(values, rust_call, py_call, guard=_guarded):
-    values = list(values)
-    if _rs is None:
-        return [py_call(v) for v in values]
-    out = [None] * len(values)
-    todo = [i for i, v in enumerate(values) if not guard(v)]
-    if todo:
-        results = rust_call([values[i] for i in todo])
-        for i, result in zip(todo, results):
-            out[i] = result
-    todo_set = set(todo)
-    for i, v in enumerate(values):
-        if i not in todo_set:
-            out[i] = py_call(v)
-    return out
+def _batch(values, rust_call, py_call, guard=_guarded, cache_name=None,
+           needle_bound=False):
+    return _run_batch(values, rust_call, py_call, guard, False,
+                      cache_name, needle_bound)
 
 
 def _text_or_none(value):
@@ -131,7 +176,7 @@ def is_placeholder_batch(values) -> list:
     return _batch(
         values,
         lambda vs: _rs.is_placeholder_batch([_text_or_none(v) for v in vs]),
-        _redact.is_placeholder_value)
+        _redact.is_placeholder_value, cache_name='is_placeholder')
 
 
 def clean_text_value_batch(values) -> list:
@@ -139,21 +184,21 @@ def clean_text_value_batch(values) -> list:
         values,
         lambda vs: _rs.clean_text_value_batch(
             [_text_or_none(v) for v in vs]),
-        _redact.clean_text_value)
+        _redact.clean_text_value, cache_name='clean_text_value')
 
 
 def clean_text_list_batch(values) -> list:
     return _batch_opt(
         values,
         lambda vs: _rs.clean_text_list_batch([_encode(v) for v in vs]),
-        _redact.clean_text_list)
+        _redact.clean_text_list, cache_name='clean_text_list')
 
 
 def curate_genres_batch(values) -> list:
     return _batch_opt(
         values,
         lambda vs: _rs.curate_genres_batch([_encode(v) for v in vs]),
-        _redact.curate_genres)
+        _redact.curate_genres, cache_name='curate_genres')
 
 
 def public_list_batch(values) -> list:
@@ -165,7 +210,8 @@ def public_list_batch(values) -> list:
                                       list(_redact._NEEDLES_BY_LENGTH)),
         _redact.public_list,
         guard=lambda v: _has_surrogate(v) if isinstance(v, str)
-        else _has_surrogate(str(v)) if v is not None else False)
+        else _has_surrogate(str(v)) if v is not None else False,
+        cache_name='public_list', needle_bound=True)
 
 
 def clean_tokens_batch(values) -> list:
@@ -190,7 +236,8 @@ def clean_tokens_batch(values) -> list:
         lambda items: _redact._clean_tokens(list(items)),
         guard=lambda items: any(
             _has_surrogate(item) for item in items
-            if isinstance(item, str)))
+            if isinstance(item, str)),
+        cache_name='clean_tokens', needle_bound=True)
 
 
 def mb_clean_text_batch(values, max_len: int = 2000) -> list:
@@ -199,6 +246,7 @@ def mb_clean_text_batch(values, max_len: int = 2000) -> list:
         lambda vs: _rs.mb_clean_text_batch(
             [_text_or_none(v) for v in vs], int(max_len)),
         lambda v: _mb.clean_text(v, max_len=max_len),
+        cache_name=f'mb_clean_text:{int(max_len)}',
         guard=lambda v: _has_surrogate(v) if isinstance(v, str)
         else _has_surrogate(str(v)) if v is not None else False)
 
@@ -207,14 +255,14 @@ def mb_split_names_batch(values) -> list:
     return _batch_opt(
         values,
         lambda vs: _rs.mb_split_names_batch([_encode(v) for v in vs]),
-        _mb.split_names)
+        _mb.split_names, cache_name='mb_split_names')
 
 
 def mb_parse_genres_batch(values) -> list:
     return _batch_opt(
         values,
         lambda vs: _rs.mb_parse_genres_batch([_encode(v) for v in vs]),
-        _mb.parse_genres)
+        _mb.parse_genres, cache_name='mb_parse_genres')
 
 
 def mb_normalize_title_batch(values) -> list:
@@ -222,7 +270,7 @@ def mb_normalize_title_batch(values) -> list:
         values,
         lambda vs: _rs.mb_normalize_title_batch(
             [str(v or "") for v in vs]),
-        lambda v: _mb.normalize_title(v),
+        lambda v: _mb.normalize_title(v), cache_name='mb_normalize_title',
         guard=lambda v: _has_surrogate(v) if isinstance(v, str) else False)
 
 
@@ -236,7 +284,7 @@ def mb_normalize_release_date_batch(values) -> list:
         values,
         lambda vs: _rs.mb_normalize_release_date_batch(
             [encode(v) for v in vs]),
-        _mb.normalize_release_date,
+        _mb.normalize_release_date, cache_name='mb_release_date',
         guard=lambda v: _has_surrogate(v) if isinstance(v, str) else False)
 
 
@@ -251,7 +299,7 @@ def mb_parse_year_batch(values) -> list:
     return _batch(
         values,
         lambda vs: _rs.mb_parse_year_batch([encode(v) for v in vs]),
-        _mb.parse_year,
+        _mb.parse_year, cache_name='mb_parse_year',
         guard=lambda v: _has_surrogate(v) if isinstance(v, str) else False)
 
 
@@ -263,4 +311,5 @@ def scrub_text_batch(values) -> list:
             [str(v if v is not None else "") for v in vs],
             list(_redact._NEEDLES_BY_LENGTH)),
         _redact.scrub_text,
-        guard=lambda v: _has_surrogate(v) if isinstance(v, str) else False)
+        guard=lambda v: _has_surrogate(v) if isinstance(v, str) else False,
+        cache_name='scrub_text', needle_bound=True)
