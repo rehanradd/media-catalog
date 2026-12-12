@@ -126,6 +126,12 @@ BACKGROUND_BUSY_TIMEOUT_MS = 5000
 OPS_LOCK_API_TIMEOUT_MS = 250
 #: How long a background writer waits for the ops flock.
 OPS_LOCK_BACKGROUND_TIMEOUT_MS = 5000
+#: Frankfurt blitz assign/report: twelve lanes share one token and one
+#: ops flock; the tap-time 250 ms budget made every overlap a 503 and
+#: the fixed Retry-After re-synchronised the retries into waves that
+#: killed lanes (2026-12-12). These are server-to-server calls with no
+#: tap waiting on them, so they queue for the flock instead.
+OPS_LOCK_FRANKFURT_TIMEOUT_MS = 20000
 
 
 class OpsLockBusy(TimeoutError):

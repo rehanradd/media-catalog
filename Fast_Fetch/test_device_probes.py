@@ -551,6 +551,26 @@ class FrankfurtIssueTests(FrankfurtQueueTests):
                                    delta=1)
         self.assertEqual({item["link_id"] for item in batch}, {1, 2})
 
+    def test_prepicked_pool_still_excludes_leased_links(self):
+        # The route picks the pool before taking the ops flock; the
+        # lease exclusion must still happen inside the transaction,
+        # so two issues from the SAME pre-picked pool never overlap.
+        pool = device_probes.pick_frankfurt_candidates(
+            self.conn, config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=device_probes.PROBE_CANDIDATE_POOL)
+        first = device_probes.issue_frankfurt_assignment(
+            self.conn, self.ops_conn,
+            config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=50, pool=pool)
+        second = device_probes.issue_frankfurt_assignment(
+            self.conn, self.ops_conn,
+            config=dict(device_probes.PROBE_DEFAULTS),
+            now=self.now, limit=50, pool=pool)
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 50)
+        self.assertFalse({item["link_id"] for item in first}
+                         & {item["link_id"] for item in second})
+
     def test_a_frankfurt_leased_link_is_not_reassigned(self):
         first = self._issue(50)
         second = self._issue(50)

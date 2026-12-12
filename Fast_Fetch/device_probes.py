@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
 import time
 import urllib.parse
 import uuid
@@ -166,6 +167,9 @@ _FRANKFURT_RANK_CACHE: dict = {}
 FRANKFURT_NEW_WORK_WINDOW_S = 14 * 86400
 FRANKFURT_PRIORITY_SLICES = {1: 4000, 2: 1000, 3: 1000}
 _FRANKFURT_PRIORITY_CACHE: dict = {}
+#: One rebuild at a time: on TTL expiry twelve lanes arriving together
+#: would otherwise each run the full-catalog GROUP BY at once.
+_FRANKFURT_PRIORITY_LOCK = threading.Lock()
 
 
 def _frankfurt_db_path(ledger_conn) -> str:
@@ -178,6 +182,16 @@ def _frankfurt_db_path(ledger_conn) -> str:
 
 
 def _frankfurt_priority(ledger_conn, *, now: float) -> dict:
+    """Cached priority map; rebuilds are single-flight (see lock)."""
+    db_path = _frankfurt_db_path(ledger_conn)
+    entry = _FRANKFURT_PRIORITY_CACHE.get(db_path)
+    if entry and now - entry["at"] < FRANKFURT_RANK_TTL_S:
+        return entry["map"]
+    with _FRANKFURT_PRIORITY_LOCK:
+        return _frankfurt_priority_rebuild(ledger_conn, now=now)
+
+
+def _frankfurt_priority_rebuild(ledger_conn, *, now: float) -> dict:
     """{work_id: (tier, rank)} for the top priority slices, cached.
 
     Rank is the position inside the tier (0 = prove first). On a
@@ -936,7 +950,8 @@ def pick_frankfurt_candidates(ledger_conn, *, config: dict,
 
 def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
                                now: float | None = None,
-                               limit: int | None = None) -> list[dict]:
+                               limit: int | None = None,
+                               pool: list[dict] | None = None) -> list[dict]:
     """Lease a blitz batch of REAL link rows to Frankfurt.
 
     The same lease table and the same exclusion as
@@ -951,7 +966,12 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
     and must not pay a redirect round-trip per check. A link with no
     ledger id cannot be reported back, so it is never assigned.
     The caller holds the ops write transaction (`ops_db.ops_write`).
-    Limit clamped 1..150.
+    Limit clamped 1..150. ``pool`` may be pre-picked by the caller
+    BEFORE taking the ops flock: candidate picking is a read-only
+    catalog scan and holding the flock across it made every other
+    lane's assign/report 503 (2026-12-12). Lease exclusion is still
+    decided here, inside the transaction, so a stale pool can only
+    skip links another lane just leased — never double-assign.
     """
     moment = time.time() if now is None else float(now)
     try:
@@ -961,9 +981,10 @@ def issue_frankfurt_assignment(ledger_conn, ops_conn, *, config: dict,
     wanted = max(1, min(wanted, 150))
     leased = live_leased_link_ids(ops_conn, now=moment)
     pending = unfolded_report_link_ids(ops_conn)
-    pool = pick_frankfurt_candidates(
-        ledger_conn, config=config, now=moment,
-        limit=PROBE_CANDIDATE_POOL)
+    if pool is None:
+        pool = pick_frankfurt_candidates(
+            ledger_conn, config=config, now=moment,
+            limit=PROBE_CANDIDATE_POOL)
     # One link per (work, host) first: proving a title needs one
     # working host, and five mirrors on one dead host waste four
     # checks. A second pass fills the batch if diversity starves it.

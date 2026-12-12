@@ -2193,14 +2193,20 @@ def route_frankfurt_assign(handler, conn, query, *, rid: str, path: str,
         return
     now = time.time()
     requested = _int_or_none(_q(query, "limit"))
+    config = device_probes.read_probe_config(conn)
+    # Pick the candidate pool BEFORE the ops flock: it is a read-only
+    # catalog scan, and holding the flock across it 503'd every other
+    # lane (2026-12-12). Lease exclusion stays inside the transaction.
+    pool = device_probes.pick_frankfurt_candidates(
+        conn, config=config, now=now,
+        limit=device_probes.PROBE_CANDIDATE_POOL)
     try:
         with ops_db.ops_write(
                 ledger_conn=conn,
-                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                timeout_ms=ops_db.OPS_LOCK_FRANKFURT_TIMEOUT_MS) as ops_conn:
             assignments = device_probes.issue_frankfurt_assignment(
-                conn, ops_conn,
-                config=device_probes.read_probe_config(conn),
-                now=now, limit=requested)
+                conn, ops_conn, config=config,
+                now=now, limit=requested, pool=pool)
     except ops_db.OpsLockBusy:
         problem(handler, code="unavailable", rid=rid, instance=path,
                 detail="The assignment could not be written right now.",
@@ -2306,7 +2312,7 @@ def _store_frankfurt_batch(conn, results, *, now: float):
     try:
         with ops_db.ops_write(
                 ledger_conn=conn,
-                timeout_ms=ops_db.OPS_LOCK_API_TIMEOUT_MS) as ops_conn:
+                timeout_ms=ops_db.OPS_LOCK_FRANKFURT_TIMEOUT_MS) as ops_conn:
             for raw in results:
                 sample = device_probes.normalize_probe_result(
                     raw, now=now, frankfurt=True)

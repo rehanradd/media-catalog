@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 473 session files (470 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 474 session files (471 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -83,7 +83,8 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-11:** Pack-linked phantom prune + poster-only posts repair — full note `checkpoints/20261211-pack-phantom-poster-repair.md`. Branch `fix/pack-phantom-poster-repair`.
 - **2026-12-11:** Serve gate proven-only, default OFF — `checkpoints/20261211-serve-gate-proven-only.md`.
 - **2026-12-12:** Speed lane post-v4 — nginx cache/pragmas/FTS already live; v1 COUNT covering indexes + 60 s large-total cache — `checkpoints/20261212-speed-nginx-sqlite.md`.
-- **2026-12-12:** Rust #3 ranking 2.8x, #4 meta-clean, #6 release parser 6.2x — parity exact. Meta-clean live was slower whole-API (repeats) — disabled; dedupe+memo fix, Frankfurt ON 0.38 vs OFF 1.21ms/page.
+- **2026-12-12:** Rust #3 ranking 2.8x, #4 meta-clean, #6 release parser 6.2x, parity exact; meta-clean dedupe+memo fix ON 0.38 vs OFF 1.21ms/page.
+- **2026-12-13:** Assign-503 fix — `checkpoints/20261213-assign-503-jitter.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

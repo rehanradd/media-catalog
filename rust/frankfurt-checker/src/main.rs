@@ -35,6 +35,16 @@ const REPORT_KEYS: [&str; 16] = ["link_id","lease_id","ok","http_status","protoc
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 fn now_unix() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() }
+/// 0..max_s jitter from time nanos mixed with the pid (no rand dep).
+/// Twelve lanes share one assign endpoint whose 503s carry a fixed
+/// Retry-After; without jitter every lane retries in the same second,
+/// re-collides on the ops flock, and dies in waves (measured
+/// 2026-12-12: lanes 1/4/7/9/10/12 all exited on assign 503s).
+fn jitter_s(max_s: u64) -> u64 {
+    if max_s == 0 { return 0; }
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos() as u64;
+    (n ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9)) % (max_s + 1)
+}
 fn log(msg: &str) {
     // UTC timestamp without chrono: civil-from-days algorithm.
     let s = now_unix() as i64;
@@ -537,14 +547,17 @@ fn assign_batch(agent: &ureq::Agent, base: &str, token: &str, limit: usize)
             404 => return Err(ApiErr::Auth(
                 "assign: HTTP 404 — frankfurt endpoints not deployed yet; not retrying".into())),
             429 => {
-                let wait = retry_after(&headers, 60);
+                // Retry-After is identical for every lane; add jitter
+                // so the twelve lanes do not retry in lockstep.
+                let wait = retry_after(&headers, 60) + jitter_s(30);
                 log(&format!("assign: 429, backing off {}s (attempt {})", wait, attempt));
                 if attempt >= MAX_API_ATTEMPTS {
                     return Err(ApiErr::Transient("assign: 429 persisted, giving up".into())); }
                 std::thread::sleep(Duration::from_secs(wait));
             }
             500..=599 => {
-                let wait = (1u64 << attempt.min(6)).min(60);
+                let base = (1u64 << attempt.min(6)).min(60);
+                let wait = base + jitter_s(base);
                 log(&format!("assign: HTTP {}, retrying in {}s (attempt {})", status, wait, attempt));
                 if attempt >= MAX_API_ATTEMPTS {
                     return Err(ApiErr::Transient(format!("assign: HTTP {} persisted", status))); }
@@ -877,12 +890,22 @@ fn run() -> i32 {
             }
             if let Some(e) = refill_err {
                 if buffer.is_empty() {
-                    return match e {
-                        ApiErr::Auth(m) => { log(&format!("FATAL: {}", m)); EXIT_CONFIG }
+                    match e {
+                        ApiErr::Auth(m) => { log(&format!("FATAL: {}", m)); return EXIT_CONFIG; }
                         ApiErr::Transient(m) => {
-                            log(&format!("assign failed ({}); retrying from checkpoint", m));
-                            EXIT_TRANSIENT }
-                    };
+                            // A transient assign outage (ops-flock 503s
+                            // under twelve-lane contention) must not
+                            // kill the lane: exiting just moves the
+                            // collision to the restart burst. Wait a
+                            // jittered spell and refill again; only an
+                            // auth failure or a truly empty queue ends
+                            // the process.
+                            let wait = 30 + jitter_s(60);
+                            log(&format!("assign failed ({}); waiting {}s and retrying", m, wait));
+                            std::thread::sleep(Duration::from_secs(wait));
+                            continue;
+                        }
+                    }
                 }
                 log(&format!("prefetch: assign failed after retries, proceeding with {} buffered",
                     buffer.len()));
@@ -991,6 +1014,11 @@ mod tests {
         assert_eq!(total_size(&ex206), 0);
         ex206.headers.insert("content-range".into(), "bytes 0-524287/1234567".into());
         assert_eq!(total_size(&ex206), 1234567);
+    }
+    #[test]
+    fn jitter_bounds() {
+        assert_eq!(jitter_s(0), 0);
+        for _ in 0..1000 { assert!(jitter_s(60) <= 60); }
     }
     #[test]
     fn checkpoint_roundtrip() {
