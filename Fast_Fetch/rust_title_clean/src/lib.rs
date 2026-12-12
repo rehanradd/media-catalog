@@ -12,7 +12,7 @@ mod py_tables;
 
 use pyo3::prelude::*;
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 // ── Python str semantics helpers ─────────────────────────────────────────────
@@ -543,7 +543,7 @@ fn is_quality_token(t: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn work_core_impl(title: &str) -> String {
+pub fn core_tokens_impl(title: &str) -> Vec<String> {
     let mut text = casefold(&html_unescape(title));
     for (before, after) in COMPOUNDS {
         text = text.replace(before, after);
@@ -576,7 +576,11 @@ pub fn work_core_impl(title: &str) -> String {
         }
         tokens.insert(token.to_string());
     }
-    tokens.into_iter().collect::<Vec<_>>().join(" ")
+    tokens.into_iter().collect()
+}
+
+pub fn work_core_impl(title: &str) -> String {
+    core_tokens_impl(title).join(" ")
 }
 
 pub fn work_family_impl(content_type: &str) -> &'static str {
@@ -584,6 +588,199 @@ pub fn work_family_impl(content_type: &str) -> &'static str {
         "series" | "complete_season" | "ongoing_season" => "series",
         _ => "movie",
     }
+}
+
+// ── search dedupe grouping (gradual replacement #5) ─────────────────────────
+//
+// Exact port of `title_clean.group_work_rows`: the v1 search dedupe
+// groups up to _SEARCH_DEDUPE_CAP=1000 candidates per broad search
+// (measured ~0.8s in Python on the live box, 2026-11-23; HATCH profile
+// 2026-12-12: 153ms median for 1100 candidates vs ~9ms of FTS SQL and
+// ~1.5ms of page Python — Python CPU is the binding cost, not DB).
+// The wrapper (`search_group_fast.py`, flag RADD_RUST_SEARCH_GROUP,
+// default OFF) encodes each candidate as
+// (title, content_type, year_of, release_count, source_count, id) with
+// Python's own int()/_year_of conversions, and this returns groups of
+// candidate indices in Python's exact output order. Every ordering
+// quirk is preserved: bucket insertion order, union-find cluster
+// order, stable entry sort, first-best subset merge tie-break, blank
+// cores last, stable representative sort (first max wins).
+
+pub type GroupRow = (String, String, Option<i64>, i64, i64, i64);
+
+fn years_compatible(rows: &[usize], other: &[usize], years: &[Option<i64>]) -> bool {
+    let mut any_left = false;
+    let mut any_right = false;
+    for &i in rows {
+        if let Some(a) = years[i] {
+            any_left = true;
+            for &j in other {
+                if let Some(b) = years[j] {
+                    any_right = true;
+                    if (a - b).abs() <= 1 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    // Compatible when either side carries no year at all.
+    !any_left || !any_right
+}
+
+fn split_by_year(rows: &[usize], years: &[Option<i64>]) -> Vec<Vec<usize>> {
+    let n = rows.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if years_compatible(&rows[i..i + 1], &rows[j..j + 1], years) {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                if ri != rj {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+    // Clusters in first-seen root order, members in row order — the
+    // Python dict-of-lists order.
+    let mut order: Vec<usize> = Vec::new();
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    for (i, &row) in rows.iter().enumerate() {
+        let root = find(&mut parent, i);
+        match order.iter().position(|&r| r == root) {
+            Some(k) => clusters[k].push(row),
+            None => {
+                order.push(root);
+                clusters.push(vec![row]);
+            }
+        }
+    }
+    clusters
+}
+
+fn is_subset_sorted(small: &[String], big: &[String]) -> bool {
+    // Both cores are sorted unique token vecs.
+    let mut j = 0;
+    for tok in small {
+        while j < big.len() && &big[j] < tok {
+            j += 1;
+        }
+        if j >= big.len() || &big[j] != tok {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+pub fn group_work_rows_impl(rows: &[GroupRow]) -> Vec<Vec<usize>> {
+    let years: Vec<Option<i64>> = rows.iter().map(|r| r.2).collect();
+    // Buckets keyed (family, core) in insertion order; blank cores are
+    // their own work each.
+    let mut bucket_keys: Vec<(&'static str, Vec<String>)> = Vec::new();
+    let mut bucket_rows: Vec<Vec<usize>> = Vec::new();
+    let mut bucket_index: HashMap<(&'static str, Vec<String>), usize> =
+        HashMap::new();
+    let mut blank: Vec<Vec<usize>> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let core = core_tokens_impl(&row.0);
+        if core.is_empty() {
+            blank.push(vec![i]);
+            continue;
+        }
+        let family = work_family_impl(&row.1);
+        match bucket_index.get(&(family, core.clone())) {
+            Some(&k) => bucket_rows[k].push(i),
+            None => {
+                bucket_index.insert((family, core.clone()), bucket_keys.len());
+                bucket_keys.push((family, core));
+                bucket_rows.push(vec![i]);
+            }
+        }
+    }
+    // Entries: one per year-cluster of each bucket.
+    let mut entries: Vec<(&'static str, Vec<String>, Vec<usize>)> = Vec::new();
+    for ((family, core), members) in bucket_keys.into_iter().zip(bucket_rows) {
+        for part in split_by_year(&members, &years) {
+            entries.push((family, core.clone(), part));
+        }
+    }
+    // Largest core first; family then core tuple break ties; stable.
+    entries.sort_by(|a, b| {
+        b.1.len()
+            .cmp(&a.1.len())
+            .then_with(|| a.0.cmp(b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    // Subset merge into the smallest containing core (first on ties).
+    // A containing core must hold every token of `core`, so candidates
+    // come from the rarest token's inverted list (merged-creation
+    // order preserved, so the first-on-ties rule is unchanged); the
+    // naive all-pairs scan is what made Python quadratic.
+    let mut merged: Vec<(&'static str, Vec<String>, Vec<usize>)> = Vec::new();
+    let mut by_token: HashMap<String, Vec<usize>> = HashMap::new();
+    for (family, core, members) in entries {
+        let mut best: Option<usize> = None;
+        let mut best_diff: Option<usize> = None;
+        let rarest = core
+            .iter()
+            .filter_map(|tok| by_token.get(tok))
+            .min_by_key(|list| list.len());
+        if let Some(candidates) = rarest {
+            if core.iter().all(|tok| by_token.contains_key(tok)) {
+                for &k in candidates {
+                    let (mfamily, mcore, mrows) = &merged[k];
+                    if *mfamily != family || !is_subset_sorted(&core, mcore) {
+                        continue;
+                    }
+                    if !years_compatible(&members, mrows, &years) {
+                        continue;
+                    }
+                    let diff = mcore.len() - core.len();
+                    if best_diff.is_none() || diff < best_diff.unwrap() {
+                        best = Some(k);
+                        best_diff = Some(diff);
+                    }
+                }
+            }
+        }
+        match best {
+            Some(k) => merged[k].2.extend(members),
+            None => {
+                let k = merged.len();
+                for tok in &core {
+                    by_token.entry(tok.clone()).or_default().push(k);
+                }
+                merged.push((family, core, members));
+            }
+        }
+    }
+    let mut groups: Vec<Vec<usize>> =
+        merged.into_iter().map(|(_, _, members)| members).collect();
+    groups.extend(blank);
+    // Order by best representative: most prints, mirrors, newest id.
+    // Python max() keeps the FIRST maximum; sort is stable.
+    let rep_key = |group: &[usize]| -> (i64, i64, i64) {
+        let mut best: Option<(i64, i64, i64)> = None;
+        for &i in group {
+            let key = (rows[i].3, rows[i].4, rows[i].5);
+            if best.is_none() || key > best.unwrap() {
+                best = Some(key);
+            }
+        }
+        best.unwrap_or((0, 0, 0))
+    };
+    let keys: Vec<(i64, i64, i64)> = groups.iter().map(|g| rep_key(g)).collect();
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_by(|&a, &b| keys[b].cmp(&keys[a]));
+    order.into_iter().map(|k| groups[k].clone()).collect()
 }
 
 // ── PyO3 surface ─────────────────────────────────────────────────────────────
@@ -635,6 +832,11 @@ fn work_cores(titles: Vec<String>) -> Vec<String> {
     titles.iter().map(|t| work_core_impl(t)).collect()
 }
 
+#[pyfunction]
+fn group_work_row_indices(rows: Vec<GroupRow>) -> Vec<Vec<usize>> {
+    group_work_rows_impl(&rows)
+}
+
 #[pymodule]
 fn radd_title_clean_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clean_display_title, m)?)?;
@@ -645,5 +847,6 @@ fn radd_title_clean_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(work_family, m)?)?;
     m.add_function(wrap_pyfunction!(clean_display_titles, m)?)?;
     m.add_function(wrap_pyfunction!(work_cores, m)?)?;
+    m.add_function(wrap_pyfunction!(group_work_row_indices, m)?)?;
     Ok(())
 }

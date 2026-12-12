@@ -52,3 +52,18 @@ Re-proof: Mumbai stride 10,000 = **0 mismatches** (incl. imdb_rating);
 30k parity = **0** (clean 0.225s vs 0.064s, work_core 0.333s vs
 0.116s); edge fuzz 54,058 checks (every entity, numeric sweep,
 synopsis boundaries, 20k unicode titles) = **0**.
+
+## Search dedupe grouping (gradual replacement #5, 2026-12-12)
+Profile first (HATCH synthetic 196k works): broad v1 search groups up
+to 1000 candidates — `group_work_rows` 153 ms/1100 candidates (~0.8 s
+live, 2026-11-23) vs ~9 ms FTS SQL, ~1.5 ms page Python, 0.4 ms
+fuzzy. Python CPU binds, not DB/cache/network.
+`group_work_row_indices` ports the grouping exactly (bucket order,
+year-cluster union-find, subset merge first-on-ties via rarest-token
+inverted index, blank cores, representative sort). Wrapper
+`../search_group_fast.py`, flag `RADD_RUST_SEARCH_GROUP=1`, default
+OFF, callers NOT switched; unencodable batches fall back whole.
+Proof (Frankfurt): parity exact fixture + 11,000 fuzz candidates
+(11x1000 batches + whole) + 3,000 unicode/entity edge cases;
+1000-window median Python 68.07 ms vs Rust 6.06 ms (**11.2x**).
+Reproduce: `RADD_RUST_SEARCH_GROUP=1 python3 rust_title_clean/group_parity_bench.py`
