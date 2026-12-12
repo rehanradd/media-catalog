@@ -83,6 +83,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-11:** Pack-linked phantom prune + poster-only posts repair — full note `checkpoints/20261211-pack-phantom-poster-repair.md`. Branch `fix/pack-phantom-poster-repair`.
 - **2026-12-11:** Serve gate proven-only, default OFF — `checkpoints/20261211-serve-gate-proven-only.md`.
 - **2026-12-12:** Speed lane post-v4 — nginx cache/pragmas/FTS already live; v1 COUNT covering indexes + 60 s large-total cache — `checkpoints/20261212-speed-nginx-sqlite.md`.
+- **2026-12-12:** Rust #3 link ranking batch (tiers.score/score_link), flag OFF, parity exact, 2.8x — `checkpoints/20261212-rust-link-rank.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

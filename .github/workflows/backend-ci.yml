@@ -517,6 +517,13 @@ jobs:
       - name: 🧪 test_rust_title_clean.py
         run: python3 -S Fast_Fetch/test_rust_title_clean.py
 
+      # Rust gradual replacement #3 (2026-12-12): link_rank_fast wrapper
+      # is default-OFF; without the flag (or without a built .so) the
+      # untouched Python tiers/link_health answer exactly. Stdlib only;
+      # the Rust parity half skips when no extension is present.
+      - name: 🧪 test_rust_link_rank.py
+        run: python3 -S Fast_Fetch/test_rust_link_rank.py
+
       # Over-cap search dedupe: a broad query (over _SEARCH_DEDUPE_CAP)
       # dedupes the top of the order instead of skipping dedupe and
       # serving duplicate prints. Fixture-based, temp SQLite only.

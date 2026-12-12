@@ -1,0 +1,19 @@
+[package]
+name = "radd_link_rank_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of tiers.score + link_health.score_link batch ranking (PyO3, gradual replacement #3)"
+license = "MIT"
+
+[lib]
+name = "radd_link_rank_rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py38"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
