@@ -4005,10 +4005,13 @@ def play_bundle(conn, *, release_id, episode_id=None, include_adult=False,
             conn, ledger_by_link.get(link["link_id"]), now=now)
         for link in candidates
     }
+    # Revyl 3424: cold resolve_required playable copies belong in the
+    # failover order too (banked live_rank 0 first, cold 1, dead 2 last) — excluding them left app renditions empty and Play
+    # pressed one cold handle with no ranked runner-ups (~60s start).
     stream_candidates = [
         link for link in candidates
         if link["group"] == _GROUP_STREAMABLE
-        or (link["group"] == _GROUP_RESOLVE and live_rank[link["link_id"]] == 0)
+        or (link["group"] == _GROUP_RESOLVE and link.get("playable"))
     ]
     stream_candidates.sort(key=lambda link: (live_rank[link["link_id"]], link["rank"]))
     alternates = [l for l in candidates if l["group"] in (_GROUP_RESOLVE, _GROUP_WEBVIEW)]

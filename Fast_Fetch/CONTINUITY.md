@@ -7,7 +7,7 @@
 
 ## ✅ Open items — index (q3, 2026-10-30; pointers only)
 
-1. **This file is a pointer, not a history** 466 session files (463 dated + 3 undated) cover
+1. **This file is a pointer, not a history** 468 session files (465 dated + 3 undated) cover
 
    every one of them verbatim: [`checkpoints/README.md`](checkpoints/README.md). Nothing was
    deleted, reworded, or summarized. The count is `ls Fast_Fetch/checkpoints/*.md` minus `README.md`,
@@ -72,7 +72,7 @@
 
 The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete index.
 - **2026-12-11 — rotated out:** the vidmoly service-label entry — verbatim in `checkpoints/20261211-pack-phantom-poster-repair.md`.
-- **2026-12-10:** Sweep /play probe — `Sweep` gains a POST transport (`_post`/`post`, 429-retry mirror of `get`) and `probe_play`, which POSTs `/api/v2/play` for anchor work 9917 plus up to 4 works picked by `_pick_play_sample` (freshest ok evidence ≤24 h on pixeldrain/hubcloud/animetoonhindi, non-adult only; vidmoly excluded — banked as `embed`, separate lane) and scans each bundle, so the recipe-entry exception is now proven on live traffic. 4 new tests (`test_sweep_public_edge.py` 11/11); `test_recipe_engine.py` 62/62. Branch `fix/sweep-play-probe`.
+- **2026-12-10 — rotated out:** sweep /play probe entry — verbatim in `checkpoints/20261210-continuity-rotation-sweep-play-probe-entry.md`.
 - **2026-12-10:** Sweep exception for recipe entry URLs (parent: GRANT) — `_without_recipe_entries` strips, inside `recipes` only, `host`, step `url` key / `pattern` value and http(s) header values before the scan; anything else naming an upstream host still flags. Real ledger URLs: predicate 9 failures → 0; foreign URL / needle / `url` key outside `recipes` still flag. `test_sweep_public_edge.py` 7/7, CI step added. Branch `fix/sweep-exception-recipe-entry`. Owed: walk never fetches /play. (Vidmoly half closed 2026-12-10 by the service-label fallback above.)
 - **2026-12-10 — rotated out:** the adult-flag merge-time markers entry — verbatim in `checkpoints/20261210-continuity-rotation-vidmoly-merge.md`.
 - **2026-12-10 — rotated out:** the hybrid recipe engine entry — verbatim in `checkpoints/20261210-continuity-rotation-sweep-play-probe.md`.
@@ -82,6 +82,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-11:** Shared-poster v1 guard + phantom-episode reconciliation — full note `checkpoints/20261211-poster-episode-data-3413.md`. Branch `fix/poster-episode-data-3413`.
 - **2026-12-11:** Pack-linked phantom prune + poster-only posts repair — full note `checkpoints/20261211-pack-phantom-poster-repair.md`. Branch `fix/pack-phantom-poster-repair`.
 - **2026-12-11:** Serve gate proven-only, default OFF — `checkpoints/20261211-serve-gate-proven-only.md`.
+- **2026-12-12:** Speed lane post-v4 — nginx cache/pragmas/FTS already live; v1 COUNT covering indexes + 60 s large-total cache — `checkpoints/20261212-speed-nginx-sqlite.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

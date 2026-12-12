@@ -121,6 +121,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -166,6 +167,7 @@ import com.raddstream.app.viewmodel.LocalSearchResult
 import com.raddstream.app.viewmodel.MaxSavedFilters
 import com.raddstream.app.viewmodel.QualityFilter
 import com.raddstream.app.viewmodel.SavedSearchFilter
+import com.raddstream.app.viewmodel.SearchFilters
 import com.raddstream.app.viewmodel.SearchSort
 import com.raddstream.app.viewmodel.SearchUiState
 import com.raddstream.app.viewmodel.SearchViewModel
@@ -270,7 +272,10 @@ internal fun FuzzyBanner(
             ) {
                 Text(
                     text = "search exact?",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        textDecoration = TextDecoration.Underline,
+                    ),
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1090,6 +1095,7 @@ private fun SurpriseMeButton(
                 Color.Transparent
             },
         ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -1108,10 +1114,10 @@ private fun SurpriseMeButton(
         Icon(
             painterResource(R.drawable.ic_action_shuffle),
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
         )
-        Spacer(Modifier.width(8.dp))
-        Text("Surprise me", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.width(6.dp))
+        Text("Surprise me", style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -1251,12 +1257,15 @@ internal fun SavedFilterRow(
     onRemove: (SavedSearchFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // Polish 12 Dec 2026: rides ScrollingChipRow so the last saved
+    // filter fades at the edge (filter-fade) instead of hard-clipping.
+    ScrollingChipRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 0.dp),
+        horizontalSpacing = 8.dp,
+        fadeHeight = 48.dp,
     ) {
-        savedFilters.forEach { saved ->
+        savedFilters.forEach { saved -> item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1306,6 +1315,7 @@ internal fun SavedFilterRow(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
             }
         }
     }
@@ -1742,7 +1752,7 @@ internal fun LocalSearchResults(
             .verticalScroll(rememberScrollState()),
     ) {
         SectionHeader(
-            title = "On this device",
+            title = "Instant results",
             modifier = Modifier.padding(top = 8.dp),
             titleStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
         )
@@ -2241,12 +2251,20 @@ private fun rememberSearchGroups(
     state: SearchUiState,
 ): List<TypeGroup> {
     val snapshotItems = pagingItems.itemSnapshotList.items.filterNotNull()
+    // Revyl 3424: hold only for the SAME query+filters+sort. A new
+    // keystroke must not keep the previous query's posters on screen
+    // (stale Dhurandhar under Wednesday); empty lets local/skeleton paint.
+    val holdKey = Triple(state.query, state.filters, state.sort)
     var lastLoaded by remember { mutableStateOf<List<Post>>(emptyList()) }
-    if (snapshotItems.isNotEmpty()) lastLoaded = snapshotItems
+    var lastLoadedKey by remember { mutableStateOf<Triple<String, SearchFilters, SearchSort>?>(null) }
+    if (snapshotItems.isNotEmpty()) {
+        lastLoaded = snapshotItems
+        lastLoadedKey = holdKey
+    }
     val isRefreshing = pagingItems.loadState.refresh is LoadState.Loading
     val displayItems = when {
         snapshotItems.isNotEmpty() -> snapshotItems
-        isRefreshing -> lastLoaded
+        isRefreshing && lastLoadedKey == holdKey -> lastLoaded
         else -> emptyList()
     }
     return remember(displayItems, state.sort, state.filters) {

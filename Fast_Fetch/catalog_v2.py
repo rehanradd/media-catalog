@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 import poster_guard
-import title_clean
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 
 BASE_DIR = Path(__file__).parent.resolve()
 
@@ -728,6 +728,13 @@ CREATE INDEX IF NOT EXISTS idx_cat_episodes_work ON cat_episodes(work_id, number
 -- schema now, so any database this code builds has it (the live catalog
 -- already does). Additive, `IF NOT EXISTS`, no behaviour change.
 CREATE INDEX IF NOT EXISTS idx_cat_work_sites_post ON cat_work_sites(post_id);
+-- Covering twin (2026-12-12 speed lane): the v1 visibility COUNT probes
+-- this bridge twice per post and needs work_id each time; (post_id,
+-- work_id) answers from the index alone. The narrow index above stays
+-- for databases that already carry it; new builds get both, the write
+-- cost is one small index on a projection table.
+CREATE INDEX IF NOT EXISTS idx_cat_work_sites_post_work
+    ON cat_work_sites(post_id, work_id);
 
 -- The two join directions the roll-ups and Layer-2 reads actually ask about, which the
 -- composite primary keys do not lead with. `cat_release_episodes` is keyed

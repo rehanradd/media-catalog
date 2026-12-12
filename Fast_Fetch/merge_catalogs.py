@@ -21,7 +21,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import fast_fetch
-import title_clean
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 
 
 def _fmt_size(value) -> str | None:

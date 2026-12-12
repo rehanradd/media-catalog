@@ -973,6 +973,16 @@ class CatalogRepository @Inject constructor(
             v1PostId = embeddedPostId
             castNames = response.castNames
             seasonArtwork = response.seasonArtwork.map { it.toSeasonArtwork() }
+            // Revyl 3424: restore the detail-open warm the embedded
+            // bridge skipped. playV2 pre-resolve is DB-only ranking and
+            // never banks a file URL; warm=1 resolves tiers server-side
+            // in parallel so Play presses a banked copy. Background,
+            // silent on failure, never holds the detail.
+            refreshScope.launch {
+                runCatching {
+                    apiProvider.current().getPostDetail(embeddedPostId, warm = "1", audio = audioKey)
+                }
+            }
         } else {
             val workRef = response.work?.workRef
             if (!workRef.isNullOrBlank()) {

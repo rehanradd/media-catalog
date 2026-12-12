@@ -175,6 +175,9 @@ data class SearchFilters(
     val includedOnly: Boolean = false,
 ) {
     val anyServerFilterActive: Boolean
+        // Type alone is discovery, not a search (blank-query Movies
+        // shows movie discovery); Revyl stale-Movies was the unkeyed
+        // results hold in SearchScreen, fixed there.
         get() = industry != IndustryFilter.ALL ||
             genre != GenreFilter.ALL ||
             quality != QualityFilter.ALL ||

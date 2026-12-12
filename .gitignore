@@ -90,3 +90,6 @@ AdminV2/data-live/
 AdminV2/backups/
 AdminV2/*.log
 
+
+# Rust PyO3 extension build output (gradual replacement; build.sh)
+Fast_Fetch/radd_title_clean_rs.so

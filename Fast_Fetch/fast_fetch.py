@@ -43,7 +43,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import db_pragmas  # serve-path SQLite pragmas (Session 125); stdlib-only
-import title_clean  # shared title/synopsis/rating rules (stdlib only)
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 import quality  # release-quality spelling (DB checkup fix #6); stdlib only
 import backfill_year_from_title  # conservative year-from-title rules; stdlib only
 import redact  # shared placeholder / genre vocabulary (stdlib only)
@@ -2259,6 +2259,33 @@ def _init_db(db_path: Path | None = None) -> None:
             # and counts as version 0 at the negative-cache hit site.
             cursor.execute("ALTER TABLE download_sources ADD COLUMN failure_resolver_v INTEGER DEFAULT NULL")
 
+        # Speed lane 2026-12-12 (post-v4): the v1 list COUNT(*) scans every
+        # post through two correlated EXISTS legs (adult fold + serve gate).
+        # Measured live origin 6.5-10.3 s (503 search_timeout under fold)
+        # while nginx HIT answered 0.027 s — the cache was fine, the count
+        # was not. This partial index lets the count walk public-post
+        # ids instead of wide ledger rows (partial, not (is_18_plus, id):
+        # that shape flipped media-search to multi-index OR + temp sort,
+        # caught by test_media_search), and the
+        # bridge covering index below answers each EXISTS probe from the
+        # index alone (no cat_work_sites row fetch per post). Scratch-copy
+        # bench of the exact predicate: 0.82 s -> 0.49 s warm with the
+        # bridge covering index; the posts index removes the wide-row scan
+        # the scratch table was too narrow to price. One-time build on
+        # first init after restart.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_posts_visibility"
+            " ON posts(id) WHERE is_18_plus IS NULL OR is_18_plus = 0")
+        has_sites = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+            " AND name = 'cat_work_sites'").fetchone()
+        if has_sites:
+            site_cols = {row[1] for row in
+                         conn.execute("PRAGMA table_info(cat_work_sites)")}
+            if {"post_id", "work_id"} <= site_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_cat_work_sites_post_work"
+                    " ON cat_work_sites(post_id, work_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_source_ind ON posts(source_site, industry)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_canonical_key ON posts(canonical_key)")
         # Shared-poster serve guard (2026-12-11): /api/v1/posts suppresses a

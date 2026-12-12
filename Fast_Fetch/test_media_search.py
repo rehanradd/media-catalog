@@ -750,9 +750,15 @@ class EvidenceBridgeIndex(_Scaled):
         self.assertEqual(len(evidence), 2, "both evidence statements, no more")
         for sql, params in evidence:
             details = _plan(self.conn, sql, params)
-            self.assertIn("SEARCH cs USING INDEX idx_cat_work_sites_post", details,
-                          "expected the indexed bridge probe; a SCAN here means the"
-                          " schema lost idx_cat_work_sites_post")
+            # 2026-12-12 speed lane: the covering twin
+            # idx_cat_work_sites_post_work (post_id, work_id) now answers
+            # this probe from the index alone — strictly better than the
+            # narrow index this assertion originally pinned.
+            self.assertIn(
+                "SEARCH cs USING COVERING INDEX idx_cat_work_sites_post_work",
+                details,
+                "expected the covering bridge probe; a SCAN here means the"
+                " schema lost the cat_work_sites post index")
 
 
 

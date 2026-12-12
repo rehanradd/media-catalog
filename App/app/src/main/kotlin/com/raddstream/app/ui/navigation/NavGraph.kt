@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.animation.ExitTransition
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -753,8 +754,13 @@ fun RaddStreamNavGraph(
                     // fade-through.
                     fadeOut(animationSpec = tween(TabFadeOutMs))
                 } else if (initialState.destination.route in playerRoutes) {
-                    // P0-3: popping the player — fade-through out.
-                    fadeOut(animationSpec = tween(PlayerFadeMs, easing = RaddMotion.EmphasizedAccelerate))
+                    // Revyl 3424: instant cut — fading made pillarbox bars
+                    // translucent and Detail text peeked through them.
+                    ExitTransition.None
+                } else if (initialState.destination.route == Screen.LiveTv.route) {
+                    // Revyl 3424: LiveTV back lag — fade only, no scale,
+                    // both heavy screens composed for less time.
+                    fadeOut(animationSpec = tween(120, easing = RaddMotion.EmphasizedAccelerate))
                 } else {
                     // P0-3: popping a pushed screen — the container
                     // transform in reverse: fade out while settling down
