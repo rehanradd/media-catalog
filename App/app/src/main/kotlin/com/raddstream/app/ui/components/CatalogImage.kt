@@ -355,6 +355,10 @@ fun CatalogImage(
                 // match the pixels on screen and the hero is never a
                 // square cropped to wide.
                 .size(decision.widthPx, decision.heightPx)
+                // Revyl 3424: scroll-back must paint the cached bitmap
+                // at once, not the green loading frame (hero blanked).
+                .memoryCacheKey(clean)
+                .placeholderMemoryCacheKey(clean)
                 .crossfade(crossfadeMs)
                 .build()
         } else {
@@ -552,7 +556,13 @@ fun CatalogImage(
                     // monogram and never a title. A tile whose poster is
                     // still arriving reads as brand, not as a dark box
                     // with two letters in it.
-                    WelcomePoster(Modifier.fillMaxSize())
+                    // Revyl 3424: small thumbs get a neutral shimmer,
+                    // not a row of green brand blocks; focal art keeps it.
+                    if (surface == ImageSurface.Thumb) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                    } else {
+                        WelcomePoster(Modifier.fillMaxSize())
+                    }
                 }
                 ShimmerBox(Modifier.fillMaxSize(), bandOnly = true)
             }

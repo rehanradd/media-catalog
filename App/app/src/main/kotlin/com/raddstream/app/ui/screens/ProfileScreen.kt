@@ -208,7 +208,7 @@ fun ProfileContent(
                 .fillMaxSize()
                 .padding(contentPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), // Revyl 3424: Sign out clear of bottom nav
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Rerate 10 (Nov 2026): the profile had no empty/failure renders —

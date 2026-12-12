@@ -166,6 +166,7 @@ import com.raddstream.app.viewmodel.LocalSearchResult
 import com.raddstream.app.viewmodel.MaxSavedFilters
 import com.raddstream.app.viewmodel.QualityFilter
 import com.raddstream.app.viewmodel.SavedSearchFilter
+import com.raddstream.app.viewmodel.SearchFilters
 import com.raddstream.app.viewmodel.SearchSort
 import com.raddstream.app.viewmodel.SearchUiState
 import com.raddstream.app.viewmodel.SearchViewModel
@@ -1742,7 +1743,7 @@ internal fun LocalSearchResults(
             .verticalScroll(rememberScrollState()),
     ) {
         SectionHeader(
-            title = "On this device",
+            title = "Instant results",
             modifier = Modifier.padding(top = 8.dp),
             titleStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
         )
@@ -2241,12 +2242,20 @@ private fun rememberSearchGroups(
     state: SearchUiState,
 ): List<TypeGroup> {
     val snapshotItems = pagingItems.itemSnapshotList.items.filterNotNull()
+    // Revyl 3424: hold only for the SAME query+filters+sort. A new
+    // keystroke must not keep the previous query's posters on screen
+    // (stale Dhurandhar under Wednesday); empty lets local/skeleton paint.
+    val holdKey = Triple(state.query, state.filters, state.sort)
     var lastLoaded by remember { mutableStateOf<List<Post>>(emptyList()) }
-    if (snapshotItems.isNotEmpty()) lastLoaded = snapshotItems
+    var lastLoadedKey by remember { mutableStateOf<Triple<String, SearchFilters, SearchSort>?>(null) }
+    if (snapshotItems.isNotEmpty()) {
+        lastLoaded = snapshotItems
+        lastLoadedKey = holdKey
+    }
     val isRefreshing = pagingItems.loadState.refresh is LoadState.Loading
     val displayItems = when {
         snapshotItems.isNotEmpty() -> snapshotItems
-        isRefreshing -> lastLoaded
+        isRefreshing && lastLoadedKey == holdKey -> lastLoaded
         else -> emptyList()
     }
     return remember(displayItems, state.sort, state.filters) {

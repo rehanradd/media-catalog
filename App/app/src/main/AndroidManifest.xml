@@ -109,6 +109,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:label="@string/brand_app_name_launcher"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
