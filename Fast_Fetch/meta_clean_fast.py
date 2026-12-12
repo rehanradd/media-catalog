@@ -18,8 +18,9 @@ row, `metadata_backfill.clean_text` ~58us on a synopsis,
   (lone surrogates; JSON floats/nested containers where ``str()`` of
   the parsed value is observable) is answered by Python even when the
   flag is on — the batch still crosses once for the rest.
-* Callers are NOT switched yet. Live enable is a parent decision,
-  gated on exact parity >=10k fuzz + >=2x measured win.
+* Callers switched 2026-12-12 (redact.project/project_many/scrub,
+  catalog_api list fields) after exact parity >=10k fuzz + >=2x win;
+  live enable = flag on + .so installed + API restart.
 """
 
 from __future__ import annotations
