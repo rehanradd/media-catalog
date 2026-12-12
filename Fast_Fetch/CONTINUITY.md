@@ -85,6 +85,7 @@ The newest are listed here; `Fast_Fetch/checkpoints/README.md` is the complete i
 - **2026-12-12:** Speed lane post-v4 — nginx cache/pragmas/FTS already live; v1 COUNT covering indexes + 60 s large-total cache — `checkpoints/20261212-speed-nginx-sqlite.md`.
 - **2026-12-12:** Rust #3 link ranking, flag OFF, parity exact, 2.8x — `checkpoints/20261212-rust-link-rank.md`.
 - **2026-12-12:** Rust #4 metadata cleaning, flag OFF, parity exact, 2.3–8x — `checkpoints/20261212-rust-meta-clean.md`.
+- **2026-12-12:** Rust #6 release label parser, flag OFF, parity exact 12,009, 6.2x — `checkpoints/20261212-rust-release-desc.md`.
 ## Moved out (reference prose, verbatim)
 
 - ✍️ Incoming Agent Checklist → `../docs/SPEC_INCOMING_AGENT_CHECKLIST.md` (294 lines) — the onboarding procedure, unchanged

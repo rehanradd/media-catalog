@@ -1,0 +1,20 @@
+[package]
+name = "radd_release_desc_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of release_descriptor.describe batch parser (PyO3, gradual replacement #6)"
+license = "MIT"
+
+[lib]
+name = "radd_release_desc_rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py38"] }
+regex = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

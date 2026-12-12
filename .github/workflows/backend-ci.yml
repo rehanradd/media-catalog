@@ -538,6 +538,13 @@ jobs:
       - name: 🧪 test_rust_search_group.py
         run: python3 -S Fast_Fetch/test_rust_search_group.py
 
+      # Rust gradual replacement #6 (2026-12-12): release_desc_fast
+      # wrapper is default-OFF; without the flag (or without a built
+      # .so) untouched Python release_descriptor answers exactly.
+      # Stdlib only; Rust parity half skips with no extension.
+      - name: 🧪 test_rust_release_desc.py
+        run: python3 -S Fast_Fetch/test_rust_release_desc.py
+
       # Over-cap search dedupe: a broad query (over _SEARCH_DEDUPE_CAP)
       # dedupes the top of the order instead of skipping dedupe and
       # serving duplicate prints. Fixture-based, temp SQLite only.
