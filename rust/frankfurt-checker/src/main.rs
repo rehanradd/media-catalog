@@ -424,9 +424,14 @@ fn probe(agent: &ureq::Agent, gate: &HostGate, url: &str, allow_private: bool) -
         std::env::var("RADD_HOST_SPACING_S").ok()
             .and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0).max(0.0) };
     let ua = std::env::var("RADD_USER_AGENT").unwrap_or_else(|_| UA.to_string());
+    // Accept-Encoding: identity — Python http.client sends no AE and reads
+    // the identity Content-Length (e.g. Pixeldrain dead-file 404 = 94).
+    // ureq otherwise adds gzip, decompresses, and strips Content-Length,
+    // so size_bytes came back 0 (10k shadow parity diff, 39x same file).
     let headers: Vec<(String, String)> = vec![
         ("User-Agent".into(), ua), ("Accept".into(), "*/*".into()),
         ("Accept-Language".into(), "en-US,en;q=0.9".into()),
+        ("Accept-Encoding".into(), "identity".into()),
         ("Connection".into(), "close".into()), ("Origin".into(), origin.clone())];
     let (head, head_final, head_err) = chain(agent, gate, url, "HEAD", &headers, 0, spacing);
     let mut latency = head.header_ms;
@@ -972,6 +977,20 @@ mod tests {
         assert_eq!(block_reason("ftp://example.com/x", false), "invalid_url");
         assert_eq!(host_key("HTTPS://Example.COM:443/a"), "example.com");
         assert_eq!(host_key("http://example.com:8080/a"), "example.com:8080");
+    }
+    #[test]
+    fn total_size_error_body_parity() {
+        // Pixeldrain dead-file HEAD 404 carries Content-Length: 94 and
+        // Python reports size_bytes=94; Rust must too (identity AE keeps
+        // ureq from stripping the header after gzip decompression).
+        let mut ex = Exchange { status: 404, ..Default::default() };
+        ex.headers.insert("content-length".into(), "94".into());
+        assert_eq!(total_size(&ex), 94);
+        let mut ex206 = Exchange { status: 206, ..Default::default() };
+        ex206.headers.insert("content-length".into(), "524288".into());
+        assert_eq!(total_size(&ex206), 0);
+        ex206.headers.insert("content-range".into(), "bytes 0-524287/1234567".into());
+        assert_eq!(total_size(&ex206), 1234567);
     }
     #[test]
     fn checkpoint_roundtrip() {
