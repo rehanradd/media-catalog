@@ -40,9 +40,9 @@ class SearchLanguageFilterTest {
 
 class Revyl3424SearchTypeFilterTest {
     @Test
-    fun `type counts as active server filter so All re-searches`() {
-        assertTrue(SearchFilters(type = "movie").anyServerFilterActive)
-        assertTrue(SearchUiState(filters = SearchFilters(type = "movie")).hasSearchIntent)
-        assertFalse(SearchFilters().anyServerFilterActive)
+    fun `type alone is discovery not a blank search`() {
+        assertFalse(SearchFilters(type = "movie").anyServerFilterActive)
+        assertFalse(SearchUiState(filters = SearchFilters(type = "movie")).hasSearchIntent)
+        assertTrue(SearchUiState(query = "wednesday", filters = SearchFilters()).hasSearchIntent)
     }
 }

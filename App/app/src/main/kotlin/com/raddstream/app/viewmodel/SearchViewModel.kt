@@ -175,10 +175,10 @@ data class SearchFilters(
     val includedOnly: Boolean = false,
 ) {
     val anyServerFilterActive: Boolean
-        // Revyl 3424: type counts too — blank-query Movies must search,
-        // and All must re-search unfiltered (stale Movies persisted).
-        get() = type != null ||
-            industry != IndustryFilter.ALL ||
+        // Type alone is discovery, not a search (blank-query Movies
+        // shows movie discovery); Revyl stale-Movies was the unkeyed
+        // results hold in SearchScreen, fixed there.
+        get() = industry != IndustryFilter.ALL ||
             genre != GenreFilter.ALL ||
             quality != QualityFilter.ALL ||
             language != LanguageFilter.ALL ||
