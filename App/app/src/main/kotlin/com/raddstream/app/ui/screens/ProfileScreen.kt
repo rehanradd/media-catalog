@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -405,7 +406,10 @@ fun ProfileContent(
             if (state.signedIn) {
                 // ST-2 (Dec 2026): the tap only opens the confirm —
                 // the dialog above does the signing out.
-                Button(
+                // UI review 12 Dec 2026 (Gemini + own): sign-out is a
+                // destructive exit, not the primary action — outlined,
+                // not solid brand jade, so it never reads as "tap me".
+                OutlinedButton(
                     shape = RaddTokens.Shape.Pill,
                     onClick = { showSignOutConfirm = true },
                     // UI2027: the sign-out tap target is 48dp, not the
