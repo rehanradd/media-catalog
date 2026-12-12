@@ -7785,7 +7785,7 @@ def _option_groups(releases, rel_list, *, vip: bool = False,
                 if playable:
                     best = max(playable, key=lambda t: (
                         bool(t.get("preferred_audio")),
-                        tiers.score(t["link"], t["band"]),
+                        tiers.score_batch([t["link"]], t["band"])[0],
                         -tiers.band_rank(t["band"])))
                     merged["auto"] = {"band": best["band"], "reason": "best",
                                       "stream_id": (best["link"] or {}).get("stream_id")}

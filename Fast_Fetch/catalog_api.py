@@ -2754,9 +2754,11 @@ def _repair_dead_ladder_winners(conn, tier_list, *, now: float | None = None) ->
             continue
         promoted = unfailed[0]
         rest = unfailed[1:] + [item for item in backups if _known_dead(item)] + [winner]
-        rest.sort(key=lambda item: (_known_dead(item),
-                                    -tiers.score(item, tier["band"]),
-                                    str(item.get("stream_id") or "")))
+        rest_scores = tiers.score_batch(rest, tier["band"])
+        rest = [item for _value, item in sorted(
+            zip(rest_scores, rest),
+            key=lambda pair: (_known_dead(pair[1]), -pair[0],
+                              str(pair[1].get("stream_id") or "")))]
         tier["link"] = promoted
         tier["backups"] = rest
 
@@ -2837,7 +2839,7 @@ def merged_ladder_for_prints(conn, prints, *, mega_decrypt: bool = False,
     if playable_free:
         best = max(playable_free, key=lambda tier: (
             bool(tier.get("preferred_audio")),
-            tiers.score(tier["link"], tier["band"]),
+            tiers.score_batch([tier["link"]], tier["band"])[0],
             -tiers.band_rank(tier["band"])))
         auto = {"band": best["band"], "playable": True}
     else:

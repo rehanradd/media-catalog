@@ -172,5 +172,66 @@ class RustParityTests(unittest.TestCase):
              for r, t, s in zip(results, temps, tier_seq)])
 
 
+class CallerSwitchTests(unittest.TestCase):
+    """tiers.for_release/merge ride the batch boundary (2026-12-12).
+
+    Runs flag-off in CI (Python fallback) and flag-on where the .so is
+    built; either way the ladder must be the Python ladder exactly."""
+
+    def test_tiers_batch_matches_python(self):
+        for band in BANDS:
+            for pkey in PKEYS:
+                self.assertEqual(
+                    tiers.score_batch(LINKS, band, pkey),
+                    [tiers.score(l, band, pkey) for l in LINKS])
+        self.assertEqual(tiers.playable_batch(LINKS, mega_decrypt=True),
+                         [tiers.playable(l, mega_decrypt=True)
+                          for l in LINKS])
+        self.assertEqual(tiers.score_batch([], "1080p"), [])
+        self.assertEqual(tiers.playable_batch([]), [])
+
+    def test_for_release_and_merge_ladder(self):
+        links = [
+            {"stream_id": "a", "kind": "url", "state": "active",
+             "service": "hubcloud"},
+            {"stream_id": "b", "kind": "direct", "state": "active",
+             "http_status": 206, "resumable": 1, "rank_score": 900,
+             "service": "fsl_r2", "size_bytes": 1_500_000_000},
+            {"stream_id": "c", "kind": "direct", "state": "dead",
+             "rank_score": 999},
+            {"stream_id": "d", "kind": "direct", "state": "active",
+             "service": "vidbolt"},
+        ]
+        ladder = tiers.for_release({"quality": "1080p"}, links)
+        tier = ladder["tiers"][0]
+        self.assertEqual(tier["link"]["stream_id"], "b")
+        self.assertEqual([b["stream_id"] for b in tier["backups"]],
+                         ["d", "a"])
+        self.assertEqual(tier["copies"], 4)
+        merged = tiers.merge([ladder,
+                              tiers.for_release({"quality": "720p"}, links)])
+        self.assertEqual([t["band"] for t in merged["tiers"]],
+                         ["1080p", "720p"])
+        self.assertEqual(merged["auto"]["band"], "1080p")
+
+    def test_flag_off_never_imports_wrapper(self):
+        if os.environ.get("RADD_RUST_LINK_RANK") == "1":
+            self.skipTest("flag on in this process")
+        code = (
+            "import sys, tiers;"
+            "tiers.for_release({'quality':'1080p'},"
+            "[{'kind':'direct','state':'active'}]);"
+            "print('link_rank_fast' in sys.modules)"
+        )
+        env = {k: v for k, v in os.environ.items()
+               if k != "RADD_RUST_LINK_RANK"}
+        out = subprocess.run([sys.executable, "-S", "-c", code],
+                             cwd=os.path.dirname(os.path.abspath(__file__)),
+                             env=env, capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "False")
+
+
 if __name__ == "__main__":
     unittest.main()
