@@ -26,3 +26,11 @@ fatal, empty queue still clean exit).
 Tests: test_device_probes 59 OK (1 new), cargo test --release 6/6
 Frankfurt (1 new jitter_bounds). Branch
 `fix/rust-checker-assign-jitter-20261213`.
+
+Follow-up same night: lanes 1+7 then exited on a transient
+empty-queue assign (pool momentarily all leased/unfolded; both
+fetched 150 within seconds of restart). Checker now tolerates 8
+consecutive empty refills (45-90 s jittered waits, ~8-12 min)
+before the clean empty-queue exit. Server proof after deploy:
+assign/report zero 503s from 00:39 PKT, only occasional report
+429 (1 batch/s/token guard), fold 1,200-1,500 per 5 min.

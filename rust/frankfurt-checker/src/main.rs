@@ -22,6 +22,12 @@ const DEFAULT_API_BASE: &str = "https://raddstream.duckdns.org";
 const WORKERS: usize = 80;
 const LOAD_CEILING: f64 = 4.0;
 const MAX_API_ATTEMPTS: u32 = 12;
+/// Consecutive empty assigns tolerated before a clean exit. An empty
+/// answer is usually transient at twelve lanes (the shared candidate
+/// pool is momentarily all leased/unfolded; leases expire in 900 s,
+/// the fold runs every 5 min) — lanes 1+7 exited on it 2026-12-12
+/// and fetched 150 within seconds of a manual restart.
+const MAX_EMPTY_REFILLS: u32 = 8;
 const MAX_429_WAIT_S: u64 = 300;
 const PREFETCH_LIMIT: usize = 150;
 const LOW_WATER: usize = 50;
@@ -863,6 +869,7 @@ fn run() -> i32 {
         skipped: cp_i64(&cp, "skipped_total"), stale: cp_i64(&cp, "stale_dropped_total") };
     let mut next_batch = cp_i64(&cp, "last_batch_id").max(journal_max_batch(&dir)) + 1;
     let mut buffer: Vec<Value> = Vec::new();
+    let mut empty_refills = 0u32;
 
     loop {
         wait_load();
@@ -876,6 +883,7 @@ fn run() -> i32 {
                     Ok(fetched) => {
                         calls += 1;
                         if fetched.is_empty() { break; }
+                        empty_refills = 0;
                         let now = now_unix();
                         for mut a in fetched {
                             if let Some(o) = a.as_object_mut() {
@@ -911,6 +919,14 @@ fn run() -> i32 {
                     buffer.len()));
             }
             if buffer.is_empty() {
+                empty_refills += 1;
+                if empty_refills < MAX_EMPTY_REFILLS {
+                    let wait = 45 + jitter_s(45);
+                    log(&format!("assign queue empty ({}/{}); waiting {}s and retrying",
+                        empty_refills, MAX_EMPTY_REFILLS, wait));
+                    std::thread::sleep(Duration::from_secs(wait));
+                    continue;
+                }
                 log(&format!("assign queue empty — blitz done for now. checked={} \
                     outboxed={} skipped={} stale_dropped={}",
                     stats.checked, stats.outboxed, stats.skipped, stats.stale));
