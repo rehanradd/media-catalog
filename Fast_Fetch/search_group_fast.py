@@ -16,8 +16,10 @@ Python by replacements #2/#4 — is the next Rust piece.
   ``radd_title_clean_rs`` extension, source in ``rust_title_clean/``)
   is used ONLY when ``RADD_RUST_SEARCH_GROUP=1`` and the extension
   imports cleanly WITH the grouping function (an older .so falls
-  back). Default OFF; callers are NOT switched yet — live enable is a
-  parent decision gated on exact parity >=10k + >=2x measured win.
+  back). Default OFF. Serve-time callers (viewer, catalog_api,
+  panel_feed) import this wrapper as ``title_clean``; with the flag
+  off every call is untouched Python. dedup_fold (DB-write path)
+  stays on Python title_clean directly.
 * Encoding is done with Python's own conversions (``int()``,
   ``title_clean._year_of``) so odd shapes (float years, string counts)
   keep Python semantics; anything Rust cannot carry exactly (non-str

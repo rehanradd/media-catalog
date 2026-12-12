@@ -18,3 +18,10 @@ Proof (Frankfurt): parity exact fixture + 11,000 fuzz candidates
 preserves even Python exceptions; 1000-window median Python
 68.07 ms vs Rust 6.06 ms = 11.2x. Live enable = parent decision
 (caller switch in viewer/catalog_api dedupe + .so deploy + flag).
+
+Enable (2026-12-12): serve-time callers viewer/catalog_api/
+panel_feed import search_group_fast as title_clean (flag off =
+Python, pinned by test); dedup_fold stays Python. Live = rebuilt
+radd_title_clean_rs.so (with group_work_row_indices) on Mumbai +
+RADD_RUST_SEARCH_GROUP=1 alongside title/link-rank/meta-clean.
+Rollback = restart API without the flag.

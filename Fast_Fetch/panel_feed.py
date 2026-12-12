@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 
 import redact
-import title_clean
+import search_group_fast as title_clean  # Rust grouping when flagged, else title_clean
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
 
 try:
