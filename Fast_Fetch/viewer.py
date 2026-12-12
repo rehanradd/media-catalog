@@ -49,7 +49,7 @@ import contact_intake
 import fts_posts
 import search_fuzzy
 import did_you_mean
-import title_clean
+import search_group_fast as title_clean  # Rust grouping when flagged, else title_clean
 import mood_search
 import works
 import usage_stats

@@ -100,6 +100,18 @@ def _fuzz_candidates(count, seed=20261212):
     return out
 
 
+class CallerSwitchTests(unittest.TestCase):
+    def test_serve_callers_use_wrapper(self):
+        # viewer/catalog_api/panel_feed group through the wrapper
+        # (flag off = Python answers); dedup_fold stays Python.
+        import catalog_api
+        import panel_feed
+        import viewer
+
+        for module in (viewer, catalog_api, panel_feed):
+            self.assertIs(module.title_clean, fast, module.__name__)
+
+
 class DefaultOffTests(unittest.TestCase):
     def test_flag_off_means_python(self):
         if os.environ.get("RADD_RUST_SEARCH_GROUP") == "1":
