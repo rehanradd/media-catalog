@@ -61,7 +61,7 @@ jobs:
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"   # Gradle/Paparazzi alpha05 needs JVM 21; compileOptions stay 17
 
       - name: Install GNU coreutils (md5sum + timeout for emu-drive.sh)
         # emu-drive.sh calls `md5sum` (frozen-frame check) and `timeout`
