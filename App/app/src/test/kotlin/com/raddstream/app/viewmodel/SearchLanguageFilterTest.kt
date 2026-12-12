@@ -37,3 +37,12 @@ class SearchLanguageFilterTest {
         assertTrue(SearchUiState(filters = filters).hasFacetFilters)
     }
 }
+
+class Revyl3424SearchTypeFilterTest {
+    @Test
+    fun `type counts as active server filter so All re-searches`() {
+        assertTrue(SearchFilters(type = "movie").anyServerFilterActive)
+        assertTrue(SearchUiState(filters = SearchFilters(type = "movie")).hasSearchIntent)
+        assertFalse(SearchFilters().anyServerFilterActive)
+    }
+}
