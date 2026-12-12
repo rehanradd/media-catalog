@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 import poster_guard
-import title_clean
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 
 BASE_DIR = Path(__file__).parent.resolve()
 

@@ -8,6 +8,8 @@
 //! is proven on >=10k real titles before any live enable (parent decision,
 //! after v4).
 
+mod py_tables;
+
 use pyo3::prelude::*;
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -33,32 +35,190 @@ fn py_split(s: &str) -> Vec<&str> {
     s.split(py_space).filter(|p| !p.is_empty()).collect()
 }
 
-/// Python `str.casefold()` for the expansions that matter in titles
-/// (ß and the Latin ligatures); everything else is Unicode lowercase,
-/// which Rust's to_lowercase matches.
+/// Python `str.casefold()` exactly, via generated table (Rust
+/// to_lowercase differs: µ->µ not μ, ϵ stays ϵ — edge parity caught it).
 fn casefold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        match c {
-            'ß' | 'ẞ' => out.push_str("ss"),
-            'ﬀ' => out.push_str("ff"),
-            'ﬁ' => out.push_str("fi"),
-            'ﬂ' => out.push_str("fl"),
-            'ﬃ' => out.push_str("ffi"),
-            'ﬄ' => out.push_str("ffl"),
-            'ﬅ' | 'ﬆ' => out.push_str("st"),
-            'İ' => out.push_str("i̇"),
-            _ => out.extend(c.to_lowercase()),
+        match py_tables::CASEFOLD_MAP.binary_search_by(|(k, _)| k.cmp(&c)) {
+            Ok(i) => out.push_str(py_tables::CASEFOLD_MAP[i].1),
+            Err(_) => out.push(c),
         }
     }
     out
 }
 
+fn entity_lookup(name: &str) -> Option<&'static str> {
+    py_tables::HTML5_ENTITIES
+        .binary_search_by(|(k, _)| (*k).cmp(name))
+        .ok()
+        .map(|i| py_tables::HTML5_ENTITIES[i].1)
+}
+
+/// Exact CPython `html.unescape`: semicolon-less legacy entities decode
+/// ("Ash &amp Dust" -> "Ash & Dust"), unknown names fall back to the
+/// longest known prefix ("&notit;" -> "¬it;"), numeric refs follow the
+/// WHATWG invalid-charref table. The html-escape crate required the
+/// semicolon, which the 2026-12-12 Mumbai shadow caught (1/10,000).
 fn html_unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
-    html_escape::decode_html_entities(s).into_owned()
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '&' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        // CPython _charref: &(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)
+        let rest = &chars[i + 1..];
+        if rest.first() == Some(&'#') {
+            let hex = matches!(rest.get(1), Some('x') | Some('X'));
+            let digits_start = if hex { 2 } else { 1 };
+            let mut j = digits_start;
+            while j < rest.len()
+                && if hex { rest[j].is_ascii_hexdigit() } else { rest[j].is_ascii_digit() }
+            {
+                j += 1;
+            }
+            if j == digits_start {
+                out.push('&');
+                i += 1;
+                continue;
+            }
+            let mut num: u64 = 0;
+            for c in &rest[digits_start..j] {
+                num = num
+                    .saturating_mul(if hex { 16 } else { 10 })
+                    .saturating_add(c.to_digit(16).unwrap_or(0) as u64);
+            }
+            if rest.get(j) == Some(&';') {
+                j += 1;
+            }
+            i += 1 + j;
+            out.push_str(&numeric_charref(num));
+            continue;
+        }
+        let mut j = 0;
+        while j < rest.len()
+            && j < 32
+            && !matches!(rest[j], '\t' | '\n' | '\u{c}' | ' ' | '<' | '&' | '#' | ';')
+        {
+            j += 1;
+        }
+        if j == 0 {
+            out.push('&');
+            i += 1;
+            continue;
+        }
+        let mut name: String = rest[..j].iter().collect();
+        if rest.get(j) == Some(&';') {
+            name.push(';');
+            j += 1;
+        }
+        i += 1 + j;
+        if let Some(v) = entity_lookup(&name) {
+            out.push_str(v);
+            continue;
+        }
+        // Longest known prefix wins; the remainder stays literal.
+        let name_chars: Vec<char> = name.chars().collect();
+        let mut replaced = false;
+        for x in (2..name_chars.len()).rev() {
+            let prefix: String = name_chars[..x].iter().collect();
+            if let Some(v) = entity_lookup(&prefix) {
+                out.push_str(v);
+                out.extend(&name_chars[x..]);
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            out.push('&');
+            out.push_str(&name);
+        }
+    }
+    out
+}
+
+fn numeric_charref(num: u64) -> String {
+    // CPython _invalid_charrefs (WHATWG numeric-reference end state).
+    let mapped = match num {
+        0x00 => Some('\u{fffd}'),
+        0x0d => Some('\r'),
+        0x80 => Some('\u{20ac}'),
+        0x81 => Some('\u{81}'),
+        0x82 => Some('\u{201a}'),
+        0x83 => Some('\u{192}'),
+        0x84 => Some('\u{201e}'),
+        0x85 => Some('\u{2026}'),
+        0x86 => Some('\u{2020}'),
+        0x87 => Some('\u{2021}'),
+        0x88 => Some('\u{2c6}'),
+        0x89 => Some('\u{2030}'),
+        0x8a => Some('\u{160}'),
+        0x8b => Some('\u{2039}'),
+        0x8c => Some('\u{152}'),
+        0x8d => Some('\u{8d}'),
+        0x8e => Some('\u{17d}'),
+        0x8f => Some('\u{8f}'),
+        0x90 => Some('\u{90}'),
+        0x91 => Some('\u{2018}'),
+        0x92 => Some('\u{2019}'),
+        0x93 => Some('\u{201c}'),
+        0x94 => Some('\u{201d}'),
+        0x95 => Some('\u{2022}'),
+        0x96 => Some('\u{2013}'),
+        0x97 => Some('\u{2014}'),
+        0x98 => Some('\u{2dc}'),
+        0x99 => Some('\u{2122}'),
+        0x9a => Some('\u{161}'),
+        0x9b => Some('\u{203a}'),
+        0x9c => Some('\u{153}'),
+        0x9d => Some('\u{9d}'),
+        0x9e => Some('\u{17e}'),
+        0x9f => Some('\u{178}'),
+        _ => None,
+    };
+    if let Some(c) = mapped {
+        return c.to_string();
+    }
+    if (0xd800..=0xdfff).contains(&num) || num > 0x10ffff {
+        return "\u{fffd}".to_string();
+    }
+    // CPython _invalid_codepoints: dropped entirely.
+    let invalid = matches!(num, 0x1..=0x8 | 0xe..=0x1f | 0x7f..=0x9f | 0xfdd0..=0xfdef)
+        || num & 0xfffe == 0xfffe;
+    if invalid {
+        return String::new();
+    }
+    char::from_u32(num as u32).map(|c| c.to_string()).unwrap_or_default()
+}
+
+/// Python `str.isalnum()` exactly, via generated ranges. Rust
+/// `char::is_alphanumeric` includes Other_Alphabetic vowel signs and
+/// circled letters — "हिन्दी" tokenised as one Rust word vs Python
+/// ['ह','न','द'] in the 2026-12-12 Mumbai shadow (2/10,000).
+fn py_isalnum(c: char) -> bool {
+    let cp = c as u32;
+    py_tables::ALNUM_RANGES
+        .binary_search_by(|(lo, hi)| {
+            if cp < *lo {
+                std::cmp::Ordering::Greater
+            } else if cp > *hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+fn py_word_char(c: char) -> bool {
+    c == '_' || py_isalnum(c)
 }
 
 // ── display title ────────────────────────────────────────────────────────────
@@ -238,22 +398,34 @@ pub fn clean_synopsis_impl(text: Option<&str>) -> String {
         None => return String::new(),
         Some(t) => t,
     };
-    // Python str.splitlines(): splits on many boundaries; titles/synopses
-    // in practice use \n (and \r\n). Handle \r\n, \r, \n, \v, \f, \x85,
-    // \u2028, \u2029 like splitlines, dropping a trailing empty piece.
-    let normalized: String = text
-        .chars()
-        .map(|c| match c {
-            '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => '\n',
-            _ => c,
-        })
-        .collect();
-    let mut lines: Vec<&str> = normalized.split('\n').collect();
-    if normalized.ends_with('\n') {
-        lines.pop();
+    // Python str.splitlines(): \r\n is ONE boundary (mapping \r -> \n
+    // doubled it to a blank line — 7/10,000 synopsis mismatches in the
+    // 2026-12-12 Mumbai shadow). Boundaries: \n \r \r\n \v \f
+    // \x1c-\x1e \x85 \u2028 \u2029; a trailing boundary drops its
+    // empty piece.
+    let mut lines: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut idx = 0;
+    while idx < text.len() {
+        let c = text[idx..].chars().next().unwrap();
+        let boundary = match c {
+            '\r' => Some(if bytes.get(idx + 1) == Some(&b'\n') { 2 } else { 1 }),
+            '\n' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}'
+            | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(c.len_utf8()),
+            _ => None,
+        };
+        match boundary {
+            Some(width) => {
+                lines.push(&text[start..idx]);
+                idx += width;
+                start = idx;
+            }
+            None => idx += c.len_utf8(),
+        }
     }
-    if normalized.is_empty() {
-        lines.clear();
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     let mut out_lines: Vec<String> = Vec::new();
     for line in lines {
@@ -327,17 +499,32 @@ const COMPOUNDS: &[(&str, &str)] = &[
     ("iron man", "ironman"),
 ];
 
+fn py_decimal(c: char) -> bool {
+    // Python re \d == Unicode category Nd exactly.
+    let cp = c as u32;
+    py_tables::DECIMAL_RANGES
+        .binary_search_by(|(lo, hi)| {
+            if cp < *lo {
+                std::cmp::Ordering::Greater
+            } else if cp > *hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
 fn is_year_token(t: &str) -> bool {
-    // Python re \d{4}: four Unicode decimal digits (years are ASCII in
-    // practice; is_numeric also admits a few digit-property chars).
-    t.chars().count() == 4 && t.chars().all(|c| c.is_ascii_digit())
+    // Python re \d{4}: four Unicode decimal digits (Tamil ௯௭௧௭ counts).
+    t.chars().count() == 4 && t.chars().all(py_decimal)
 }
 fn is_se_token(t: &str) -> bool {
     let mut chars = t.chars();
     match chars.next() {
         Some('s') | Some('e') => {
             let rest: String = chars.collect();
-            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+            !rest.is_empty() && rest.chars().all(py_decimal)
         }
         _ => false,
     }
@@ -345,14 +532,14 @@ fn is_se_token(t: &str) -> bool {
 fn is_size_token(t: &str) -> bool {
     for suffix in ["gb", "mb", "kb"] {
         if let Some(head) = t.strip_suffix(suffix) {
-            return !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit());
+            return !head.is_empty() && head.chars().all(py_decimal);
         }
     }
     false
 }
 fn is_quality_token(t: &str) -> bool {
     t.strip_suffix('p')
-        .map(|head| !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()))
+        .map(|head| !head.is_empty() && head.chars().all(py_decimal))
         .unwrap_or(false)
 }
 
@@ -370,7 +557,7 @@ pub fn work_core_impl(title: &str) -> String {
     let mut word_tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
     for c in text.chars() {
-        if c == '_' || c.is_alphanumeric() {
+        if py_word_char(c) {
             cur.push(c);
         } else if !cur.is_empty() {
             word_tokens.push(std::mem::take(&mut cur));

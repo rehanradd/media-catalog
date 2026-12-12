@@ -34,9 +34,16 @@ TITLES = [
     ("Movie Name - Hindi Dubbed", None),
     ("Movie Name - Part 2", None),
     ("  Spaces   Everywhere   1080p  ", None),
+    # 2026-12-12 Mumbai shadow edges: semicolon-less entity, Devanagari
+    # combining marks in work_core.
+    ("Ash &amp Dust (2024) Hindi", None),
+    ("Tom &ampx Jerry &notit; Chase", None),
+    ("हिन्दी Movie (2023) Hindi Dubbed", None),
 ]
 
-SYNOPSES = ["/PLOT:", "/PLOT: The story begins.\n\n\nSecond para.", None, "Plain text."]
+SYNOPSES = ["/PLOT:", "/PLOT: The story begins.\n\n\nSecond para.", None, "Plain text.",
+            # CRLF is one splitlines boundary, not a blank line.
+            "First para.\r\nSecond line.\r\n\r\nNext para.", "a\rb", "a\x1cb"]
 RATINGS = [None, True, "", "7.8", "7.8/10", "100", "25", "101", "0", "-3", "abc", 8.25]
 
 
