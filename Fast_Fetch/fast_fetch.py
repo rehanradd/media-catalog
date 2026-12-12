@@ -43,7 +43,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import db_pragmas  # serve-path SQLite pragmas (Session 125); stdlib-only
-import title_clean  # shared title/synopsis/rating rules (stdlib only)
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 import quality  # release-quality spelling (DB checkup fix #6); stdlib only
 import backfill_year_from_title  # conservative year-from-title rules; stdlib only
 import redact  # shared placeholder / genre vocabulary (stdlib only)

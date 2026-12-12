@@ -58,7 +58,7 @@ from pathlib import Path
 
 import db_pragmas  # serve-path SQLite pragmas (Session 125)
 import serve_gate  # proven-only serve gate (2026-12-11, default OFF)
-import title_clean  # shared display-title / synopsis / rating cleaning
+import title_clean_fast as title_clean  # Rust when flagged, else title_clean
 
 # ── the vocabulary that must never be public ─────────────────────────────────
 
