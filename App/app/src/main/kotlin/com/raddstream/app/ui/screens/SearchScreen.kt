@@ -121,6 +121,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -271,7 +272,10 @@ internal fun FuzzyBanner(
             ) {
                 Text(
                     text = "search exact?",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        textDecoration = TextDecoration.Underline,
+                    ),
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1091,6 +1095,7 @@ private fun SurpriseMeButton(
                 Color.Transparent
             },
         ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -1109,10 +1114,10 @@ private fun SurpriseMeButton(
         Icon(
             painterResource(R.drawable.ic_action_shuffle),
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
         )
-        Spacer(Modifier.width(8.dp))
-        Text("Surprise me", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.width(6.dp))
+        Text("Surprise me", style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -1252,12 +1257,15 @@ internal fun SavedFilterRow(
     onRemove: (SavedSearchFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // Polish 12 Dec 2026: rides ScrollingChipRow so the last saved
+    // filter fades at the edge (filter-fade) instead of hard-clipping.
+    ScrollingChipRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 0.dp),
+        horizontalSpacing = 8.dp,
+        fadeHeight = 48.dp,
     ) {
-        savedFilters.forEach { saved ->
+        savedFilters.forEach { saved -> item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1307,6 +1315,7 @@ internal fun SavedFilterRow(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
             }
         }
     }

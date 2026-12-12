@@ -299,14 +299,14 @@ fun ProfileContent(
                                 state.createdAt?.let { created ->
                                     Text(
                                         "Account created: ${formatAccountDay(created)}.",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 state.lastSeenAt?.let { seen ->
                                     Text(
                                         "Last opened: ${formatAccountDay(seen)}.",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -317,7 +317,7 @@ fun ProfileContent(
                                 if (state.accountLabel.isNotBlank()) {
                                     Text(
                                         "Your label for this account: ${state.accountLabel}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -325,7 +325,7 @@ fun ProfileContent(
                         }
                         Text(
                             "Private by design — no name, phone or location, just a code.",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

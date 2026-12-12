@@ -4019,7 +4019,7 @@ internal fun EpisodeListRow(
             .clickable(onClick = onPlay, role = Role.Button, interactionSource = episodeSource)
             .pressScale(episodeSource)
             .semantics { contentDescription = description }
-            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -4174,7 +4174,7 @@ internal fun EpisodeListRow(
             Icon(
                 painterResource(R.drawable.ic_action_download),
                 contentDescription = "Download episode ${episode.numberWithinSeason}",
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

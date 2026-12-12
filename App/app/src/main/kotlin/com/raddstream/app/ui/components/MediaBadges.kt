@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -67,7 +68,10 @@ fun Pill(
         contentColor = contentColor,
         shape = RoundedCornerShape(8.dp),
     ) {
-        Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+        Box(
+            Modifier.height(22.dp).padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
@@ -348,8 +352,10 @@ fun LinkHealthChip(
 fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
+            .height(22.dp)
             .background(RaddArtScrim, RoundedCornerShape(8.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "★ $rating",

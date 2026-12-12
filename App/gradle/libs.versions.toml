@@ -63,6 +63,10 @@ androidx-test       = "1.6.1"
 # but is a month old). The plugin's minimum AGP is 8.x, so 9.1.1
 # satisfies it.
 benchmark           = "1.5.0"
+# ProfileInstaller (polish 12 Dec 2026): installs the bundled Baseline
+# Profile on first launch — required for direct-APK distribution (no Play
+# cloud profiles). 1.4.1 is the latest stable (AndroidX, Oct 2024).
+profileinstaller    = "1.4.1"
 # UiAutomator drives the profile generator's Home → Search → Detail
 # journey (tab taps, typing, result taps). 2.3.0 is the stable line that
 # pairs with androidx-test 1.6.1; 2.4.x is newer and unproven here.
@@ -232,6 +236,7 @@ androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version
 androidx-test-runner    = { group = "androidx.test", name = "runner", version = "1.6.2" }
 uiautomator             = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 benchmark-macro-junit4  = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmark" }
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 # Compose semantics assertions, run on the JVM under Robolectric (no emulator, no KVM).
 compose-ui-test-junit4  = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }

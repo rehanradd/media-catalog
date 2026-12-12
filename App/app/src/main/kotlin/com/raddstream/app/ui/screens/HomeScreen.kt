@@ -795,7 +795,11 @@ internal fun HomeContent(
                 trialDays != null ||
                 (showSyncLine && !syncDismissed)
             if (showStatusStrip) {
-                state.broadcasts.forEach { broadcast ->
+                // Polish 12 Dec 2026: ONE broadcast banner at a time (Gemini:
+                // two alerts + Continue Watching ate >55% of the viewport).
+                // Dismissing it reveals the next; offline/trial/sync rows
+                // below still stack (HM-2), so no live state hides.
+                state.broadcasts.take(1).forEach { broadcast ->
                     item(key = "statusBroadcast:${broadcast.id}") {
                         HomeStatusRow(
                             text = broadcast.title,
