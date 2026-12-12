@@ -40,3 +40,15 @@ backup, read-only, plus the same 15,000 title-only = 30,000 cases.
 
 Reproduce: `python3 rust_title_clean/parity_bench.py titles.json`
 (JSON list of [title, clean_title] pairs; exits non-zero on mismatch).
+
+## Edge fix (2026-12-12 Mumbai shadow)
+The live stride sample (id % 23 = 0, 10,000 posts, all 7 functions)
+found 11 mismatches the 30k sample missed: semicolon-less entities
+(`&amp` without `;`), Devanagari combining marks in work_core, CRLF
+synopsis blank lines. Fixes: exact CPython `html.unescape` (generated
+HTML5 entity table in `src/py_tables.rs`, html-escape crate dropped),
+exact `str.isalnum`/`str.casefold`/Nd ranges, true `splitlines()`.
+Re-proof: Mumbai stride 10,000 = **0 mismatches** (incl. imdb_rating);
+30k parity = **0** (clean 0.225s vs 0.064s, work_core 0.333s vs
+0.116s); edge fuzz 54,058 checks (every entity, numeric sweep,
+synopsis boundaries, 20k unicode titles) = **0**.
