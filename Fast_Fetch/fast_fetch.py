@@ -2263,8 +2263,10 @@ def _init_db(db_path: Path | None = None) -> None:
         # post through two correlated EXISTS legs (adult fold + serve gate).
         # Measured live origin 6.5-10.3 s (503 search_timeout under fold)
         # while nginx HIT answered 0.027 s — the cache was fine, the count
-        # was not. This narrow covering index lets the count walk
-        # (is_18_plus, id) entries instead of wide ledger rows, and the
+        # was not. This partial index lets the count walk public-post
+        # ids instead of wide ledger rows (partial, not (is_18_plus, id):
+        # that shape flipped media-search to multi-index OR + temp sort,
+        # caught by test_media_search), and the
         # bridge covering index below answers each EXISTS probe from the
         # index alone (no cat_work_sites row fetch per post). Scratch-copy
         # bench of the exact predicate: 0.82 s -> 0.49 s warm with the
@@ -2273,7 +2275,7 @@ def _init_db(db_path: Path | None = None) -> None:
         # first init after restart.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_posts_visibility"
-            " ON posts(is_18_plus, id)")
+            " ON posts(id) WHERE is_18_plus IS NULL OR is_18_plus = 0")
         has_sites = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table'"
             " AND name = 'cat_work_sites'").fetchone()

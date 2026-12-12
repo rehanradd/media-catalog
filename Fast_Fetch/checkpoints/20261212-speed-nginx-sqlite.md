@@ -12,7 +12,7 @@ defect was v1 posts origin 6.5-10.3 s (503 search_timeout under fold):
 the exact-total COUNT(*) walks ~238k posts through adult-fold +
 serve-gate EXISTS legs over wide ledger rows.
 
-Fix: `idx_posts_visibility (is_18_plus, id)` +
+Fix: `idx_posts_visibility (id) WHERE is_18_plus IS NULL OR = 0` (partial; the plain (is_18_plus,id) shape regressed the media-search plan to multi-index OR + temp sort, caught by test_media_search) +
 `idx_cat_work_sites_post_work (post_id, work_id)` covering indexes
 (init_db + projection DDL), and a 60 s in-process cache for large
 (>=5000) v1 totals keyed by WHERE+params+DB path; page rows stay
