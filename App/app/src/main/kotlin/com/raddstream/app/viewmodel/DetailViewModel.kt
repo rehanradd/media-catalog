@@ -3162,7 +3162,7 @@ class DetailViewModel @Inject constructor(
                 // timeout lands on the error + Retry path, never a
                 // forever-skeleton. (TimeoutCancellationException must be
                 // caught before CancellationException: it IS one.)
-                val resp = withTimeout(8_000) {
+                val resp = withTimeout(12_000) { // Revyl 3424: above server 10s deadline
                     catalogRepository.getRelated(workId = seedPostId, page = 1, limit = 18)
                 }
                 // MX #7 — Kids Lock: similar titles pass the same rule —
@@ -4474,6 +4474,18 @@ class DetailViewModel @Inject constructor(
             } ?: DownloadPrepareState.None
             _uiState.update { it.copy(downloadPrepare = verdict) }
             publishPrimaryActions()
+            // Revyl 3424: None is not terminal — the detail warm may
+            // bank a copy seconds later (Play then works while Download
+            // stayed disabled). One delayed re-prepare, same target only.
+            if (verdict == DownloadPrepareState.None) {
+                delay(30_000)
+                if (downloadPreparedReleaseId == print.releaseId &&
+                    _uiState.value.downloadPrepare == DownloadPrepareState.None
+                ) {
+                    downloadPreparedReleaseId = null
+                    prepareDownloadForDetail()
+                }
+            }
         }
     }
 
@@ -5018,7 +5030,9 @@ class DetailViewModel @Inject constructor(
         // recipe-only answer has no renditions at all, so the candidate
         // path would return false without ever trying.
         val plan = result.recipePlan()
-        if (plan != null) {
+        // Revyl 3424: a banked rendition in hand plays now; minting a
+        // recipe first was a 0-20s tax. Mint only with no renditions.
+        if (plan != null && result.bundle.renditions.isEmpty()) {
             val runner = recipeRunner()
             // The mint is bounded: past RECIPE_MINT_TIMEOUT_MS it is
             // abandoned and Play falls through to the candidate path, so
