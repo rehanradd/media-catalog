@@ -220,5 +220,63 @@ class RustParityTests(unittest.TestCase):
                    _fuzz_dates(10_000))
 
 
+class CallerSwitchTests(unittest.TestCase):
+    """redact.project/project_many/scrub + catalog list fields ride the
+    batch boundary; answers identical flag off (Python) or on (Rust)."""
+
+    ROWS = [
+        {"id": 1, "title": "Inception Rogmovies", "clean_title": "Inception",
+         "genres": '["Action", "NETFLIX"]', "language": "English, Unknown",
+         "country": "Unknown", "industry": "Hollywood",
+         "synopsis": "A thief. /PLOT", "source_site": "rogmovies"},
+        {"id": 2, "title": "Dune – vegamovies.is", "clean_title": "Dune",
+         "genres": '["Sci-Fi", "Animes"]', "language": '["Hindi", "Unknown"]',
+         "country": "India", "industry": "Unknown", "synopsis": None},
+    ]
+
+    def test_project_many_matches_single(self):
+        many = redact.project_many([dict(r) for r in self.ROWS], "post_brief")
+        single = [redact.project(dict(r), "post_brief") for r in self.ROWS]
+        self.assertEqual(many, single)
+        self.assertNotIn("source_site", many[0])
+        self.assertEqual(many[0]["genres"], '["Action"]')
+
+    def test_scrub_tree_batch(self):
+        tree = {"title": "A Vegamovies", "genres": ["Action", "NETFLIX"],
+                "languages": "Hindi, Unknown", "source_site": "x",
+                "nested": [{"label": "B HubCloud", "country": None}]}
+        self.assertEqual(
+            redact.scrub(tree),
+            {"title": "A", "genres": ["Action"], "languages": "Hindi",
+             "nested": [{"label": "B", "country": ""}]})
+
+    def test_catalog_cleaned_fields(self):
+        import catalog_api
+        works = [{"genres": '["Action", "NETFLIX"]',
+                  "languages": "Hindi, Unknown", "country": "Unknown",
+                  "industry": "Bollywood"},
+                 {"genres": None, "languages": None, "country": "India",
+                  "industry": None}]
+        self.assertEqual(catalog_api._cleaned_work_fields(works), [
+            {"genres": ["Action"], "languages": ["Hindi"],
+             "country": None, "industry": "Bollywood"},
+            {"genres": [], "languages": [], "country": "India",
+             "industry": None}])
+
+    def test_flag_off_never_imports_wrapper(self):
+        code = ("import sys, redact;"
+                "redact.project({'id': 1, 'title': 'X',"
+                " 'genres': '[\"Action\"]'}, 'post_brief');"
+                "print('meta_clean_fast' in sys.modules)")
+        env = {k: v for k, v in os.environ.items()
+               if k != "RADD_RUST_META_CLEAN"}
+        out = subprocess.run([sys.executable, "-S", "-c", code],
+                             cwd=os.path.dirname(os.path.abspath(__file__)),
+                             env=env, capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "False")
+
+
 if __name__ == "__main__":
     unittest.main()

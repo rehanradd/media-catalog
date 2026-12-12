@@ -20,3 +20,9 @@ synopses + 20k scrub titles. Cold/unique: public_list 2.3x,
 scrub_text 3.3x, mb_clean_text 2.7x, date 8.0x; curate_genres 1.2x
 (wrapper-bound, rides along). Live enable = parent decision:
 build .so on Mumbai, switch callers to batch, flag on + restart.
+
+Caller switch (2026-12-12 enable lane): redact.project/project_many/
+scrub collect list/text cleaning across the row/page/tree and cross
+once per kind; catalog_api browse page + detail genres/languages/
+country/industry batch via _cleaned_work_fields. Flag off never
+imports the wrapper; any Rust failure falls back to Python.

@@ -981,6 +981,74 @@ def public_list(value) -> str:
     return json.dumps(_clean_tokens(items), ensure_ascii=False)
 
 
+# ── Rust meta-clean batch boundary (gradual replacement #4, live switch) ──
+# Lazy + env-gated like tiers._rust_rank: flag off never imports
+# meta_clean_fast (which imports this module), any load/Rust failure
+# falls back to the Python implementations above — rollback is
+# unsetting RADD_RUST_META_CLEAN and restarting. Parity proven
+# 2026-12-12 (10k fuzz exact, 2.3-8x); Python stays authoritative.
+
+_meta_fast = None
+_meta_fast_tried = False
+
+
+def _rust_meta():
+    global _meta_fast, _meta_fast_tried
+    if os.environ.get("RADD_RUST_META_CLEAN", "") != "1":
+        return None
+    if not _meta_fast_tried:
+        _meta_fast_tried = True
+        try:
+            import meta_clean_fast
+
+            if meta_clean_fast.rust_active():
+                _meta_fast = meta_clean_fast
+        except Exception:  # noqa: BLE001 — fallback is the design
+            _meta_fast = None
+    return _meta_fast
+
+
+def _meta_batch(values, rust_name, py_call):
+    values = list(values)
+    fast = _rust_meta()
+    if fast is not None and values:
+        try:
+            out = getattr(fast, rust_name)(values)
+            if len(out) == len(values):
+                return out
+        except Exception:  # noqa: BLE001 — fall through to Python
+            pass
+    return [py_call(v) for v in values]
+
+
+def public_list_batch(values) -> list:
+    """[public_list(v) for v in values], exact, one batch crossing."""
+    return _meta_batch(values, "public_list_batch", public_list)
+
+
+def scrub_text_batch(values) -> list:
+    """[scrub_text(v) for v in values], exact, one batch crossing."""
+    return _meta_batch(values, "scrub_text_batch", scrub_text)
+
+
+def clean_tokens_batch(values) -> list:
+    """[_clean_tokens(v) for v in values], exact, one batch crossing."""
+    return _meta_batch(values, "clean_tokens_batch",
+                       lambda v: _clean_tokens(list(v)))
+
+
+def curate_genres_batch(values) -> list:
+    return _meta_batch(values, "curate_genres_batch", curate_genres)
+
+
+def clean_text_list_batch(values) -> list:
+    return _meta_batch(values, "clean_text_list_batch", clean_text_list)
+
+
+def clean_text_value_batch(values) -> list:
+    return _meta_batch(values, "clean_text_value_batch", clean_text_value)
+
+
 def _project_post_derived(out: dict) -> None:
     """Derived display fields for a post row — the app renders these.
 
@@ -1009,31 +1077,47 @@ def _project_post_derived(out: dict) -> None:
 def project(row, view: str) -> dict:
     """Allowlist one row/dict into `view`. Unknown keys are dropped silently:
     that is the point. A view name that is not published raises."""
-    allowed = VIEWS.get(view)
-    if allowed is None:
-        raise ProjectionError(f"unpublished view: {view!r}")
-    src = row if isinstance(row, dict) else dict(row)
-    out = {}
-    for key, value in src.items():
-        if key not in allowed:
-            continue
-        if key in LIST_KEYS and isinstance(value, str):
-            value = public_list(value)
-        elif key in TEXT_KEYS and isinstance(value, str):
-            value = scrub_text(value)
-        out[key] = value
-    if view in ("post_brief", "post_detail"):
-        _project_post_derived(out)
-    leaked = set(out) & PROVENANCE
-    if leaked:
-        # Unreachable while the allowlists are reviewed; loud if someone edits
-        # one without reading this file.
-        raise ProjectionError(f"view {view!r} publishes provenance: {sorted(leaked)}")
-    return out
+    return project_many([row], view)[0]
 
 
 def project_many(rows, view: str) -> list[dict]:
-    return [project(row, view) for row in rows]
+    """project() for a page of rows: list/text cleaning crosses the
+    Rust batch boundary once per kind for the whole page (Python
+    fallback when the flag is off or Rust is unavailable)."""
+    allowed = VIEWS.get(view)
+    if allowed is None:
+        raise ProjectionError(f"unpublished view: {view!r}")
+    srcs = [row if isinstance(row, dict) else dict(row) for row in rows]
+    list_jobs = []   # (row_index, key, value)
+    text_jobs = []
+    outs = []
+    for index, src in enumerate(srcs):
+        out = {}
+        for key, value in src.items():
+            if key not in allowed:
+                continue
+            if key in LIST_KEYS and isinstance(value, str):
+                list_jobs.append((index, key, value))
+            elif key in TEXT_KEYS and isinstance(value, str):
+                text_jobs.append((index, key, value))
+            out[key] = value
+        outs.append(out)
+    for (index, key, _), cleaned in zip(
+            list_jobs, public_list_batch([v for _, _, v in list_jobs])):
+        outs[index][key] = cleaned
+    for (index, key, _), cleaned in zip(
+            text_jobs, scrub_text_batch([v for _, _, v in text_jobs])):
+        outs[index][key] = cleaned
+    for out in outs:
+        if view in ("post_brief", "post_detail"):
+            _project_post_derived(out)
+        leaked = set(out) & PROVENANCE
+        if leaked:
+            # Unreachable while the allowlists are reviewed; loud if
+            # someone edits one without reading this file.
+            raise ProjectionError(
+                f"view {view!r} publishes provenance: {sorted(leaked)}")
+    return outs
 
 
 def scrub(obj):
@@ -1041,22 +1125,41 @@ def scrub(obj):
     every free-text value in it).
 
     Returns new containers, so the caller's own copy of the data — which may
-    legitimately still hold provenance for internal use — is never mutated."""
-    if isinstance(obj, dict):
-        out = {}
-        for key, value in obj.items():
-            if key in PROVENANCE:
-                continue
-            if key in LIST_KEYS:
-                out[key] = (_clean_tokens(value) if isinstance(value, (list, tuple))
-                            else public_list(value))
-                continue
-            out[key] = (scrub_text(value) if key in TEXT_KEYS and isinstance(value, str)
-                        else scrub(value))
-        return out
-    if isinstance(obj, (list, tuple)):
-        return [scrub(v) for v in obj]
-    return obj
+    legitimately still hold provenance for internal use — is never mutated.
+    Cleaning is collected across the whole tree and answered in one
+    batch per kind (Rust when flagged, Python otherwise)."""
+    jobs = []  # (out_dict, key, kind, value); kind: list|tokens|text
+
+    def build(node):
+        if isinstance(node, dict):
+            out = {}
+            for key, value in node.items():
+                if key in PROVENANCE:
+                    continue
+                if key in LIST_KEYS:
+                    kind = "tokens" if isinstance(value, (list, tuple)) else "list"
+                    jobs.append((out, key, kind, value))
+                    out[key] = None
+                    continue
+                if key in TEXT_KEYS and isinstance(value, str):
+                    jobs.append((out, key, "text", value))
+                    out[key] = None
+                    continue
+                out[key] = build(value)
+            return out
+        if isinstance(node, (list, tuple)):
+            return [build(v) for v in node]
+        return node
+
+    result = build(obj)
+    for kind, batch in (("list", public_list_batch),
+                        ("tokens", clean_tokens_batch),
+                        ("text", scrub_text_batch)):
+        picked = [job for job in jobs if job[2] == kind]
+        for (out, key, _, _), cleaned in zip(
+                picked, batch([job[3] for job in picked])):
+            out[key] = cleaned
+    return result
 
 
 def _clean_tokens(items) -> list[str]:

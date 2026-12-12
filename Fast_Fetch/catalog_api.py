@@ -250,6 +250,22 @@ _GENRE_NORMALISATIONS = redact.GENRE_NORMALISATIONS
 curate_genres = redact.curate_genres
 
 
+def _cleaned_work_fields(works) -> list[dict]:
+    """genres/languages/country/industry for a page of works, cleaned
+    in one batch per kind (Rust meta-clean when flagged, exact Python
+    fallback otherwise — see redact._rust_meta)."""
+    works = list(works)
+    genres = redact.curate_genres_batch([w.get("genres") for w in works])
+    languages = redact.clean_text_list_batch(
+        [w.get("languages") for w in works])
+    places = redact.clean_text_value_batch(
+        [w.get("country") for w in works]
+        + [w.get("industry") for w in works])
+    return [{"genres": genres[i], "languages": languages[i],
+             "country": places[i], "industry": places[len(works) + i]}
+            for i in range(len(works))]
+
+
 
 
 @functools.lru_cache(maxsize=200000)
@@ -945,8 +961,10 @@ def _season_derivation(numbers) -> tuple[int, list[int], list[int]]:
     return span, regular, missing
 
 
-def _browse_item(row) -> dict:
+def _browse_item(row, cleaned=None) -> dict:
     work = _as_dict(row)
+    if cleaned is None:
+        cleaned = _cleaned_work_fields([work])[0]
     # Derived, never stored: `season_span` is the highest regular
     # season number, `season_numbers_csv` the regular seasons present,
     # `episode_total` the enumerated `cat_episodes` rows. The stored
@@ -986,10 +1004,10 @@ def _browse_item(row) -> dict:
         # to "" on the wire (they sit in redact.LIST_KEYS): "" is the
         # established encoding for "missing" on these fields, which the
         # app already drops — the word "Unknown" is what must never ship.
-        "genres": curate_genres(work.get("genres")),
-        "languages": clean_text_list(work.get("languages")),
-        "country": clean_text_value(work.get("country")),
-        "industry": clean_text_value(work.get("industry")),
+        "genres": cleaned["genres"],
+        "languages": cleaned["languages"],
+        "country": cleaned["country"],
+        "industry": cleaned["industry"],
         "site_count": work.get("site_count"),
         "seasons": seasons if seasons is not None else None,
         "season_numbers": present,
@@ -1981,8 +1999,9 @@ def _run_listing_guarded(conn, *, sort, order, limit, include_adult, cursor,
         by_id = {int(r["id"]): r for r in rows}
         rows = [by_id[pid] for pid in page_ids if pid in by_id]
     items = []
-    for row in rows:
-        item = _browse_item(row)
+    cleaned_page = _cleaned_work_fields([_as_dict(r) for r in rows])
+    for row, cleaned in zip(rows, cleaned_page):
+        item = _browse_item(row, cleaned)
         item["sort_value"] = row["__sk"]
         items.append(item)
     if query_norm:
@@ -3199,10 +3218,7 @@ def work_detail(conn, *, work_id=None, work_key=None, slug=None, url=None,
             "synopsis": work.get("synopsis"),
             # Dev-cleanup (2026-11-18): same placeholder / genre rules as
             # the browse item above — one rule for every work view.
-            "genres": curate_genres(work.get("genres")),
-            "languages": clean_text_list(work.get("languages")),
-            "country": clean_text_value(work.get("country")),
-            "industry": clean_text_value(work.get("industry")),
+            **_cleaned_work_fields([work])[0],
             "rating": work.get("imdb_rating"),
             "runtime_minutes": work.get("runtime_minutes"),
             "images": _images(work),
