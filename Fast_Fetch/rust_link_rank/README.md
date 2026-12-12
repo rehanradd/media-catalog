@@ -12,8 +12,8 @@ not per-request) — included on the same batch boundary.
 
 Build (Frankfurt/aarch64 or any cargo host): `./build.sh` drops
 `../radd_link_rank_rs.so` beside the wrapper. Rollback: unset the flag
-or delete the .so. Callers are NOT switched; live enable is a parent
-decision after parity + benchmark proof recorded here.
+or delete the .so. Callers switched 2026-12-12 (tiers batch boundary,
+Python fallback on any Rust failure); live enable = flag on + restart.
 
 Proof 2026-12-12 (Frankfurt, rustc 1.100.1, .so 454K): parity exact
 10k fuzz score x3 bands + 10k playable + 10k score_link; tiers.score

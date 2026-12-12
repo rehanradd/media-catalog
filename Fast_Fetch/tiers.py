@@ -30,6 +30,7 @@ leave the box — see ``redact.py`` for why nothing else can.
 from __future__ import annotations
 
 import json
+import os
 
 #: Canonical bands, best first. Anything a scraper wrote that does not resolve to
 #: one of these is ``UNSPECIFIED`` and sorts last within its own tier.
@@ -504,6 +505,66 @@ def playable(link, band: str = UNSPECIFIED, mega_decrypt: bool = False) -> bool:
     return kind in ("direct", "url", "resolve", "hls_manifest", "dash_manifest") or bool(row.get("streamable"))
 
 
+_link_rank_fast = None
+_link_rank_fast_tried = False
+
+
+def _rust_rank():
+    """The Rust batch wrapper, only when flagged on and loadable.
+
+    Lazy + env-gated: with ``RADD_RUST_LINK_RANK`` unset this module never
+    imports ``link_rank_fast`` (which imports ``link_health``), so every
+    existing ``tiers`` consumer keeps its exact import surface. Any load
+    failure returns None and the Python implementations below answer —
+    rollback is unsetting one env var and restarting."""
+    global _link_rank_fast, _link_rank_fast_tried
+    if os.environ.get("RADD_RUST_LINK_RANK", "") != "1":
+        return None
+    if not _link_rank_fast_tried:
+        _link_rank_fast_tried = True
+        try:
+            import link_rank_fast
+
+            if link_rank_fast.rust_active():
+                _link_rank_fast = link_rank_fast
+        except Exception:  # noqa: BLE001 — fallback is the design
+            _link_rank_fast = None
+    return _link_rank_fast
+
+
+def score_batch(links, band: str = UNSPECIFIED,
+                priority_key: str | None = None) -> list:
+    """[score(link, band, priority_key) for link in links], exact.
+
+    One batch boundary: Rust when flagged on (parity-proven 2026-12-12,
+    10k fuzz x3 bands exact, 2.8x), Python otherwise or on any Rust-side
+    failure — a ranking fault must never break a detail/play answer."""
+    links = list(links)
+    fast = _rust_rank()
+    if fast is not None:
+        try:
+            out = fast.score_batch(links, band, priority_key)
+            if len(out) == len(links):
+                return out
+        except Exception:  # noqa: BLE001 — fall through to Python
+            pass
+    return [score(link, band, priority_key) for link in links]
+
+
+def playable_batch(links, mega_decrypt: bool = False) -> list:
+    """[playable(link, mega_decrypt=...) for link in links], exact."""
+    links = list(links)
+    fast = _rust_rank()
+    if fast is not None:
+        try:
+            out = fast.playable_batch(links, mega_decrypt=mega_decrypt)
+            if len(out) == len(links):
+                return out
+        except Exception:  # noqa: BLE001 — fall through to Python
+            pass
+    return [playable(link, mega_decrypt=mega_decrypt) for link in links]
+
+
 def for_release(release, links, mega_decrypt: bool = False) -> dict:
     """Collapse one print's links into one winner per band.
 
@@ -557,8 +618,10 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
                   if _state_of(link) not in QUARANTINED_STATES]
     if not candidates:
         return {"tiers": [], "auto": None}
+    scores = score_batch(candidates, band, pkey)
     scored = sorted(
-        ((score(link, band, pkey), index, link) for index, link in enumerate(candidates)),
+        ((scores[index], index, link)
+         for index, link in enumerate(candidates)),
         key=lambda item: (-item[0], item[1]))
     # A dead copy never wins a band (see the docstring): it is not a
     # candidate for the tier's link or for a backup slot, whatever its other
@@ -571,7 +634,10 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
     live = [item for item in scored
             if _state_of(item[2]) not in DEAD_STATES]
     winner = live[0] if live else None
-    play_winner = next((item for item in live if playable(item[2], band, mega_decrypt=mega_decrypt)), None)
+    live_playable = playable_batch([item[2] for item in live],
+                                   mega_decrypt=mega_decrypt)
+    play_winner = next((item for item, ok in zip(live, live_playable) if ok),
+                       None)
     # The print's stored audio languages — the rung's own words for what you
     # will hear, never a title-guessed language. Empty when the column is
     # empty: the row then shows no audio line rather than an invented one.
@@ -613,8 +679,8 @@ def for_release(release, links, mega_decrypt: bool = False) -> dict:
     # something that plays; a download-only tier fails over to other copies.
     # Dead copies are never in this pool either (see above): a failover hop is
     # a served copy, whatever the tier's mode.
-    pool = [item[2] for item in live
-            if item is not chosen and (playable(item[2], band, mega_decrypt=mega_decrypt) if play_winner else True)]
+    pool = [item[2] for item, ok in zip(live, live_playable)
+            if item is not chosen and (ok if play_winner else True)]
     tier["backups"] = pool[:BACKUP_LIMIT]
     auto = {"band": band, "playable": bool(play_winner)} if play_winner else None
     return {"tiers": [tier], "auto": auto}
@@ -695,6 +761,19 @@ def merge(ladders, mega_decrypt: bool = False) -> dict:
     1080p whose first CDN refuses mid-play still lands on 1080p."""
     by_band: dict[str, dict] = {}
     offered: dict[str, list] = {}
+    # Batch-score every tier link once per band up front (Rust when
+    # flagged on); the promotion loop below then only reads the cache.
+    # Keyed by (link identity, band): a promoted tier is a dict copy
+    # sharing the same link object, so identity survives promotion.
+    _score_cache: dict = {}
+    _by_band_links: dict[str, list] = {}
+    for ladder in ladders:
+        for tier in ladder.get("tiers", []):
+            if tier.get("link") is not None:
+                _by_band_links.setdefault(tier["band"], []).append(tier["link"])
+    for _band, _links in _by_band_links.items():
+        for _link, _value in zip(_links, score_batch(_links, _band)):
+            _score_cache[(id(_link), _band)] = _value
     for ladder in ladders:
         for tier in ladder.get("tiers", []):
             key = tier["band"]
@@ -710,7 +789,10 @@ def merge(ladders, mega_decrypt: bool = False) -> dict:
             # every real copy, so a live print in the same band always wins it.
             def _link_score(tier):
                 link = tier.get("link")
-                return score(link, key) if link is not None else -1
+                if link is None:
+                    return -1
+                cached = _score_cache.get((id(link), key))
+                return cached if cached is not None else score(link, key)
 
             # Merge-fix (Doraemon 2026, 2026-12-01): promotion was score
             # only, so a probed download_only sibling tier outscored the
@@ -732,14 +814,24 @@ def merge(ladders, mega_decrypt: bool = False) -> dict:
     for key, tier in by_band.items():
         rest = [item for item in offered[key] if not _same_link(item, tier["link"])]
         if tier["playable"]:
-            rest = [item for item in rest if playable(item, key, mega_decrypt=mega_decrypt)]
-        rest.sort(key=lambda item: (-score(item, key), str(item.get("stream_id") or "")))
+            rest = [item for item, ok in zip(
+                rest, playable_batch(rest, mega_decrypt=mega_decrypt)) if ok]
+        rest_scores = score_batch(rest, key)
+        rest = [item for _value, item in sorted(
+            zip(rest_scores, rest),
+            key=lambda pair: (-pair[0],
+                              str(pair[1].get("stream_id") or "")))]
         tier["backups"] = rest[:BACKUP_LIMIT]
     tiers = sorted(by_band.values(), key=lambda tier: band_rank(tier["band"]))
     playable_tiers = [tier for tier in tiers if tier["playable"]]
     auto = None
     if playable_tiers:
-        best = max(playable_tiers, key=lambda tier: (score(tier["link"], tier["band"]),
+        def _auto_score(tier):
+            cached = _score_cache.get((id(tier["link"]), tier["band"]))
+            return cached if cached is not None else score(tier["link"],
+                                                           tier["band"])
+
+        best = max(playable_tiers, key=lambda tier: (_auto_score(tier),
                                                      -band_rank(tier["band"])))
         auto = {"band": best["band"], "reason": "best", "stream_id":
                 (best["link"] or {}).get("stream_id")}

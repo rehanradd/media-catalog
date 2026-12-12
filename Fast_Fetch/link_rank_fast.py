@@ -16,9 +16,10 @@ is ~2.3us in the fold and rides along on the same batch boundary.
   Default is OFF: importing this module changes nothing.
 * Any import failure, missing .so, or unset flag silently falls back to
   the Python implementations — rollback is unsetting one env var.
-* Callers are NOT switched yet. Enabling live is a parent decision,
-  gated on exact parity over >=10k fuzz cases (see
-  rust_link_rank/README.md) and a >=2x measured win.
+* Callers ARE switched (2026-12-12 enable lane): ``tiers.score_batch`` /
+  ``tiers.playable_batch`` route here only when the flag is on, with
+  Python fallback on any failure; ``tiers.for_release`` / ``tiers.merge``
+  and the catalog/viewer auto-picks use the batch boundary.
 """
 
 from __future__ import annotations
